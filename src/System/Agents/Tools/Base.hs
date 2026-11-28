@@ -74,8 +74,9 @@ with the specific result or error type.
 data CallResult call
     = -- | Successful execution returning raw bytes with optional media type hint
       BlobToolSuccess call ByteString (Maybe MediaType)
-    | -- | Tool was not found in the registered tools
-      ToolNotFound call
+    | -- | Tool was not found in the registered tools; the text is the message
+      -- the model gets (see 'toolNotFoundMessage')
+      ToolNotFound call Text
     | -- | Bash script execution failed
       BashToolError call BashTools.RunScriptError
     | -- | IO tool execution failed
@@ -130,7 +131,7 @@ data CallResult call
 mapCallResult :: (a -> b) -> CallResult a -> CallResult b
 mapCallResult f c =
     case c of
-        (ToolNotFound v) -> ToolNotFound (f v)
+        (ToolNotFound v msg) -> ToolNotFound (f v) msg
         (BashToolError v e) -> BashToolError (f v) e
         (IOToolError v e) -> IOToolError (f v) e
         (BlobToolSuccess v b m) -> BlobToolSuccess (f v) b m
@@ -167,7 +168,7 @@ mapToolResult f (Tool d run) =
 Note that a result is always bound to a CallResut, thus this function is total.
 -}
 extractCall :: CallResult call -> call
-extractCall (ToolNotFound c) = c
+extractCall (ToolNotFound c _) = c
 extractCall (BashToolError c _) = c
 extractCall (IOToolError c _) = c
 extractCall (BlobToolSuccess c _ _) = c
@@ -209,9 +210,8 @@ callResultByteSize :: CallResult call -> Int
 callResultByteSize (BlobToolSuccess _ bs _) =
     -- Raw bytes - count the ByteString length directly
     BS.length bs
-callResultByteSize (ToolNotFound _) =
-    -- Fixed small size for not-found errors
-    20
+callResultByteSize (ToolNotFound _ msg) =
+    fromIntegral (LByteString.length (Aeson.encode (Aeson.String msg)))
 callResultByteSize (BashToolError _ _) =
     -- Encode error details as JSON and count
     -- The actual error will be serialized when stored
@@ -269,3 +269,56 @@ multiple tool results in a single step.
 sumToolResponseBytes :: [CallResult call] -> Int
 sumToolResponseBytes = sum . map callResultByteSize
 
+
+-------------------------------------------------------------------------------
+
+{- | The message of a 'ToolNotFound' result for a call to @called@, given the
+names of the registered tools. It names the closest registered tool (see
+'closestToolName'), so the model can correct itself in one step, or lists
+the registered tools when none is close.
+-}
+toolNotFoundMessage :: Text -> [Text] -> Text
+toolNotFoundMessage called registered =
+    "Tool not found: " <> called <> ". " <> hint
+  where
+    hint = case closestToolName called registered of
+        Just best -> "Did you mean " <> best <> "?"
+        Nothing
+            | null registered -> "No tools are registered."
+            | otherwise -> "Registered tools: " <> Text.intercalate ", " registered <> "."
+
+{- | The registered tool a call to an unknown name most likely meant.
+
+A developer toolbox tool used to be @developer_{Name}_developer_tools@ and
+is now @developer_{Name}@ (or @{Name}@ when Name is @developer@ or starts
+with @developer_@), so an old name maps to its new one when that is
+registered. Otherwise it is the registered name at the smallest edit
+distance (ignoring case), if that distance is small for the names' length;
+ties go to the first registered.
+-}
+closestToolName :: Text -> [Text] -> Maybe Text
+closestToolName called registered =
+    case filter (`elem` registered) renamed of
+        (n : _) -> Just n
+        [] -> case [n | (d, n) <- scored, d == bestDistance] of
+            (n : _) | bestDistance <= threshold n -> Just n
+            _ -> Nothing
+  where
+    renamed = case Text.stripSuffix "_developer_tools" called of
+        Nothing -> []
+        Just new -> new : maybe [] pure (Text.stripPrefix "developer_" new)
+    lowered = Text.toLower called
+    scored = [(editDistance lowered (Text.toLower n), n) | n <- registered]
+    bestDistance = minimum (maxBound : map fst scored)
+    threshold n = max 1 (min (Text.length called) (Text.length n) `div` 3)
+
+-- | Levenshtein distance between two texts.
+editDistance :: Text -> Text -> Int
+editDistance a b = last (foldl step [0 .. length bs] as)
+  where
+    as = Text.unpack a
+    bs = Text.unpack b
+    step prev@(p : ps) x = scanl compute (p + 1) (zip3 bs prev ps)
+      where
+        compute left (y, diag, up) = minimum [left + 1, up + 1, diag + if x == y then 0 else 1]
+    step [] _ = []

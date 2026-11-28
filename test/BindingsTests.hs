@@ -207,7 +207,7 @@ paramBindingTests =
                 Just t -> do
                     result <- ToolBase.toolRun t nullTracer testCtx (Aeson.object ["since" Aeson..= ("2026-01-01" :: Text)])
                     case result of
-                        ToolNotFound _ -> pure ()
+                        ToolNotFound _ _ -> pure ()
                         other -> assertFailure ("expected ToolNotFound, got: " <> show other)
                     seen <- getSeen
                     seen @?= Aeson.Null -- the underlying tool was never called
