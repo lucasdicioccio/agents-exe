@@ -160,7 +160,33 @@ tests =
         , directoryTests
         , fileEditDispatchTests
         , wholeReadCapTests
+        , toolNamingTests
         ]
+
+-------------------------------------------------------------------------------
+-- Tool Naming Tests
+-------------------------------------------------------------------------------
+
+-- | The registered tool name never repeats the 'developer' segment.
+toolNamingTests :: TestTree
+toolNamingTests =
+    testGroup
+        "Tool naming"
+        [ testCase "Name fs gives developer_fs" $ assertToolName "fs" "developer_fs"
+        , testCase "Name developer gives developer" $ assertToolName "developer" "developer"
+        , testCase "Name developer_fs is kept as is" $ assertToolName "developer_fs" "developer_fs"
+        , testCase "Name dev gives developer_dev" $ assertToolName "dev" "developer_dev"
+        ]
+  where
+    assertToolName name expected = do
+        base <- testDirectoryToolbox
+        let box = base{toolboxName = name}
+        registrations <- ToolReg.registerDeveloperTools box
+        case registrations of
+            Right [reg] ->
+                ToolSchema.getToolName (ToolSchema.toolDescriptionName (ToolReg.declareTool reg)) @?= expected
+            Right regs -> assertFailure $ "Expected one registration, got " ++ show (length regs)
+            Left err -> assertFailure $ "registerDeveloperTools failed: " ++ err
 
 -------------------------------------------------------------------------------
 -- Range Parsing Tests
@@ -1227,7 +1253,7 @@ testTraverseDirectory = withTestDirectoryTree $ \root -> do
             assertBool "Should contain file1.txt" $ any ("file1.txt" `Text.isInfixOf`) paths
             assertBool "Should contain nested file2.txt" $ any ("file2.txt" `Text.isInfixOf`) paths
 
--- | Helper to execute a developer_tools capability through ToolRegistration
+-- | Helper to execute a developer toolbox capability through ToolRegistration
 runDeveloperToolCapability :: Toolbox -> Aeson.Object -> IO (CallResult ToolCall)
 runDeveloperToolCapability toolbox args = do
     registrations <- ToolReg.registerDeveloperTools toolbox

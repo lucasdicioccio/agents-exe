@@ -290,11 +290,17 @@ system2LLMName box tName =
 
 {- | Naming policy for Developer tools.
 
-Generates an LLM-safe tool name in the format: @developer_{toolboxName}_{toolName}@
+A developer toolbox exposes a single tool, named @developer_{toolboxName}@
+(e.g. @developer_fs@). A toolbox name that already is @developer@ or starts
+with @developer_@ is used as is, so no segment is repeated (a model often
+mistyped the former @developer_developer_developer_tools@).
 -}
-developer2LLMName :: DeveloperTools.Toolbox -> Text -> OpenAI.ToolName
-developer2LLMName box tName =
-    OpenAI.ToolName (mconcat ["developer_", box.toolboxName, "_", tName])
+developer2LLMName :: DeveloperTools.Toolbox -> OpenAI.ToolName
+developer2LLMName box
+    | name == "developer" || "developer_" `Text.isPrefixOf` name = OpenAI.ToolName name
+    | otherwise = OpenAI.ToolName ("developer_" <> name)
+  where
+    name = box.toolboxName
 
 {- | Naming policy for Lua tools.
 
@@ -1641,8 +1647,7 @@ registerDeveloperTool ::
     Either String ToolRegistration
 registerDeveloperTool box =
     let
-        tName = "developer_tools"
-        llmName = developer2LLMName box tName
+        llmName = developer2LLMName box
 
         -- Build parameter properties based on enabled capabilities
         paramProps = buildDeveloperToolParams box
@@ -1884,7 +1889,7 @@ devCapabilityToText DevToolBuildCommand = "build-command"
 
 {- | Register all tools from a Developer toolbox.
 
-Currently Developer toolboxes expose a single developer_tools tool.
+Currently Developer toolboxes expose a single tool, named by 'developer2LLMName'.
 -}
 registerDeveloperTools ::
     DeveloperTools.Toolbox ->

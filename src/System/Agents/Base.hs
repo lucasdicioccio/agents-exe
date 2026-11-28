@@ -1626,7 +1626,7 @@ Example configuration:
 {
   "tag": "DeveloperToolbox",
   "contents": {
-    "name": "developer",
+    "name": "fs",
     "description": "Tools for developing agents and tools",
     "capabilities": ["show-spec", "validate-agent", "create-agent", "create-tool", "read-file-range", "write-file-range", "patch-file", "help", "snapshot", "restore-file"],
     "lifetime": "conversation",
@@ -1711,7 +1711,7 @@ Example configuration:
     {"tag": "SqliteToolbox", "contents": {"Name": "memory", "Description": "a set of memories", "Versioning": {"tag": "SqliteReadWrite", "path": "/path/to/memories.sqlite"}}},
     {"tag": "SqliteToolbox", "contents": {"Name": "guidelines", "Description": "a set of guidelines", "Versioning": {"tag": "SqliteReadOnly", "path": "/path/to/guidelines.sqlite"}}},
     {"tag": "SystemToolbox", "contents": {"Name": "system", "Description": "System context", "Capabilities": ["date", "hostname"], "EnvVarFilter": null}},
-    {"tag": "DeveloperToolbox", "contents": {"Name": "developer", "Description": "Development tools", "Capabilities": ["show-spec", "validate-agent", "create-agent", "create-tool", "read-file-range", "write-file-range", "patch-file", "help", "snapshot", "restore-file"]}},
+    {"tag": "DeveloperToolbox", "contents": {"Name": "fs", "Description": "Development tools", "Capabilities": ["show-spec", "validate-agent", "create-agent", "create-tool", "read-file-range", "write-file-range", "patch-file", "help", "snapshot", "restore-file"]}},
     {"tag": "LuaToolbox", "contents": {"Name": "lua", "Description": "Lua orchestration", "MaxMemoryMB": 256, "MaxExecutionTimeSeconds": 300, "AllowedTools": ["sqlite_memory_query"], "AllowedHosts": [], "FileSandbox": {"fsbPredicate": {"tag": "AlwaysAllow"}, "fsbMaxFileSize": 10485760, "fsbName": "lua-sandbox"}}}
   ]
 }

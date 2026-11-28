@@ -1045,7 +1045,7 @@ directory the agent runs in (not the directory of the agent file). Edit its
       {
         "tag": "DeveloperToolbox",
         "contents": {
-          "Name": "developer",
+          "Name": "fs",
           "Description": "Tools for developing agents and tools",
           "Capabilities": ["show-spec", "validate-agent", "create-agent", "create-tool", "read-file-range", "write-file-range", "patch-file"],
           "FileSandbox": {"ref": "workspace"}
