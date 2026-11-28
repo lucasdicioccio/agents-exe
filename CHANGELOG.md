@@ -4,6 +4,12 @@
 
 ### New Features
 
+#### Developer toolbox: shorter tool name, `fs` as the example Name (breaking)
+- A developer toolbox's tool is now `developer_{Name}` instead of `developer_{Name}_developer_tools`; a Name that is `developer` or starts with `developer_` is used as is. With the old example Name `developer` the tool was `developer_developer_developer_tools`, which a mid-size model often mistyped (Files sweep #1, https://github.com/lucasdicioccio/agents-exe/pull/649)
+- `agents-exe new` and the agent templates now name the toolbox `fs` (tool `developer_fs`), and the docs use `fs` as the example
+- **Compatibility:** existing agent files keep loading unchanged, but their tool is renamed (e.g. Name `dev`: `developer_dev_developer_tools` becomes `developer_dev`). There is no alias for the old name: a system prompt that spells out the old name needs updating, and in a resumed session a new call to the old name gets a "Tool not found" result. Past calls in session history are left as they were
+- Library: `developer2LLMName` takes only the toolbox (`DeveloperTools.Toolbox -> OpenAI.ToolName`)
+
 #### Bash tools v2: capabilities with ordered backends
 - A `bashToolboxes` entry `{"tag": "Capability", "contents": {"capability": "web_read", "backends": [...], "required": true}}` gives the model one tool, `bash_web_read`, served by the first working backend: probes run in order when the agent loads and stop at the first `ok` backend, else the first `unverified` one is active. A backend that does not load is `failed`
 - Backends must be single-command, non-service tools with the same `args` (names, types, arity); otherwise the agent does not load. A required capability (the default) with no active backend fails the load with every probe in the error; an optional one is left out

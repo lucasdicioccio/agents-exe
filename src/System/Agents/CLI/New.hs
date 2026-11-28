@@ -109,7 +109,7 @@ defaultDeveloperToolbox :: BuiltinToolboxDescription
 defaultDeveloperToolbox =
     DeveloperToolbox $
         DeveloperToolboxDescription
-            { developerToolboxName = "developer"
+            { developerToolboxName = "fs"
             , developerToolboxDescription = "Tools for developing agents and tools"
             , developerToolboxCapabilities =
                 [ DevToolShowSpec

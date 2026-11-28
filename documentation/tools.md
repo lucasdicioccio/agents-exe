@@ -1306,7 +1306,7 @@ The `read-file-range`, `write-file-range`, and `patch-file` capabilities require
 
 ### Tool Interface
 
-The developer toolbox exposes a single tool named `developer_{name}_developer_tools` with:
+The developer toolbox exposes a single tool named `developer_{name}` (e.g. `developer_fs` for `"Name": "fs"`). A name that is already `developer` or starts with `developer_` is used as is, so the tool name never repeats `developer`. Before 0.2.0.0 the tool was named `developer_{name}_developer_tools`. Pick a short name that says what the toolbox is for, such as `fs`, rather than `developer`. The tool takes:
 
 - **Parameter**: `capability` (string) - Which operation to perform
 - **Additional parameters** vary by capability
@@ -2564,7 +2564,7 @@ Tools are named according to their type and toolbox:
 | PostgREST | `postgrest_{toolbox}_{method}_{table}` | `postgrest_mydb_get_users` |
 | SQLite | `sqlite_{toolbox}_query` | `sqlite_analytics_query` |
 | System | `system_{toolbox}_system_info` | `system_system_system_info` |
-| Developer | `developer_{toolbox}_developer_tools` | `developer_dev_developer_tools` |
+| Developer | `developer_{toolbox}` | `developer_fs` |
 | Lua | `lua_{toolbox}_execute` | `lua_utils_execute` |
 | IO | `io_{slug}` | `io_calculator` |
 | IO (Agent) | `io_prompt_agent_{slug}` | `io_prompt_agent_helper` |
