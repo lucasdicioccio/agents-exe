@@ -136,7 +136,7 @@ This function loads tools from configured sources:
 - MCP servers (mcpServers field)
 - OpenAPI toolboxes (openApiToolboxes field)
 - PostgREST toolboxes (postgrestToolboxes field)
-- Builtin toolboxes (builtinToolboxes field): SQLite, System, Developer, Lua
+- Builtin toolboxes (builtinToolboxes field): SQLite, System, Developer, Lua, Declared
 - Skills toolboxes (skillSources field): Skills with progressive disclosure
 
 Tools are loaded and appended to the node's tools TVar.
@@ -733,6 +733,10 @@ loadBuiltinToolbox tracer _sessionStore toolsTVar (SqliteToolbox desc) = loadSql
 loadBuiltinToolbox tracer sessionStore toolsTVar (SystemToolbox desc) = loadSystemToolbox tracer sessionStore toolsTVar desc
 loadBuiltinToolbox tracer _sessionStore toolsTVar (DeveloperToolbox desc) = loadDeveloperToolbox tracer toolsTVar desc
 loadBuiltinToolbox tracer _sessionStore toolsTVar (LuaToolbox desc) = loadLuaToolbox tracer toolsTVar desc
+loadBuiltinToolbox _tracer _sessionStore toolsTVar (DeclaredToolbox desc) = do
+    -- Schema-only tools: nothing to start, their calls are always deferred.
+    atomically $ modifyTVar' toolsTVar (++ ToolReg.registerDeclaredTools desc)
+    pure Nothing
 
 -------------------------------------------------------------------------------
 -- SQLite Toolbox Loading

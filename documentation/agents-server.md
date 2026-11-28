@@ -135,8 +135,9 @@ on the provider.
 
 ### An agent for the examples
 
-The examples below use an agent that defers every tool call to an external
-worker:
+The examples below use an agent with one tool, `get_weather`, that the
+server does not run itself: the agent file declares it by its schema only,
+in a `DeclaredToolbox`, and a worker outside the server runs it.
 
 ```json
 {
@@ -149,20 +150,77 @@ worker:
     "modelName": "gpt-4o-mini",
     "announce": "answers weather questions",
     "systemPrompt": ["You answer weather questions. Use get_weather."],
-    "builtinToolboxes": [],
-    "mcpServers": [],
-    "executionMode": "asynchronous",
-    "toolCallPolicyConfig": {
-      "default": {"tag": "defer", "reason": "weather service"},
-      "rules": []
-    }
+    "builtinToolboxes": [
+      {
+        "tag": "DeclaredToolbox",
+        "contents": {
+          "Name": "weather-service",
+          "Description": "Tools the weather worker runs",
+          "Tools": [
+            {
+              "name": "get_weather",
+              "description": "Current weather for a city",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "city": {"type": "string", "description": "City name"}
+                },
+                "required": ["city"]
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "mcpServers": []
   }
 }
 ```
 
-Agents without a `toolCallPolicyConfig` run all their tools in the server
-process and never wait on the outside world. The server always runs agents
-in asynchronous mode.
+`agents-exe --agent-file ./weather.json check --tools list` lists
+`get_weather` with the agent's other tools.
+
+The server always runs agents in asynchronous mode. Agents run their other
+tools in the server process, unless their `toolCallPolicyConfig` defers
+them too (`"default": {"tag": "defer", "reason": "…"}` defers every call).
+
+### Declared tools
+
+A `DeclaredToolbox` declares tools by schema only: the server gives them
+to the model and never runs them. Its `contents`:
+
+| Field | Meaning |
+|---|---|
+| `Name` | Names the toolbox. |
+| `Description` | What the toolbox is for (optional). |
+| `Tools` | The tools, each `{name, description, inputSchema}`, the shape of an MCP `tools/list` entry. |
+
+* `name` is what the model calls the tool by, as given, without a prefix:
+  1 to 64 letters, digits, `_` or `-`, distinct within the toolbox.
+* `inputSchema` is a JSON Schema with `"type": "object"`. Each entry of
+  `properties` reaches the model as written (nested objects, arrays and
+  enums included), and `required` names the properties the model must
+  send. Without `inputSchema` the tool takes no arguments.
+
+Every call to a declared tool is **deferred**, whatever the agent's
+`toolCallPolicyConfig` says: its rules and wrappers do not apply to these
+tools. The call shows up like any deferred call: the session stops in
+`waiting_external`, a `calls.deferred` event carries it, and `pending` lists
+it with its `continuation_token`. Its `disposition` is
+`{"tag": "defer", "reason": "declared"}`, so a worker can tell declared
+tools from calls the policy deferred.
+
+Each pending call has a `tool_call_id`, set when the model made the call
+and stored with the session: it stays the same in the `calls.deferred`
+event, in `GET /v1/sessions/:id/pending`, in the session view, and across
+server restarts. A worker that may run a call twice (it crashed after
+running it, but before posting the result) can use it as an idempotency
+key. Posting a second result to the same token answers `409
+token_already_completed`.
+
+Outside agents-server (`agents-exe run`, a Lua script calling the tool
+through its portal), nothing can take the call over, so a call to a
+declared tool answers the model an error saying so.
 
 ---
 
@@ -175,8 +233,8 @@ curl -s -X POST 'localhost:8080/v1/sessions?wait=true' \
      -d '{"agent": "weather", "prompt": "Weather in Paris?"}'
 ```
 
-The LLM called `get_weather`, which the policy defers, so the session is
-waiting on the outside world (turns elided):
+The LLM called `get_weather`, a declared tool, so the session is waiting on
+the outside world (turns elided):
 
 ```json
 {
@@ -195,7 +253,7 @@ waiting on the outside world (turns elided):
       "tool_call_id": "017bb633-3306-4f95-8512-534427a4c030",
       "continuation_token": "0dd070c1-eada-4669-9755-bb75a2783df1",
       "tool": "get_weather",
-      "disposition": {"tag": "defer", "reason": "weather service"},
+      "disposition": {"tag": "defer", "reason": "declared"},
       "call": {
         "id": "call_1",
         "type": "function",

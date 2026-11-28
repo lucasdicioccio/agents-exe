@@ -41,7 +41,8 @@ import System.Agents.CLI.SessionDurable (
     parseResultFile,
  )
 import qualified Data.Map.Strict as Map
-import System.Agents.Session.AgentConfig (applyAgentDurableConfigWith, argAtPath, argPredicateHolds, buildToolCallPolicyWith, llmToolCallArguments, wrapperMatchHolds)
+import qualified Data.Set as Set
+import System.Agents.Session.AgentConfig (applyAgentDurableConfigWith, argAtPath, argPredicateHolds, buildToolCallPolicyWith, llmToolCallArguments, withForcedDeferrals, wrapperMatchHolds)
 import System.Agents.Session.Base
 import System.Agents.Session.Step (applyContinuationMail, getPartialTurn, naiveTilNoToolCallStep, partialTurnForLlm, receiveMailForTurn, runStepM, runStepMAsync)
 import System.Agents.Session.Types
@@ -1017,6 +1018,29 @@ applyConfigTests =
             -- Without a config, other calls keep the agent's own policy.
             ctxToolCallPolicy withoutCfg undefined (mkCall "bash_follow") @?= RunAsync (Just 2)
             ctxToolCallPolicy withoutCfg undefined (mkCall "other") @?= Defer (Reason "base")
+        , testCase "declared tools are deferred whatever the policy says" $ do
+            let cfg =
+                    Base.ToolCallPolicyConfig
+                        RunSync
+                        [Base.ToolCallPolicyRule "get_weather" RunSync]
+                        [Base.ToolCallWrapperRule (Base.WrapperMatch (Just "*") Nothing) [WithTimeout 30]]
+                agent =
+                    withForcedDeferrals (Set.fromList ["get_weather"]) $
+                        applyAgentDurableConfigWith Map.empty minimalBaseAgent{Base.toolCallPolicyConfig = Just cfg} (mkAsyncAgent defaultToolCallPolicy)
+            ctxToolCallPolicy agent undefined (mkCall "get_weather") @?= Defer (Reason Base.declaredToolDeferReason)
+            ctxToolCallPolicy agent undefined (mkCall "other") @?= Decorate [WithTimeout 30] RunSync
+        , testCase "declared toolboxes: the shape parses, bad declarations do not" $ do
+            let box tools = "{\"tag\":\"DeclaredToolbox\",\"contents\":{\"Name\":\"client\",\"Tools\":" <> tools <> "}}"
+                parses :: LBS.ByteString -> Bool
+                parses = isJust . (Aeson.decode :: LBS.ByteString -> Maybe Base.BuiltinToolboxDescription)
+                weather = "{\"name\":\"get_weather\",\"description\":\"Weather\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}}"
+            parses (box ("[" <> weather <> "]")) @?= True
+            -- No inputSchema: a tool without arguments.
+            parses (box "[{\"name\":\"ping\"}]") @?= True
+            parses (box ("[" <> weather <> "," <> weather <> "]")) @?= False
+            parses (box "[{\"name\":\"bad name\"}]") @?= False
+            parses (box "[{\"name\":\"t\",\"inputSchema\":{\"type\":\"string\"}}]") @?= False
+            parses (box "[{\"name\":\"t\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"x\"]}}]") @?= False
         , testCase "sets yield strategy and max concurrency from JSON agent" $ do
             let jsonAgent =
                     minimalBaseAgent

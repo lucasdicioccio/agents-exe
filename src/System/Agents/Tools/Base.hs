@@ -61,6 +61,11 @@ data ToolDef
       MetaTool !Text
     | -- | Skill script tool: contains ScriptInfo from describe output
       SkillScriptTool !Skills.ScriptInfo
+    | {- | A tool declared by schema only, in the named declared toolbox: its
+      calls are always deferred, so it has nothing to run
+      ("System.Agents.Base.DeclaredToolboxDescription").
+      -}
+      DeclaredTool !Text
     deriving (Show)
 
 -------------------------------------------------------------------------------

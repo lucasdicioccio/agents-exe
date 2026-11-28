@@ -28,6 +28,8 @@ import System.Agents.Base (
     AgentDescription (..),
     BashToolboxDescription,
     BuiltinToolboxDescription (..),
+    DeclaredToolSpec (..),
+    DeclaredToolboxDescription (..),
     DeveloperToolboxDescription (..),
     ExtraAgentRef (..),
     FileSandboxConfig (..), FileSandboxSpec (..),
@@ -246,6 +248,11 @@ standardLibraryTests =
                 evalWithLibrary
                     "[$a.developer-toolbox({name: \"dev\", capabilities: [\"read-file-range\"], buildCommand: [\"make\"]}), $a.system-toolbox({name: \"sys\", capabilities: [\"date\"], sandbox: $a.sandbox({allow: [$a.deny-all]})}), $a.lua-toolbox({name: \"lua\", allowedTools: [\"bash\"]})]"
             length (boxes :: [BuiltinToolboxDescription]) @?= 3
+        , testCase "declared-toolbox carries its tools" $ do
+            box <- evalWithLibrary "$a.declared-toolbox({name: \"client\", tools: [{name: \"get_weather\", description: \"Weather\", inputSchema: {type: \"object\", properties: {city: {type: \"string\"}}, required: [\"city\"]}}]})"
+            case box of
+                DeclaredToolbox d -> (d.declaredToolboxName, map (.declaredToolName) d.declaredToolboxTools) @?= ("client", ["get_weather"])
+                other -> assertFailure ("unexpected toolbox: " <> show other)
         , testCase "sqlite toolboxes, one per access mode" $ do
             boxes <-
                 evalWithLibrary $

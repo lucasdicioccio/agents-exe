@@ -26,6 +26,7 @@ module System.Agents.ToolRegistration (
     Trace (..),
     ToolRegistration (..),
     toolDeclaredBackground,
+    toolIsDeclared,
 
     -- * Registration functions
     registerBashToolInLLM,
@@ -51,6 +52,9 @@ module System.Agents.ToolRegistration (
     registerDeveloperTools,
     registerLuaTool,
     registerLuaTools,
+    registerDeclaredTool,
+    registerDeclaredTools,
+    declaredToolParams,
 
     -- * Naming policies
     io2LLMName,
@@ -90,6 +94,8 @@ import qualified Data.Text.Encoding as Text
 import Prod.Tracer (Tracer, contramap)
 import qualified Prod.Tracer as Prod
 import System.Agents.Base (
+    DeclaredToolSpec (..),
+    DeclaredToolboxDescription (..),
     DeveloperToolCapability (..),
     DeveloperToolboxDescription (..),
     LuaHttpMode (..),
@@ -200,6 +206,15 @@ toolDeclaredBackground reg = case reg.innerTool.toolDef of
     BashTool script -> do
         bg <- scriptBackgroundOf script.scriptInfo
         pure (getToolName reg.declareTool.toolDescriptionName, bg)
+    _ -> Nothing
+
+{- | Whether a registered tool is declared by schema only (a
+'DeclaredToolbox' tool), so that its calls are always deferred. Keyed by the
+name the LLM calls it by.
+-}
+toolIsDeclared :: ToolRegistration -> Maybe Text
+toolIsDeclared reg = case reg.innerTool.toolDef of
+    DeclaredTool _ -> Just (getToolName reg.declareTool.toolDescriptionName)
     _ -> Nothing
 
 -- naming policy for IO tools
@@ -3240,6 +3255,87 @@ formatCapabilityHelp DevToolBuildCommand =
         , "Returns: text with the command, exit code, and combined stdout/stderr."
         , ""
         ]
+
+-------------------------------------------------------------------------------
+-- Declared Tool Registration
+-------------------------------------------------------------------------------
+
+{- | Register the tools of a declared toolbox, in the order declared.
+-}
+registerDeclaredTools :: DeclaredToolboxDescription -> [ToolRegistration]
+registerDeclaredTools box = map (registerDeclaredTool box.declaredToolboxName) box.declaredToolboxTools
+
+{- | Register a tool declared by schema only, under its own name.
+
+The tool has no implementation: the agent's policy defers every call to it
+('System.Agents.Session.AgentConfig.withForcedDeferrals'), so its run
+function is only reached where nothing defers, such as a one-shot @run@ or a
+Lua script calling it through the portal, and then answers an error the
+model can read.
+-}
+registerDeclaredTool :: Text -> DeclaredToolSpec -> ToolRegistration
+registerDeclaredTool boxName spec =
+    let
+        llmName :: OpenAI.ToolName
+        llmName = OpenAI.ToolName spec.declaredToolName
+
+        tool :: Tool ()
+        tool =
+            ToolBase.Tool
+                { ToolBase.toolDef = DeclaredTool boxName
+                , ToolBase.toolRun = \_ _ _ ->
+                    pure $
+                        ToolNotFound () $
+                            "The tool "
+                                <> spec.declaredToolName
+                                <> " is declared by schema only (toolbox "
+                                <> boxName
+                                <> "): it runs outside the agent, and this host has no way to hand the call over. Run the agent in agents-server, where the call is deferred."
+                }
+
+        find :: ToolCall -> Maybe (Tool ToolCall)
+        find call =
+            if spec.declaredToolName == call.callToolName
+                then Just (mapToolResult (const call) tool)
+                else Nothing
+     in
+        ToolRegistration
+            { innerTool = tool
+            , declareTool =
+                ToolDescription
+                    { toolDescriptionName = llmName
+                    , toolDescriptionText = spec.declaredToolDescription
+                    , toolDescriptionParamProperties = declaredToolParams spec
+                    }
+            , findTool = find
+            , toolActivation = Nothing
+            }
+
+{- | The parameters of a declared tool, from its input schema: one per entry
+of @properties@, in order, its schema passed verbatim, required when
+@required@ names it.
+-}
+declaredToolParams :: DeclaredToolSpec -> [ParamProperty]
+declaredToolParams spec = case spec.declaredToolInputSchema of
+    Aeson.Object o ->
+        let required = case KeyMap.lookup "required" o of
+                Just (Aeson.Array xs) -> [r | Aeson.String r <- toList xs]
+                _ -> []
+            props = case KeyMap.lookup "properties" o of
+                Just (Aeson.Object ps) -> KeyMap.toList ps
+                _ -> []
+         in [ ParamProperty
+                { propertyKey = AesonKey.toText k
+                , propertyType = SchemaParamType v
+                , propertyDescription = propDescription v
+                , propertyRequired = AesonKey.toText k `elem` required
+                }
+            | (k, v) <- props
+            ]
+    _ -> []
+  where
+    propDescription (Aeson.Object p) | Just (Aeson.String d) <- KeyMap.lookup "description" p = d
+    propDescription _ = ""
 
 -------------------------------------------------------------------------------
 -- Schema adaptation helpers
