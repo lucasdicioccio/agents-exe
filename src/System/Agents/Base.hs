@@ -1697,6 +1697,136 @@ defaultDeveloperFileSandbox =
         , fsbName = Just "developer-sandbox"
         }
 
+-------------------------------------------------------------------------------
+-- Declared Toolbox Configuration
+-------------------------------------------------------------------------------
+
+{- | A tool declared by its schema only: what the model sees, with no
+implementation behind it. A call to a declared tool is always deferred (see
+'DeclaredToolbox'): whoever drives the session runs it and posts the result
+back.
+
+JSON, the shape of an MCP @tools/list@ entry:
+
+@
+{"name": "get_weather", "description": "Current weather for a city", "inputSchema": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}}, "required": ["city"]}}
+@
+
+The model calls the tool by 'declaredToolName' as given (no prefix), so a
+dispatcher matches the pending call's @tool@ against the names it declared.
+-}
+data DeclaredToolSpec = DeclaredToolSpec
+    { declaredToolName :: Text
+    -- ^ The name the model calls the tool by: 1 to 64 of @[A-Za-z0-9_-]@
+    , declaredToolDescription :: Text
+    -- ^ What the model is told the tool does
+    , declaredToolInputSchema :: Aeson.Value
+    {- ^ A JSON Schema of @"type": "object"@ for the arguments. Each entry of
+    @properties@ is passed to the model verbatim; @required@ lists the
+    properties the model must send.
+    -}
+    }
+    deriving (Show, Ord, Eq, Generic)
+
+instance ToJSON DeclaredToolSpec where
+    toJSON t =
+        Aeson.object
+            [ "name" .= t.declaredToolName
+            , "description" .= t.declaredToolDescription
+            , "inputSchema" .= t.declaredToolInputSchema
+            ]
+
+instance FromJSON DeclaredToolSpec where
+    parseJSON = Aeson.withObject "DeclaredToolSpec" $ \v -> do
+        toolName <- v .: "name"
+        desc <- v .:? "description" .!= ""
+        schema <- v .:? "inputSchema" .!= Aeson.object ["type" .= ("object" :: Text)]
+        either fail pure (validateDeclaredTool (DeclaredToolSpec toolName desc schema))
+
+{- | Check a declared tool: its name is one the model can call, and its
+input schema is an object schema whose @required@ entries name properties.
+-}
+validateDeclaredTool :: DeclaredToolSpec -> Either String DeclaredToolSpec
+validateDeclaredTool t
+    | Text.null toolName || Text.length toolName > 64 || not (Text.all validChar toolName) =
+        Left ("declared tool " <> show toolName <> ": the name must be 1 to 64 letters, digits, '_' or '-'")
+    | otherwise = case t.declaredToolInputSchema of
+        Aeson.Object o -> do
+            case KeyMap.lookup "type" o of
+                Nothing -> pure ()
+                Just (Aeson.String "object") -> pure ()
+                Just _ -> Left (prefix <> "inputSchema must have \"type\": \"object\"")
+            props <- case KeyMap.lookup "properties" o of
+                Nothing -> pure KeyMap.empty
+                Just (Aeson.Object ps) -> pure ps
+                Just _ -> Left (prefix <> "inputSchema.properties must be an object")
+            required <- case KeyMap.lookup "required" o of
+                Nothing -> pure []
+                Just (Aeson.Array xs) -> traverse requiredName (foldr (:) [] xs)
+                Just _ -> Left (prefix <> "inputSchema.required must be an array of property names")
+            case [r | r <- required, not (KeyMap.member (AesonKey.fromText r) props)] of
+                [] -> pure t
+                missing -> Left (prefix <> "inputSchema.required names unknown properties: " <> show missing)
+        _ -> Left (prefix <> "inputSchema must be a JSON object")
+  where
+    toolName = t.declaredToolName
+    prefix = "declared tool " <> Text.unpack toolName <> ": "
+    validChar c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+    requiredName (Aeson.String s) = Right s
+    requiredName _ = Left (prefix <> "inputSchema.required must be an array of property names")
+
+{- | A toolbox of tools declared by schema only ('DeclaredToolSpec').
+
+The server never runs these tools: every call to one is deferred, whatever
+the agent's @toolCallPolicyConfig@ says, and surfaces as a pending call
+(status @waiting_external@, the @calls.deferred@ event, @GET
+\/v1\/sessions\/:id\/pending@) for the client to run and complete with @POST
+\/v1\/continuations\/:token@. Outside a host with a continuation store (a
+one-shot @run@, a Lua script calling it through the portal), a call answers
+an error saying so.
+
+Example configuration:
+
+@
+{"tag": "DeclaredToolbox", "contents": {"Name": "weather", "Description": "Tools the client runs", "Tools": [{"name": "get_weather", "description": "Current weather for a city", "inputSchema": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}}, "required": ["city"]}}]}}
+@
+-}
+data DeclaredToolboxDescription = DeclaredToolboxDescription
+    { declaredToolboxName :: Text
+    -- ^ Names the toolbox (the tools keep their own names)
+    , declaredToolboxDescription :: Text
+    -- ^ Human-readable description of the toolbox purpose
+    , declaredToolboxTools :: [DeclaredToolSpec]
+    -- ^ The declared tools, with distinct names
+    }
+    deriving (Show, Ord, Eq, Generic)
+
+instance ToJSON DeclaredToolboxDescription where
+    toJSON d =
+        Aeson.object
+            [ "Name" .= d.declaredToolboxName
+            , "Description" .= d.declaredToolboxDescription
+            , "Tools" .= d.declaredToolboxTools
+            ]
+
+instance FromJSON DeclaredToolboxDescription where
+    parseJSON = Aeson.withObject "DeclaredToolboxDescription" $ \v -> do
+        d <-
+            DeclaredToolboxDescription
+                <$> v .: "Name"
+                <*> v .:? "Description" .!= ""
+                <*> v .: "Tools"
+        let names = map (.declaredToolName) d.declaredToolboxTools
+        case [n | (n, i) <- zip names [0 :: Int ..], n `elem` take i names] of
+            [] -> pure d
+            dups -> fail ("DeclaredToolbox " <> Text.unpack d.declaredToolboxName <> ": duplicate tool names " <> show dups)
+
+{- | The reason recorded on the deferral of a declared tool's call: what a
+pending call's @disposition@ shows (@{"tag": "defer", "reason": "declared"}@).
+-}
+declaredToolDeferReason :: Text
+declaredToolDeferReason = "declared"
+
 {- | Wrapper type for builtin toolbox descriptions with tag-based JSON serialization.
 
 This is a tagged union type that allows extensible builtin toolbox types.
@@ -1712,7 +1842,8 @@ Example configuration:
     {"tag": "SqliteToolbox", "contents": {"Name": "guidelines", "Description": "a set of guidelines", "Versioning": {"tag": "SqliteReadOnly", "path": "/path/to/guidelines.sqlite"}}},
     {"tag": "SystemToolbox", "contents": {"Name": "system", "Description": "System context", "Capabilities": ["date", "hostname"], "EnvVarFilter": null}},
     {"tag": "DeveloperToolbox", "contents": {"Name": "fs", "Description": "Development tools", "Capabilities": ["show-spec", "validate-agent", "create-agent", "create-tool", "read-file-range", "write-file-range", "patch-file", "help", "snapshot", "restore-file"]}},
-    {"tag": "LuaToolbox", "contents": {"Name": "lua", "Description": "Lua orchestration", "MaxMemoryMB": 256, "MaxExecutionTimeSeconds": 300, "AllowedTools": ["sqlite_memory_query"], "AllowedHosts": [], "FileSandbox": {"fsbPredicate": {"tag": "AlwaysAllow"}, "fsbMaxFileSize": 10485760, "fsbName": "lua-sandbox"}}}
+    {"tag": "LuaToolbox", "contents": {"Name": "lua", "Description": "Lua orchestration", "MaxMemoryMB": 256, "MaxExecutionTimeSeconds": 300, "AllowedTools": ["sqlite_memory_query"], "AllowedHosts": [], "FileSandbox": {"fsbPredicate": {"tag": "AlwaysAllow"}, "fsbMaxFileSize": 10485760, "fsbName": "lua-sandbox"}}},
+    {"tag": "DeclaredToolbox", "contents": {"Name": "client", "Description": "Tools the client runs", "Tools": [{"name": "get_weather", "description": "Current weather for a city", "inputSchema": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}}, "required": ["city"]}}]}}
   ]
 }
 @
@@ -1722,6 +1853,7 @@ data BuiltinToolboxDescription
     | SystemToolbox SystemToolboxDescription
     | DeveloperToolbox DeveloperToolboxDescription
     | LuaToolbox LuaToolboxDescription
+    | DeclaredToolbox DeclaredToolboxDescription
     deriving (Show, Ord, Eq, Generic)
 
 instance ToJSON BuiltinToolboxDescription where
@@ -1745,6 +1877,11 @@ instance ToJSON BuiltinToolboxDescription where
             [ "tag" .= ("LuaToolbox" :: Text)
             , "contents" .= val
             ]
+    toJSON (DeclaredToolbox val) =
+        Aeson.object
+            [ "tag" .= ("DeclaredToolbox" :: Text)
+            , "contents" .= val
+            ]
 
 instance FromJSON BuiltinToolboxDescription where
     parseJSON = Aeson.withObject "BuiltinToolboxDescription" $ \v -> do
@@ -1758,7 +1895,9 @@ instance FromJSON BuiltinToolboxDescription where
                 DeveloperToolbox <$> v .: "contents"
             "LuaToolbox" ->
                 LuaToolbox <$> v .: "contents"
-            _ -> fail "expecting 'SqliteToolbox', 'SystemToolbox', 'LuaToolbox', or 'DeveloperToolbox' tag"
+            "DeclaredToolbox" ->
+                DeclaredToolbox <$> v .: "contents"
+            _ -> fail "expecting 'SqliteToolbox', 'SystemToolbox', 'LuaToolbox', 'DeveloperToolbox', or 'DeclaredToolbox' tag"
 
 -- | The file sandbox of a builtin toolbox, when its kind has one.
 builtinToolboxFileSandbox :: BuiltinToolboxDescription -> Maybe FileSandboxSpec
@@ -1766,6 +1905,7 @@ builtinToolboxFileSandbox (SqliteToolbox _) = Nothing
 builtinToolboxFileSandbox (SystemToolbox d) = systemToolboxFileSandbox d
 builtinToolboxFileSandbox (DeveloperToolbox d) = developerToolboxFileSandbox d
 builtinToolboxFileSandbox (LuaToolbox d) = luaToolboxFileSandbox d
+builtinToolboxFileSandbox (DeclaredToolbox _) = Nothing
 
 -- | The name of a builtin toolbox.
 builtinToolboxName :: BuiltinToolboxDescription -> Text
@@ -1773,6 +1913,7 @@ builtinToolboxName (SqliteToolbox d) = sqliteToolboxName d
 builtinToolboxName (SystemToolbox d) = systemToolboxName d
 builtinToolboxName (DeveloperToolbox d) = developerToolboxName d
 builtinToolboxName (LuaToolbox d) = luaToolboxName d
+builtinToolboxName (DeclaredToolbox d) = declaredToolboxName d
 
 {- | Replace the file sandbox reference of a builtin toolbox, if it has one,
 by the named sandbox. Inline sandboxes and toolboxes without a sandbox are
@@ -1785,6 +1926,7 @@ resolveBuiltinToolboxSandbox ::
 resolveBuiltinToolboxSandbox named toolbox =
     case toolbox of
         SqliteToolbox _ -> Right toolbox
+        DeclaredToolbox _ -> Right toolbox
         SystemToolbox d ->
             (\sb -> SystemToolbox d{systemToolboxFileSandbox = sb}) <$> resolve d.systemToolboxFileSandbox
         DeveloperToolbox d ->

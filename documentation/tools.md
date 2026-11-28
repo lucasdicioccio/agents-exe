@@ -43,6 +43,7 @@ The framework supports multiple tool types:
 | **IO Tools** | Haskell functions | In-process operations |
 | **Lua Tools** | Lua scripts | Embedded scripting |
 | **Skills** | Progressive disclosure | Procedural knowledge |
+| **Declared Tools** | Schema only, no implementation | Tools a client of agents-server runs (calls are always deferred, see `agents-server.md`) |
 
 ## Media Types and Multi-Modal Support
 

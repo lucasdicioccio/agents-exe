@@ -4,6 +4,14 @@
 
 ### New Features
 
+#### Declared tools: schema-only tools, always deferred
+- A `builtinToolboxes` entry `{"tag": "DeclaredToolbox", "contents": {"Name": "client", "Description": "...", "Tools": [{"name", "description", "inputSchema"}]}}` declares tools by schema only; each tool entry has the shape of an MCP `tools/list` entry. The model calls a tool by its `name` as given (no prefix)
+- Every call to a declared tool is deferred, whatever the agent's `toolCallPolicyConfig` (rules and wrappers) says, with disposition `{"tag": "defer", "reason": "declared"}`. In agents-server it surfaces like any deferred call (`waiting_external`, `calls.deferred`, `GET /v1/sessions/:id/pending`) and is completed with `POST /v1/continuations/:token`. Elsewhere (one-shot `run`, the Lua portal) the call answers an error saying it cannot be run there
+- `inputSchema` must be an object schema; each property is passed to the model verbatim and `required` must name properties. Tool names are 1 to 64 of `[A-Za-z0-9_-]`, distinct within a toolbox
+- Tramaj library: `$a.declared-toolbox({name, tools, description})`
+- Library: `DeclaredToolboxDescription`, `DeclaredToolSpec`, `declaredToolDeferReason` in `System.Agents.Base`; `ToolDef` gains `DeclaredTool`; `registerDeclaredTool(s)`, `declaredToolParams`, `toolIsDeclared` in `System.Agents.ToolRegistration`; `withForcedDeferrals` in `System.Agents.Session.AgentConfig`; `forcedDeferrals` in `System.Agents.AgentFactory`
+- See `documentation/agents-server.md` (Declared tools)
+
 #### Developer toolbox: shorter tool name, `fs` as the example Name (breaking)
 - A developer toolbox's tool is now `developer_{Name}` instead of `developer_{Name}_developer_tools`; a Name that is `developer` or starts with `developer_` is used as is. With the old example Name `developer` the tool was `developer_developer_developer_tools`, which a mid-size model often mistyped (Files sweep #1, https://github.com/lucasdicioccio/agents-exe/pull/649)
 - `agents-exe new` and the agent templates now name the toolbox `fs` (tool `developer_fs`), and the docs use `fs` as the example

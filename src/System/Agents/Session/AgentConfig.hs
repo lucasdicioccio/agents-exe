@@ -15,6 +15,7 @@ module System.Agents.Session.AgentConfig (
     buildToolCallPolicy,
     buildToolCallPolicyWith,
     withDeclaredDispositions,
+    withForcedDeferrals,
     llmToolCallName,
     matchGlob,
     wrapperMatchHolds,
@@ -30,6 +31,8 @@ import Data.List (find)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust)
+import Data.Set (Set)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -188,6 +191,27 @@ applyAgentDurableConfigWith declared jsonAgent =
   where
     setMaybe :: Maybe a -> (a -> b -> b) -> b -> b
     setMaybe m f x = maybe x (`f` x) m
+
+{- | Defer every call to the named tools, whatever the agent's policy
+(its @toolCallPolicyConfig@, wrappers included) says: these are the tools
+declared by schema only ('Base.DeclaredToolbox'), which nothing here can
+run. The deferral's reason is 'Base.declaredToolDeferReason'. Every other
+call keeps the agent's current policy; an empty set leaves the agent
+unchanged.
+
+Applied last, after 'applyAgentDurableConfigWith', so that nothing in the
+agent file can take it back.
+-}
+withForcedDeferrals :: Set Text -> Agent r -> Agent r
+withForcedDeferrals forced agent
+    | Set.null forced = agent
+    | otherwise =
+        agent
+            { ctxToolCallPolicy = \ctx call ->
+                if llmToolCallName call `Set.member` forced
+                    then Defer (Reason Base.declaredToolDeferReason)
+                    else ctxToolCallPolicy agent ctx call
+            }
 
 {- | Give the calls of each declaring tool its declared disposition, and
 leave every other call to the agent's current policy. An empty map leaves

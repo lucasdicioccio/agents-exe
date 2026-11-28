@@ -10,6 +10,8 @@ MCP server, and agents called as tools by other agents) builds its agents with
 1. prompt, tools, tool execution, and the LLM completion function;
 2. the execution settings from the agent's JSON, and what its tools declare
    for their own calls ('applyAgentDurableConfigWith', 'declaredDispositions');
+   calls to tools declared by schema only are always deferred
+   ('withForcedDeferrals', 'forcedDeferrals');
 3. the optional continuation store and tool cache from 'AgentDeps';
 4. progressive disclosure of tools ('agentEvaluateActiveTools');
 5. session persistence into the 'SessionSink' from 'AgentDeps', installed
@@ -37,12 +39,15 @@ module System.Agents.AgentFactory (
     -- * Helpers
     toolRegistrationToSystemTool,
     declaredDispositions,
+    forcedDeferrals,
 ) where
 
 import Control.Concurrent.STM (readTVarIO)
 import Data.List (find)
 import qualified Data.Map.Strict as Map
 import qualified Data.Maybe as Maybe
+import Data.Set (Set)
+import qualified Data.Set as Set
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import Prod.Tracer (Tracer, contramap)
@@ -55,7 +60,7 @@ import qualified System.Agents.Combinators.ProgressiveDisclosure as ProgressiveD
 import System.Agents.Combinators.StoreSessionProgress (SessionSink (..), agentPersistSession)
 import qualified System.Agents.HttpClient as HttpClient
 import qualified System.Agents.LLMs.OpenAI as OpenAI
-import System.Agents.Session.AgentConfig (DeclaredDispositions, applyAgentDurableConfigWith)
+import System.Agents.Session.AgentConfig (DeclaredDispositions, applyAgentDurableConfigWith, withForcedDeferrals)
 import System.Agents.Session.Async (ContinuationStore)
 import System.Agents.Session.Base
 import qualified System.Agents.Session.Compat as SessionCompat
@@ -241,7 +246,9 @@ buildAgent tracer deps role convId node = do
             (fmap (`Map.union` resolvedParams) deps.adLiveParams)
             exposeBindings
             node.osNodeTools
-            (applyAgentDurableConfigWith (declaredDispositions registrations) agentCfg base)
+            ( withForcedDeferrals (forcedDeferrals registrations) $
+                applyAgentDurableConfigWith (declaredDispositions registrations) agentCfg base
+            )
     -- Isolation wraps the tool execution that progressive disclosure
     -- installs, so that nothing set before it can leave a covered call
     -- in-process.
@@ -268,6 +275,12 @@ declaredDispositions regs =
         [ (toolName, RunAsync bg.backgroundAttachSeconds)
         | Just (toolName, bg) <- fmap ToolRegistration.toolDeclaredBackground regs
         ]
+
+{- | The tools whose calls are always deferred: those declared by schema
+only ('Base.DeclaredToolbox'), keyed by the name the LLM calls them by.
+-}
+forcedDeferrals :: [ToolRegistration.ToolRegistration] -> Set Text.Text
+forcedDeferrals regs = Set.fromList (Maybe.mapMaybe ToolRegistration.toolIsDeclared regs)
 
 -- | The completion function for the agent's configured endpoint and API key.
 openAICompletion :: Tracer IO Trace -> LoadedApiKeys -> Maybe (Text.Text -> IO ()) -> Base.Agent -> IO Completion

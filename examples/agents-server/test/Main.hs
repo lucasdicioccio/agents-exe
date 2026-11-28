@@ -95,6 +95,7 @@ main =
             , testCase "GET /v1/events is owner-scoped when auth is on" ownerScopedEventsTest
             , testCase "POST /v1/sessions with no prompt creates an idle session with no turn" createNoPromptTest
             , testCase "POST and GET /v1/sessions/:id/mail send and list mail" mailRouteTest
+            , testCase "declared tools: listed, always deferred, completed by continuation, answered" declaredToolsTest
             , testCase "POST /v1/sessions/:id/fork forks whole, at a turn, with a new agent, and refuses bad input" forkRouteTest
             ]
 
@@ -126,6 +127,106 @@ eventsFlowTest = withServer deferAll (firstThen [remoteCall "call_1"]) $ \srv ->
         secondRun <- untilStopped next
         assertBool ("second run: " <> show (map fst secondRun)) ("run.started" `elem` map fst secondRun)
         field "status" (snd (last secondRun)) @?= "idle"
+
+{- | A tool declared by schema only ('DeclaredToolbox') is listed with the
+agent and given to the model; its call is deferred although the agent's
+policy says @runSync@, shows on the @calls.deferred@ event and on @GET
+pending@ with the same @tool_call_id@, and the result posted to its
+continuation is what the model answers from.
+-}
+declaredToolsTest :: Assertion
+declaredToolsTest = do
+    seenTools <- newIORef ByteString.empty
+    let complete :: Completion
+        complete c = do
+            writeIORef seenTools (LByteString.toStrict (Aeson.encode c.completeTools))
+            case c.completeToolResponses of
+                [] -> pure (LlmResponse Nothing Nothing Aeson.Null Nothing, [weatherCall])
+                responses ->
+                    let said = Text.decodeUtf8 (LByteString.toStrict (Aeson.encode (map snd responses)))
+                     in pure (LlmResponse (Just ("answer from " <> said)) Nothing Aeson.Null Nothing, [])
+    withServer declaredWeather complete $ \srv -> do
+        (_, agents) <- call srv "GET" "/v1/agents" Nothing
+        case agents of
+            Aeson.Array xs | [a] <- Vector.toList xs -> map (field "name") (arrayField "tools" a) @?= ["get_weather"]
+            other -> assertFailure ("expected one agent, got " <> show other)
+        (created, view) <- call srv "POST" "/v1/sessions" (Just (createBody [("run", "none")]))
+        created @?= 201
+        let sid = textField "session_id" view
+        withEvents srv sid $ \next -> do
+            (kind0, _) <- next
+            kind0 @?= "snapshot"
+            (resumed, _) <- call srv "POST" ("/v1/sessions/" <> sid <> "/resume") Nothing
+            assertBool ("resume answers 200 or 202, got " <> show resumed) (resumed `elem` [200, 202])
+            firstRun <- untilStopped next
+            field "status" (snd (last firstRun)) @?= "waiting_external"
+            tools <- readIORef seenTools
+            assertBool ("the model was given the declared tool and its schema: " <> show tools) ("get_weather" `ByteString.isInfixOf` tools && "City name" `ByteString.isInfixOf` tools)
+            deferred <- case [d | ("calls.deferred", d) <- firstRun] of
+                [d] | [c] <- arrayField "calls" d -> pure c
+                other -> assertFailure ("expected one deferred call, got " <> show other)
+            textField "tool" deferred @?= "get_weather"
+            field "disposition" deferred @?= Aeson.object ["tag" .= ("defer" :: Text), "reason" .= ("declared" :: Text)]
+            let callId = textField "tool_call_id" deferred
+                token = textField "continuation_token" deferred
+            assertBool "a deferred call has a tool_call_id" (not (Text.null callId))
+            (pendingStatus, pending) <- call srv "GET" ("/v1/sessions/" <> sid <> "/pending") Nothing
+            pendingStatus @?= 200
+            [(textField "tool_call_id" c, textField "continuation_token" c) | c <- arrayField "calls" pending] @?= [(callId, token)]
+            (_, again) <- call srv "GET" ("/v1/sessions/" <> sid) Nothing
+            map (textField "tool_call_id") (arrayField "pending" again) @?= [callId]
+            (completed, _) <- call srv "POST" ("/v1/continuations/" <> token) (Just (Aeson.object ["result" .= ("sunny in Lyon" :: Text)]))
+            assertBool ("continuation answers 200 or 202, got " <> show completed) (completed `elem` [200, 202])
+            secondRun <- untilStopped next
+            field "status" (snd (last secondRun)) @?= "idle"
+        (_, final) <- call srv "GET" ("/v1/sessions/" <> sid) Nothing
+        arrayField "pending" final @?= []
+        let transcript = LByteString.toStrict (Aeson.encode (field "session" final))
+        assertBool "the model answered from the posted result" ("answer from" `ByteString.isInfixOf` transcript && "sunny in Lyon" `ByteString.isInfixOf` transcript)
+  where
+    weatherCall =
+        LlmToolCall $
+            Aeson.object
+                [ "id" .= ("call_w" :: Text)
+                , "type" .= ("function" :: Text)
+                , "function" .= Aeson.object ["name" .= ("get_weather" :: Text), "arguments" .= ("{\"city\":\"Lyon\"}" :: Text)]
+                ]
+
+-- | Agent config: one declared tool, under a policy that would run it.
+declaredWeather :: String
+declaredWeather =
+    Char8.unpack . LByteString.toStrict . Aeson.encode $
+        Aeson.object
+            [ "toolCallPolicyConfig"
+                .= Aeson.object
+                    [ "default" .= runSync
+                    , "rules" .= [Aeson.object ["tool" .= ("get_weather" :: Text), "disposition" .= runSync]]
+                    ]
+            , "builtinToolboxes"
+                .= [ Aeson.object
+                        [ "tag" .= ("DeclaredToolbox" :: Text)
+                        , "contents"
+                            .= Aeson.object
+                                [ "Name" .= ("client" :: Text)
+                                , "Description" .= ("Tools the client runs" :: Text)
+                                , "Tools" .= [weatherTool]
+                                ]
+                        ]
+                   ]
+            ]
+  where
+    runSync = Aeson.object ["tag" .= ("runSync" :: Text)]
+    weatherTool =
+        Aeson.object
+            [ "name" .= ("get_weather" :: Text)
+            , "description" .= ("Current weather for a city" :: Text)
+            , "inputSchema"
+                .= Aeson.object
+                    [ "type" .= ("object" :: Text)
+                    , "properties" .= Aeson.object ["city" .= Aeson.object ["type" .= ("string" :: Text), "description" .= ("City name" :: Text)]]
+                    , "required" .= ["city" :: Text]
+                    ]
+            ]
 
 {- | A client that disconnects mid-run and reconnects with @Last-Event-ID@
 (G5) gets exactly the events it missed, replayed from the runner's ring,
