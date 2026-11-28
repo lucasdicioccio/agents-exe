@@ -1770,7 +1770,7 @@ buildDeveloperToolParams box =
                         <> "For write-file-range: 'N' REPLACES line N, 'N-M' REPLACES lines N to M, 'N+' INSERTS after line N, "
                         <> "'head' inserts before line 1 (use it to CREATE a new file), 'tail' appends after the last line, 'whole' replaces the entire file. "
                         <> "Use '54+' to insert after line 54; '54' would replace line 54. "
-                        <> "Give contentBlocks one string per range."
+                        <> "write-file-range always needs contentBlocks too, one string per range: the new text, or \"\" to delete the lines."
                 , propertyRequired = False
                 }
             , ParamProperty
@@ -1789,8 +1789,8 @@ buildDeveloperToolParams box =
                 { propertyKey = "contentBlocks"
                 , propertyType = OpaqueParamType "array"
                 , propertyDescription =
-                    "For write-file-range (required): a JSON array of strings, one per range in 'ranges', e.g. [\"new line 5\"] or [\"a\\nb\", \"c\"]. "
-                        <> "A block may hold several lines separated by \\n. Use an empty string to delete the range's lines. "
+                    "REQUIRED for write-file-range, also to delete lines: a JSON array of strings, one per range in 'ranges', e.g. [\"new line 5\"] or [\"a\\nb\", \"c\"]. "
+                        <> "A block may hold several lines separated by \\n. To delete the range's lines, pass an empty string, e.g. [\"\"]. "
                         <> "Pass an array even for a single range, not a bare string."
                 , propertyRequired = False
                 }
@@ -2643,7 +2643,7 @@ executeDeveloperCapability tracer box cap params = case cap of
                     missingBlocks = case mSessionId of
                         Just _ -> Right []
                         Nothing ->
-                            Left "Missing 'contentBlocks': an array of strings, one per range, e.g. {\"ranges\": \"5\", \"contentBlocks\": [\"new line 5\"]}. Use [\"\"] to delete the lines of a range"
+                            Left (missingContentBlocksMessage ranges)
                 -- Parse optional expected_snapshot_ref for optimistic locking
                 let mExpectedSnapshotRef = case KeyMap.lookup (AesonKey.fromText "expected_snapshot_ref") params of
                         Just (Aeson.String ref) -> Just (DeveloperTools.SnapshotRef ref)
@@ -2725,6 +2725,24 @@ executeDeveloperCapability tracer box cap params = case cap of
             Right out -> pure $ DeveloperToolSpecResult () out
     _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError $ "Unknown capability: " <> cap)
   where
+    -- The most common write-file-range mistake: 'ranges' without
+    -- 'contentBlocks'. Show both uses (replace and delete) on the call's
+    -- own ranges, with one block per range.
+    missingContentBlocksMessage :: Text -> Text
+    missingContentBlocksMessage rawRanges =
+        let rs = if Text.null (Text.strip rawRanges) then "5" else Text.strip rawRanges
+            n = length (Text.splitOn "," rs)
+            jsonText = Text.decodeUtf8 . toStrict . Aeson.encode
+            example blocks = "{\"ranges\": " <> jsonText rs <> ", \"contentBlocks\": [" <> Text.intercalate ", " blocks <> "]}"
+            newText i = if n == 1 then "new text" else "new text " <> Text.pack (show i)
+         in "Missing 'contentBlocks': write-file-range needs an array of strings, one per range in 'ranges', even to delete lines. "
+                <> "To replace the lines, give the new text: "
+                <> example [jsonText (newText i) | i <- [1 .. n :: Int]]
+                <> " (a block may hold several lines separated by \\n). "
+                <> "To delete the lines, give an empty string per range: "
+                <> example (replicate n "\"\"")
+                <> "."
+
     -- Parse a JSON value as Text, returning Nothing for non-string values
     parseTextValue :: Aeson.Value -> Maybe Text
     parseTextValue (Aeson.String t) = Just t

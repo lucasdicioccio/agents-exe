@@ -1381,6 +1381,13 @@ testContentBlocksMissing = withEditFile testFileContent $ \toolbox fp -> do
     result <- runDeveloperToolCapability toolbox $
         writeArgs fp [("ranges", Aeson.String "2"), ("content", Aeson.String "replaced")]
     assertRefusedUnchanged fp testFileContent result "Missing 'contentBlocks'"
+    -- the error shows both uses on the call's own ranges: replace and delete
+    -- (the assertion matches against 'show', hence the escaping)
+    let shown t = Text.init (Text.tail (Text.pack (show (t :: Text))))
+    assertRefusedUnchanged fp testFileContent result (shown "{\"ranges\": \"2\", \"contentBlocks\": [\"new text\"]}")
+    assertRefusedUnchanged fp testFileContent result (shown "{\"ranges\": \"2\", \"contentBlocks\": [\"\"]}")
+    resultMulti <- runDeveloperToolCapability toolbox $ writeArgs fp [("ranges", Aeson.String "2,4-5")]
+    assertRefusedUnchanged fp testFileContent resultMulti (shown "\"contentBlocks\": [\"\", \"\"]")
     -- no ranges at all used to mean 'whole' with an empty block: the file was emptied
     result' <- runDeveloperToolCapability toolbox $ writeArgs fp []
     assertRefusedUnchanged fp testFileContent result' "Missing 'contentBlocks'"
