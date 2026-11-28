@@ -60,6 +60,7 @@ import qualified McpEnvTests
 import qualified McpImplementationTests
 import qualified McpProgressTests
 -- Import ToolPortal tests
+import qualified ToolNotFoundTests
 import qualified ToolPortalTests
 -- Import LuaToolbox security tests
 import qualified LuaToolboxSecurityTests
@@ -180,6 +181,7 @@ tests =
         , McpImplementationTests.mcpImplementationTestSuite
         , McpProgressTests.tests
         , McpEnvTests.tests
+        , ToolNotFoundTests.toolNotFoundTestSuite
         , ToolPortalTests.toolPortalTestSuite
         , LuaToolboxSecurityTests.tests
         , LuaToolboxTests.luaToolboxTests

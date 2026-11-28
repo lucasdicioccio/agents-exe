@@ -619,6 +619,7 @@ test-suite agents-tests
                     , SessionPrintTests
                     , SkillsTests
                     , SpectateTests
+                    , ToolNotFoundTests
                     , ToolPortalTests
                     , OS.CompatibilityTests
                     , TuiDraftTests

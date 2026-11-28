@@ -317,10 +317,10 @@ callResultToJson (BlobToolSuccess _ bs _) =
         [ "type" .= ("blob" :: Text)
         , "data" .= decodeUtf8 bs
         ]
-callResultToJson (ToolNotFound _) =
+callResultToJson (ToolNotFound _ msg) =
     Aeson.object
         [ "type" .= ("error" :: Text)
-        , "error" .= ("Tool not found" :: Text)
+        , "error" .= msg
         ]
 callResultToJson (BashToolError _ err) =
     Aeson.object

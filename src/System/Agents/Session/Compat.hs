@@ -173,8 +173,8 @@ callResultToUserToolResponse _ result =
         LuaToolError _ err ->
             JsonResponse $ Aeson.object ["error" .= ("Lua tool error: " <> err)]
         -- Error cases
-        ToolNotFound _ ->
-            JsonResponse $ Aeson.object ["error" .= ("Tool not found" :: Text)]
+        ToolNotFound _ msg ->
+            JsonResponse $ Aeson.object ["error" .= msg]
         BashToolError _ err ->
             JsonResponse $ Aeson.object ["error" .= ("Bash tool error: " <> Text.pack (show err))]
         IOToolError _ err ->

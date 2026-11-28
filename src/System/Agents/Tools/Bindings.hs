@@ -139,7 +139,7 @@ wrapTool toolName bindings call (ToolBase.Tool def run) =
         case resolveBindings ctx.ctxParams bindings of
             Left (arg, paramName) -> do
                 runTracer tracer (BindingsTrace (UnboundRequiredParameter toolName arg paramName))
-                pure (ToolNotFound call)
+                pure (ToolNotFound call "Tool not found")
             Right pairs -> run tracer ctx (mergeValue pairs val)
 
 -- | Resolves every binding's value, or the (argument, parameter) that a Fail policy could not resolve.

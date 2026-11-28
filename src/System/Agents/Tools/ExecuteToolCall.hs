@@ -27,7 +27,8 @@ import System.Agents.Session.Base (
     UserToolResponse (..),
  )
 import System.Agents.ToolRegistration (ToolRegistration (..), Trace)
-import System.Agents.Tools.Base (CallResult (..), Tool (..), mapCallResult)
+import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
+import System.Agents.Tools.Base (CallResult (..), Tool (..), mapCallResult, toolNotFoundMessage)
 import System.Agents.Tools.Context (
     ToolCall (..),
     ToolExecutionContext,
@@ -95,7 +96,12 @@ llmCallTool tracer registrations ctx call =
      in
         do
             case spec of
-                Nothing -> pure $ ToolNotFound call
+                Nothing ->
+                    pure $
+                        ToolNotFound call $
+                            toolNotFoundMessage
+                                call.callToolName
+                                [getToolName r.declareTool.toolDescriptionName | r <- registrations]
                 Just (t, v) -> do
                     ret <- t.toolRun tracer ctx v
                     pure $ mapCallResult (const call) ret
