@@ -110,3 +110,95 @@ early on a wrong tool name.)
    correct retry every time, but it costs a call and the one-shot.
 
 No build reaches the 4/5 bar in every rep.
+
+## Results of sweep #2 (Qwen/Qwen3.6-35B-A3B, 5 tasks x 3 reps)
+
+Build: **main** at `f9e258f`, with the four sweep #1 follow-ups: #650 (the
+tool is `developer_{Name}`), #651 ("Tool not found" names the registered
+tools), #652 (clearer missing-`contentBlocks` error) and #655 (opt-in
+`search-files`). Same fixture (`4471a94`), prompts and grading as sweep #1.
+`summary.py` now prints the one-shot count per rep and names the new error
+kinds.
+
+The LAN model server stopped answering chat completions with more than a
+few hundred tokens of prompt partway through the `SEARCH=0` reps (an HTTP
+`ResponseTimeout` after 10 minutes, then probes failing for over an hour).
+So `main-fs-nosearch` has 12 runs, not 15: tasks 3 to 5 of rep 3 hit the timeout and
+are left out. The `developer` Name run did not happen.
+
+| build | toolbox `Name` | search-files | runs | one-shot | per rep | prompt tokens/run (median) | largest prompt (median) |
+|---|---|---|---|---|---|---|---|
+| sweep #1 main (`7f62372`) | `fs` | - | 15 | 9/15 | 3, 2, 4 | 38k | 15k |
+| main (`f9e258f`) | `fs` | on | 15 | **11/15** | 3, 4, 4 | **21k** | **6k** |
+| main (`f9e258f`) | `fs` | off (`SEARCH=0`) | 12 | 4/12 | 1, 2, 1 (rep 3: 2 runs) | 63k | 14k |
+| main (`f9e258f`) | `developer` | on | not run (model server down) | | | | |
+
+**main, Name `fs`, search on**
+
+| task | correct | one-shot | calls per run | errors |
+|---|---|---|---|---|
+| 1 rename | 2/3 | 2/3 | 6, 6, 13 | patch context (the failed run) |
+| 2 import | 3/3 | 3/3 | 3, 3, 3 | - |
+| 3 delete | 3/3 | 3/3 | 4, 2, 3 | - |
+| 4 patch | 3/3 | 0/3 | 7, 7, 8 | patch context x4, hunk overlap, block/range count, tool not found |
+| 5 create | 3/3 | 3/3 | 1, 1, 1 | - |
+
+**main, Name `fs`, `SEARCH=0`**
+
+| task | correct | one-shot | calls per run | errors |
+|---|---|---|---|---|
+| 1 rename | 3/3 | 0/3 | 14, 7, 9 | search-files without `pattern` x3, then not enabled x3; block/range count |
+| 2 import | 3/3 | 2/3 | 7, 4, 2 | search-files without `pattern` |
+| 3 delete | 2/2 | 0/2 | 10, 11 | search-files x4 (as above), missing contentBlocks x2 |
+| 4 patch | 2/2 | 0/2 | 10, 5 | search-files x4 (as above), patch context |
+| 5 create | 2/2 | 2/2 | 1, 1 | - |
+
+### Findings
+
+1. **search-files helps.** With it, one-shot goes from 9/15 to 11/15, the
+   median prompt cost per run halves (38k to 21k tokens) and the
+   largest prompt drops from 15k to 6k. The rename task takes 6, 6 and 13 calls,
+   down from 12, 21 and 20, and delete is 3/3 one-shot (1/3 before). Every run starts
+   with a search and then reads a narrow window. No run sent `write-file-range`
+   without `contentBlocks`. Still short of the bar: rep 1 is 3/5.
+2. **Task 4 (patch) regressed, 3/3 to 0/3 one-shot: patch context the model
+   never read.** The search gives the exact line (1332), the model reads
+   1330-1340, then writes a hunk `@@ -1329,7` whose first context line
+   (`ParamProperty`, really `, ParamProperty`) is from line 1329, outside what it
+   read. It guesses that line and gets it wrong. The mismatch error shows the
+   actual lines and the model recovers every time (all 3 correct), at 2 to 4
+   extra calls. In sweep #1, with no search, the model read wider windows
+   and task 4 was 3/3 one-shot.
+3. **`SEARCH=0` is not a clean baseline: the schema still advertises
+   `search-files`.** The `path` parameter's description is a fixed string,
+   "For read-file-range, write-file-range, patch-file, restore-file,
+   list-directory, traverse-directory, search-files: ...", whatever
+   capabilities are enabled. In 8 of the 12 runs the model calls `search-files`, gets
+   "Missing 'pattern' ... e.g. pattern='hasCapability'" (arguments are
+   checked before the capability), adds a pattern and only then gets
+   `CapabilityNotEnabledError`. That's two wasted calls and a lost one-shot. Counting
+   those errors out, `SEARCH=0` would be 8/12 one-shot, in line with sweep #1's
+   main (9/15), at 63k prompt tokens per run.
+4. **#651 works.** The one "Tool not found" (the model called `search-files`
+   as a tool name) answered `Registered tools: developer_fs.` and the next call
+   was right. #650 was not exercised with Name `developer` (see above).
+5. **#652 works.** Both missing-`contentBlocks` errors (`SEARCH=0`, task 3)
+   got a correct retry on the next call.
+6. **A rename can stop early.** In the failed task 1 run, the model searched for
+   `buildDeveloperToolParams`, read lines 1536-1600, renamed the uses there and
+   stopped. It never searched for `hasCapability`, so it missed the two uses
+   at 1661 and 1667.
+
+No configuration reaches the 4/5 bar in every rep (main/fs: 3, 4, 4).
+
+### Suggested follow-ups
+
+- Build the `path` (and other shared) parameter descriptions from the enabled
+  capabilities, so a disabled capability is never advertised. Check the
+  capability before validating its arguments.
+- patch-file: say in the description that every context line must come from a
+  read, or accept a hunk whose context matches a few lines off. Alternatively,
+  search-files could return a couple of context lines per match (`-C 2`), so
+  the window the model reads covers the hunk.
+- Rerun the `developer` Name variant and rep 3 of `SEARCH=0` once the model
+  server is healthy. With the schema fix in, rerun `SEARCH=0` as a clean baseline.
