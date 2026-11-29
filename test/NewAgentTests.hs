@@ -67,7 +67,7 @@ generatedAgentTests =
                     dev.developerToolboxFileSandbox @?= Just (NamedFileSandbox workspaceSandboxName)
                     mapM_
                         (\cap -> assertBool (show cap) (cap `elem` dev.developerToolboxCapabilities))
-                        [DevToolReadFileRange, DevToolWriteFileRange, DevToolPatchFile]
+                        [DevToolReadFileRange, DevToolWriteFileRange, DevToolPatchFile, DevToolSearchFiles]
                 other -> assertFailure ("unexpected toolboxes: " <> show other)
         , testCase "can list directories within the workspace sandbox" $ do
             agent <- newAgent

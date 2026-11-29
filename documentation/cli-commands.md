@@ -1005,7 +1005,7 @@ A new agent works on the directory it is started from:
 
 | Toolbox | Gives the agent |
 |---------|-----------------|
-| `developer` (DeveloperToolbox) | Reading and editing files (`read-file-range`, `write-file-range`, `patch-file`), and the agent/tool scaffolding helpers |
+| `developer` (DeveloperToolbox) | Searching, reading and editing files (`search-files`, `read-file-range`, `write-file-range`, `patch-file`), and the agent/tool scaffolding helpers |
 | `system` (SystemToolbox) | The working directory and directory listings (`working-directory`, `list-directory`) |
 | `memory` (SqliteToolbox) | A read-write SQLite database, `./{slug}-memory.sqlite`, created on first use |
 
@@ -1047,7 +1047,7 @@ directory the agent runs in (not the directory of the agent file). Edit its
         "contents": {
           "Name": "fs",
           "Description": "Tools for developing agents and tools",
-          "Capabilities": ["show-spec", "validate-agent", "create-agent", "create-tool", "read-file-range", "write-file-range", "patch-file"],
+          "Capabilities": ["show-spec", "validate-agent", "create-agent", "create-tool", "read-file-range", "write-file-range", "patch-file", "search-files"],
           "FileSandbox": {"ref": "workspace"}
         }
       },

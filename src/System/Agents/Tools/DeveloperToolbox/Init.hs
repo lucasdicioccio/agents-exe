@@ -28,6 +28,7 @@ fileCapabilities =
     [ DevToolReadFileRange
     , DevToolWriteFileRange
     , DevToolPatchFile
+    , DevToolSearchFiles
     ]
 
 {- | Initialize a developer toolbox from a description.

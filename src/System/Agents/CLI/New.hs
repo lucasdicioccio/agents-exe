@@ -119,6 +119,7 @@ defaultDeveloperToolbox =
                 , DevToolReadFileRange
                 , DevToolWriteFileRange
                 , DevToolPatchFile
+                , DevToolSearchFiles
                 ]
             , developerToolboxActivation = Nothing -- Uses default: AlwaysActivated
             , developerToolboxFileSandbox = Just (NamedFileSandbox workspaceSandboxName)

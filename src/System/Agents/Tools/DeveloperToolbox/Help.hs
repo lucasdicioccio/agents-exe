@@ -466,6 +466,31 @@ buildCapabilityHelp cap = case cap of
             , "(truncated to the last part if very long). Fails after a timeout."
             , ""
             ]
+    DevToolSearchFiles ->
+        Text.unlines
+            [ "search-files"
+            , "------------"
+            , "Finds the lines matching a pattern in a file, or in every file under a"
+            , "directory, so you can read or edit just those lines instead of paging."
+            , ""
+            , "Parameters:"
+            , "  - path (string, required): File or directory to search"
+            , "  - pattern (string, required): Text to look for (a literal substring)"
+            , "  - regex (bool, optional): Treat pattern as a POSIX extended regex (default: false)"
+            , "  - ignore_case (bool, optional): Match regardless of case (default: false)"
+            , "  - max_results (int, optional): Matches returned at most (default: 50, max: 200)"
+            , "  - name_patterns (array of strings, optional): For a directory, glob patterns on file names"
+            , ""
+            , "Returns: SearchResult with:"
+            , "  - matches: one line per match, 'N<TAB>text' for a file, 'path:N<TAB>text' for a directory"
+            , "  - matchCount / totalMatches: matches shown / found"
+            , "  - filesSearched, filesWithMatches, filesSkipped"
+            , "  - truncated, hint: set when matches were left out (16 KB cap) or nothing matched"
+            , ""
+            , "Example:"
+            , "  {\"capability\": \"search-files\", \"path\": \"src/Main.hs\", \"pattern\": \"hasCapability\"}"
+            , ""
+            ]
 
 -- | Get short name for a capability.
 capabilityToShortName :: DeveloperToolCapability -> Text
@@ -482,6 +507,7 @@ capabilityToShortName DevToolRestoreFile = "restore-file"
 capabilityToShortName DevToolListDirectory = "list-directory"
 capabilityToShortName DevToolTraverseDirectory = "traverse-directory"
 capabilityToShortName DevToolBuildCommand = "build-command"
+capabilityToShortName DevToolSearchFiles = "search-files"
 
 {- | Build comprehensive help text for all capabilities.
 

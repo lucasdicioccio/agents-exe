@@ -442,6 +442,12 @@ callResultToJson (DeveloperToolDirectoryListingResult _ result) =
         , "data" .= result
         , "toolType" .= ("devtool-directory-listing" :: Text)
         ]
+callResultToJson (DeveloperToolSearchResult _ result) =
+    Aeson.object
+        [ "type" .= ("success" :: Text)
+        , "data" .= result
+        , "toolType" .= ("devtool-search-files" :: Text)
+        ]
 callResultToJson (DeveloperToolError _ err) =
     Aeson.object
         [ "type" .= ("error" :: Text)

@@ -1,6 +1,6 @@
 """Write the sweep's agent file: an OpenAI-v1 agent whose only tools are a
-DeveloperToolbox with read-file-range, write-file-range and patch-file,
-sandboxed to the run's work directory.
+DeveloperToolbox with read-file-range, write-file-range and patch-file (plus
+search-files unless SEARCH=0), sandboxed to the run's work directory.
 
 usage: mkagent.py <work-dir> <out.json> [toolbox-name]
 
@@ -11,6 +11,9 @@ import json, os, sys
 
 work, out = sys.argv[1], sys.argv[2]
 box = sys.argv[3] if len(sys.argv) > 3 else "fs"
+caps = ["read-file-range", "write-file-range", "patch-file"]
+if os.environ.get("SEARCH", "1") != "0":
+    caps.append("search-files")
 agent = {"tag": "OpenAIAgentDescription", "contents": {
     "slug": "sweep-files",
     "flavor": "OpenAIv1",
@@ -23,7 +26,7 @@ agent = {"tag": "OpenAIAgentDescription", "contents": {
     "builtinToolboxes": [{"tag": "DeveloperToolbox", "contents": {
         "Name": box,
         "Description": "File tools",
-        "Capabilities": ["read-file-range", "write-file-range", "patch-file"],
+        "Capabilities": caps,
         "FileSandbox": {"fsbPredicate": {"tag": "DirectoryRecursive", "contents": work},
                         "fsbMaxFileSize": 52428800, "fsbName": "sweep"}}}]}}
 json.dump(agent, open(out, "w"), indent=1)

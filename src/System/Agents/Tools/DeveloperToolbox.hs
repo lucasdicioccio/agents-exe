@@ -20,6 +20,7 @@ for:
 * Getting comprehensive help documentation
 * Listing directory contents with metadata
 * Traversing directory trees with scope enforcement
+* Searching a file or directory tree for the lines matching a pattern
 
 These tools help developers write and validate agents and tools.
 
@@ -50,6 +51,7 @@ module System.Agents.Tools.DeveloperToolbox (
     Hunk (..),
     HunkSegment (..),
     DirectoryListingResult (..),
+    SearchResult (..),
     RangeSpec (..),
     AgentOverrides (..),
     ToolConfig (..),
@@ -84,6 +86,12 @@ module System.Agents.Tools.DeveloperToolbox (
     executeListDirectory,
     executeTraverseDirectory,
     executeBuildCommand,
+    executeSearchFiles,
+    parseSearchParams,
+    SearchOptions (..),
+    defaultSearchOptions,
+    defaultSearchMaxResults,
+    maxSearchMaxResults,
 
     -- * Capability info
     getCapabilityInfo,
@@ -142,6 +150,7 @@ import System.Agents.Tools.DeveloperToolbox.Help
 import System.Agents.Tools.DeveloperToolbox.Patch
 import System.Agents.Tools.DeveloperToolbox.Read
 import System.Agents.Tools.DeveloperToolbox.Restore
+import System.Agents.Tools.DeveloperToolbox.Search
 import System.Agents.Tools.DeveloperToolbox.Spec
 import System.Agents.Tools.DeveloperToolbox.Validate
 import System.Agents.Tools.DeveloperToolbox.Write

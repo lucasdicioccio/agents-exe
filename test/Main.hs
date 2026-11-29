@@ -94,6 +94,7 @@ import qualified ActivationSessionTests
 import qualified DeveloperToolboxTests
 -- Import DeveloperToolbox write-range specific tests
 -- Import DeveloperToolbox write-range specific tests
+import qualified DeveloperToolboxSearchTests
 import qualified DeveloperToolboxWriteRangeTests
 -- Import DeveloperToolbox patch-file specific tests
 import qualified DeveloperToolboxPatchTests
@@ -191,6 +192,7 @@ tests =
         , LuaToolboxHttpDenylistTests.luaToolboxHttpDenylistTests
         , DeveloperToolboxTests.tests
         , DeveloperToolboxWriteRangeTests.tests
+        , DeveloperToolboxSearchTests.tests
         , DeveloperToolboxPatchTests.tests
         , DurableWorkflowDeterminismTests.tests
         , DurableWorkflowTests.tests

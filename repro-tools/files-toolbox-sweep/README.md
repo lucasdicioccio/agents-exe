@@ -13,6 +13,7 @@ cabal build exe:agents-exe
 export AGENTS_EXE=$(cabal list-bin exe:agents-exe)
 export SWEEP_OUT=/some/scratch/dir      # runs, logs and sessions land here
 export BOXNAME=fs                       # toolbox Name (see finding 1)
+export SEARCH=1                         # 0: leave out search-files (builds before it, or to compare)
 # model, defaults shown; API_KEY_ID is an id in the agents-exe secret-keys file
 export MODEL_URL=http://mac.home:8000/v1 MODEL_NAME=Qwen/Qwen3.6-35B-A3B API_KEY_ID=workbench-key
 repro-tools/files-toolbox-sweep/sweep.sh main-fs 1 2 3   # label, then reps

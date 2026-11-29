@@ -32,6 +32,7 @@ capabilityToName DevToolRestoreFile = "restore-file"
 capabilityToName DevToolListDirectory = "list-directory"
 capabilityToName DevToolTraverseDirectory = "traverse-directory"
 capabilityToName DevToolBuildCommand = "build-command"
+capabilityToName DevToolSearchFiles = "search-files"
 
 -- | Convert a capability name text to the corresponding DeveloperToolCapability.
 capabilityFromName :: Text -> Maybe DeveloperToolCapability
@@ -49,6 +50,7 @@ capabilityFromName name = case name of
     "list-directory" -> Just DevToolListDirectory
     "traverse-directory" -> Just DevToolTraverseDirectory
     "build-command" -> Just DevToolBuildCommand
+    "search-files" -> Just DevToolSearchFiles
     _ -> Nothing
 
 -- | Get information about a capability (name and description).
@@ -105,4 +107,7 @@ getCapabilityInfo DevToolBuildCommand =
     ( "build-command"
     , "Runs the build command configured for this toolbox (e.g. cabal build) and returns its exit code and captured output"
     )
-
+getCapabilityInfo DevToolSearchFiles =
+    ( "search-files"
+    , "Finds the lines matching a pattern (literal text, or a regex with regex=true) in a file or every file under a directory, and returns them with their line numbers, capped"
+    )
