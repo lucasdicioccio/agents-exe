@@ -23,11 +23,22 @@ for W in sorted(glob.glob(os.path.join(S, "runs", "*-t?-r[123]"))):
                 errs.append("no-path")
             elif "PatchContextMismatch" in err or "Context doesn't match" in err:
                 errs.append("patch-ctx")
+            elif "PatchHunkOverlap" in err:
+                errs.append("patch-overlap")
+            elif "must match number of ranges" in err:
+                errs.append("block-count")
+            elif "CapabilityNotEnabledError" in err:
+                errs.append("not-enabled")
+            elif "Missing 'pattern'" in err:
+                errs.append("no-pattern")
+            elif "HttpException" in err or "ResponseTimeout" in err:
+                errs.append("infra")
             else:
                 errs.append(err[:60])
         if cap == "read-file-range" and n > 50000:
             whole += 1
-    rows[(v, t)].append(dict(ok=ok, one=ok and not errs, calls=len(cs), errs=errs, whole=whole))
+    r = int(m.group(3))
+    rows[(v, t)].append(dict(ok=ok, one=ok and not errs, calls=len(cs), errs=errs, whole=whole, rep=r))
 
 variants = sorted({v for v, _ in rows})
 for v in variants:
@@ -42,4 +53,6 @@ for v in variants:
         c = collections.Counter(e for r in rs for e in r["errs"])
         tot += len(rs); tot_one += sum(r["one"] for r in rs)
         print(f"| {t} | {sum(r['ok'] for r in rs)}/{len(rs)} | {sum(r['one'] for r in rs)}/{len(rs)} | {statistics.median(r['calls'] for r in rs)} ({','.join(str(r['calls']) for r in rs)}) | {sum(r['whole'] for r in rs)} | {', '.join(f'{k}x{n}' for k, n in c.items()) or '-'} |")
-    print(f"one-shot total: {tot_one}/{tot}\n")
+    reps = sorted({r["rep"] for t in range(1, 6) for r in rows.get((v, t), [])})
+    per = [sum(r["one"] for t in range(1, 6) for r in rows.get((v, t), []) if r["rep"] == k) for k in reps]
+    print(f"one-shot total: {tot_one}/{tot}, per rep: {', '.join(map(str, per))}\n")
