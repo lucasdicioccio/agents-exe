@@ -36,6 +36,8 @@ module System.Agents.SessionStore (
     noSecurity,
     encodeSecurity,
     decodeSecurity,
+    encodeSessionTools,
+    decodeSessionTools,
     freshSessionMeta,
     SessionQuery (..),
     allSessionsQuery,
@@ -123,7 +125,7 @@ import System.FilePath (takeFileName, (</>))
 import System.IO (IOMode (..), hClose, openBinaryFile)
 import System.IO.Error (ioeGetErrorString)
 
-import System.Agents.Base (ConversationId (..))
+import System.Agents.Base (ConversationId (..), DeclaredToolSpec)
 import System.Agents.Session.Types (
     Session (..),
     SessionId (..),
@@ -225,6 +227,12 @@ data SessionMeta = SessionMeta
     but only 'ssSealed' is ever serialized to a client: the digest never
     leaves the server ('Aeson.ToJSON' omits it).
     -}
+    , smTools :: [DeclaredToolSpec]
+    {- ^ Tools declared for this session only, on top of its agent's own
+    (@POST \/v1\/sessions@ @tools@): schema-only tools whose calls are
+    always deferred. Fixed at creation, inherited by a fork, persisted so a
+    restarted host rebuilds the session's agent with them.
+    -}
     }
     deriving (Show, Eq)
 
@@ -257,9 +265,17 @@ decodeSecurity txt =
         v <- Aeson.decodeStrict' (TextEnc.encodeUtf8 txt)
         AesonTypes.parseMaybe (Aeson.withObject "security" $ \o -> SessionSecurity <$> (fromMaybe False <$> o Aeson..:? "sealed") <*> o Aeson..:? "token_digest") v
 
+-- | The JSON kept in the @tools@ column: the session's declared tools.
+encodeSessionTools :: [DeclaredToolSpec] -> Text
+encodeSessionTools = TextEnc.decodeUtf8 . LByteString.toStrict . Aeson.encode
+
+-- | Read the @tools@ column back; anything unreadable is no tools.
+decodeSessionTools :: Text -> [DeclaredToolSpec]
+decodeSessionTools = fromMaybe [] . Aeson.decodeStrict' . TextEnc.encodeUtf8
+
 instance Aeson.ToJSON SessionMeta where
     toJSON m =
-        Aeson.object
+        Aeson.object $
             [ "session_id" Aeson..= m.smSessionId
             , "agent" Aeson..= m.smAgent
             , "parent_session_id" Aeson..= m.smParent
@@ -272,6 +288,7 @@ instance Aeson.ToJSON SessionMeta where
             , "params" Aeson..= m.smParams
             , "sealed" Aeson..= m.smSecurity.ssSealed
             ]
+                <> ["tools" Aeson..= m.smTools | not (null m.smTools)]
 
 instance Aeson.FromJSON SessionMeta where
     parseJSON = Aeson.withObject "SessionMeta" $ \v ->
@@ -287,6 +304,7 @@ instance Aeson.FromJSON SessionMeta where
             <*> v Aeson..: "updated_at"
             <*> (fromMaybe Map.empty <$> v Aeson..:? "params")
             <*> ((\sealed -> SessionSecurity (fromMaybe False sealed) Nothing) <$> v Aeson..:? "sealed")
+            <*> (fromMaybe [] <$> v Aeson..:? "tools")
 
 -- | Metadata for a session that was never stored (version 0).
 freshSessionMeta :: SessionId -> UTCTime -> SessionMeta
@@ -303,6 +321,7 @@ freshSessionMeta sid now =
         , smUpdatedAt = now
         , smParams = Map.empty
         , smSecurity = noSecurity
+        , smTools = []
         }
 
 {- | The metadata an unconditional store ('sbStoreLabelled') writes, given the
@@ -557,6 +576,8 @@ sessionMigrations =
         execute_ conn [sql| ALTER TABLE sessions ADD COLUMN params TEXT NOT NULL DEFAULT '{}' |]
     , Migration 5 $ \conn ->
         execute_ conn [sql| ALTER TABLE sessions ADD COLUMN security TEXT NOT NULL DEFAULT '{}' |]
+    , Migration 6 $ \conn ->
+        execute_ conn [sql| ALTER TABLE sessions ADD COLUMN tools TEXT NOT NULL DEFAULT '[]' |]
     ]
 
 -- | Create or migrate the SQLite session schema.
@@ -597,12 +618,12 @@ encodeSession = TextEnc.decodeUtf8 . LByteString.toStrict . Aeson.encode
 
 -- | Columns read into a 'SessionMeta', in 'MetaRow' order.
 metaColumns :: Text
-metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security"
+metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools"
 
-type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text)
+type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text)
 
 metaFromRow :: MetaRow -> Maybe SessionMeta
-metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security)) = do
+metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools)) = do
     uuid <- UUID.fromText sid
     pure
         SessionMeta
@@ -617,6 +638,7 @@ metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, u
             , smUpdatedAt = updated
             , smParams = fromMaybe Map.empty (Aeson.decodeStrict' (TextEnc.encodeUtf8 params))
             , smSecurity = decodeSecurity security
+            , smTools = decodeSessionTools tools
             }
 
 -- | JSON-encode a map of session parameters for the @params@ column.
@@ -662,15 +684,15 @@ sqliteCompareAndStore conn meta sess = do
     let sid = sessionIdText meta.smSessionId
         columns =
             (now, encodeSession sess, meta.smAgent, sessionIdText <$> meta.smParent)
-                :. (meta.smOwner, sessionStatusText meta.smStatus, meta.smStatusDetail, encodeParams meta.smParams, encodeSecurity meta.smSecurity)
+                :. (meta.smOwner, sessionStatusText meta.smStatus, meta.smStatusDetail, encodeParams meta.smParams, encodeSecurity meta.smSecurity, encodeSessionTools meta.smTools)
     rows <-
         if meta.smVersion == 0
             then
                 query
                     conn
                     [sql| INSERT INTO sessions
-                            (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security)
-                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                            (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
                           ON CONFLICT(session_id) DO UPDATE SET
                             updated_at = excluded.updated_at,
                             json = excluded.json,
@@ -681,7 +703,8 @@ sqliteCompareAndStore conn meta sess = do
                             status_detail = excluded.status_detail,
                             version = sessions.version + 1,
                             params = excluded.params,
-                            security = excluded.security
+                            security = excluded.security,
+                            tools = excluded.tools
                           WHERE sessions.version = 0
                           RETURNING version, created_at |]
                     ((sid, now) :. columns)
@@ -690,7 +713,7 @@ sqliteCompareAndStore conn meta sess = do
                     conn
                     [sql| UPDATE sessions SET
                             updated_at = ?, json = ?, agent_slug = ?, parent_session_id = ?,
-                            owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?
+                            owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?, tools = ?
                           WHERE session_id = ? AND version = ?
                           RETURNING version, created_at |]
                     (columns :. (sid, meta.smVersion))

@@ -10,7 +10,7 @@ port, a mock LLM, and real HTTP requests.
 -}
 module Main (main) where
 
-import Control.Monad (forM_)
+import Control.Monad (forM_, unless)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, wait)
 import qualified Control.Concurrent.Async as Async
@@ -96,6 +96,7 @@ main =
             , testCase "POST /v1/sessions with no prompt creates an idle session with no turn" createNoPromptTest
             , testCase "POST and GET /v1/sessions/:id/mail send and list mail" mailRouteTest
             , testCase "declared tools: listed, always deferred, completed by continuation, answered" declaredToolsTest
+            , testCase "session tools: declared on create, deferred, kept across a restart, inherited by fork" sessionToolsTest
             , testCase "POST /v1/sessions/:id/fork forks whole, at a turn, with a new agent, and refuses bad input" forkRouteTest
             ]
 
@@ -227,6 +228,118 @@ declaredWeather =
                     , "required" .= ["city" :: Text]
                     ]
             ]
+
+{- | Tools declared on @POST \/v1\/sessions@ (@tools@) are added to that
+session only, on top of the agent's own: the model is given them, a call to
+one is deferred (although the agent's policy says @runSync@), and it is
+completed by continuation. A name the agent already has, or one given twice,
+answers 422 @tool_name_clash@; a message cannot change them. They are kept
+with the session: after a restart (a new server over the same database) the
+rebuilt agent has them again, and a fork inherits them.
+-}
+sessionToolsTest :: Assertion
+sessionToolsTest = withSystemTempDirectory "agents-server" $ \dir -> do
+    seenTools <- newIORef ByteString.empty
+    let complete :: Completion
+        complete c = do
+            writeIORef seenTools (LByteString.toStrict (Aeson.encode c.completeTools))
+            case c.completeToolResponses of
+                [] -> pure (LlmResponse Nothing Nothing Aeson.Null Nothing, [stockCall])
+                responses ->
+                    let said = Text.decodeUtf8 (LByteString.toStrict (Aeson.encode (map snd responses)))
+                     in pure (LlmResponse (Just ("answer from " <> said)) Nothing Aeson.Null Nothing, [])
+        serve = withServerConfigIn dir Nothing declaredWeather (\cfg -> cfg{hcCompletion = Just (const complete)}) id
+        withTools tools extra = Just (createBody (("run", "none") : extra) `with` ["tools" .= tools])
+    sid <- serve $ \srv -> do
+        (clash, clashErr) <- call srv "POST" "/v1/sessions" (withTools [stockTool "get_weather"] [])
+        (clash, field "error" clashErr) @?= (422, "tool_name_clash")
+        (twice, twiceErr) <- call srv "POST" "/v1/sessions" (withTools [stockTool "lookup_stock", stockTool "lookup_stock"] [])
+        (twice, field "error" twiceErr) @?= (422, "tool_name_clash")
+        (invalid, _) <- call srv "POST" "/v1/sessions" (withTools [Aeson.object ["name" .= ("bad name!" :: Text)]] [])
+        invalid @?= 400
+
+        (created, view) <- call srv "POST" "/v1/sessions" (withTools [stockTool "lookup_stock"] [])
+        created @?= 201
+        map (textField "name") (arrayField "tools" view) @?= ["lookup_stock"]
+        let sid = textField "session_id" view
+        (fixed, fixedErr) <- call srv "POST" ("/v1/sessions/" <> sid <> "/messages") (Just (Aeson.object ["prompt" .= ("more" :: Text), "tools" .= [stockTool "other"]]))
+        (fixed, field "error" fixedErr) @?= (422, "tools_fixed")
+
+        (resumed, _) <- call srv "POST" ("/v1/sessions/" <> sid <> "/resume") Nothing
+        assertBool ("resume answers 200 or 202, got " <> show resumed) (resumed `elem` [200, 202])
+        blocked <- awaitStatus srv sid "waiting_external"
+        tools <- readIORef seenTools
+        assertBool ("the model was given the session's tool and the agent's: " <> show tools) ("lookup_stock" `ByteString.isInfixOf` tools && "get_weather" `ByteString.isInfixOf` tools)
+        case arrayField "pending" blocked of
+            [c] -> do
+                textField "tool" c @?= "lookup_stock"
+                field "disposition" c @?= Aeson.object ["tag" .= ("defer" :: Text), "reason" .= ("declared" :: Text)]
+            other -> assertFailure ("expected one pending call, got " <> show other)
+        -- Another session of the same agent does not get this one's tools.
+        (_, plain) <- call srv "POST" "/v1/sessions" (Just (createBody [("run", "none")]))
+        arrayField "tools" plain @?= []
+        pure sid
+
+    -- Restart: a new host over the same database rebuilds the agent.
+    serve $ \srv -> do
+        (_, view) <- call srv "GET" ("/v1/sessions/" <> sid) Nothing
+        map (textField "name") (arrayField "tools" view) @?= ["lookup_stock"]
+        token <- case arrayField "pending" view of
+            [c] -> pure (textField "continuation_token" c)
+            other -> assertFailure ("expected one pending call after the restart, got " <> show other)
+        writeIORef seenTools ByteString.empty
+        (completed, _) <- call srv "POST" ("/v1/continuations/" <> token) (Just (Aeson.object ["result" .= ("ACME at 42" :: Text)]))
+        assertBool ("continuation answers 200 or 202, got " <> show completed) (completed `elem` [200, 202])
+        final <- awaitStatus srv sid "idle"
+        let transcript = LByteString.toStrict (Aeson.encode (field "session" final))
+        assertBool "the model answered from the posted result" ("answer from" `ByteString.isInfixOf` transcript && "ACME at 42" `ByteString.isInfixOf` transcript)
+        rebuilt <- readIORef seenTools
+        assertBool ("after the restart, the model is still given the session's tool: " <> show rebuilt) ("lookup_stock" `ByteString.isInfixOf` rebuilt)
+
+        -- A fork inherits the tools, and its calls to them are deferred too.
+        (forkedStatus, forked) <- call srv "POST" ("/v1/sessions/" <> sid <> "/fork") (Just (Aeson.object []))
+        forkedStatus @?= 201
+        map (textField "name") (arrayField "tools" forked) @?= ["lookup_stock"]
+        let forkSid = textField "session_id" forked
+        (posted, _) <- call srv "POST" ("/v1/sessions/" <> forkSid <> "/messages") (Just (Aeson.object ["prompt" .= ("and now?" :: Text)]))
+        assertBool ("message answers 200 or 202, got " <> show posted) (posted `elem` [200, 202])
+        forkBlocked <- awaitStatus srv forkSid "waiting_external"
+        map (textField "tool") (arrayField "pending" forkBlocked) @?= ["lookup_stock"]
+  where
+    with (Aeson.Object a) extra = Aeson.Object (KeyMap.union (KeyMap.fromList [(k, v) | (k, v) <- extra]) a)
+    with v _ = v
+    stockCall =
+        LlmToolCall $
+            Aeson.object
+                [ "id" .= ("call_s" :: Text)
+                , "type" .= ("function" :: Text)
+                , "function" .= Aeson.object ["name" .= ("lookup_stock" :: Text), "arguments" .= ("{\"ticker\":\"ACME\"}" :: Text)]
+                ]
+    stockTool :: Text -> Aeson.Value
+    stockTool name =
+        Aeson.object
+            [ "name" .= name
+            , "description" .= ("Latest price of a stock" :: Text)
+            , "inputSchema"
+                .= Aeson.object
+                    [ "type" .= ("object" :: Text)
+                    , "properties" .= Aeson.object ["ticker" .= Aeson.object ["type" .= ("string" :: Text)]]
+                    , "required" .= ["ticker" :: Text]
+                    ]
+            ]
+
+-- | Poll a session until it has this status (10 s at most), and answer its view.
+awaitStatus :: Srv -> Text -> Aeson.Value -> IO Aeson.Value
+awaitStatus srv sid wanted = go (200 :: Int)
+  where
+    go n = do
+        (_, view) <- call srv "GET" ("/v1/sessions/" <> sid) Nothing
+        if field "status" view == wanted
+            then pure view
+            else
+                if n <= 0
+                    then assertFailure ("session " <> Text.unpack sid <> " never reached " <> show wanted <> "; last: " <> show (field "status" view))
+                    else threadDelay 50_000 >> go (n - 1)
 
 {- | A client that disconnects mid-run and reconnects with @Last-Event-ID@
 (G5) gets exactly the events it missed, replayed from the runner's ring,
@@ -1315,21 +1428,31 @@ withServerAuth auth extraConfig complete = withServerConfig auth extraConfig (\c
 -- | The most general fixture: the caller adjusts the host configuration and the server environment.
 withServerConfig :: Maybe AuthTokens -> String -> (HostConfig -> HostConfig) -> (ServerEnv -> ServerEnv) -> (Srv -> IO a) -> IO a
 withServerConfig auth extraConfig adjust adjustEnv k =
-    withSystemTempDirectory "agents-server" $ \dir -> do
-        let agentFile = dir </> "agent.json"
-            keysFile = dir </> "keys.json"
-        extra <- either fail pure (Aeson.eitherDecodeStrict (Char8.pack extraConfig))
+    withSystemTempDirectory "agents-server" $ \dir -> withServerConfigIn dir auth extraConfig adjust adjustEnv k
+
+{- | 'withServerConfig' over the agent file and database in a directory the
+caller keeps: running it twice on the same directory restarts the server
+over the same sessions.
+-}
+withServerConfigIn :: FilePath -> Maybe AuthTokens -> String -> (HostConfig -> HostConfig) -> (ServerEnv -> ServerEnv) -> (Srv -> IO a) -> IO a
+withServerConfigIn dir auth extraConfig adjust adjustEnv k = do
+    let agentFile = dir </> "agent.json"
+        keysFile = dir </> "keys.json"
+    extra <- either fail pure (Aeson.eitherDecodeStrict (Char8.pack extraConfig))
+    -- Written once: a restart over the same directory reads them again.
+    written <- doesFileExist agentFile
+    unless written $ do
         LByteString.writeFile agentFile $
             Aeson.encode $
                 Aeson.object ["tag" .= ("OpenAIAgentDescription" :: Text), "contents" .= merge baseConfig extra]
         writeFile keysFile "{}"
-        let cfg = adjust (defaultHostConfig [agentFile] (Just keysFile) (dir </> "agents.db"))
-        manager <- Http.newManager Http.defaultManagerSettings{Http.managerResponseTimeout = Http.responseTimeoutMicro 30_000_000}
-        withHost cfg silent $ \host ->
-            withSessionRunner host $ \runner -> do
-                env0 <- newServerEnv host runner auth
-                let env = adjustEnv env0{envKeepAlive = 300_000}
-                testWithApplication (pure (application env)) $ \p -> k (Srv p env manager Nothing [])
+    let cfg = adjust (defaultHostConfig [agentFile] (Just keysFile) (dir </> "agents.db"))
+    manager <- Http.newManager Http.defaultManagerSettings{Http.managerResponseTimeout = Http.responseTimeoutMicro 30_000_000}
+    withHost cfg silent $ \host ->
+        withSessionRunner host $ \runner -> do
+            env0 <- newServerEnv host runner auth
+            let env = adjustEnv env0{envKeepAlive = 300_000}
+            testWithApplication (pure (application env)) $ \p -> k (Srv p env manager Nothing [])
   where
     baseConfig =
         Aeson.object

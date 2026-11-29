@@ -44,6 +44,7 @@ module System.Agents.Host.Runner (
     createSessionAs,
     createSessionAsWithParent,
     createSessionSecured,
+    createSessionWithTools,
     updateSessionSecurity,
     spawnSession,
     sessionOwner,
@@ -172,7 +173,7 @@ import System.Agents.SessionStore (
     noSecurity,
     sessionIdToConversationId,
  )
-import System.Agents.ToolRegistration (ToolRegistration (..))
+import System.Agents.ToolRegistration (ToolRegistration (..), registerDeclaredTool)
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
 import System.Agents.Tools.ScriptService (globalProcessRegistry, stopSessionProcesses)
 import System.Agents.Tools.Params.Types (
@@ -688,7 +689,7 @@ sessionAgent runner live meta =
                     Nothing -> pure $ Left $ UnknownAgent slug
                     Just node -> do
                         owner <- rootOwner runner meta.smOwner meta.smParent
-                        agent <- newAgent runner live owner node
+                        agent <- newAgent runner live owner meta.smTools node
                         atomically $ writeTVar live.lsAgent (Just agent)
                         pure $ Right agent
 
@@ -700,6 +701,25 @@ rootOwner :: SessionRunner -> Maybe Text -> Maybe SessionId -> IO (Maybe Text)
 rootOwner _ (Just owner) _ = pure (Just owner)
 rootOwner _ Nothing Nothing = pure Nothing
 rootOwner runner Nothing (Just parent) = join <$> sessionOwner runner parent
+
+{- | The toolbox name the tools a session declares for itself
+('smTools') are registered under.
+-}
+sessionToolboxName :: Text
+sessionToolboxName = "session"
+
+{- | The names among a session's own declared tools that its agent's tools
+already have, or that are declared more than once: what 'ToolNameClash'
+refuses. Empty when the tools can be added.
+-}
+sessionToolClashes :: OSAgentNode -> [Base.DeclaredToolSpec] -> IO [Text]
+sessionToolClashes _ [] = pure []
+sessionToolClashes node tools = do
+    regs <- readTVarIO node.osNodeTools
+    let agentNames = Set.fromList [getToolName r.declareTool.toolDescriptionName | r <- regs]
+        names = map (.declaredToolName) tools
+        twice = [n | (n, i) <- zip names [0 :: Int ..], n `elem` take i names]
+    pure $ nub ([n | n <- names, n `Set.member` agentNames] <> twice)
 
 {- | The API keys an owner's agents call the LLM with: the owner's own when
 the host has some for it ('hostOwnerApiKeys'), else the host's shared ones.
@@ -716,15 +736,22 @@ resume. Its tool list re-reads 'LiveSession.lsParams' fresh on every turn
 reappears as the session's own parameters are set, without ever rebuilding
 the agent.
 -}
-newAgent :: SessionRunner -> LiveSession -> Maybe Text -> OSAgentNode -> IO RunnerAgent
-newAgent runner live owner node = do
+newAgent :: SessionRunner -> LiveSession -> Maybe Text -> [Base.DeclaredToolSpec] -> OSAgentNode -> IO RunnerAgent
+newAgent runner live owner sessionTools node = do
     atomically $ writeTVar live.lsNode (Just node)
     let host = runner.srHost
         sid = live.lsSessionId
     let deps0
             | host.hostStreamTokens = host.hostDeps{adOnTextDelta = Just (emit runner sid . TextDelta)}
             | otherwise = host.hostDeps
-        deps = ownerApiKeys host owner deps0{adLiveParams = readTVarIO live.lsParams}
+        deps =
+            ownerApiKeys
+                host
+                owner
+                deps0
+                    { adLiveParams = readTVarIO live.lsParams
+                    , adSessionTools = map (registerDeclaredTool sessionToolboxName) sessionTools
+                    }
     agent <- buildAgent (contramap HostAgentTrace host.hostTracer) deps RootAgent (sessionIdToConversationId sid) node
     -- Phase 3 (@todos/session-mailbox.md@): every server-run session has a
     -- durable mailbox, hydrated from 'hostMail', so 'postMessage' can always
@@ -820,6 +847,7 @@ serverRunSubagent runner rootNode parentSid slug narrowing prompt =
                     node
                     (if narrowed then Just adjust else Nothing)
                     noSecurity
+                    []
                     (Just (NewMessage prompt [] False))
                     (Just UntilBlocked)
                     Map.empty
@@ -1510,9 +1538,24 @@ seen here). Recorded with the session from its very first version.
 -}
 createSessionSecured :: SessionRunner -> Maybe SessionId -> Maybe Text -> Text -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> SessionSecurity -> IO (Either RunnerError SessionMeta)
 createSessionSecured runner parent owner slug message mode supplied security =
+    createSessionWithTools runner parent owner slug message mode supplied security []
+
+{- | 'createSessionSecured' with tools declared for this one session, on top
+of the agent's own (@POST \/v1\/sessions@ @tools@): schema-only tools
+('Base.DeclaredToolSpec') whose calls are always deferred, like a
+@DeclaredToolbox@'s. They are recorded with the session ('smTools'), so a
+host that rebuilds its agent (after a restart, an eviction, an agent
+update) adds them again, and a fork inherits them. A name the agent's
+tools already have, or one declared twice, is refused ('ToolNameClash').
+-}
+createSessionWithTools :: SessionRunner -> Maybe SessionId -> Maybe Text -> Text -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> SessionSecurity -> [Base.DeclaredToolSpec] -> IO (Either RunnerError SessionMeta)
+createSessionWithTools runner parent owner slug message mode supplied security tools =
     lookupAgent runner.srHost slug >>= \case
         Nothing -> pure $ Left $ UnknownAgent slug
-        Just node -> createSessionForNodeWith runner parent owner slug node Nothing security message mode supplied
+        Just node ->
+            sessionToolClashes node tools >>= \case
+                clashes@(_ : _) -> pure $ Left $ ToolNameClash clashes
+                [] -> createSessionForNodeWith runner parent owner slug node Nothing security tools message mode supplied
 
 {- | Change a session's delegation controls (e.g. revoke its session token)
 at any time, also while a run is active: the new value is stored with a
@@ -1545,8 +1588,8 @@ For a narrowed helper the built agent is passed through the given
 adjustment (its parameter overlay and inherited bindings) and kept as the
 session's agent, which then may not be evicted ('lsNarrowed').
 -}
-createSessionForNodeWith :: SessionRunner -> Maybe SessionId -> Maybe Text -> Text -> OSAgentNode -> Maybe (RunnerAgent -> RunnerAgent) -> SessionSecurity -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
-createSessionForNodeWith runner parent owner slug node adjust security message mode supplied = do
+createSessionForNodeWith :: SessionRunner -> Maybe SessionId -> Maybe Text -> Text -> OSAgentNode -> Maybe (RunnerAgent -> RunnerAgent) -> SessionSecurity -> [Base.DeclaredToolSpec] -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
+createSessionForNodeWith runner parent owner slug node adjust security tools message mode supplied = do
     sid <- newSessionId
     withLive runner sid $ \live -> do
       -- Always from the node in hand: a helper that is not also a root
@@ -1554,7 +1597,7 @@ createSessionForNodeWith runner parent owner slug node adjust security message m
       -- refuse it (sending the call back to the in-tool path, which knows
       -- neither the session's owner nor its keys).
       agentOwner <- rootOwner runner owner parent
-      built <- newAgent runner live agentOwner node
+      built <- newAgent runner live agentOwner tools node
       atomically $ do
           writeTVar live.lsAgent (Just (maybe built ($ built) adjust))
           when (isJust adjust) $ writeTVar live.lsNarrowed True
@@ -1562,7 +1605,7 @@ createSessionForNodeWith runner parent owner slug node adjust security message m
             Left err -> pure (Left err)
             Right overlay -> do
                 now <- getCurrentTime
-                let meta0 = (freshSessionMeta sid now){smAgent = Just slug, smOwner = owner, smParent = parent, smSecurity = security}
+                let meta0 = (freshSessionMeta sid now){smAgent = Just slug, smOwner = owner, smParent = parent, smSecurity = security, smTools = tools}
                 sessionAgent runner live meta0 >>= \case
                     Left err -> pure (Left err)
                     Right agent -> case missingRequiredParams node agent overlay of
@@ -2063,7 +2106,12 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
         Just slug ->
             lookupAgent runner.srHost slug >>= \case
                 Nothing -> pure $ Left $ UnknownAgent slug
-                Just _ -> doFork sourceSess sourceMeta slug
+                Just node ->
+                    -- The fork keeps the source's own tools: they must not
+                    -- clash with the new agent's either.
+                    sessionToolClashes node sourceMeta.smTools >>= \case
+                        clashes@(_ : _) -> pure $ Left $ ToolNameClash clashes
+                        [] -> doFork sourceSess sourceMeta slug
         Nothing -> case sourceMeta.smAgent of
             Nothing -> pure $ Left $ UnknownAgent ""
             Just slug -> doFork sourceSess sourceMeta slug
@@ -2091,6 +2139,7 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
                     , smOwner = owner
                     , smParent = sourceMeta.smParent
                     , smParams = sourceMeta.smParams
+                    , smTools = sourceMeta.smTools
                     }
         withLive runner newSid $ \live -> do
             atomically $ writeTVar live.lsParams (Map.map (\v -> ParamValue v False) sourceMeta.smParams)

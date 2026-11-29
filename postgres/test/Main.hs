@@ -121,7 +121,8 @@ casTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \store
     sid <- newSessionId
     sess <- newSessionFromPrompt sid (SystemPrompt "sys") [] (UserQuery "hello" [])
     now <- getCurrentTime
-    let meta0 = (freshSessionMeta sid now){smAgent = Just "agent", smOwner = Just "alice", smSecurity = SessionSecurity True (Just "digest-1")}
+    let tools = either error id (Aeson.eitherDecode "[{\"name\": \"lookup_stock\", \"inputSchema\": {\"type\": \"object\"}}]")
+        meta0 = (freshSessionMeta sid now){smAgent = Just "agent", smOwner = Just "alice", smSecurity = SessionSecurity True (Just "digest-1"), smTools = tools}
     m1 <- expectRight =<< backend.sbCompareAndStore meta0 sess
     m1.smVersion @?= 1
     again <- backend.sbCompareAndStore meta0 sess
@@ -137,6 +138,8 @@ casTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \store
     loaded.smCreatedAt @?= m1.smCreatedAt
     -- the session's security is stored with it and survives unconditional stores
     loaded.smSecurity @?= SessionSecurity True (Just "digest-1")
+    -- and so are its own declared tools
+    loaded.smTools @?= tools
     listed <- backend.sbList
     map fst listed @?= [sid]
     backend.sbDelete sid

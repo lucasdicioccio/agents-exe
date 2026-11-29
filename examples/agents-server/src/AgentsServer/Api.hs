@@ -146,6 +146,7 @@ fromRunnerError e = ApiError (statusFor (runnerErrorCode e)) (runnerErrorCode e)
         "forbidden_params" -> status403
         "invalid_params" -> status422
         "params_required" -> status422
+        "tool_name_clash" -> status422
         "mailbox_full" -> status429
         _ -> status500
 
@@ -510,7 +511,7 @@ createH :: ServerEnv -> Request -> Caller -> IO Response
 createH env req (Caller owner) = do
     w <- waitParams req
     body <- jsonBody req
-    (agent, msg, mode, params, parent, seal, wantToken) <- parseBody body $ \o -> do
+    (agent, msg, mode, params, parent, seal, wantToken, tools) <- parseBody body $ \o -> do
         agent <- o .: "agent"
         msg <- optionalMessageFields o
         mode <- runField o
@@ -518,7 +519,10 @@ createH env req (Caller owner) = do
         parent <- o .:? "parent"
         seal <- fromMaybe False <$> o .:? "seal"
         wantToken <- fromMaybe False <$> o .:? "session_token"
-        pure (agent, msg, mode, params, parent, seal, wantToken)
+        -- Declared tools for this session only, on top of the agent's own;
+        -- each entry is validated like a DeclaredToolbox tool.
+        tools <- fromMaybe [] <$> o .:? "tools"
+        pure (agent, msg, mode, params, parent, seal, wantToken, tools)
     when (wantToken && isNothing env.envAuth) $
         badRequest "session_token needs authentication (--auth-tokens): without it every caller already has full access"
     -- The token is shown once, here; only its digest is stored.
@@ -527,7 +531,7 @@ createH env req (Caller owner) = do
     -- unknown session otherwise, see 'authorize'). Owner-wise the child
     -- is still the caller's: 'sessionOwner' walks up to the root anyway.
     mapM_ (authorize env (Caller owner)) parent
-    meta <- orThrow $ createSessionSecured env.envRunner parent owner agent msg mode params (SessionSecurity seal (tokenDigest . Text.encodeUtf8 <$> minted))
+    meta <- orThrow $ createSessionWithTools env.envRunner parent owner agent msg mode params (SessionSecurity seal (tokenDigest . Text.encodeUtf8 <$> minted)) tools
     let sid = meta.smSessionId
     view <- afterRun env w sid
     pure $
@@ -600,6 +604,10 @@ messagesH env req policy sid = do
     w <- waitParams req
     body <- jsonBody req
     (msg, mode, params) <- parseBody body $ \o -> (,,) <$> messageFields o <*> runField o <*> paramsField o
+    -- A session's own tools are fixed when it is created.
+    when (KeyMap.member "tools" body) $
+        throwIO $
+            ApiError status422 "tools_fixed" "a session's tools are declared when it is created (POST /v1/sessions); a message cannot change them"
     case policy of
         ParamsForbidden
             | not (null params) -> throwIO $ ApiError status403 "forbidden_params" "a session token cannot set parameters"

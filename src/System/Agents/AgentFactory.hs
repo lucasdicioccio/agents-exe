@@ -69,6 +69,7 @@ import System.Agents.Session.Step (naiveTilNoToolCallStep)
 import System.Agents.SessionStore (SessionLabels (..), SessionStore, conversationIdToSessionId)
 import qualified System.Agents.ToolPortal as ToolPortal
 import qualified System.Agents.ToolRegistration as ToolRegistration
+import System.Agents.ToolSchema (ToolDescription (..), getToolName)
 import System.Agents.Tools.Cache (ToolCache)
 import System.Agents.Tools.Context (CallStackEntry (..))
 import System.Agents.Tools.ExecuteToolCall (executeLlmToolCall)
@@ -130,6 +131,14 @@ data AgentDeps = AgentDeps
     'osNodeParams'. @agents-server@'s 'System.Agents.Host.Runner' overrides
     this per session, backed by that session's own live parameter store.
     -}
+    , adSessionTools :: [ToolRegistration.ToolRegistration]
+    {- ^ Tools added to this one agent on top of its node's own
+    ('osNodeTools', which every agent built from the node shares): the tools
+    an @agents-server@ session declares for itself (@POST \/v1\/sessions@
+    @tools@, 'ToolRegistration.registerDeclaredTools'). Their calls are
+    deferred like any declared tool's ('forcedDeferrals'). A tool here whose
+    name the node's own tools already have is left out. Empty by default.
+    -}
     }
 
 -- | Dependencies that store nothing.
@@ -144,6 +153,7 @@ defaultAgentDeps keys =
         , adOnTextDelta = Nothing
         , adToolIsolation = Nothing
         , adLiveParams = pure mempty
+        , adSessionTools = []
         }
 
 -- | Dependencies that store sessions as files, as the CLI and TUI do.
@@ -181,7 +191,13 @@ buildAgent ::
 buildAgent tracer deps role convId node = do
     let agentCfg = node.osNodeConfig
     let sPrompt = SystemPrompt $ Text.unlines $ Base.systemPrompt agentCfg
-    registrations <- readTVarIO node.osNodeTools
+    nodeRegistrations <- readTVarIO node.osNodeTools
+    let nodeNames = Set.fromList (map registrationName nodeRegistrations)
+        sessionTools = filter (\r -> not (registrationName r `Set.member` nodeNames)) deps.adSessionTools
+        -- The node's tools, read fresh (a toolbox may still be loading),
+        -- then this agent's own.
+        readTools = (++ sessionTools) <$> readTVarIO node.osNodeTools
+        registrations = nodeRegistrations <> sessionTools
     let sTools = fmap toolRegistrationToSystemTool registrations
     resolvedParams <- readTVarIO node.osNodeParams
     exposeBindings <- readTVarIO node.osNodeExposeBindings
@@ -206,7 +222,7 @@ buildAgent tracer deps role convId node = do
                 , toolCall =
                     executeLlmToolCall
                         (contramap ToolRegistrationTrace tracer)
-                        (readTVarIO node.osNodeTools)
+                        readTools
                         (SessionCompat.parseToolCallFromLlmToolCall, SessionCompat.callResultToUserToolResponse)
                 , toolPortal =
                     isolatePortal deps.adToolIsolation (readTVarIO node.osNodeTools) $
@@ -245,7 +261,7 @@ buildAgent tracer deps role convId node = do
             (contramap mapProgressiveDisclosureTrace tracer)
             (fmap (`Map.union` resolvedParams) deps.adLiveParams)
             exposeBindings
-            node.osNodeTools
+            readTools
             ( withForcedDeferrals (forcedDeferrals registrations) $
                 applyAgentDurableConfigWith (declaredDispositions registrations) agentCfg base
             )
@@ -254,13 +270,16 @@ buildAgent tracer deps role convId node = do
     -- in-process.
     let isolated =
             disclosed
-                { toolCall = isolateToolCalls deps.adToolIsolation (readTVarIO node.osNodeTools) disclosed.toolCall
+                { toolCall = isolateToolCalls deps.adToolIsolation readTools disclosed.toolCall
                 }
     pure $ agentPersistSession deps.adSessionSink labels convId isolated
   where
     sinkBackend :: SessionSink -> Maybe SessionBackend
     sinkBackend (SinkBackend backend) = Just backend
     sinkBackend _ = Nothing
+
+    registrationName :: ToolRegistration.ToolRegistration -> Text.Text
+    registrationName r = getToolName r.declareTool.toolDescriptionName
 
 {- | What the agent's tools declare for their own calls: a tool declaring
 @process.background@ asks for @RunAsync@, with its @attachSeconds@.

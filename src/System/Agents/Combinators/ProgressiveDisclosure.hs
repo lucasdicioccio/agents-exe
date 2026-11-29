@@ -19,7 +19,6 @@ module System.Agents.Combinators.ProgressiveDisclosure (
     toolRegistrationToSystemTool,
 ) where
 
-import Control.Concurrent.STM (TVar, readTVarIO)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -69,10 +68,11 @@ nilUUID = UUID.fromWords 0 0 0 0
 {- | Wrap an agent to dynamically evaluate and filter active tools based on session history.
 
 This decorator:
-1. Takes a TVar containing the available ToolRegistrations
+1. Takes an action reading the available ToolRegistrations (a node's TVar,
+   possibly with an agent's own tools added)
 2. Creates an IORef to track the current session state
 3. Updates the IORef after each step (like onProgress)
-4. Reads from the TVar and filters ToolRegistrations based on session activation state
+4. Reads them and filters ToolRegistrations based on session activation state
 5. Maps the filtered ToolRegistrations to SystemTools
 6. Adds meta tools (meta_activate_tool, meta_deactivate_tool, meta_discover_tools) conditionally:
    - meta_activate_tool only if there are inactive toolgroups
@@ -80,7 +80,7 @@ This decorator:
    - meta_discover_tools always added when any toolgroups exist
 
 Tools are filtered based on 'meta_activate_tool' and 'meta_deactivate_tool' calls
-in the session history. The list of ToolRegistrations is read fresh from the TVar
+in the session history. The list of ToolRegistrations is read fresh
 on each access, allowing runtime changes to the available tools.
 
 Tools with 'OnDemandActivated' activation are only visible when their toolgroup
@@ -100,11 +100,11 @@ Example usage:
 import System.Agents.Combinators.ProgressiveDisclosure (agentEvaluateActiveTools)
 
 agent <- nodeToAgent store mPath convId tracer loadedApiKeys node
-dynamicAgent <- agentEvaluateActiveTools tracer (pure mempty) [] (osNodeTools node) agent
+dynamicAgent <- agentEvaluateActiveTools tracer (pure mempty) [] (readTVarIO (osNodeTools node)) agent
 @
 -}
-agentEvaluateActiveTools :: forall r. Tracer IO Trace -> IO Params -> [Binding] -> TVar [ToolRegistration] -> Agent r -> IO (Agent r)
-agentEvaluateActiveTools tracer liveParams exposeBindings toolsTVar agent = do
+agentEvaluateActiveTools :: forall r. Tracer IO Trace -> IO Params -> [Binding] -> IO [ToolRegistration] -> Agent r -> IO (Agent r)
+agentEvaluateActiveTools tracer liveParams exposeBindings readTools agent = do
     -- Create an IORef to track the current session
     -- Use nil UUIDs for initial empty session
     let emptySessionId = SessionId nilUUID
@@ -112,7 +112,7 @@ agentEvaluateActiveTools tracer liveParams exposeBindings toolsTVar agent = do
     let emptySession = Session [] emptySessionId Nothing emptyTurnId (Just 1) Nothing 0
     sessionRef <- newIORef emptySession
 
-    let rTools = filterTools sessionRef toolsTVar
+    let rTools = filterTools sessionRef readTools
     -- Create the decorated agent
     pure $
         agent
@@ -134,19 +134,19 @@ agentEvaluateActiveTools tracer liveParams exposeBindings toolsTVar agent = do
         stepFn sess
 
     -- \| Filters tools based on the current session activation state
-    filterTools :: IORef Session -> TVar [ToolRegistration] -> IO [ToolRegistration]
-    filterTools sessionRef tvar = do
+    filterTools :: IORef Session -> IO [ToolRegistration] -> IO [ToolRegistration]
+    filterTools sessionRef readRegs = do
         -- Get the current session state
         currentSession <- readIORef sessionRef
 
         -- Compute the activation state from session history
         let activationState = foldSession currentSession
 
-        -- Read the ToolRegistrations from the TVar
-        rawToolRegs <- readTVarIO tvar
+        -- Read the ToolRegistrations
+        rawToolRegs <- readRegs
 
         -- Re-hide any 'Expose' argument whose parameter is bound for this
-        -- session (§7): read fresh, never baked into 'tvar' itself.
+        -- session (§7): read fresh, never baked into the registrations themselves.
         allToolRegs <-
             if null exposeBindings
                 then pure rawToolRegs
