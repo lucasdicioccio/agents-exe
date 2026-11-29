@@ -123,6 +123,7 @@ library agents-lib
                     , System.Agents.Tools.DeveloperToolbox.Range
                     , System.Agents.Tools.DeveloperToolbox.Read
                     , System.Agents.Tools.DeveloperToolbox.Restore
+                    , System.Agents.Tools.DeveloperToolbox.Search
                     , System.Agents.Tools.DeveloperToolbox.Spec
                     , System.Agents.Tools.DeveloperToolbox.Templates
                     , System.Agents.Tools.DeveloperToolbox.Types
@@ -581,6 +582,7 @@ test-suite agents-tests
                     , DeveloperToolboxTests
                     , DeveloperToolboxPatchTests
                     , DeveloperToolboxWriteRangeTests
+                    , DeveloperToolboxSearchTests
                     , DurableWorkflowTests
                     , DurableWorkflowDeterminismTests
                     , EndpointPredicateTests

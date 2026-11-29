@@ -122,6 +122,8 @@ data CallResult call
       DeveloperToolPatchResult call DeveloperTools.PatchResult
     | -- | Developer tool directory listing result
       DeveloperToolDirectoryListingResult call DeveloperTools.DirectoryListingResult
+    | -- | Developer tool search-files result
+      DeveloperToolSearchResult call DeveloperTools.SearchResult
     | -- | Developer tool execution failed
       DeveloperToolError call DeveloperTools.DeveloperToolError
     | -- | Lua tool executed successfully with result
@@ -158,6 +160,7 @@ mapCallResult f c =
         (DeveloperToolWriteFileRangeResult v r) -> DeveloperToolWriteFileRangeResult (f v) r
         (DeveloperToolPatchResult v r) -> DeveloperToolPatchResult (f v) r
         (DeveloperToolDirectoryListingResult v r) -> DeveloperToolDirectoryListingResult (f v) r
+        (DeveloperToolSearchResult v r) -> DeveloperToolSearchResult (f v) r
         (DeveloperToolError v e) -> DeveloperToolError (f v) e
         (LuaToolResult v r) -> LuaToolResult (f v) r
         (LuaToolError v e) -> LuaToolError (f v) e
@@ -194,6 +197,7 @@ extractCall (DeveloperToolCreateResult c _) = c
 extractCall (DeveloperToolReadFileRangeResult c _) = c
 extractCall (DeveloperToolWriteFileRangeResult c _) = c
 extractCall (DeveloperToolDirectoryListingResult c _) = c
+extractCall (DeveloperToolSearchResult c _) = c
 extractCall (DeveloperToolPatchResult c _) = c
 extractCall (DeveloperToolError c _) = c
 extractCall (LuaToolResult c _) = c
@@ -256,6 +260,8 @@ callResultByteSize (DeveloperToolReadFileRangeResult _ result) =
 callResultByteSize (DeveloperToolWriteFileRangeResult _ result) =
     fromIntegral (LByteString.length (Aeson.encode result))
 callResultByteSize (DeveloperToolDirectoryListingResult _ result) =
+    fromIntegral (LByteString.length (Aeson.encode result))
+callResultByteSize (DeveloperToolSearchResult _ result) =
     fromIntegral (LByteString.length (Aeson.encode result))
 callResultByteSize (DeveloperToolPatchResult _ result) =
     fromIntegral (LByteString.length (Aeson.encode result))

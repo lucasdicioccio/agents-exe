@@ -4,6 +4,12 @@
 
 ### New Features
 
+#### Developer toolbox: `search-files`
+- A new capability, `search-files`, finds the lines matching a pattern (a literal substring, or a POSIX extended regex with `regex: true`; `ignore_case` optional) in a file or in every file under a directory, and returns them with their line numbers: `N<TAB>text` for a file, `path:N<TAB>text` for a directory (`name_patterns` filters file names). Since whole-file reads are capped, the file tools had no way to locate a symbol and models paged through files blind (12 to 21 calls on a rename in Files sweep #1, https://github.com/lucasdicioccio/agents-exe/pull/649)
+- Results are capped like reads: `max_results` (default 50, at most 200) and 16 KB, with `truncated` and a `hint`. The path and every file read go through the toolbox's file sandbox; hidden entries, binary files and files over 16 MB are skipped
+- Opt-in like the other capabilities; `agents-exe new` and the agent templates enable it. A capped `read-file-range` hint mentions it when enabled
+- Library: `DevToolSearchFiles`; `executeSearchFiles`, `parseSearchParams`, `SearchOptions`, `SearchResult` in `System.Agents.Tools.DeveloperToolbox`; `CallResult` gains `DeveloperToolSearchResult`
+
 #### agents-server: tools declared for one session
 - `POST /v1/sessions` takes an optional `tools`: declared tools (`{name, description, inputSchema}`, the shape of a `DeclaredToolbox` tool) added to that one session on top of its agent's tools. Every call to one is deferred like a declared tool's (`{"tag": "defer", "reason": "declared"}`)
 - They are stored with the session (a new `tools` column, SQLite and Postgres migrations), so a restarted server rebuilds the session's agent with them, and a fork inherits them. The session view lists them as `tools` when there are some

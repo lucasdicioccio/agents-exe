@@ -383,6 +383,14 @@ executeDeveloperCapability tracer box cap params = case cap of
                     Left err -> pure $ DeveloperToolError () err
                     Right listingResult -> pure $ DeveloperToolDirectoryListingResult () listingResult
             _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter")
+    "search-files" ->
+        case DeveloperTools.parseSearchParams params of
+            Left msg -> pure $ DeveloperToolError () (DeveloperTools.ValidationError msg)
+            Right (searchPath, pat, opts) -> do
+                result <- DeveloperTools.executeSearchFiles (contramap (\t -> ToolsTrace (DeveloperToolsTraceInner t)) tracer) box searchPath pat opts
+                case result of
+                    Left err -> pure $ DeveloperToolError () err
+                    Right searchResult -> pure $ DeveloperToolSearchResult () searchResult
     "build-command" -> do
         result <- DeveloperTools.executeBuildCommand box
         case result of

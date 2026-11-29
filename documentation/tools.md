@@ -1254,6 +1254,7 @@ The Developer Toolbox provides utilities for writing and validating agents and t
 | `read-file-range` | Reads specific line ranges from a file (supports session reads and metadata-only) |
 | `write-file-range` | Replaces line ranges with multi-turn session support |
 | `patch-file` | Applies a unified diff patch to a file with rich error context |
+| `search-files` | Finds the lines matching a pattern in a file or directory tree, with their line numbers (capped) |
 
 ### Configuration
 
@@ -1283,7 +1284,7 @@ The Developer Toolbox provides utilities for writing and validating agents and t
 
 ### File Sandbox for Developer Tools
 
-The `read-file-range`, `write-file-range`, and `patch-file` capabilities require a file sandbox to be configured. These capabilities operate on file content and need explicit permission to access the filesystem.
+The `read-file-range`, `write-file-range`, `patch-file` and `search-files` capabilities require a file sandbox to be configured. These capabilities operate on file content and need explicit permission to access the filesystem.
 
 **Example: Allow editing source files only:**
 
@@ -1410,6 +1411,54 @@ When `session_id` is provided, the read is served from the session's in-memory b
   "session_id": "sess-abc"
 }
 ```
+
+#### search-files
+
+Finds the lines that match a pattern in one file, or in every file under a directory, so the model can locate a symbol and then read or edit a range around it instead of paging through a capped whole-file read.
+
+**Parameters:**
+```json
+{
+  "capability": "search-files",
+  "path": "/path/to/file-or-directory",
+  "pattern": "hasCapability",
+  "regex": false,
+  "ignore_case": false,
+  "max_results": 50,
+  "name_patterns": ["*.hs"]
+}
+```
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `path` | string | Yes | File or directory to search |
+| `pattern` | string | Yes | Text to look for, as a literal substring |
+| `regex` | bool | No | Treat `pattern` as a POSIX extended regex (default: false) |
+| `ignore_case` | bool | No | Match regardless of case (default: false) |
+| `max_results` | number | No | Matches returned at most (default: 50, clamped to 1..200) |
+| `name_patterns` | array | No | For a directory: glob patterns on file names |
+
+**Response:**
+```json
+{
+  "path": "/path/to/src",
+  "pattern": "hasCapability",
+  "matches": "/path/to/src/A.hs:2\tfoo = hasCapability x\n",
+  "matchCount": 1,
+  "totalMatches": 1,
+  "filesSearched": 12,
+  "filesWithMatches": 1,
+  "filesSkipped": 0,
+  "truncated": false,
+  "hint": null
+}
+```
+
+Each match is one line: `N<TAB>text` for a file search (the same format as `read-file-range`), `path:N<TAB>text` for a directory search. Lines longer than 240 characters are cut. The matches are capped at `max_results` and 16 KB; past the cap `truncated` is true and `hint` says how to narrow the search. When nothing matches, `hint` says what was searched.
+
+The path and every file read are checked against the toolbox's file sandbox. A directory search skips hidden entries, binary files (a NUL byte in the first 8 KB), files over 16 MB and files the sandbox refuses (counted in `filesSkipped`), and reads at most 5000 files.
+
+When `search-files` is enabled, the hint of a capped whole-file `read-file-range` also points to it.
 
 #### write-file-range
 

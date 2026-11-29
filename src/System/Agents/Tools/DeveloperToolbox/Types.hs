@@ -33,6 +33,7 @@ module System.Agents.Tools.DeveloperToolbox.Types (
     SnapshotStore,
     RestoreResult (..),
     DirectoryListingResult (..),
+    SearchResult (..),
     SessionId (..),
     SessionEditRecord (..),
     EditSessionState (..),
@@ -272,6 +273,10 @@ data Trace
       EditSessionContinuedTrace !SessionId !Int
     | -- | Edit session committed to disk
       EditSessionCommittedTrace !SessionId !FilePath
+    | -- | search-files started (path, pattern)
+      SearchFilesStartedTrace !FilePath !Text
+    | -- | search-files completed (path, total matches)
+      SearchFilesCompletedTrace !FilePath !Int
     | -- | Error during operation
       DeveloperToolErrorTrace !Text !Text
     deriving (Show)
@@ -655,6 +660,48 @@ instance ToJSON DirectoryListingResult where
             , "entries" .= listingEntries result
             , "entryCount" .= listingEntryCount result
             , "recursive" .= listingRecursive result
+            ]
+
+{- | Result of search-files: the matching lines, capped like a whole-file
+read, with counts so the caller knows what was left out.
+-}
+data SearchResult = SearchResult
+    { searchPath :: FilePath
+    -- ^ The file or directory searched
+    , searchPattern :: Text
+    -- ^ The pattern, as given
+    , searchMatches :: Text
+    -- ^ One line per match: @N\ttext@ for a file, @path:N\ttext@ for a directory
+    , searchMatchCount :: Int
+    -- ^ Matches shown in 'searchMatches'
+    , searchTotalMatches :: Int
+    -- ^ Matches found in all
+    , searchFilesSearched :: Int
+    -- ^ Files read
+    , searchFilesWithMatches :: Int
+    -- ^ Files with at least one match
+    , searchFilesSkipped :: Int
+    -- ^ Files not read: binary, too large, unreadable or refused by the sandbox
+    , searchTruncated :: Bool
+    -- ^ True when some matches were left out by the cap
+    , searchHint :: Maybe Text
+    -- ^ What to do next, when nothing matched or the result was capped
+    }
+    deriving (Show)
+
+instance ToJSON SearchResult where
+    toJSON result =
+        Aeson.object
+            [ "path" .= searchPath result
+            , "pattern" .= searchPattern result
+            , "matches" .= searchMatches result
+            , "matchCount" .= searchMatchCount result
+            , "totalMatches" .= searchTotalMatches result
+            , "filesSearched" .= searchFilesSearched result
+            , "filesWithMatches" .= searchFilesWithMatches result
+            , "filesSkipped" .= searchFilesSkipped result
+            , "truncated" .= searchTruncated result
+            , "hint" .= searchHint result
             ]
 
 -------------------------------------------------------------------------------

@@ -167,6 +167,7 @@ callResultToUserToolResponse _ result =
         DeveloperToolWriteFileRangeResult _ writeResult -> JsonResponse $ Aeson.toJSON writeResult
         DeveloperToolPatchResult _ patchResult -> JsonResponse $ Aeson.toJSON patchResult
         DeveloperToolDirectoryListingResult _ listingResult -> JsonResponse $ Aeson.toJSON listingResult
+        DeveloperToolSearchResult _ searchResult -> JsonResponse $ Aeson.toJSON searchResult
         DeveloperToolError _ err ->
             JsonResponse $ Aeson.object ["error" .= ("Developer tool error: " <> show err)]
         LuaToolResult _ toolResult -> JsonResponse toolResult

@@ -1671,14 +1671,17 @@ registerDeveloperTool box =
         -- looking for "read a file" or "edit a file" finds it on the first try.
         hasCap c = c `elem` box.toolboxCapabilities
         fileToolsHint =
-            if hasCap DevToolReadFileRange || hasCap DevToolWriteFileRange || hasCap DevToolPatchFile
+            if hasCap DevToolReadFileRange || hasCap DevToolWriteFileRange || hasCap DevToolPatchFile || hasCap DevToolSearchFiles
                 then
                     "Also the tool to read and edit files: "
                         <> Text.intercalate
                             "; "
-                            ( [ "read-file-range reads a few lines (ranges='120-180'), so read only the part you need"
-                              | hasCap DevToolReadFileRange
+                            ( [ "search-files finds the lines matching a pattern (pattern='myFunction') in a file or directory and gives their line numbers, so find what you need before reading"
+                              | hasCap DevToolSearchFiles
                               ]
+                                ++ [ "read-file-range reads a few lines (ranges='120-180'), so read only the part you need"
+                                   | hasCap DevToolReadFileRange
+                                   ]
                                 ++ [ "write-file-range replaces, inserts or deletes line ranges (contentBlocks: one string per range), so change a few lines without rewriting the file"
                                    | hasCap DevToolWriteFileRange
                                    ]
@@ -1760,12 +1763,13 @@ buildDeveloperToolParams box =
                 || hasCapability DevToolRestoreFile
                 || hasCapability DevToolListDirectory
                 || hasCapability DevToolTraverseDirectory
+                || hasCapability DevToolSearchFiles
 
         sharedPathParam =
             [ ParamProperty
                 { propertyKey = "path"
                 , propertyType = StringParamType
-                , propertyDescription = "For read-file-range, write-file-range, patch-file, restore-file, list-directory, traverse-directory: Path to the file or directory"
+                , propertyDescription = "For read-file-range, write-file-range, patch-file, restore-file, list-directory, traverse-directory, search-files: Path to the file or directory"
                 , propertyRequired = False
                 }
             | needsPath
@@ -1860,9 +1864,12 @@ buildDeveloperToolParams box =
                 then readFileRangeParams ++ writeFileRangeParams ++ patchFileParams
                 else []
 
+        hasListing = hasCapability DevToolListDirectory || hasCapability DevToolTraverseDirectory
+        hasSearch = hasCapability DevToolSearchFiles
+
         -- Add directory params if enabled
         directoryParams =
-            if hasCapability DevToolListDirectory || hasCapability DevToolTraverseDirectory
+            if hasListing
                 then
                     [ ParamProperty
                         { propertyKey = "recursive"
@@ -1876,15 +1883,62 @@ buildDeveloperToolParams box =
                         , propertyDescription = "For list-directory: Include hidden files/dotfiles (default: false)"
                         , propertyRequired = False
                         }
+                    ]
+                else []
+
+        namePatternsParam =
+            [ ParamProperty
+                { propertyKey = "name_patterns"
+                , propertyType = OpaqueParamType "array"
+                , propertyDescription =
+                    "For "
+                        <> Text.intercalate " and " (["list-directory" | hasListing] ++ ["search-files on a directory" | hasSearch])
+                        <> ": Glob patterns to filter entries by name, e.g. [\"*.hs\"]"
+                , propertyRequired = False
+                }
+            | hasListing || hasSearch
+            ]
+
+        searchParams =
+            if hasSearch
+                then
+                    [ ParamProperty
+                        { propertyKey = "pattern"
+                        , propertyType = StringParamType
+                        , propertyDescription =
+                            "REQUIRED for search-files: the text to look for, as a literal substring (e.g. 'hasCapability'). "
+                                <> "Returns the matching lines with their line numbers ('N<TAB>text' for a file, 'path:N<TAB>text' for a directory), "
+                                <> "capped at "
+                                <> Text.pack (show DeveloperTools.defaultSearchMaxResults)
+                                <> " matches by default; then read-file-range a range around a match."
+                        , propertyRequired = False
+                        }
                     , ParamProperty
-                        { propertyKey = "name_patterns"
-                        , propertyType = OpaqueParamType "array"
-                        , propertyDescription = "For list-directory: Glob patterns to filter entries by name"
+                        { propertyKey = "regex"
+                        , propertyType = BoolParamType
+                        , propertyDescription = "For search-files: treat 'pattern' as a POSIX extended regex (default: false, literal text)"
+                        , propertyRequired = False
+                        }
+                    , ParamProperty
+                        { propertyKey = "ignore_case"
+                        , propertyType = BoolParamType
+                        , propertyDescription = "For search-files: match regardless of case (default: false)"
+                        , propertyRequired = False
+                        }
+                    , ParamProperty
+                        { propertyKey = "max_results"
+                        , propertyType = NumberParamType
+                        , propertyDescription =
+                            "For search-files: matches returned at most (default: "
+                                <> Text.pack (show DeveloperTools.defaultSearchMaxResults)
+                                <> ", max: "
+                                <> Text.pack (show DeveloperTools.maxSearchMaxResults)
+                                <> ")"
                         , propertyRequired = False
                         }
                     ]
                 else []
-     in baseParams ++ sharedPathParam ++ fileRangeParams ++ directoryParams
+     in baseParams ++ sharedPathParam ++ fileRangeParams ++ directoryParams ++ namePatternsParam ++ searchParams
 
 -- Helper to convert developer capability to text
 devCapabilityToText :: DeveloperToolCapability -> Text
@@ -1901,6 +1955,7 @@ devCapabilityToText DevToolRestoreFile = "restore-file"
 devCapabilityToText DevToolListDirectory = "list-directory"
 devCapabilityToText DevToolTraverseDirectory = "traverse-directory"
 devCapabilityToText DevToolBuildCommand = "build-command"
+devCapabilityToText DevToolSearchFiles = "search-files"
 
 {- | Register all tools from a Developer toolbox.
 
@@ -2733,6 +2788,14 @@ executeDeveloperCapability tracer box cap params = case cap of
                     Left err -> pure $ DeveloperToolError () err
                     Right listingResult -> pure $ DeveloperToolDirectoryListingResult () listingResult
             _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter")
+    "search-files" ->
+        case DeveloperTools.parseSearchParams params of
+            Left msg -> pure $ DeveloperToolError () (DeveloperTools.ValidationError msg)
+            Right (searchPath, pat, opts) -> do
+                result <- DeveloperTools.executeSearchFiles (Prod.contramap DeveloperToolsTrace tracer) box searchPath pat opts
+                case result of
+                    Left err -> pure $ DeveloperToolError () err
+                    Right searchResult -> pure $ DeveloperToolSearchResult () searchResult
     "build-command" -> do
         result <- DeveloperTools.executeBuildCommand box
         case result of
@@ -3253,6 +3316,34 @@ formatCapabilityHelp DevToolBuildCommand =
         , "Parameters: none"
         , ""
         , "Returns: text with the command, exit code, and combined stdout/stderr."
+        , ""
+        ]
+formatCapabilityHelp DevToolSearchFiles =
+    Text.unlines
+        [ "--------------------------------------------------------------------------------"
+        , "CAPABILITY: search-files"
+        , "--------------------------------------------------------------------------------"
+        , ""
+        , "Description: Finds the lines matching a pattern in a file, or in every file"
+        , "             under a directory (hidden entries, binary files and files outside"
+        , "             the sandbox are skipped). Use it to locate a symbol, then read or"
+        , "             edit a range around it, instead of paging through the file."
+        , ""
+        , "Parameters:"
+        , "  - path          (string, required): File or directory to search"
+        , "  - pattern       (string, required): Text to look for (literal substring)"
+        , "  - regex         (bool, optional):   Treat pattern as a POSIX extended regex (default: false)"
+        , "  - ignore_case   (bool, optional):   Match regardless of case (default: false)"
+        , "  - max_results   (number, optional): Matches returned at most (default: 50, max: 200)"
+        , "  - name_patterns (array, optional):  For a directory, glob patterns on file names"
+        , ""
+        , "Returns: SearchResult with matches (one per line: 'N<TAB>text' for a file,"
+        , "         'path:N<TAB>text' for a directory), matchCount, totalMatches,"
+        , "         filesSearched, filesWithMatches, filesSkipped, truncated and hint."
+        , "         The matches are capped at max_results and 16 KB."
+        , ""
+        , "Example:"
+        , "  {\"capability\": \"search-files\", \"path\": \"src/Main.hs\", \"pattern\": \"hasCapability\"}"
         , ""
         ]
 

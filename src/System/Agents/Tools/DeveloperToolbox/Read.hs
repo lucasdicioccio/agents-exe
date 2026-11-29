@@ -215,8 +215,12 @@ buildReadResult tracer toolbox filePath rangesTxt allLines mSessionId metadataOn
                     | otherwise = Text.unlines $ map formatLineWithNumber resultLines
                 linesRead = if metadataOnly then 0 else length resultLines
                 rangesParsed = map rangeSpecToText ranges
+                searchTip
+                    | DevToolSearchFiles `elem` toolboxCapabilities toolbox =
+                        " To find a symbol or text, use search-files with a 'pattern' instead of paging: it returns the matching line numbers."
+                    | otherwise = ""
                 hint
-                    | truncated = Just (truncationHint cap totalLineCount (map fst resultLines))
+                    | truncated = Just (truncationHint cap totalLineCount (map fst resultLines) <> searchTip)
                     | otherwise = Nothing
 
             -- Snapshot is taken from the raw bytes of the lines we just read.
