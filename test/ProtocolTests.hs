@@ -257,6 +257,7 @@ runnerErrorCodeTest = do
         , InvalidParams ["p"]
         , MissingRequiredParams ["p"]
         , MailboxRejected sid
+        , ToolNameClash ["get_weather"]
         , UnknownTurn sid 3
         ]
   where

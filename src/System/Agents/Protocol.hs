@@ -378,6 +378,10 @@ data RunnerError
       MissingRequiredParams [ParamName]
     | -- | The session's mailbox refused the message (full, per 'mailboxMaxUnread').
       MailboxRejected SessionId
+    | {- | Tools declared for one session (@POST \/v1\/sessions@ @tools@)
+      whose names the agent already has, or that are declared twice.
+      -}
+      ToolNameClash [Text]
     | {- | 'forkSession' (G6): the turn index does not name a turn of this
       session. The sketch in @todos/os-as-standalone-server.md@ Design §1
       spells this as a @TurnId@, but 'Turn' carries no id of its own --
@@ -419,6 +423,7 @@ runnerErrorCode = \case
     InvalidParams _ -> "invalid_params"
     MissingRequiredParams _ -> "params_required"
     MailboxRejected _ -> "mailbox_full"
+    ToolNameClash _ -> "tool_name_clash"
     UnknownTurn{} -> "unknown_turn"
     UnexpectedReply -> "unexpected_reply"
     TransportError _ -> "transport_error"
@@ -439,6 +444,7 @@ runnerErrorMessage = \case
     InvalidParams names -> "secret parameter(s) must be given as strings: " <> Text.intercalate ", " names
     MissingRequiredParams names -> "required parameter(s) not bound: " <> Text.intercalate ", " names
     MailboxRejected sid -> "session " <> showId sid <> " has too much unread mail; try again later"
+    ToolNameClash names -> "session tool name(s) already taken by the agent's tools, or declared twice: " <> Text.intercalate ", " names
     UnknownTurn sid idx -> "session " <> showId sid <> " has no turn at index " <> Text.pack (show idx)
     UnexpectedReply -> "the runner answered with a reply of the wrong shape for this command"
     TransportError msg -> msg
@@ -485,6 +491,7 @@ runnerErrorFromKnownCode code msg = case code of
     "invalid_params" -> Just (InvalidParams [])
     "params_required" -> Just (MissingRequiredParams [])
     "mailbox_full" -> Just (MailboxRejected placeholderSessionId)
+    "tool_name_clash" -> Just (ToolNameClash [])
     "unknown_turn" -> Just (UnknownTurn placeholderSessionId 0)
     "unexpected_reply" -> Just UnexpectedReply
     "transport_error" -> Just (TransportError msg)

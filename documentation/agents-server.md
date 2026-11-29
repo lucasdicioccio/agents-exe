@@ -222,6 +222,39 @@ Outside agents-server (`agents-exe run`, a Lua script calling the tool
 through its portal), nothing can take the call over, so a call to a
 declared tool answers the model an error saying so.
 
+### Tools for one session
+
+`POST /v1/sessions` takes an optional `tools`: a list of tools in the shape
+of a `DeclaredToolbox` tool (`{name, description, inputSchema}`, same
+rules). They are added to that one session, on top of its agent's tools,
+and they behave like declared tools: the model sees them, and every call to
+one is deferred with `{"tag": "defer", "reason": "declared"}`. A client can
+so give each conversation the tools it may use without storing a new agent
+(`PUT /v1/agents`).
+
+```bash
+curl -s localhost:8080/v1/sessions -H 'content-type: application/json' -d '{
+  "agent": "weather",
+  "prompt": "Is ACME up today?",
+  "tools": [{"name": "lookup_stock", "description": "Latest price of a stock",
+             "inputSchema": {"type": "object",
+                             "properties": {"ticker": {"type": "string"}},
+                             "required": ["ticker"]}}]
+}'
+```
+
+* The session view lists them as `tools` (absent when the session has none).
+* They are stored with the session: after a restart the server adds them
+  again when it rebuilds the session's agent. A fork inherits them.
+* A name that the agent's tools already have, or one given twice, answers
+  `422 tool_name_clash`, and so does a fork with `agent` whose tools have
+  one of the session's names. A tool entry that breaks the declared-tool
+  rules (a bad name, a non-object `inputSchema`) answers `400 bad_request`.
+* They are fixed when the session is created: a message with `tools`
+  answers `422 tools_fixed`.
+* If the agent later gains a tool with the same name (its file changed,
+  `PUT /v1/agents`), the agent's tool wins and the session's is left out.
+
 ---
 
 ## A first conversation
@@ -632,18 +665,18 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `GET /v1/agents/:slug` | | `200` agent (same shape) | 404 `unknown_agent` |
 | `PUT /v1/agents/:slug` | agent configuration | `201` (new) or `200` agent | 403 `agent_edits_disabled` / `forbidden`, 400 `agent_uses_files` / `agent_invalid_paths` / `unknown_helper` / `helper_cycle` / `agent_failed_to_load` / `bad_request`, 409 `agent_defined_by_file` |
 | `DELETE /v1/agents/:slug` | | `200 {deleted}` | 403, 404 `unknown_agent`, 409 `agent_defined_by_file` / `agent_in_use` |
-| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?}` | `201` session (with `session_token` once, when asked), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent), 400 `bad_request`, see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
+| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?}` | `201` session (with `session_token` once, when asked), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent), 400 `bad_request`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
 | `DELETE /v1/sessions/:id/token` | none | `200` session | 404; revokes the session's token, also during a run |
 | `GET /v1/sessions?agent=&status=&parent=&limit=&before=` | | `200 {sessions, next_before}` | 400 `bad_request` |
 | `GET /v1/sessions/:id?wait=&timeout=` | | `200` session, or `202` when `wait` expired with a run still active | 404 `unknown_session` |
-| `POST /v1/sessions/:id/messages?wait=&timeout=` | `{prompt, media?, run?, params?, interrupt?}` | `202` or `200` session | 404, 409 `run_in_progress`, 409 `not_accepting_messages`, see [Parameters](#parameters) |
+| `POST /v1/sessions/:id/messages?wait=&timeout=` | `{prompt, media?, run?, params?, interrupt?}` | `202` or `200` session | 404, 409 `run_in_progress`, 409 `not_accepting_messages`, 422 `tools_fixed`, see [Parameters](#parameters) |
 | `POST /v1/sessions/:id/resume?wait=&timeout=` | `{mode?, params?}` or no body | `202` or `200` session | 404, 409 `run_in_progress`, see [Parameters](#parameters) |
 | `POST /v1/sessions/:id/cancel` | | `200` session metadata | 404, 409 `no_active_run` |
 | `POST /v1/sessions/:id/cancel-attached` | | `200` session metadata | 404 |
 | `POST /v1/sessions/:id/pause` | | `200` session metadata | 404 |
 | `POST /v1/sessions/:id/mail` | `{body, priority?}` | `202` mail `Receipt`: `{id, seq, duplicate}` | 404, see [Mail](#mail) |
 | `GET /v1/sessions/:id/mail?unread=` | | `200 {mail: [Envelope]}` | 404 |
-| `POST /v1/sessions/:id/fork` | `{at_turn?, agent?, params?}` | `201` new session, with a `Location` header | 404 `unknown_session` / `unknown_turn` / `unknown_agent`, see [Parameters](#parameters) |
+| `POST /v1/sessions/:id/fork` | `{at_turn?, agent?, params?}` | `201` new session, with a `Location` header | 404 `unknown_session` / `unknown_turn` / `unknown_agent`, 422 `tool_name_clash`, see [Parameters](#parameters) |
 | `PUT /v1/sessions/:id/params` | `{params}` | `200` session | 404, 409 `run_in_progress`, 422/403 as in [Parameters](#parameters); `message`-scope names are `422 invalid_params` |
 | `GET /v1/sessions/:id/pending` | | `200 {calls}` | 404 |
 | `GET /v1/sessions/:id/events?after=` | | `200 text/event-stream` | 404 |
@@ -673,7 +706,7 @@ every older one, dropping anything newer. Absent, the whole session is
 copied. `agent` rebinds the fork to another agent's slug (also how to
 "continue with another agent": fork with no `at_turn`, or `at_turn: 0`, and
 an `agent`). `params` on a fork are overlaid on the source's persisted, non-secret session values and validated like any request's; secrets are never inherited and have to be given again. `PUT /v1/sessions/:id/params` sets session-scope values (a `null` clears one) without starting a run, e.g. to rotate a credential or re-supply secrets after a restart. The fork gets a fresh `session_id`, `forkedFromSessionId` set
-to the source, the source's parent link and non-secret parameters, and
+to the source, the source's parent link, non-secret parameters and own `tools`, and
 `status` derived from the turns it kept -- never the source's own status,
 and it starts no run, so it never picks up a later change to the source.
 

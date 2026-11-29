@@ -65,6 +65,7 @@ import Data.Time (UTCTime)
 import GHC.Generics (Generic)
 import Web.HttpApiData (FromHttpApiData (..), ToHttpApiData (..))
 
+import System.Agents.Base (DeclaredToolSpec)
 import System.Agents.Session.Base (ContinuationToken (..), SessionId (..))
 
 -------------------------------------------------------------------------------
@@ -192,6 +193,44 @@ paramsDoc =
         \A null value clears a session-scope value. Session-scope values are kept \
         \with the session; secret ones only in memory. A session token cannot set them."
 
+{- | A tool declared by schema only, as a session's @tools@ entry: the shape
+of a @DeclaredToolbox@ tool (and of an MCP @tools/list@ entry). Orphan
+instance: the type belongs to the library.
+-}
+instance ToSchema DeclaredToolSpec where
+    declareNamedSchema _ =
+        pure $
+            NamedSchema (Just "DeclaredTool") $
+                mempty
+                    { OpenApi._schemaType = Just OpenApiObject
+                    , OpenApi._schemaDescription =
+                        Just
+                            "A tool declared by its schema only, which the server never runs: \
+                            \every call to it is deferred, for the client to run and complete \
+                            \with POST /v1/continuations/{token}."
+                    , OpenApi._schemaRequired = ["name"]
+                    , OpenApi._schemaProperties =
+                        [
+                            ( "name"
+                            , OpenApi.Inline $
+                                mempty
+                                    { OpenApi._schemaType = Just OpenApiString
+                                    , OpenApi._schemaPattern = Just "^[A-Za-z0-9_-]{1,64}$"
+                                    , OpenApi._schemaDescription = Just "The name the model calls the tool by."
+                                    }
+                            )
+                        ,
+                            ( "description"
+                            , OpenApi.Inline $
+                                mempty
+                                    { OpenApi._schemaType = Just OpenApiString
+                                    , OpenApi._schemaDescription = Just "What the model is told the tool does. Default empty."
+                                    }
+                            )
+                        , ("inputSchema", OpenApi.Inline (opaqueObject "A JSON Schema of \"type\": \"object\" for the arguments; each property is passed to the model verbatim. Default: no arguments."))
+                        ]
+                    }
+
 -- | An image or other attachment sent with a prompt.
 data MediaItem = MediaItem
     { miMime :: Text
@@ -231,6 +270,10 @@ data CreateSessionBody = CreateSessionBody
     -- ^ Seal the session: its conversation is no longer readable through the API.
     , csSessionToken :: Maybe Bool
     -- ^ Mint a token scoped to this session; shown once, in the answer's @session_token@.
+    , csTools :: Maybe [DeclaredToolSpec]
+    {- ^ Tools for this session only, on top of the agent's own: declared by
+    schema, every call deferred. Kept with the session and inherited by a fork.
+    -}
     }
     deriving (Show, Eq, Generic)
 
@@ -250,6 +293,16 @@ instance ToSchema CreateSessionBody where
             , ("params", paramsDoc)
             , ("seal", says "Default false. Seal the session so its conversation cannot be read back through the API.")
             , ("session_token", says "Default false. Mint a bearer token limited to this session; the answer carries it once, as `session_token`. Needs --auth-tokens.")
+            ,
+                ( "tools"
+                , says
+                    "Tools for this session only, added to the agent's own: each declared by its \
+                    \schema, like a DeclaredToolbox tool, and every call to one deferred (status \
+                    \waiting_external, GET /v1/sessions/{id}/pending, POST /v1/continuations/{token}). \
+                    \Kept with the session across restarts and inherited by a fork; a message cannot \
+                    \change them. A name the agent's tools already have, or one given twice, answers \
+                    \422 tool_name_clash."
+                )
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
@@ -577,6 +630,8 @@ data SessionMetaBody = SessionMetaBody
     -- ^ Incremented on every stored change.
     , smbCreatedAt :: UTCTime
     , smbUpdatedAt :: UTCTime
+    , smbTools :: Maybe [DeclaredToolSpec]
+    -- ^ The session's own declared tools, when it was created with some.
     }
     deriving (Show, Eq, Generic)
 
@@ -594,6 +649,7 @@ instance ToSchema SessionMetaBody where
             , ("version", says "Incremented on every stored change; a conflicting write answers 409.")
             , ("owner", says "Who the session belongs to, when the server authenticates callers.")
             , ("parent_session_id", says "Set when a sub-agent created this session as a tool call.")
+            , ("tools", says "The tools this session declared for itself at creation (POST /v1/sessions `tools`); absent when none.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 3) p
 

@@ -4,6 +4,13 @@
 
 ### New Features
 
+#### agents-server: tools declared for one session
+- `POST /v1/sessions` takes an optional `tools`: declared tools (`{name, description, inputSchema}`, the shape of a `DeclaredToolbox` tool) added to that one session on top of its agent's tools. Every call to one is deferred like a declared tool's (`{"tag": "defer", "reason": "declared"}`)
+- They are stored with the session (a new `tools` column, SQLite and Postgres migrations), so a restarted server rebuilds the session's agent with them, and a fork inherits them. The session view lists them as `tools` when there are some
+- A name the agent's tools already have, or one given twice, answers `422 tool_name_clash` (also on a fork with an `agent` whose tools clash); a message with `tools` answers `422 tools_fixed`
+- Library: `createSessionWithTools` in `System.Agents.Host.Runner`; `SessionMeta` gains `smTools`; `RunnerError` gains `ToolNameClash`; `AgentDeps` gains `adSessionTools`; `agentEvaluateActiveTools` takes an `IO [ToolRegistration]` instead of a `TVar`
+- See `documentation/agents-server.md` (Tools for one session)
+
 #### Declared tools: schema-only tools, always deferred
 - A `builtinToolboxes` entry `{"tag": "DeclaredToolbox", "contents": {"Name": "client", "Description": "...", "Tools": [{"name", "description", "inputSchema"}]}}` declares tools by schema only; each tool entry has the shape of an MCP `tools/list` entry. The model calls a tool by its `name` as given (no prefix)
 - Every call to a declared tool is deferred, whatever the agent's `toolCallPolicyConfig` (rules and wrappers) says, with disposition `{"tag": "defer", "reason": "declared"}`. In agents-server it surfaces like any deferred call (`waiting_external`, `calls.deferred`, `GET /v1/sessions/:id/pending`) and is completed with `POST /v1/continuations/:token`. Elsewhere (one-shot `run`, the Lua portal) the call answers an error saying it cannot be run there

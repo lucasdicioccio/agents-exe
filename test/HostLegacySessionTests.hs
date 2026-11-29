@@ -56,6 +56,7 @@ legacySessionReadableTest =
                     , smUpdatedAt = now
                     , smParams = Map.empty
                     , smSecurity = noSecurity
+                    , smTools = []
                     }
         stored <- sbCompareAndStore legacyBackend meta sess
         case stored of

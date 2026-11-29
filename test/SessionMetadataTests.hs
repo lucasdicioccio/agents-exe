@@ -202,12 +202,30 @@ migrationTests =
             assertBool "sealed is shown" ("sealed" `Text.isInfixOf` wire)
             assertBool "the digest is not" (not ("abc123digest" `Text.isInfixOf` wire))
             Aeson.fromJSON (Aeson.toJSON stored) @?= Aeson.Success stored{smSecurity = SessionSecurity True Nothing}
+        , testCase "a session's own declared tools survive a store and a reload, and are serialized" $ do
+            conn <- open ":memory:"
+            backend <- mkSqliteSessionStore conn
+            sess <- readySession
+            now <- getCurrentTime
+            let tools = [Base.DeclaredToolSpec "lookup_stock" "Latest price" (Aeson.object [("type", Aeson.String "object")])]
+                meta0 = (freshSessionMeta sess.sessionId now){smTools = tools}
+            Right stored <- backend.sbCompareAndStore meta0 sess
+            Just (_, loaded) <- backend.sbLoadMeta sess.sessionId
+            loaded.smTools @?= tools
+            -- an unconditional store keeps them
+            backend.sbStore sess.sessionId sess
+            Just (_, again) <- backend.sbLoadMeta sess.sessionId
+            again.smTools @?= tools
+            Aeson.fromJSON (Aeson.toJSON stored) @?= Aeson.Success stored
+            -- a session without tools does not mention them
+            let none = (freshSessionMeta sess.sessionId now)
+            KeyMap.member "tools" (case Aeson.toJSON none of Aeson.Object o -> o; _ -> KeyMap.empty) @?= False
         , testCase "migrations run once" $ do
             conn <- open ":memory:"
             initializeSessionSchema conn
             initializeSessionSchema conn
             versions <- query_ conn "SELECT version FROM schema_migrations WHERE component = 'sessions' ORDER BY version" :: IO [Only Int]
-            map fromOnly versions @?= [1, 2, 3, 4, 5]
+            map fromOnly versions @?= [1, 2, 3, 4, 5, 6]
         ]
 
 -------------------------------------------------------------------------------

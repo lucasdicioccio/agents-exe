@@ -101,7 +101,9 @@ import System.Agents.SessionStore (
     SessionQuery (..),
     VersionConflict (..),
     decodeSecurity,
+    decodeSessionTools,
     encodeSecurity,
+    encodeSessionTools,
     noLabels,
  )
 
@@ -210,6 +212,11 @@ sessionMigrations =
             , "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS run_lease_until TIMESTAMPTZ"
             , "CREATE INDEX IF NOT EXISTS idx_sessions_run_lease ON sessions(run_lease_until) WHERE run_owner IS NOT NULL"
             ]
+    , -- The tools declared for one session only (POST /v1/sessions @tools@).
+      PgMigration 5 $
+        statements
+            [ "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS tools TEXT NOT NULL DEFAULT '[]'"
+            ]
     ]
 
 continuationMigrations :: [PgMigration]
@@ -282,12 +289,12 @@ nowMicros = do
     pure t{utctDayTime = fromInteger (floor (utctDayTime t * 1000000)) / 1000000}
 
 metaColumns :: Query
-metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security"
+metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools"
 
-type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text)
+type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text)
 
 metaFromRow :: MetaRow -> Maybe SessionMeta
-metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security)) = do
+metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools)) = do
     uuid <- UUID.fromText sid
     pure
         SessionMeta
@@ -302,6 +309,7 @@ metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, u
             , smUpdatedAt = updated
             , smParams = fromMaybe mempty (decodeJson params)
             , smSecurity = decodeSecurity security
+            , smTools = decodeSessionTools tools
             }
 
 storeLabelled :: Connection -> SessionLabels -> SessionId -> Session -> IO ()
@@ -341,15 +349,15 @@ compareAndStore conn meta sess = do
     let sid = sessionIdText meta.smSessionId
         columns =
             (now, encodeJson sess, meta.smAgent, sessionIdText <$> meta.smParent)
-                :. (meta.smOwner, sessionStatusText meta.smStatus, meta.smStatusDetail, encodeJson meta.smParams, encodeSecurity meta.smSecurity)
+                :. (meta.smOwner, sessionStatusText meta.smStatus, meta.smStatusDetail, encodeJson meta.smParams, encodeSecurity meta.smSecurity, encodeSessionTools meta.smTools)
     rows <-
         if meta.smVersion == 0
             then
                 query
                     conn
                     "INSERT INTO sessions\
-                    \ (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security)\
-                    \ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)\
+                    \ (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools)\
+                    \ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)\
                     \ ON CONFLICT (session_id) DO UPDATE SET\
                     \ updated_at = excluded.updated_at,\
                     \ json = excluded.json,\
@@ -360,7 +368,8 @@ compareAndStore conn meta sess = do
                     \ status_detail = excluded.status_detail,\
                     \ version = sessions.version + 1,\
                     \ params = excluded.params,\
-                    \ security = excluded.security\
+                    \ security = excluded.security,\
+                    \ tools = excluded.tools\
                     \ WHERE sessions.version = 0\
                     \ RETURNING version, created_at"
                     ((sid, now) :. columns)
@@ -369,7 +378,7 @@ compareAndStore conn meta sess = do
                     conn
                     "UPDATE sessions SET\
                     \ updated_at = ?, json = ?, agent_slug = ?, parent_session_id = ?,\
-                    \ owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?\
+                    \ owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?, tools = ?\
                     \ WHERE session_id = ? AND version = ?\
                     \ RETURNING version, created_at"
                     (columns :. (sid, meta.smVersion))
