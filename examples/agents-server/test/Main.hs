@@ -1309,6 +1309,10 @@ uiPageTest = do
               "id='check-token'"
             , "checkToken"
             , "location.reload()"
+            , -- on a narrow screen the sidebar is a drawer behind a header toggle
+              "id='nav'"
+            , "@media (max-width:720px)"
+            , "nav-open"
             ]
 
 {- | The icon is embedded in the binary and public: a browser asks for it on
