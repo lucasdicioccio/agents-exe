@@ -1313,6 +1313,8 @@ uiPageTest = do
               "id='nav'"
             , "@media (max-width:720px)"
             , "nav-open"
+            , -- a long session list scrolls instead of squashing its items
+              "#sessions li{flex:none;"
             ]
 
 {- | The icon is embedded in the binary and public: a browser asks for it on
