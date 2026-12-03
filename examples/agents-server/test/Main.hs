@@ -1305,6 +1305,10 @@ uiPageTest = do
             , "paramValues"
             , -- the project icon
               "rel='icon'"
+            , -- the token's Check button: verify with one call, reload on success
+              "id='check-token'"
+            , "checkToken"
+            , "location.reload()"
             ]
 
 {- | The icon is embedded in the binary and public: a browser asks for it on
