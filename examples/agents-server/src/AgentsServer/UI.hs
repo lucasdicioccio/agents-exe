@@ -59,7 +59,10 @@ uiPage =
         , "button{cursor:pointer;background:#303235}button:hover{background:#3a3d40}"
         , "button.primary{background:var(--accent);color:#11151f;border-color:transparent;font-weight:600}"
         , "#sessions{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:4px;margin:0;padding:0;list-style:none}"
-        , "#sessions li{padding:8px 10px;border-radius:8px;cursor:pointer;font-size:13px;color:var(--dim);"
+        , -- flex:none: an item that clips (overflow:hidden) may otherwise shrink
+          -- below its text when the list is longer than the sidebar, instead of
+          -- the list scrolling.
+          "#sessions li{flex:none;padding:8px 10px;border-radius:8px;cursor:pointer;font-size:13px;color:var(--dim);"
         , "white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
         , "#sessions li:hover{background:#2b2d2f}#sessions li.on{background:#2b2d2f;color:var(--fg)}"
         , "main{flex:1;display:flex;flex-direction:column;min-width:0}"
