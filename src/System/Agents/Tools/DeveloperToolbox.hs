@@ -109,6 +109,7 @@ module System.Agents.Tools.DeveloperToolbox (
     validateAllHunks,
     locateHunk,
     locateAllHunks,
+    HunkLocation (..),
     applyHunk,
 
     -- * Config-based template functions (exposed for testing)

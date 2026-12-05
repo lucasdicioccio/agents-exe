@@ -78,7 +78,8 @@ tests =
         "DeveloperToolbox Patch Tests"
         [ testCase "Simple replacement patch succeeds" testSimpleReplacementPatch
         , testCase "Missing blank line in context fails" testBlankLineContextMismatch
-        , testCase "Wrong trailing context fails" testTrailingContextMismatch
+        , testCase "Wrong trailing context is ignored by fuzz" testTrailingContextMismatch
+        , testCase "Wrong context on both sides of a one-line change fails" testBothSidesTooLittleLeft
         , testCase "Haskell comment removal is parsed correctly" testHaskellCommentRemoval
         , testCase "Multi-hunk patch with line insertions succeeds" testMultiHunkNoDrift
         , testCase "Expected snapshot mismatch is rejected" testExpectedSnapshotMismatch
@@ -91,6 +92,12 @@ tests =
         , testCase "Nearest match to the header wins" testOffsetNearestWins
         , testCase "Context found nowhere still reports mismatch at header" testOffsetNoMatch
         , testCase "Located hunks that overlap are rejected" testOffsetOverlap
+        , testCase "Exact match reports zero fuzz" testFuzzZeroWhenExact
+        , testCase "Guessed leading context line is ignored" testFuzzLeadingGuess
+        , testCase "Fuzz combines with an off-by-N header" testFuzzWithOffset
+        , testCase "Guessed context on both sides is ignored" testFuzzBothSides
+        , testCase "Inner context mismatch is not fuzzed" testFuzzNotInner
+        , testCase "Removed line mismatch is not fuzzed" testFuzzNotRemoved
         ]
 
 -- | Baseline: a well-formed patch with exact context applies cleanly.
@@ -162,9 +169,9 @@ testBlankLineContextMismatch = withTempDir $ \tmpDir ->
                 @?= Text.unlines
                     ["module Main where", "", "import Foo", "", "main = return ()"]
 
--- | Reproduces the trailing-context failure mode: a patch that guesses the
--- closing context incorrectly (e.g. a ')' that does not exist in the file) is
--- rejected.
+-- | A patch that guesses the closing context incorrectly (e.g. a ')' that
+-- does not exist in the file) still applies: the last context line is
+-- ignored (fuzz 1) and the file keeps its actual line there.
 testTrailingContextMismatch :: Assertion
 testTrailingContextMismatch = withTempDir $ \tmpDir ->
     withTestFile
@@ -186,12 +193,22 @@ testTrailingContextMismatch = withTempDir $ \tmpDir ->
                         ]
             result <- applyPatch toolbox filePath patch Nothing
             case result of
-                Right _ -> assertFailure "Expected PatchContextMismatch for wrong trailing context"
-                Left (PatchValidationError (PatchContextMismatch line _ _ _)) ->
-                    line @?= 3
-                Left err ->
-                    assertFailure $
-                        "Expected PatchContextMismatch, got: " ++ show err
+                Left err -> assertFailure $ show err
+                Right patchResult -> do
+                    patchHunkOffsets patchResult @?= [0]
+                    patchHunkFuzz patchResult @?= [1]
+                    content <- Text.readFile filePath
+                    Text.lines content
+                        @?= ["takeParent :: Path -> Path", "takeParent path = takeDirectory path", "", "filterPath :: Path -> Bool"]
+
+-- | Both context lines of a one-line change are wrong: ignoring them would
+-- leave a single checked line for two ignored ones, so the hunk fails.
+testBothSidesTooLittleLeft :: Assertion
+testBothSidesTooLittleLeft = do
+    result <- applyAndRead tenLines (Text.unlines ["@@ -4,3 +4,3 @@", " x4", "-l5", "+L5", " x6"])
+    case result of
+        Left (PatchValidationError (PatchContextMismatch line _ _ _)) -> line @?= 4
+        other -> assertFailure $ "Expected PatchContextMismatch, got: " ++ show other
 
 -- | Removed lines that start with '--' (typical of Haskell comments) must not
 -- be confused with the '--- a/file' header.  This is a regression test for a
@@ -430,3 +447,72 @@ testOffsetOverlap = do
     case result of
         Left (PatchValidationError (PatchHunkOverlap _ _)) -> pure ()
         other -> assertFailure $ "Expected PatchHunkOverlap, got: " ++ show other
+
+-- | Apply a patch and return its offsets, fuzz and the file's lines afterwards.
+applyAndReadFuzz :: Text -> Text -> IO (Either DeveloperToolError ([Int], [Int], [Text]))
+applyAndReadFuzz original patch = withTempDir $ \tmpDir ->
+    withTestFile tmpDir original $ \filePath -> do
+        toolbox <- patchToolbox
+        result <- applyPatch toolbox filePath patch Nothing
+        content <- Text.readFile filePath
+        pure $ fmap (\r -> (patchHunkOffsets r, patchHunkFuzz r, Text.lines content)) result
+
+testFuzzZeroWhenExact :: Assertion
+testFuzzZeroWhenExact = do
+    result <- applyAndReadFuzz tenLines (Text.unlines ["@@ -3,3 +3,3 @@", " l6", "-l7", "+L7", " l8"])
+    case result of
+        Left err -> assertFailure $ show err
+        Right (offsets, fuzz, _) -> do
+            offsets @?= [3]
+            fuzz @?= [0]
+
+testFuzzLeadingGuess :: Assertion
+testFuzzLeadingGuess = do
+    -- Files sweep #2: the model read l4..l6 and guessed line 3.
+    result <- applyAndReadFuzz tenLines (Text.unlines ["@@ -3,4 +3,4 @@", " guessed", " l4", "-l5", "+L5", " l6"])
+    case result of
+        Left err -> assertFailure $ show err
+        Right (offsets, fuzz, lines') -> do
+            offsets @?= [0]
+            fuzz @?= [1]
+            take 7 lines' @?= ["l1", "l2", "l3", "l4", "L5", "l6", "l7"]
+            length lines' @?= 10
+
+testFuzzWithOffset :: Assertion
+testFuzzWithOffset = do
+    -- The header says 1, the hunk (with its guessed first line) belongs at 6.
+    result <- applyAndReadFuzz tenLines (Text.unlines ["@@ -1,4 +1,4 @@", " guessed", " l7", "-l8", "+L8", " l9"])
+    case result of
+        Left err -> assertFailure $ show err
+        Right (offsets, fuzz, lines') -> do
+            offsets @?= [5]
+            fuzz @?= [1]
+            drop 5 lines' @?= ["l6", "l7", "L8", "l9", "l10"]
+
+testFuzzBothSides :: Assertion
+testFuzzBothSides = do
+    let patch = Text.unlines ["@@ -3,5 +3,5 @@", " guessed", " l4", "-l5", "+L5", " l6", " guessed too"]
+    result <- applyAndReadFuzz tenLines patch
+    case result of
+        Left err -> assertFailure $ show err
+        Right (offsets, fuzz, lines') -> do
+            offsets @?= [0]
+            fuzz @?= [2]
+            take 8 lines' @?= ["l1", "l2", "l3", "l4", "L5", "l6", "l7", "l8"]
+
+testFuzzNotInner :: Assertion
+testFuzzNotInner = do
+    -- The context between the two changes is wrong: never ignored.
+    let patch = Text.unlines ["@@ -4,5 +4,5 @@", " l4", "-l5", "+L5", " WRONG", "-l7", "+L7", " l8"]
+    result <- applyAndReadFuzz tenLines patch
+    case result of
+        Left (PatchValidationError (PatchContextMismatch line _ _ _)) -> line @?= 6
+        other -> assertFailure $ "Expected PatchContextMismatch, got: " ++ show other
+
+testFuzzNotRemoved :: Assertion
+testFuzzNotRemoved = do
+    let patch = Text.unlines ["@@ -4,4 +4,4 @@", " l4", " l5", "-WRONG", "+L6", " l7"]
+    result <- applyAndReadFuzz tenLines patch
+    case result of
+        Left (PatchValidationError (PatchContextMismatch line _ _ _)) -> line @?= 6
+        other -> assertFailure $ "Expected PatchContextMismatch, got: " ++ show other

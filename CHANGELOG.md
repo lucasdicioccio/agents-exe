@@ -91,6 +91,12 @@
 - `patch-file`: the tool schema and `help` now say context lines start with a single space and that the `@@ -START` line must be the exact line of the hunk's first context or removed line; the `help` example is a hunk with context. The old text said context lines have no prefix, which breaks on indented code
 - `ranges` describes the read and write meanings separately; `session_id` is declared once (it was declared twice and the read-side description was lost); the tool description names `read-file-range`, `write-file-range` and `patch-file` when they are enabled
 
+#### patch-file: fuzz for an outer context line that was not read
+- A hunk that matches nowhere, even with the offset search, is searched for again ignoring its first context line, then its last, then both (fuzz of at most one line per side). Ignored lines stay in the file as they are; removed lines and context between changes must still match exactly; fuzz is not used when it would leave a hunk with no more checked lines than ignored ones. In Files sweep #2 (https://github.com/lucasdicioccio/agents-exe/pull/656) the model read lines 1330-1340 and wrote a hunk whose first context line, 1329, it had guessed; that cost 2 to 4 extra calls per run
+- The tool schema, `help` and `documentation/tools.md` now say context lines must be copied from lines actually read, never guessed from just outside the range read
+- `PatchResult` has `patchHunkFuzz` (JSON `hunkFuzz`): per hunk, the number of context lines ignored
+- Library: `locateHunk` and `locateAllHunks` return a `HunkLocation` (offset and fuzz) instead of an `Int` offset
+
 #### patch-file: offset search for off-by-N hunk headers
 - A hunk that does not match at its `@@` line is applied at the nearest place where its context and removed lines match exactly (no fuzz); later hunks start their search from the previous hunk's offset. A hunk found nowhere fails as before, with the mismatch reported at its header line
 - `PatchResult` has `patchHunkOffsets` (JSON `hunkOffsets`): per hunk, found line minus header line
