@@ -152,6 +152,7 @@ library agents-lib
                     , System.Agents.Tools.PostgRESToolbox
                     , System.Agents.Tools.ScriptProcess
                     , System.Agents.Tools.ScriptRuntime
+                    , System.Agents.Tools.ScriptRuntime.Options
                     , System.Agents.Tools.ScriptService
                     , System.Agents.Tools.ScriptCheck
                     , System.Agents.Tools.Capability
@@ -523,6 +524,7 @@ executable agents-server
     main-is:          Main.hs
     ghc-options:      -threaded
     build-depends:    base >=4.20,
+                      agents-lib,
                       agents-server-internal,
                       aeson,
                       optparse-applicative
@@ -547,6 +549,7 @@ test-suite agents-server-tests
                       http-client,
                       http-types,
                       network,
+                      optparse-applicative,
                       tasty,
                       tasty-hunit,
                       temporary,
