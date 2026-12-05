@@ -38,6 +38,7 @@ import System.IO (BufferMode (..), hSetBuffering, stderr, stdout)
 import System.Agents.Base (Agent (..), AgentDescription (..), ExtraAgentRef (..))
 import System.Agents.Tools.Params.Types (ProcessParams, ProcessValue (..))
 import qualified System.Agents.Tools.ScriptRuntime as ScriptRuntime
+import System.Agents.Tools.ScriptRuntime.Options (parseToolRuntimeOptions)
 import qualified System.Agents.Tools.Landlock as Landlock
 import System.Agents.CLI.Aliases (AliasDefinition)
 import System.Agents.CLI.Base (makeFileJsonTracer, makeShowLogFileTracer)
@@ -1409,46 +1410,6 @@ parseProgOptions argparserargs =
             )
         <*> pure argparserargs.defaultTemplateLibraries
         <*> parseToolRuntimeOptions
-
-{- | The operator's side of a bash tool's v2 @runtime@
-(@todos/bash-tools-v2.md@ §1.2, §1.4): nothing is configured by default, and
-a tool that declares @envdir@, @run_as@ or @sandbox@ fails to load until the
-matching option is given.
--}
-parseToolRuntimeOptions :: Parser ScriptRuntime.ToolRuntimeConfig
-parseToolRuntimeOptions =
-    ScriptRuntime.ToolRuntimeConfig
-        <$> optional
-            ( strOption
-                ( long "envdir-root"
-                    <> metavar "DIR"
-                    <> help "Directory holding the envdirs bash tools may declare (runtime.envdir: one subdirectory per tool, one file per variable)"
-                )
-            )
-        <*> optional
-            ( option
-                (eitherReader ScriptRuntime.parseRunAsMechanism)
-                ( long "run-as-mechanism"
-                    <> metavar "setpriv|sudo|runuser"
-                    <> help "How bash tools declaring runtime.run_as are run as their user"
-                )
-            )
-        <*> optional
-            ( option
-                (eitherReader ScriptRuntime.parseSandboxMechanism)
-                ( long "sandbox"
-                    <> metavar "bwrap|landlock|auto"
-                    <> help "How bash tools declaring runtime.sandbox are confined (auto: bwrap where it works, else landlock)"
-                )
-            )
-        <*> many
-            ( option
-                (eitherReader ScriptRuntime.parseBackendOverride)
-                ( long "backend"
-                    <> metavar "CAPABILITY=BACKEND"
-                    <> help "Try this backend of a capability first (its file name, e.g. web_read=read-curl); repeatable; an unknown name is ignored"
-                )
-            )
 
 {- | Parse @--set@/@--set-json@/@--pin@/@--pin-json@ (all repeatable) into
 'ProcessParams'. The @-json@ variant accepts any JSON value; the plain

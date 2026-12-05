@@ -7,6 +7,7 @@
 module AgentsServer.Server (
     ServerOptions (..),
     serverOptions,
+    agentsServerOptions,
     runServer,
 
     -- * Reusing the server flags from another executable (@agents-exe serve@)
@@ -47,6 +48,8 @@ import System.Agents.Host.Runner (recoverOnStartup, withSessionRunner)
 import System.Agents.Postgres (isPostgresUrl, withPostgresStores)
 import System.Agents.Session.Types (IsolationSpec (..))
 import System.Agents.Tools.Params.Types (ProcessParams, ProcessValue (..))
+import System.Agents.Tools.ScriptRuntime (ToolRuntimeConfig)
+import System.Agents.Tools.ScriptRuntime.Options (parseToolRuntimeOptions)
 
 data ServerOptions = ServerOptions
     { soAgentFiles :: [FilePath]
@@ -115,6 +118,16 @@ serverOptions =
         <*> apiKeysOption
         <*> serverFlags "agents-server.db"
         <*> parseProcessParamsOptions
+
+{- | The @agents-server@ command line: 'serverOptions' and the bash tools'
+runtime options (@--sandbox@, @--envdir-root@, @--run-as-mechanism@,
+@--backend@), which the caller applies with
+'System.Agents.Tools.ScriptRuntime.setToolRuntimeConfig' before 'runServer'.
+@agents-exe serve@ uses 'serverOptions' alone: there these options are
+global, given before @serve@.
+-}
+agentsServerOptions :: Parser (ServerOptions, ToolRuntimeConfig)
+agentsServerOptions = (,) <$> serverOptions <*> parseToolRuntimeOptions
 
 -- | @--agent-file@, repeatable, required at least once (as for @agents-server@).
 agentFileOption :: Parser [FilePath]

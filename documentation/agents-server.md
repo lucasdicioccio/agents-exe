@@ -45,6 +45,10 @@ cabal run agents-server -- \
 | `--socket PATH` | (none) | Also listen on this Unix domain socket, in addition to `--bind`/`--port`. A stale file at the path is removed at start; the socket is created with mode `0600`. Requests over it carry no `Origin` header and need no bearer token beyond what `--auth-tokens` imposes elsewhere: the socket, and who can reach it on the filesystem, is the trust boundary. Closed and unlinked on shutdown. |
 | `--owner-api-keys OWNER=FILE` | (none) | This owner's sessions call the LLM with the keys in `FILE` instead of the ones in `--api-keys`. Repeatable. Needs `--auth-tokens`. See [API keys per owner](#api-keys-per-owner). |
 | `--isolate-tools docker:IMAGE\|process:PATH` | (none) | Run bash and MCP tool calls outside the server process. See [Isolating tool calls](#isolating-tool-calls). |
+| `--sandbox bwrap\|landlock\|auto` | (none) | How bash tools declaring `runtime.sandbox` are confined. Without it such a tool fails its agent's load. See [Sandboxing bash tools](#sandboxing-bash-tools). |
+| `--envdir-root DIR` | (none) | Directory of the envdirs bash tools may declare (`runtime.envdir`). See [Sandboxing bash tools](#sandboxing-bash-tools). |
+| `--run-as-mechanism setpriv\|sudo\|runuser` | (none) | How bash tools declaring `runtime.run_as` are run as their user. See [Sandboxing bash tools](#sandboxing-bash-tools). |
+| `--backend CAPABILITY=BACKEND` | (none) | Try this backend of a capability first. Repeatable. See [Sandboxing bash tools](#sandboxing-bash-tools). |
 | `--set NAME=VALUE`, `--set-json NAME=JSON` | (none) | Set a process-scope parameter value, shared by every session. Repeatable. See [Parameters](#parameters). |
 | `--pin NAME=VALUE`, `--pin-json NAME=JSON` | (none) | Like `--set`, but sessions cannot override it. Repeatable. See [Parameters](#parameters). |
 
@@ -80,7 +84,10 @@ shares agents-exe's global `--api-keys`, `--set`/`--pin`/`--set-json`/
 `--auth-tokens`, `--stream-tokens`, `--admin-owners`, `--no-ui`,
 `--cors-origin`, `--socket`, `--owner-api-keys`, `--isolate-tools`); `--db`
 defaults next to the resolved sessions
-directory instead of `./agents-server.db`:
+directory instead of `./agents-server.db`. The bash-tool runtime options
+(`--sandbox`, `--envdir-root`, `--run-as-mechanism`, `--backend`) are
+agents-exe global options there, given before `serve`
+(`agents-exe --sandbox bwrap serve …`):
 
 ```bash
 agents-exe --agent-file ./weather.json serve --port 8080
@@ -1134,6 +1141,40 @@ What is not:
   filesystem restriction beyond what the image and your Docker setup give.
 * It is off unless the flag is given, and applies to this server only:
   `agents-exe run` and the TUI's own loop run tools in-process.
+
+## Sandboxing bash tools
+
+A bash tool (protocol 2) can declare a `runtime` the operator has to
+configure: `sandbox` (filesystem, network and `/tmp` confinement), `envdir`
+(secrets read from a directory) and `run_as` (another user). The server
+never guesses: a tool declaring one fails its agent's load, and the server
+does not start, until the matching option is given. `agents-server` takes
+the same options as `agents-exe`, with the same meanings
+([tools.md](tools.md), `todos/bash-tools-v2.md` §1.2):
+
+```bash
+agents-server --agent-file ./workbench.json --sandbox bwrap
+```
+
+| Option | For tools declaring |
+|---|---|
+| `--sandbox bwrap\|landlock\|auto` | `runtime.sandbox`. `auto` picks bwrap where it works, else Landlock. |
+| `--envdir-root DIR` | `runtime.envdir`: `DIR/<name>/` holds one file per variable. |
+| `--run-as-mechanism setpriv\|sudo\|runuser` | `runtime.run_as`. |
+| `--backend CAPABILITY=BACKEND` | Capabilities with several backends: try this one first. Repeatable. |
+
+They apply to every agent the server loads, including stored agents, and are
+read before the first agent file is loaded, so load-time checks see them.
+
+* Landlock cannot honour `net: "none"` or `tmp: "private"`: under
+  `--sandbox landlock` (or `auto` resolving to Landlock) a tool asking for
+  either fails to load. Use bwrap for those.
+* Under Landlock a tool is started by re-executing the server binary as its
+  launcher (`agents-server __agents-exe-landlock-exec …`), which confines
+  itself and then executes the tool. bwrap has no such step.
+* With `--isolate-tools`, bash tool calls go to the worker and these options
+  do not confine them there: the worker's own setup does. They still decide
+  whether the tool loads.
 
 ---
 

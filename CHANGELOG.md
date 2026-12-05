@@ -4,6 +4,12 @@
 
 ### New Features
 
+#### agents-server: bash-tool runtime options
+- `agents-server` accepts `--sandbox bwrap|landlock|auto`, `--envdir-root DIR`, `--run-as-mechanism setpriv|sudo|runuser` and `--backend CAPABILITY=BACKEND`, as `agents-exe` does. Before, it could not load a bash tool declaring `runtime.sandbox`, `envdir` or `run_as` at all; `agents-exe … serve` already could
+- The parser is shared: `System.Agents.Tools.ScriptRuntime.Options.parseToolRuntimeOptions`, and `AgentsServer.Server.agentsServerOptions` for the server's whole command line
+- Under `--sandbox landlock`, `agents-server` re-executes itself as the Landlock launcher, as `agents-exe` does
+- See `documentation/agents-server.md` (Sandboxing bash tools)
+
 #### Developer toolbox: `search-files`
 - A new capability, `search-files`, finds the lines matching a pattern (a literal substring, or a POSIX extended regex with `regex: true`; `ignore_case` optional) in a file or in every file under a directory, and returns them with their line numbers: `N<TAB>text` for a file, `path:N<TAB>text` for a directory (`name_patterns` filters file names). Since whole-file reads are capped, the file tools had no way to locate a symbol and models paged through files blind (12 to 21 calls on a rename in Files sweep #1, https://github.com/lucasdicioccio/agents-exe/pull/649)
 - Results are capped like reads: `max_results` (default 50, at most 200) and 16 KB, with `truncated` and a `hint`. The path and every file read go through the toolbox's file sandbox; hidden entries, binary files and files over 16 MB are skipped

@@ -37,7 +37,7 @@ import qualified Network.Socket.ByteString as NSB
 import qualified Network.Wai as Wai
 import Network.Wai.Handler.Warp (testWithApplication)
 import Prod.Tracer (silent)
-import System.Directory (doesDirectoryExist, doesFileExist, getPermissions, setOwnerExecutable, setPermissions)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getPermissions, setOwnerExecutable, setPermissions)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Timeout (timeout)
@@ -47,8 +47,10 @@ import Test.Tasty.HUnit
 import AgentsServer.Api
 import AgentsServer.Auth (authTokensFromList, authenticate, bearerToken, loadAuthTokens, tokenDigest)
 import AgentsServer.Log (silentLogger)
-import AgentsServer.Server (ServerOptions (..), runServer)
-import Control.Exception (IOException, try)
+import AgentsServer.Server (ServerOptions (..), agentsServerOptions, runServer)
+import Control.Exception (IOException, SomeException, finally, try)
+import qualified Options.Applicative as Options
+import qualified System.Agents.Tools.ScriptRuntime as ScriptRuntime
 import System.Agents.AgentFactory (Completion)
 import System.Agents.Host
 import System.Agents.Host.Runner (withSessionRunner)
@@ -82,6 +84,7 @@ main =
             , testCase "without an API keys file, the LLM is called without authentication" noApiKeysTest
             , testCase "admins store agents, which serve sessions and MCP until deleted" storedAgentsTest
             , testCase "a stored agent carries its bash tools and names stored helpers" storedAgentFilesTest
+            , testCase "a bash tool declaring runtime.sandbox loads only with --sandbox" sandboxOptionTest
             , testCase "without admin owners, storing agents is disabled" agentEditsDisabledTest
             , testCase "replacing or deleting a stored agent stops its MCP server" storedAgentMcpReleaseTest
             , testCase "the openapi document covers every route and resolves" openApiTest
@@ -1181,6 +1184,48 @@ storedAgentFilesTest = do
                 , "type" .= ("function" :: Text)
                 , "function" .= Aeson.object ["name" .= name, "arguments" .= ("{}" :: Text)]
                 ]
+
+{- | @agents-server@'s bash-tool runtime options: a tool declaring
+@runtime.sandbox@ fails the agent's load without @--sandbox@ (never run
+unconfined), loads with @--sandbox bwrap@, and is refused under
+@--sandbox landlock@, which cannot honour @net: none@. Loading does not run
+bwrap, so this needs none installed.
+-}
+sandboxOptionTest :: Assertion
+sandboxOptionTest =
+    flip finally (ScriptRuntime.setToolRuntimeConfig ScriptRuntime.defaultToolRuntimeConfig) $
+        withSystemTempDirectory "agents-server-sandbox" $ \root -> do
+            let tools = root </> "tools"
+                tool = tools </> "sandboxed.sh"
+            createDirectoryIfMissing True tools
+            writeFile tool $
+                unlines
+                    [ "#!/bin/sh"
+                    , "case \"$1\" in"
+                    , "  describe) echo '{\"protocol\": 2, \"slug\": \"sandboxed\", \"description\": \"confined\", \"args\": [], \"runtime\": {\"sandbox\": {\"fs\": {\"read\": [], \"write\": []}, \"net\": \"none\", \"tmp\": \"private\"}}}' ;;"
+                    , "  run) echo confined ;;"
+                    , "esac"
+                    ]
+            perms <- getPermissions tool
+            setPermissions tool (setOwnerExecutable True perms)
+            let extra = Char8.unpack (LByteString.toStrict (Aeson.encode (Aeson.object ["toolDirectory" .= tools])))
+                serveWith name args = do
+                    let dir = root </> name
+                    createDirectoryIfMissing True dir
+                    (_, runtime) <- case Options.execParserPure Options.defaultPrefs (Options.info agentsServerOptions mempty) (["--agent-file", dir </> "agent.json"] <> args) of
+                        Options.Success parsed -> pure parsed
+                        _ -> assertFailure ("agents-server refused " <> show args)
+                    ScriptRuntime.setToolRuntimeConfig runtime
+                    try $
+                        withServerConfigIn dir Nothing extra (\c -> c{hcCompletion = Just (const mockCompletion)}) id $ \srv -> do
+                            (_, agents) <- call srv "GET" "/v1/agents" Nothing
+                            pure ("bash_sandboxed" `ByteString.isInfixOf` LByteString.toStrict (Aeson.encode agents))
+            unconfigured :: Either SomeException Bool <- serveWith "none" []
+            assertBool "without --sandbox the agent fails to load" (either (const True) (const False) unconfigured)
+            bwrap :: Either SomeException Bool <- serveWith "bwrap" ["--sandbox", "bwrap"]
+            either (assertFailure . ("with --sandbox bwrap the agent should load: " <>) . show) (assertBool "the sandboxed tool is listed") bwrap
+            landlock :: Either SomeException Bool <- serveWith "landlock" ["--sandbox", "landlock"]
+            assertBool "--sandbox landlock cannot honour net: none" (either (const True) (const False) landlock)
 
 storedConfig :: [Aeson.Pair] -> Aeson.Value
 storedConfig extra =
