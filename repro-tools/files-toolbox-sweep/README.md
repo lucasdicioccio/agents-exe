@@ -23,8 +23,10 @@ python3 repro-tools/files-toolbox-sweep/tokens.py "$SWEEP_OUT"
 
 `sweep.sh` writes the fixture (`src/System/Agents/ToolRegistration.hs` at
 `FIXTURE_REV`, default `4471a94`) to `$SWEEP_OUT/fixture.hs` once, then runs
-tasks 1 to 5 for each rep. Runs are sequential: `run1.sh` moves the newest
-saved session out of `~/.config/agents-exe/sessions` into the run directory.
+tasks 1 to 5 for each rep. `run1.sh` writes an `agents-exe.cfg.json` in each
+run directory whose `sessions.writeLocation` keeps the saved session there (it
+ends up as `session.json`), so nothing is written to `~/.config/agents-exe`.
+Runs are sequential.
 To compare two builds, run the sweep once per binary with a different label.
 
 ## Tasks
@@ -202,3 +204,104 @@ No configuration reaches the 4/5 bar in every rep (main/fs: 3, 4, 4).
   the window the model reads covers the hunk.
 - Rerun the `developer` Name variant and rep 3 of `SEARCH=0` once the model
   server is healthy. With the schema fix in, rerun `SEARCH=0` as a clean baseline.
+
+## Results of sweep #3 (Qwen/Qwen3.6-35B-A3B, 5 tasks x 3 reps)
+
+Build: **main** at `4d3a922`, with the two sweep #2 follow-ups: #661
+(patch-file accepts a hunk whose outer context line was not read, with fuzz)
+and #662 (the Developer toolbox describes only its enabled capabilities and
+checks the capability before its arguments). Same fixture (`4471a94`),
+prompts and grading as sweeps #1 and #2. The model server stayed healthy: all
+45 runs completed, at about 2 minutes per rep with search.
+
+`run1.sh` now writes the session into the run directory (an
+`agents-exe.cfg.json` with `sessions.writeLocation`) instead of moving it out
+of `~/.config/agents-exe/sessions`.
+
+| build | toolbox `Name` | search-files | runs | correct | one-shot | per rep | prompt tokens/run (median) | largest prompt (median) |
+|---|---|---|---|---|---|---|---|---|
+| sweep #2 main (`f9e258f`) | `fs` | on | 15 | 14/15 | 11/15 | 3, 4, 4 | 21k | 6k |
+| main (`4d3a922`) | `fs` | on | 15 | **15/15** | 11/15 | 4, 4, 3 | **13k** | 4k |
+| main (`4d3a922`) | `fs` | off (`SEARCH=0`) | 15 | 13/15 | 8/15 | 3, 2, 3 | 83k | 17k |
+| main (`4d3a922`) | `developer` | on | 15 | 12/15 | 10/15 | 2, 4, 4 | 16k | 4k |
+
+**main, Name `fs`, search on**
+
+| task | correct | one-shot | calls per run | errors |
+|---|---|---|---|---|
+| 1 rename | 3/3 | 1/3 | 7, 13, 8 | hunk overlap, block/range count, missing `capability` |
+| 2 import | 3/3 | 3/3 | 5, 3, 4 | - |
+| 3 delete | 3/3 | 2/3 | 4, 3, 3 | missing contentBlocks |
+| 4 patch | 3/3 | 2/3 | 3, 3, 7 | patch context x2 (escaped quotes), block/range count |
+| 5 create | 3/3 | 3/3 | 3, 1, 1 | - |
+
+**main, Name `fs`, `SEARCH=0`**
+
+| task | correct | one-shot | calls per run | errors |
+|---|---|---|---|---|
+| 1 rename | 2/3 | 1/3 | 15, 7, 13 | missing contentBlocks, contentBlocks as a bare string, patch context |
+| 2 import | 3/3 | 2/3 | 3, 3, 6 | missing contentBlocks |
+| 3 delete | 2/3 | 1/3 | 16, 17, 22 | missing contentBlocks x2, block/range count, file not found x2 (a guessed path, a directory) |
+| 4 patch | 3/3 | 2/3 | 5, 20, 4 | unknown capability `read-file_range` |
+| 5 create | 3/3 | 2/3 | 1, 1, 10 | a wandering run: read of a directory, edit-session errors x4, patch without `patch` |
+
+**main, Name `developer`, search on**
+
+| task | correct | one-shot | calls per run | errors |
+|---|---|---|---|---|
+| 1 rename | 2/3 | 2/3 | 11, 8, 7 | - (one run renamed in the wrong function) |
+| 2 import | 3/3 | 3/3 | 2, 6, 4 | - |
+| 3 delete | 3/3 | 3/3 | 4, 3, 3 | - |
+| 4 patch | 3/3 | 2/3 | 5, 3, 4 | patch context (invented context lines) |
+| 5 create | 0/3 | 0/3 | 1, 1, 1 | - (three empty bullets, `- `, every time) |
+
+Task 5 was rerun 5 more times per Name (reps 4 to 8, outside the tables):
+`developer` 5/5 correct and 4/5 one-shot, `fs` 5/5 correct and 4/5 one-shot
+(each Name's miss: a `search-files` call without `pattern`).
+
+### Findings
+
+1. **`SEARCH=0` is now a clean baseline.** No run called `search-files`, and
+   the one unknown-capability error (`read-file_range`) listed only the
+   three enabled capabilities. #662 works. Without search the model pages
+   through the file (109 reads in 15 runs, against 23 with search): 8/15
+   one-shot at 83k prompt tokens per run, close to sweep #1's main (9/15 at
+   38k: it read 400-line pages; here it reads smaller windows, more often).
+   With search: 11/15 at 13k. search-files is worth keeping on: 6x fewer
+   prompt tokens, 3 more one-shots, 2 more correct files.
+2. **Name `developer` works.** The tool is `developer_developer` and no run
+   got "Tool not found" (sweep #1: 7/15 runs broken by the stuttered name).
+   #650 is confirmed. Its one-shot count, 10/15, is not a Name effect: all
+   three misses on task 5 wrote empty bullets (`- ` x3), a reading of
+   "three bullet points" that the grader rejects, and 5 more task 5 runs
+   with this Name were all correct. Counting task 5 out, `developer` is 10/12
+   one-shot and `fs` 8/12.
+3. **Task 4 (patch) is better: 2/3 one-shot with each config, against 0/3 in
+   sweep #2.** But #661's fuzz never fired (`hunkFuzz` was 0 in every applied
+   patch): the model read wide enough this time. The three patch-context
+   errors on task 4 have other causes: twice (`fs`, rep 3) the hunk had
+   backslash-escaped quotes (`\"recursive\"`) where the file has `"`, and once
+   (`developer`, rep 1) two context lines were made up. The mismatch error got
+   a correct retry or a `write-file-range` fallback every time.
+4. **Missing `contentBlocks` is still the most common error without search**
+   (5 calls in 15 runs; 1 with search). #652's message gets a right retry
+   every time, but costs the one-shot.
+5. **A rename can still stop early or go to the wrong place.** `SEARCH=0` rep
+   2 renamed the first block and missed the uses at 1661 and 1667 (as in
+   sweep #2); `developer` rep 1 renamed `hasCapability` in
+   `buildSystemToolParams`, the wrong function.
+
+No configuration reaches the 4/5 bar in every rep (`fs`: 4, 4, 3;
+`developer`: 2, 4, 4, or 4, 4, 4 with the empty-bullet runs counted as
+correct).
+
+### Suggested follow-ups
+
+- Task 5's prompt is ambiguous: say "three bullet points, each a short TODO
+  item" (or grade empty bullets as correct) so the task measures the tool
+  and not the reading of the prompt.
+- patch-file: when a context line differs from the file only by backslashes
+  before quotes, say so in the mismatch error ("the patch has `\"` where the
+  file has `"`: send the text as it is in the file").
+- A rename prompt (or the toolbox description) could suggest searching for the
+  old name after editing, to catch missed uses.

@@ -21,11 +21,13 @@ case $T in
 5) P="Create $W/work/notes/TODO.md with three bullet points.";;
 esac
 echo "$P" > "$W/prompt.txt"
+# A config file in the run directory (found from the cwd) writes the session
+# there instead of ~/.config/agents-exe/sessions.
+mkdir -p "$W/sessions"
+printf '{"sessions": {"writeLocation": "%s/sessions"}}\n' "$W" > "$W/agents-exe.cfg.json"
 cd "$W"
 timeout 900 "${AGENTS_EXE:?set AGENTS_EXE}" --api-keys "${API_KEYS:-$HOME/.config/agents-exe/secret-keys}" \
   --agent-file "$W/agent.json" --log-json-file "$W/log.jsonl" --log-file "$W/raw.log" \
   run --prompt "$P" > "$W/stdout.txt" 2> "$W/stderr.txt"
 echo "exit=$?" > "$W/exit.txt"
-# agents-exe run saves the session under ~/.config/agents-exe/sessions; keep it
-# with the run (runs are sequential, so the newest one is ours).
-for f in $(find ~/.config/agents-exe/sessions -name 'conv.*.json' -newer "$W/prompt.txt"); do mv "$f" "$W/session.json"; done
+for f in $(find "$W/sessions" -name 'conv.*.json'); do mv "$f" "$W/session.json"; done
