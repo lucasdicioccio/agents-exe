@@ -11,6 +11,7 @@ module System.Agents.Tools.DeveloperToolbox.Capabilities (
     getCapabilityInfo,
     capabilityToName,
     capabilityFromName,
+    disabledCapability,
 ) where
 
 import Data.Text (Text)
@@ -51,6 +52,18 @@ capabilityFromName name = case name of
     "traverse-directory" -> Just DevToolTraverseDirectory
     "build-command" -> Just DevToolBuildCommand
     "search-files" -> Just DevToolSearchFiles
+    _ -> Nothing
+
+{- | The capability a call names, when it is a known capability that this
+toolbox does not enable. A dispatcher checks this before it validates the
+call's arguments, so a call to a disabled capability is refused as such
+(@CapabilityNotEnabledError@) instead of first failing on a missing
+argument. An unknown name gives 'Nothing': the dispatcher reports it as
+unknown.
+-}
+disabledCapability :: [DeveloperToolCapability] -> Text -> Maybe DeveloperToolCapability
+disabledCapability enabled name = case capabilityFromName name of
+    Just cap | cap `notElem` enabled -> Just cap
     _ -> Nothing
 
 -- | Get information about a capability (name and description).

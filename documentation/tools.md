@@ -1313,6 +1313,8 @@ The developer toolbox exposes a single tool named `developer_{name}` (e.g. `deve
 - **Parameter**: `capability` (string) - Which operation to perform
 - **Additional parameters** vary by capability
 
+The schema is built from the enabled capabilities only: a parameter is declared only when an enabled capability uses it, and no description (of a parameter or of the tool) names a capability that is not enabled, so a model is never invited to call one. A call to a known capability that is not enabled answers `CapabilityNotEnabledError` before its arguments are looked at; an unknown capability name answers a `ValidationError` listing the enabled ones.
+
 
 #### show-spec
 
