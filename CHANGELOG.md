@@ -256,6 +256,7 @@
 
 ### Improvements
 
+- Developer toolbox: the tool's schema names only the enabled capabilities. Before, the shared parameter descriptions were fixed strings that listed every capability (`path` named `search-files` even with it disabled), and `spec_name` and `snapshot_ref` were always declared; with `search-files` disabled the model still called it in 8 of 12 runs of Files sweep #2 (https://github.com/lucasdicioccio/agents-exe/pull/656). `recursive`, `include_hidden` and `name_patterns` are declared for `list-directory` only, since `traverse-directory` takes only a path. A call to a capability that is not enabled now answers `CapabilityNotEnabledError` at once, before its arguments are checked (it used to say "Missing 'pattern'" first), and an unknown capability's error lists the enabled ones. Library: `disabledCapability` in `System.Agents.Tools.DeveloperToolbox`
 - Better experience when running `agents-exe` outside of a project directory
 - Default configuration structure is automatically created in `~/.config/agents-exe/`
 - Example agents (openai-assistant, mistral-assistant, ollama-assistant, orchestrator) created automatically

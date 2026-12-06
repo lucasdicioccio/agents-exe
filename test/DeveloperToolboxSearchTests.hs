@@ -51,6 +51,8 @@ tests =
         , testCase "dispatch names a missing pattern" testDispatchMissingPattern
         , testCase "the tool schema declares pattern only with search-files" testSchema
         , testCase "a capped read points to search-files when enabled" testReadHint
+        , testCase "a disabled capability is refused before its arguments are checked" testDisabledBeforeArgs
+        , testCase "the schema names no disabled capability" testSchemaNamesOnlyEnabled
         ]
 
 -------------------------------------------------------------------------------
@@ -330,3 +332,75 @@ testReadHint = withTempDir $ \root -> do
     withoutSearch <- mkToolbox [DevToolReadFileRange] AlwaysAllow
     h2 <- hintOf withoutSearch
     assertBool (show h2) (maybe False (not . ("search-files" `Text.isInfixOf`)) h2)
+
+-- | A call to a disabled capability gets CapabilityNotEnabledError straight
+-- away, even when its arguments are missing (feature dcbfcb1c).
+testDisabledBeforeArgs :: Assertion
+testDisabledBeforeArgs = do
+    tb <- mkToolbox [DevToolReadFileRange] AlwaysAllow
+    let expectNotEnabled name args = do
+            res <- runTool tb (KeyMap.fromList (("capability", Aeson.String name) : args))
+            case res of
+                DeveloperToolError _ (CapabilityNotEnabledError c) -> c @?= name
+                other -> assertFailure ("expected CapabilityNotEnabledError for " <> Text.unpack name <> ", got " <> show other)
+    expectNotEnabled "search-files" []
+    expectNotEnabled "search-files" [("path", Aeson.String "/tmp")]
+    expectNotEnabled "write-file-range" []
+    expectNotEnabled "patch-file" [("path", Aeson.String "/tmp/x")]
+    expectNotEnabled "restore-file" []
+    expectNotEnabled "help" []
+    -- An enabled capability still validates its arguments.
+    res <- runTool tb (KeyMap.fromList [("capability", Aeson.String "read-file-range")])
+    case res of
+        DeveloperToolError _ (ValidationError msg) -> assertBool (show msg) ("'path'" `Text.isInfixOf` msg)
+        other -> assertFailure ("expected a validation error, got " <> show other)
+
+{- | No parameter description, and not the tool description, names a
+capability the toolbox does not enable (feature dcbfcb1c). @snapshot@ and
+@help@ are left out of the check: they are also ordinary words
+(@snapshot_ref@, "helpful"). @build-command@ is too: it needs a configured
+command to be enabled at all.
+-}
+testSchemaNamesOnlyEnabled :: Assertion
+testSchemaNamesOnlyEnabled = do
+    let checked =
+            [ DevToolShowSpec
+            , DevToolValidateAgent
+            , DevToolCreateAgent
+            , DevToolCreateTool
+            , DevToolReadFileRange
+            , DevToolWriteFileRange
+            , DevToolPatchFile
+            , DevToolRestoreFile
+            , DevToolListDirectory
+            , DevToolTraverseDirectory
+            , DevToolSearchFiles
+            ]
+        subsets =
+            [[c] | c <- checked]
+                ++ [ [DevToolReadFileRange, DevToolWriteFileRange, DevToolPatchFile]
+                   , [DevToolReadFileRange, DevToolListDirectory, DevToolTraverseDirectory]
+                   , [DevToolWriteFileRange, DevToolRestoreFile]
+                   , [DevToolPatchFile, DevToolSearchFiles]
+                   , filter (/= DevToolSearchFiles) checked
+                   ]
+    mapM_
+        ( \caps -> do
+            tb <- mkToolbox caps AlwaysAllow
+            case ToolReg.registerDeveloperTool tb of
+                Left e -> assertFailure e
+                Right reg -> do
+                    let decl = ToolReg.declareTool reg
+                        texts =
+                            ToolSchema.toolDescriptionText decl
+                                : map ToolSchema.propertyDescription (ToolSchema.toolDescriptionParamProperties decl)
+                    sequence_
+                        [ assertBool
+                            ("enabled " <> show caps <> ", schema names " <> Text.unpack (capabilityToName c) <> " in: " <> Text.unpack t)
+                            (not (capabilityToName c `Text.isInfixOf` t))
+                        | c <- checked
+                        , c `notElem` caps
+                        , t <- texts
+                        ]
+        )
+        subsets

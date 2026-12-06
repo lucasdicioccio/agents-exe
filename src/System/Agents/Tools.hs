@@ -295,9 +295,16 @@ developerTool tracer box =
     run _tracer _ctx _ = do
         pure $ DeveloperToolError call (DeveloperTools.ValidationError "Arguments must be a JSON object")
 
--- | Execute a developer tool capability
+-- | Execute a developer tool capability. A known capability that the
+-- toolbox does not enable is refused before its arguments are checked.
 executeDeveloperCapability :: Tracer IO ToolsTrace -> DeveloperTools.Toolbox -> Text.Text -> Aeson.Object -> IO (CallResult ())
-executeDeveloperCapability tracer box cap params = case cap of
+executeDeveloperCapability tracer box cap params
+    | Just _ <- DeveloperTools.disabledCapability (DeveloperTools.toolboxCapabilities box) cap =
+        pure $ DeveloperToolError () (DeveloperTools.CapabilityNotEnabledError cap)
+    | otherwise = executeEnabledDeveloperCapability tracer box cap params
+
+executeEnabledDeveloperCapability :: Tracer IO ToolsTrace -> DeveloperTools.Toolbox -> Text.Text -> Aeson.Object -> IO (CallResult ())
+executeEnabledDeveloperCapability tracer box cap params = case cap of
     "show-spec" -> do
         case KeyMap.lookup (AesonKey.fromText "spec_name") params of
             Just (Aeson.String specName) -> do

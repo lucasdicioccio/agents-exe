@@ -97,6 +97,7 @@ module System.Agents.Tools.DeveloperToolbox (
     getCapabilityInfo,
     capabilityToName,
     capabilityFromName,
+    disabledCapability,
 
     -- * Range parsing
     parseRanges,

@@ -1698,7 +1698,7 @@ registerDeveloperTool box =
                 , toolDescriptionText =
                     "Developer tools for writing and validating agents and tools. "
                         <> fileToolsHint
-                        <> "Use the 'help' capability to get detailed documentation for all available capabilities. "
+                        <> (if hasCap DevToolHelp then "Use the 'help' capability to get detailed documentation for all available capabilities. " else "")
                         <> box.toolboxDescription
                 , toolDescriptionParamProperties = paramProps
                 }
@@ -1724,75 +1724,105 @@ registerDeveloperTool box =
                 , toolActivation = mbActivation
                 }
 
--- | Build parameter properties for developer tools based on enabled capabilities.
--- | Build parameter properties for developer tools based on enabled capabilities.
+{- | Build parameter properties for developer tools based on enabled capabilities.
+
+Every parameter, and every capability a description names, comes from the
+enabled capabilities only: a model that reads about a capability calls it,
+so a disabled one must not appear anywhere in the schema.
+-}
 buildDeveloperToolParams :: DeveloperTools.Toolbox -> [ParamProperty]
 buildDeveloperToolParams box =
-    let baseParams =
-            [ ParamProperty
+    let hasCapability cap = cap `elem` box.toolboxCapabilities
+        hasAny = any hasCapability
+        -- "For a, b: " naming the enabled capabilities among the given ones.
+        forCaps caps =
+            "For "
+                <> Text.intercalate ", " [devCapabilityToText c | c <- caps, hasCapability c]
+                <> ": "
+        -- A sentence that only holds when a capability is enabled.
+        whenCap cap t = if hasCapability cap then t else ""
+
+        capabilityParam =
+            ParamProperty
                 { propertyKey = "capability"
                 , propertyType = StringParamType
                 , propertyDescription = "Capability to execute: " <> Text.intercalate ", " (map devCapabilityToText box.toolboxCapabilities)
                 , propertyRequired = True
                 }
-            , ParamProperty
+
+        specNameParam =
+            [ ParamProperty
                 { propertyKey = "spec_name"
                 , propertyType = StringParamType
                 , propertyDescription = "For show-spec: Spec name (bash-tools)"
                 , propertyRequired = False
                 }
-            , ParamProperty
+            | hasCapability DevToolShowSpec
+            ]
+
+        snapshotRefParam =
+            [ ParamProperty
                 { propertyKey = "snapshot_ref"
                 , propertyType = StringParamType
                 , propertyDescription = "For restore-file: MD5 hash reference of the snapshot to restore from"
                 , propertyRequired = False
                 }
+            | hasCapability DevToolRestoreFile
             ]
 
-        hasCapability cap = cap `elem` box.toolboxCapabilities
         wholeReadCapText =
             let cap = DeveloperTools.toolboxWholeReadCap box
                 parts =
                     [Text.pack (show n) <> " lines" | Just n <- [DeveloperTools.capMaxLines cap]]
                         <> [Text.pack (show n) <> " bytes" | Just n <- [DeveloperTools.capMaxBytes cap]]
              in if null parts then "no limit" else Text.intercalate " / " parts
-        needsPath =
-            hasCapability DevToolReadFileRange
-                || hasCapability DevToolWriteFileRange
-                || hasCapability DevToolPatchFile
-                || hasCapability DevToolRestoreFile
-                || hasCapability DevToolListDirectory
-                || hasCapability DevToolTraverseDirectory
-                || hasCapability DevToolSearchFiles
 
+        pathCaps =
+            [ DevToolReadFileRange
+            , DevToolWriteFileRange
+            , DevToolPatchFile
+            , DevToolRestoreFile
+            , DevToolListDirectory
+            , DevToolTraverseDirectory
+            , DevToolSearchFiles
+            ]
         sharedPathParam =
             [ ParamProperty
                 { propertyKey = "path"
                 , propertyType = StringParamType
-                , propertyDescription = "For read-file-range, write-file-range, patch-file, restore-file, list-directory, traverse-directory, search-files: Path to the file or directory"
+                , propertyDescription = forCaps pathCaps <> "Path to the file or directory"
                 , propertyRequired = False
                 }
-            | needsPath
+            | hasAny pathCaps
             ]
 
-        -- Add read-file-range params if enabled
-        readFileRangeParams =
+        rangesParam =
             [ ParamProperty
                 { propertyKey = "ranges"
                 , propertyType = StringParamType
                 , propertyDescription =
                     "1-based line ranges, comma-separated (e.g. '10-20,40'). "
-                        <> "For read-file-range: 'N' reads line N, 'N-M' reads lines N to M; omit to read the whole file, capped at "
-                        <> wholeReadCapText
-                        <> " (past the cap the result has truncated=true and a hint naming the next range; explicit ranges are never capped). "
-                        <> "On a large file, read with metadata_only=true first to get totalLineCount, then read the range you need. "
-                        <> "For write-file-range: 'N' REPLACES line N, 'N-M' REPLACES lines N to M, 'N+' INSERTS after line N, "
-                        <> "'head' inserts before line 1 (use it to CREATE a new file), 'tail' appends after the last line, 'whole' replaces the entire file. "
-                        <> "Use '54+' to insert after line 54; '54' would replace line 54. "
-                        <> "write-file-range always needs contentBlocks too, one string per range: the new text, or \"\" to delete the lines."
+                        <> whenCap
+                            DevToolReadFileRange
+                            ( "For read-file-range: 'N' reads line N, 'N-M' reads lines N to M; omit to read the whole file, capped at "
+                                <> wholeReadCapText
+                                <> " (past the cap the result has truncated=true and a hint naming the next range; explicit ranges are never capped). "
+                                <> "On a large file, read with metadata_only=true first to get totalLineCount, then read the range you need. "
+                            )
+                        <> whenCap
+                            DevToolWriteFileRange
+                            ( "For write-file-range: 'N' REPLACES line N, 'N-M' REPLACES lines N to M, 'N+' INSERTS after line N, "
+                                <> "'head' inserts before line 1 (use it to CREATE a new file), 'tail' appends after the last line, 'whole' replaces the entire file. "
+                                <> "Use '54+' to insert after line 54; '54' would replace line 54. "
+                                <> "write-file-range always needs contentBlocks too, one string per range: the new text, or \"\" to delete the lines."
+                            )
                 , propertyRequired = False
                 }
-            , ParamProperty
+            | hasAny [DevToolReadFileRange, DevToolWriteFileRange]
+            ]
+
+        metadataOnlyParam =
+            [ ParamProperty
                 { propertyKey = "metadata_only"
                 , propertyType = BoolParamType
                 , propertyDescription =
@@ -1800,74 +1830,83 @@ buildDeveloperToolParams box =
                         <> "without the file content. Useful for a cheap status/snapshot check."
                 , propertyRequired = False
                 }
+            | hasCapability DevToolReadFileRange
             ]
 
-        -- Add write-file-range params if enabled
         writeFileRangeParams =
+            if hasCapability DevToolWriteFileRange
+                then
+                    [ ParamProperty
+                        { propertyKey = "contentBlocks"
+                        , propertyType = OpaqueParamType "array"
+                        , propertyDescription =
+                            "REQUIRED for write-file-range, also to delete lines: a JSON array of strings, one per range in 'ranges', e.g. [\"new line 5\"] or [\"a\\nb\", \"c\"]. "
+                                <> "A block may hold several lines separated by \\n. To delete the range's lines, pass an empty string, e.g. [\"\"]. "
+                                <> "Pass an array even for a single range, not a bare string."
+                        , propertyRequired = False
+                        }
+                    , ParamProperty
+                        { propertyKey = "session_id"
+                        , propertyType = StringParamType
+                        , propertyDescription =
+                            whenCap
+                                DevToolReadFileRange
+                                ( "For read-file-range: read from an in-progress write-file-range session's staged buffer instead of disk "
+                                    <> "('path' is still required). "
+                                )
+                                <> "For write-file-range: Continue a multi-turn edit session (from a previous call's sessionId). "
+                                <> "While a session is active, 'ranges' always refers to line numbers in the ORIGINAL file "
+                                <> "(the snapshot the session started from), even after earlier edits in the session have "
+                                <> "shifted line numbers around. This avoids line-number drift when making several edits to "
+                                <> "the same file across separate tool calls. Omit to start a new session (requires "
+                                <> "expected_snapshot_ref) or to make a normal one-shot edit (omit 'commit' too)."
+                        , propertyRequired = False
+                        }
+                    , ParamProperty
+                        { propertyKey = "commit"
+                        , propertyType = BoolParamType
+                        , propertyDescription =
+                            "For write-file-range: Set to true to write a session's accumulated edits to disk and end the "
+                                <> "session (returns a new afterSnapshotRef). Set to false (or omit session_id) while making "
+                                <> "intermediate edits within a session; nothing is written to disk until commit=true. "
+                                <> "Omit both 'commit' and 'session_id' for the original immediate single-edit behavior."
+                        , propertyRequired = False
+                        }
+                    ]
+                else []
+
+        lockingCaps = [DevToolWriteFileRange, DevToolPatchFile]
+        expectedSnapshotRefParam =
             [ ParamProperty
-                { propertyKey = "contentBlocks"
-                , propertyType = OpaqueParamType "array"
-                , propertyDescription =
-                    "REQUIRED for write-file-range, also to delete lines: a JSON array of strings, one per range in 'ranges', e.g. [\"new line 5\"] or [\"a\\nb\", \"c\"]. "
-                        <> "A block may hold several lines separated by \\n. To delete the range's lines, pass an empty string, e.g. [\"\"]. "
-                        <> "Pass an array even for a single range, not a bare string."
-                , propertyRequired = False
-                }
-            , ParamProperty
                 { propertyKey = "expected_snapshot_ref"
                 , propertyType = StringParamType
-                , propertyDescription = "For write-file-range, patch-file: Optional MD5 hash for optimistic locking. Operation fails if current file content doesn't match this hash. Use value from previous operation's beforeSnapshotRef or afterSnapshotRef."
+                , propertyDescription = forCaps lockingCaps <> "Optional MD5 hash for optimistic locking. Operation fails if current file content doesn't match this hash. Use value from previous operation's beforeSnapshotRef or afterSnapshotRef."
                 , propertyRequired = False
                 }
-            , ParamProperty
-                { propertyKey = "session_id"
-                , propertyType = StringParamType
-                , propertyDescription =
-                    "For read-file-range: read from an in-progress write-file-range session's staged buffer instead of disk "
-                        <> "('path' is still required). "
-                        <> "For write-file-range: Continue a multi-turn edit session (from a previous call's sessionId). "
-                        <> "While a session is active, 'ranges' always refers to line numbers in the ORIGINAL file "
-                        <> "(the snapshot the session started from), even after earlier edits in the session have "
-                        <> "shifted line numbers around. This avoids line-number drift when making several edits to "
-                        <> "the same file across separate tool calls. Omit to start a new session (requires "
-                        <> "expected_snapshot_ref) or to make a normal one-shot edit (omit 'commit' too)."
-                , propertyRequired = False
-                }
-            , ParamProperty
-                { propertyKey = "commit"
-                , propertyType = BoolParamType
-                , propertyDescription =
-                    "For write-file-range: Set to true to write a session's accumulated edits to disk and end the "
-                        <> "session (returns a new afterSnapshotRef). Set to false (or omit session_id) while making "
-                        <> "intermediate edits within a session; nothing is written to disk until commit=true. "
-                        <> "Omit both 'commit' and 'session_id' for the original immediate single-edit behavior."
-                , propertyRequired = False
-                }
+            | hasAny lockingCaps
             ]
 
-        -- Add patch-file params if enabled
-        patchFileParams =
+        patchParam =
             [ ParamProperty
                 { propertyKey = "patch"
                 , propertyType = StringParamType
                 , propertyDescription =
                     "For patch-file: a unified diff. Each hunk starts with '@@ -START,COUNT +START,COUNT @@', where START is the 1-based "
-                        <> "line number of the hunk's first context or removed line (read it with read-file-range first; if the hunk does not match there, the nearest exact match is used). "
+                        <> "line number of the hunk's first context or removed line ("
+                        <> whenCap DevToolReadFileRange "read it with read-file-range first; "
+                        <> "if the hunk does not match there, the nearest exact match is used). "
                         <> "Then one line per file line: ' ' (a space) + text for unchanged context, '-' + text for a removed line, '+' + text for an added line. "
                         <> "Context and removed lines must match the file exactly, including indentation and blank lines."
                 , propertyRequired = False
                 }
+            | hasCapability DevToolPatchFile
             ]
 
-        fileRangeParams =
-            if hasCapability DevToolReadFileRange || hasCapability DevToolWriteFileRange || hasCapability DevToolPatchFile || hasCapability DevToolRestoreFile
-                then readFileRangeParams ++ writeFileRangeParams ++ patchFileParams
-                else []
-
-        hasListing = hasCapability DevToolListDirectory || hasCapability DevToolTraverseDirectory
+        -- recursive, include_hidden and name_patterns are list-directory's;
+        -- traverse-directory takes only a path.
+        hasListing = hasCapability DevToolListDirectory
         hasSearch = hasCapability DevToolSearchFiles
 
-        -- Add directory params if enabled
         directoryParams =
             if hasListing
                 then
@@ -1910,7 +1949,9 @@ buildDeveloperToolParams box =
                                 <> "Returns the matching lines with their line numbers ('N<TAB>text' for a file, 'path:N<TAB>text' for a directory), "
                                 <> "capped at "
                                 <> Text.pack (show DeveloperTools.defaultSearchMaxResults)
-                                <> " matches by default; then read-file-range a range around a match."
+                                <> " matches by default"
+                                <> whenCap DevToolReadFileRange "; then read-file-range a range around a match"
+                                <> "."
                         , propertyRequired = False
                         }
                     , ParamProperty
@@ -1938,7 +1979,18 @@ buildDeveloperToolParams box =
                         }
                     ]
                 else []
-     in baseParams ++ sharedPathParam ++ fileRangeParams ++ directoryParams ++ namePatternsParam ++ searchParams
+     in [capabilityParam]
+            ++ specNameParam
+            ++ snapshotRefParam
+            ++ sharedPathParam
+            ++ rangesParam
+            ++ metadataOnlyParam
+            ++ writeFileRangeParams
+            ++ expectedSnapshotRefParam
+            ++ patchParam
+            ++ directoryParams
+            ++ namePatternsParam
+            ++ searchParams
 
 -- Helper to convert developer capability to text
 devCapabilityToText :: DeveloperToolCapability -> Text
@@ -2649,9 +2701,22 @@ developerTool box =
     run _tracer _ctx _ = do
         pure $ DeveloperToolError call (DeveloperTools.ValidationError "Arguments must be a JSON object")
 
--- | Execute a developer tool capability
+{- | Execute a developer tool capability.
+
+A known capability that this toolbox does not enable is refused before its
+arguments are looked at, so the model learns at once that it can't call it
+(rather than first being told an argument is missing, then on its retry
+that the capability is off).
+-}
 executeDeveloperCapability :: Tracer IO Trace -> DeveloperTools.Toolbox -> Text -> Aeson.Object -> IO (CallResult ())
-executeDeveloperCapability tracer box cap params = case cap of
+executeDeveloperCapability tracer box cap params
+    | Just _ <- DeveloperTools.disabledCapability box.toolboxCapabilities cap =
+        pure $ DeveloperToolError () (DeveloperTools.CapabilityNotEnabledError cap)
+    | otherwise = executeEnabledDeveloperCapability tracer box cap params
+
+-- | Execute a developer tool capability that is enabled (or unknown).
+executeEnabledDeveloperCapability :: Tracer IO Trace -> DeveloperTools.Toolbox -> Text -> Aeson.Object -> IO (CallResult ())
+executeEnabledDeveloperCapability tracer box cap params = case cap of
     "show-spec" -> do
         case KeyMap.lookup (AesonKey.fromText "spec_name") params of
             Just (Aeson.String specName) -> do
@@ -2801,7 +2866,16 @@ executeDeveloperCapability tracer box cap params = case cap of
         case result of
             Left err -> pure $ DeveloperToolError () err
             Right out -> pure $ DeveloperToolSpecResult () out
-    _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError $ "Unknown capability: " <> cap)
+    _ ->
+        pure $
+            DeveloperToolError
+                ()
+                ( DeveloperTools.ValidationError $
+                    "Unknown capability: "
+                        <> cap
+                        <> ". Enabled capabilities: "
+                        <> Text.intercalate ", " (map devCapabilityToText box.toolboxCapabilities)
+                )
   where
     -- The most common write-file-range mistake: 'ranges' without
     -- 'contentBlocks'. Show both uses (replace and delete) on the call's
