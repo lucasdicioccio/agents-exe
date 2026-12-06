@@ -1,6 +1,6 @@
 # agq — Agent Queue
 
-> **Status: frozen.** `agq` is in maintenance mode: no new features are planned, and bug fixes only when something breaks. Prefer an external planning and claiming workflow for new work; the part worth keeping is running an agent on a task (worktree, hooks, session storage, PR).
+> **Status: frozen as a tracker.** The SQLite queue, the GitHub issue import and the tag locks are in maintenance mode: no new features, bug fixes only when something breaks. New work goes through the [projectz task source](#projectz-task-source): projectz is the queue, and agq only runs an agent on a task (worktree, hooks, session storage, PR).
 
 A standalone Haskell binary that schedules and runs agentic tasks with DAG dependency enforcement, tag-based locking, and GitHub issue integration.
 
@@ -371,6 +371,72 @@ progressed, and it provides a clear audit trail.
 
 ---
 
+## projectz task source
+
+`agq projectz-process` takes its work from a [projectz](https://github.com/lucasdicioccio/projectz) project instead of the SQLite queue. agq keeps no state of its own: projectz says what is planned, what is blocked and who holds what, and a restarted agq starts from the plan again. The design record is the projectz spec "agq on projectz" (`specs/20261129-8ec79c35-agq-on-projectz.md` in the projectz repository).
+
+### Configuration
+
+Add a `projectz` block to `agq.json`:
+
+```json
+"projectz": {
+  "baseUrl":    "https://projectz.example/api",
+  "project":    "<project uuid>",
+  "keyFile":    "/home/me/.config/agq/projectz-root.key",
+  "repoTag":    "repo:agents-exe",
+  "labels":     ["root", "architect"],
+  "runtimeDir": "/home/me/.local/state/agq/keys",
+  "cli":        "projectz"
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `baseUrl`, `project` | The projectz server's API base URL and the project id |
+| `keyFile` | agq's **root** robot key (scopes `read`, `claim`, `mutate`), one line in a 0600 file outside every repository. Mint it from the app (Account ▸ Robots), not from another robot, so agq's failed takes are counted for agq alone |
+| `repoTag` | Optional. Only features carrying this tag are taken |
+| `labels` | Optional. The labels served, in preference order; default: the keys of `projects` |
+| `runtimeDir` | Optional. Where the per-take child keys live (0700); default `$XDG_STATE_HOME/agq/keys`. Never inside a worktree |
+| `cli` | Optional. The `projectz` CLI (on `PATH`, or an absolute path); it needs `release --failed` |
+
+`projects`, `agents` and `hooks` stay keyed by label, as for the SQLite queue. `curl` must be on `PATH` (agq reads the features' tags with it; the key goes in curl's config on stdin, not on its command line).
+
+### What agq takes
+
+A feature is taken when it is a card of the **pinned plan**, in plan order, and:
+
+- it carries the tag `agq:<label>` for a label agq serves (the first one in `labels` order picks the agent config and hooks) and, with `repoTag`, that tag too;
+- it is not virtual, not archived or missing from the plan, not done, not in review, not blocked, not taken, and not `withheldFromYou` (too many failed takes by agq, until a person writes a note on it).
+
+A tagged feature the plan did not place is never taken: if nothing is ever picked, the plan needs a re-solve, which agq never does. `agq projectz-next` prints what would be taken next and why the open cards are skipped.
+
+Two features that must not run at once share a projectz resource with cap 1 (agq's tag locks): the solver keeps them in different steps and `take` refuses the second. agq holds no lock itself.
+
+A feature's metadata key `agq/base-branch` sets its base branch; otherwise the repository's default branch.
+
+### One take
+
+1. Mint a child key from the root key (`read`, `claim`, `mutate`, one day), written to `runtimeDir`.
+2. `projectz take`, then a `doing` note naming the label, the agent config and the worktree (`host:path`).
+3. Write the prompt to `<taskDir>/<feature id>.md`: the feature's name and the PR marker, its filing note (the oldest), the newest note tagged `spec` when it is not the filing note, the briefing (`projectz brief`) when its blockers were answered, and after a failed take the newest `take-failed` note and every note a person wrote since.
+4. Run the usual pipeline (worktree `pz-<8 hex>`, `prepare` hook, agents-exe, commit, `static-check` hook, push, PR, `check` hook). The hooks and agents-exe run under `projectz run --feature <id>`, which reports their seconds to the child key, and with every `PROJECTZ_*` variable removed: the agent never gets a key.
+5. On a PR: the PR body carries ``projectz feature `<id>` ``, the line projectz's merge webhook matches, and agq runs `projectz finish <id> --pr <url> --branch <branch> --commit <sha>`. The PR stays open for a person or the relay; agq never merges.
+6. On a failure (agents-exe failed, no changes, worktree, push or `gh pr create` failed): `projectz release <id> --failed` with the reason and the last 100 lines of stderr. The worktree stays for a person to read.
+7. Revoke the child key and delete its file, whatever happened.
+
+`projectz-process` works one feature at a time and tries each feature at most once per round; it exits when nothing is eligible, or with `--loop` sleeps `pollSeconds` and reads the plan again. A `429` on `take` (the robot's take budget is spent) stops it with exit code 75. If `projectz run` refuses the seconds budget (exit 69 or 75), agq posts a note, releases the feature without counting a failure, and stops on 69.
+
+```bash
+agq projectz-next
+agq projectz-process
+agq projectz-process --loop
+```
+
+Not done yet: `--parallel`, per-feature resources created from tags (a projectz-side card), and branch chains where a blocker that landed in a feature branch releases its dependents.
+
+---
+
 ## Task Sources
 
 Tasks carry a **source** that records where they originated:
@@ -379,6 +445,7 @@ Tasks carry a **source** that records where they originated:
 |--------|-----------|------------|
 | `SourceLocal` | `local` | `agq add` |
 | `SourceGithub N` | `github:42` | `agq pull` (carries the issue number) |
+| `SourceProjectz id` | never stored | `agq projectz-process` (carries the feature id; see [projectz task source](#projectz-task-source)) |
 
 The source is used to decide whether to post failure comments back to GitHub.
 New trackers (Jira, Linear, …) will add new constructors without changing existing behaviour.

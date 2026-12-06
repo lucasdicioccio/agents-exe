@@ -48,12 +48,15 @@ data TaskSource
       SourceGithub Int
     | -- | Spawned to address a PR review comment; carries the PR number
       SourcePrReview Int
+    | -- | A projectz feature (never stored: the projectz source keeps no queue); carries its id
+      SourceProjectz Text
     deriving (Show, Eq)
 
 taskSourceText :: TaskSource -> Text
 taskSourceText SourceLocal = "local"
 taskSourceText (SourceGithub n) = "github:" <> Text.pack (show n)
 taskSourceText (SourcePrReview n) = "pr-review:" <> Text.pack (show n)
+taskSourceText (SourceProjectz fid) = "projectz:" <> fid
 
 parseTaskSource :: Text -> TaskSource
 parseTaskSource t
@@ -68,6 +71,7 @@ parseTaskSource t
         case reads (Text.unpack (Text.drop 10 t)) of
             [(n, "")] -> SourcePrReview n
             _ -> SourceLocal
+    | "projectz:" `Text.isPrefixOf` t = SourceProjectz (Text.drop 9 t)
     | otherwise = SourceLocal
 
 data Task = Task
