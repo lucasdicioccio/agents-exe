@@ -1596,13 +1596,14 @@ Applies a unified diff patch to a file atomically with context validation and ri
 Follows standard unified diff format:
 - File headers (`---` and `+++` lines) are ignored
 - Hunk headers start with `@@` (e.g., `@@ -10,5 +11,6 @@`); the old start is the 1-based line of the hunk's first context or removed line; a hunk that does not match there is applied at the nearest place where its context and removed lines match exactly
-- Context lines start with a single space, then the file's text unchanged
+- Context lines start with a single space, then the file's text unchanged. Copy them from lines you actually read: a context line guessed from just outside the range read is the usual cause of a mismatch
 - Removed lines start with `-`
 - Added lines start with `+`
 
 **Features:**
 - **Atomic application:** All hunks are validated before any changes are applied
-- **Context validation:** Each hunk's context lines must match exactly
+- **Context validation:** Each hunk's context lines must match exactly, with one exception (fuzz, below)
+- **Fuzz:** a hunk that matches nowhere, even with the offset search, is searched for again ignoring its first context line, then its last, then both. Ignored lines are left in the file as they are; removed lines and the context between changes must still match, and fuzz is not used when it would leave a hunk with no more checked lines than ignored ones. The result's `hunkFuzz` gives the number of ignored lines per hunk, next to `hunkOffsets`
 - **Overlap detection:** Hunks that would overlap are rejected
 - **Bottom-to-top application:** Hunks are applied in descending line order to avoid line number shifts
 - **Rich errors:** Context-mismatch errors include expected/actual lines for debugging

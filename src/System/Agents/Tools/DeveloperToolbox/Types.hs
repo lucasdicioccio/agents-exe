@@ -554,6 +554,10 @@ data PatchResult = PatchResult
     , patchHunkOffsets :: [Int]
     -- ^ Per hunk, in patch order: found line minus the @\@\@@ header line
     -- (0 when the header was right, non-zero when the hunk was located nearby)
+    , patchHunkFuzz :: [Int]
+    -- ^ Per hunk, in patch order: how many outer context lines did not match
+    -- the file and were ignored (0 when every context line matched). An
+    -- ignored line is left in the file as it is.
     , patchBeforeSnapshotRef :: Maybe SnapshotRef
     -- ^ Reference to snapshot of file content before patch (if snapshot enabled)
     , patchAfterSnapshotRef :: Maybe SnapshotRef
@@ -570,6 +574,7 @@ instance ToJSON PatchResult where
             , "hunksRejected" .= patchHunksRejected result
             , "linesChanged" .= patchLinesChanged result
             , "hunkOffsets" .= patchHunkOffsets result
+            , "hunkFuzz" .= patchHunkFuzz result
             , "beforeSnapshotRef" .= patchBeforeSnapshotRef result
             , "afterSnapshotRef" .= patchAfterSnapshotRef result
             ]

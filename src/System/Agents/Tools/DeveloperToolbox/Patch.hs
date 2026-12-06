@@ -27,6 +27,7 @@ module System.Agents.Tools.DeveloperToolbox.Patch (
     validateAllHunks,
     locateHunk,
     locateAllHunks,
+    HunkLocation (..),
     applyHunk,
 ) where
 
@@ -36,6 +37,7 @@ import Control.Monad (when)
 import qualified Data.ByteString as BS
 import Data.Char (isDigit)
 import Data.List (find, isPrefixOf, sortOn, tails)
+import Data.Maybe (mapMaybe)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -197,14 +199,16 @@ proceedWithPatchApplication tracer toolbox filePath patchText = do
             let lines' = Text.lines content
 
             -- Locate and validate ALL hunks before applying any. A hunk whose
-            -- @@ header is off by a few lines is found by searching nearby.
+            -- @@ header is off by a few lines is found by searching nearby,
+            -- and an outer context line that does not match may be ignored.
             case locateAllHunks lines' hunks of
                 Left err -> do
                     runTracer tracer (PatchFileErrorTrace (Text.pack filePath) $ Text.pack $ show err)
                     pure $ Left $ PatchValidationError err
                 Right located -> do
                     let validHunks = map fst located
-                    let offsets = map snd located
+                    let offsets = map (locationOffset . snd) located
+                    let fuzzes = map (locationFuzz . snd) located
                     -- Take snapshot before patch if snapshot enabled
                     mBeforeSnapshotRef <- takeSnapshotBeforePatch tracer toolbox filePath
 
@@ -241,6 +245,7 @@ proceedWithPatchApplication tracer toolbox filePath patchText = do
                                         , patchHunksRejected = 0
                                         , patchLinesChanged = linesChanged
                                         , patchHunkOffsets = offsets
+                                        , patchHunkFuzz = fuzzes
                                         , patchBeforeSnapshotRef = mBeforeSnapshotRef
                                         , patchAfterSnapshotRef = mAfterSnapshotRef
                                         }
@@ -307,11 +312,11 @@ header line shifted by the offset at which the previous hunk was found wins
 See 'locateHunk'.
 
 On success, returns the hunks in the order they appear in the patch, each
-rewritten to start where it was found, paired with its offset (found start
-minus header start; 0 when the header was right). Overlaps are checked on
-the located positions.
+rewritten to start where it was found (and without the context lines fuzz
+ignored), paired with its 'HunkLocation'. Overlaps are checked on the located
+positions.
 -}
-locateAllHunks :: [Text] -> [Hunk] -> Either PatchError [(Hunk, Int)]
+locateAllHunks :: [Text] -> [Hunk] -> Either PatchError [(Hunk, HunkLocation)]
 locateAllHunks fileLines hunks = do
     -- Check the headers first, so a patch with overlapping hunks is
     -- refused the same way as before offset search existed.
@@ -325,9 +330,9 @@ locateAllHunks fileLines hunks = do
   where
     go _ [] = Right []
     go carried (h : hs) = do
-        (h', off) <- locateHunkFrom carried fileLines h
-        rest <- go off hs
-        Right ((h', off) : rest)
+        (h', loc) <- locateHunkFrom carried fileLines h
+        rest <- go (locationOffset loc) hs
+        Right ((h', loc) : rest)
 
     findOverlappingLocated [] = Nothing
     findOverlappingLocated [_] = Nothing
@@ -335,46 +340,106 @@ locateAllHunks fileLines hunks = do
         | hunkOldStart b < hunkOldStart a + hunkOldLength a = Just (a, b)
         | otherwise = findOverlappingLocated (b : rest)
 
+-- | Where a hunk was applied, relative to what its @\@\@@ header said.
+data HunkLocation = HunkLocation
+    { locationOffset :: Int
+    -- ^ Line where the hunk (with every context line it was written with)
+    -- starts in the file, minus its header line. 0 when the header was right.
+    , locationFuzz :: Int
+    -- ^ Number of outer context lines that did not match and were ignored
+    -- (0, 1 or 2). Ignored lines are left in the file as they are.
+    }
+    deriving (Show, Eq)
+
 {- | Locate a single hunk in the file, starting from its @\@\@@ header line.
 
-If the hunk matches at its header line, it is returned unchanged with offset
-0. Otherwise the hunk's old lines (context and removed lines, in order) are
-searched for in the whole file, and the occurrence nearest the header line
-wins; on a tie, the later position (positive offset) wins, as with GNU
-patch. The hunk is returned rewritten to start at the match, with the
-offset. There is no fuzz: every old line must still match exactly.
+The search goes in this order, and the first step that finds the hunk wins:
+
+1. The hunk matches exactly at its header line: offset 0, no fuzz.
+2. Offset search: the hunk's old lines (context and removed lines, in order)
+   are searched for in the whole file, and the occurrence nearest the header
+   line wins; on a tie, the later position (positive offset) wins, as with
+   GNU patch.
+3. Fuzz: the same search, ignoring the hunk's first context line, then its
+   last, then both. This is for a hunk written with a context line the
+   model guessed instead of read (the line just outside the range it read):
+   the guessed line is not checked, and the file keeps its actual line.
+   Only an outermost context line is ever ignored; removed lines and the
+   context between changes must still match exactly, and fuzz is not used
+   when it would leave the hunk with as few checked lines as ignored ones.
 
 A hunk with no old lines (a pure insertion) cannot be located by content
 and is only accepted at its header line. When no position matches, the error
 is the one 'validateHunk' gives at the header line, so the caller still sees
 the expected and actual lines there.
 -}
-locateHunk :: [Text] -> Hunk -> Either PatchError (Hunk, Int)
+locateHunk :: [Text] -> Hunk -> Either PatchError (Hunk, HunkLocation)
 locateHunk = locateHunkFrom 0
 
 -- | 'locateHunk', searching outward from the header line shifted by a
 -- carried offset (an exact match at the header line always wins).
-locateHunkFrom :: Int -> [Text] -> Hunk -> Either PatchError (Hunk, Int)
+locateHunkFrom :: Int -> [Text] -> Hunk -> Either PatchError (Hunk, HunkLocation)
 locateHunkFrom carried fileLines hunk =
     case validateHunk fileLines hunk of
-        Right h -> Right (h, 0)
+        Right h -> Right (h, HunkLocation 0 0)
         exact
-            | null oldLines -> fmap (\h -> (h, 0)) exact
+            | null (hunkOldLines hunk) -> fmap (\h -> (h, HunkLocation 0 0)) exact
             | otherwise ->
-                case matches of
-                    [] -> fmap (\h -> (h, 0)) exact
-                    _ ->
-                        let start = minimumOn distance matches
-                         in Right (hunk{hunkOldStart = start}, start - header)
+                case mapMaybe search candidates of
+                    (found : _) -> Right found
+                    [] -> fmap (\h -> (h, HunkLocation 0 0)) exact
   where
     header = hunkOldStart hunk
-    oldLines = hunkOldLines hunk
-    guess = header + carried
-    -- Every 1-based position where the hunk's old lines occur.
-    matches = [i | (i, rest) <- zip [1 ..] (tails fileLines), oldLines `isPrefixOf` rest]
-    -- Nearest to the guess first; on a tie, the later position.
-    distance i = (abs (i - guess), negate i)
+    -- (leading, trailing) context lines to ignore, fewest first.
+    candidates =
+        [ (lead, trail, trimmed)
+        | (lead, trail) <- [(0, 0), (1, 0), (0, 1), (1, 1)]
+        , Just trimmed <- [trimContext lead trail hunk]
+        ]
+    search (lead, trail, trimmed) =
+        let oldLines = hunkOldLines trimmed
+            -- The trimmed hunk starts 'lead' lines below the header.
+            guess = header + lead + carried
+            matches = [i | (i, rest) <- zip [1 ..] (tails fileLines), oldLines `isPrefixOf` rest]
+            -- Nearest to the guess first; on a tie, the later position.
+            distance i = (abs (i - guess), negate i)
+         in case matches of
+                [] -> Nothing
+                _ ->
+                    let start = minimumOn distance matches
+                     in Just
+                            ( trimmed{hunkOldStart = start, hunkOldCount = length oldLines}
+                            , HunkLocation (start - lead - header) (lead + trail)
+                            )
     minimumOn f = foldr1 (\a b -> if f a <= f b then a else b)
+
+{- | Drop @lead@ lines from the start of a hunk's leading context and @trail@
+lines from the end of its trailing context. Nothing when the hunk does not
+have that much outer context, or when what is left has no more checked lines
+than were dropped (too little to anchor the hunk).
+-}
+trimContext :: Int -> Int -> Hunk -> Maybe Hunk
+trimContext 0 0 hunk = Just hunk
+trimContext lead trail hunk = do
+    segs1 <- dropLeading (hunkSegments hunk)
+    segs2 <- fmap reverse (dropTrailing (reverse segs1))
+    let trimmed = hunk{hunkSegments = segs2}
+    if length (hunkOldLines trimmed) > lead + trail
+        then Just trimmed
+        else Nothing
+  where
+    dropLeading segs
+        | lead == 0 = Just segs
+        | otherwise = case segs of
+            (HunkContext ctx : rest@(_ : _)) | length ctx >= lead -> Just (keep (drop lead ctx) rest)
+            _ -> Nothing
+    dropTrailing revSegs
+        | trail == 0 = Just revSegs
+        | otherwise = case revSegs of
+            (HunkContext ctx : rest@(_ : _)) | length ctx >= trail -> Just (keep (take (length ctx - trail) ctx) rest)
+            _ -> Nothing
+    keep [] rest = rest
+    keep ctx rest = HunkContext ctx : rest
 
 -- | The lines a hunk expects in the file: context and removed lines, in order.
 hunkOldLines :: Hunk -> [Text]

@@ -1854,7 +1854,9 @@ buildDeveloperToolParams box =
                     "For patch-file: a unified diff. Each hunk starts with '@@ -START,COUNT +START,COUNT @@', where START is the 1-based "
                         <> "line number of the hunk's first context or removed line (read it with read-file-range first; if the hunk does not match there, the nearest exact match is used). "
                         <> "Then one line per file line: ' ' (a space) + text for unchanged context, '-' + text for a removed line, '+' + text for an added line. "
-                        <> "Context and removed lines must match the file exactly, including indentation and blank lines."
+                        <> "Context and removed lines must match the file exactly, including indentation and blank lines, so copy them from lines you actually read: "
+                        <> "never guess a line just outside the range you read (read a wider range, or use less context). "
+                        <> "A first or last context line that does not match is ignored and reported in hunkFuzz."
                 , propertyRequired = False
                 }
             ]
@@ -3206,7 +3208,12 @@ formatCapabilityHelp DevToolPatchFile =
         , "  - Removed lines start with -"
         , "  - Added lines start with +"
         , "  - Context and removed lines must match the file exactly (indentation,"
-        , "    trailing text, blank lines)"
+        , "    trailing text, blank lines). Copy them from lines you actually read:"
+        , "    never guess a line just outside the range you read; read a wider range"
+        , "    or use less context instead."
+        , "  - Fuzz: if the hunk still does not match, its first context line, then"
+        , "    its last, then both are ignored (left in the file as they are)."
+        , "    hunkFuzz in the result says how many were ignored per hunk."
         , ""
         , "Usage (file lines 10-12 are 'import Foo', 'import Bar', '' and we add a line"
         , "after 'import Bar'):"
