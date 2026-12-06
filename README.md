@@ -488,6 +488,11 @@ See [documentation/OS-API.md](documentation/OS-API.md) for the complete API refe
 `agq` is a companion tool (see [`agq/README.md`](agq/README.md)) that turns
 GitHub issues into an agent-driven task queue with DAG dependency enforcement.
 
+`agq` can also take its work from a [projectz](https://github.com/lucasdicioccio/projectz)
+project instead (`agq projectz-process`): it keeps no queue of its own, takes
+the first unblocked feature of the pinned plan tagged `agq:<label>`, runs it
+and opens the PR. See "projectz task source" in [`agq/README.md`](agq/README.md).
+
 ## Typical Automation Loop
 
 A cron job or CI step running every few minutes is enough to drive the full

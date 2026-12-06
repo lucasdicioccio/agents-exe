@@ -14,6 +14,13 @@ module Agq.Commands (
     cmdRecover,
     cmdRetry,
     cmdMarkDone,
+
+    -- * Running one task (shared with the projectz source)
+    ExecEnv (..),
+    ExecOutcome (..),
+    legacyExecEnv,
+    runTaskPipeline,
+    detectBaseBranch,
 ) where
 
 import Agq.Config (AgqConfig (..), AgqLabels (..), defaultConfig)
@@ -480,8 +487,53 @@ cmdExec cfg conn name = do
         Nothing -> putStrLn $ "Task not found: " <> Text.unpack name
         Just t -> execTask cfg conn t
 
+-- | How the pipeline runs the commands that spend compute (hooks, agents-exe).
+data ExecEnv = ExecEnv
+    { envRun :: FilePath -> FilePath -> [String] -> IO ExitCode
+    -- ^ run in a directory, streaming output
+    , envRunBoth :: FilePath -> FilePath -> [String] -> IO (ExitCode, Text, Text)
+    -- ^ run in a directory, capturing stdout and stderr
+    }
+
+-- | The SQLite queue runs commands as they are.
+legacyExecEnv :: ExecEnv
+legacyExecEnv = ExecEnv{envRun = runWithCwd, envRunBoth = runWithCwdBoth}
+
+-- | What became of one run of the pipeline.
+data ExecOutcome
+    = -- | @git worktree add@ failed.
+      ExecWorktreeFailed
+    | -- | agents-exe failed on its last attempt: its exit code and stderr.
+      ExecAgentFailed ExitCode Text
+    | -- | The agent changed nothing, so there is nothing to push.
+      ExecNoChanges
+    | -- | Pushed to an existing PR's branch (PR-review tasks).
+      ExecPushedToPr
+    | -- | A PR was opened: its URL, the branch and the head commit.
+      ExecOpenedPr Text String Text
+    | -- | The push or @gh pr create@ failed: what went wrong.
+      ExecPublishFailed Text
+    deriving (Show)
+
 execTask :: AgqConfig -> Connection -> Task -> IO ()
 execTask cfg conn t = do
+    outcome <- runTaskPipeline cfg legacyExecEnv t
+    case outcome of
+        ExecWorktreeFailed -> do
+            releaseLock conn (taskName t) Failed (Just "worktree creation failed")
+            fail $ "Failed to create worktree " <> Text.unpack (taskName t)
+        ExecAgentFailed _ _ ->
+            releaseLock conn (taskName t) Failed (Just "agents-exe returned non-zero")
+        _ -> do
+            putStrLn $ "[agq] Task '" <> Text.unpack (taskName t) <> "' complete — releasing lock"
+            releaseLock conn (taskName t) Done Nothing
+
+{- | Run one task: worktree off its base branch, prepare hook, agents-exe,
+session print, commit, static-check hook, push, PR, check hook.  It touches
+no queue: the caller records the outcome.
+-}
+runTaskPipeline :: AgqConfig -> ExecEnv -> Task -> IO ExecOutcome
+runTaskPipeline cfg xenv t = do
     let nameStr = Text.unpack (taskName t)
         base = Text.unpack (taskBaseBranch t)
         lbl = taskLabel t
@@ -519,10 +571,15 @@ execTask cfg conn t = do
     void $ runGit ["worktree", "remove", "--force", nameStr]
     void $ runGit ["worktree", "prune"]
     ecWt <- runGit ["worktree", "add", nameStr, "origin/" <> base]
-    when (ecWt /= ExitSuccess) $ do
-        releaseLock conn (taskName t) Failed (Just "worktree creation failed")
-        fail $ "Failed to create worktree " <> nameStr
+    if ecWt /= ExitSuccess
+        then return ExecWorktreeFailed
+        else runInWorktree cfg xenv t repoRoot instrFile agentCfg projDir mHook target
 
+runInWorktree :: AgqConfig -> ExecEnv -> Task -> FilePath -> FilePath -> FilePath -> FilePath -> Maybe FilePath -> String -> IO ExecOutcome
+runInWorktree cfg xenv t repoRoot instrFile agentCfg projDir mHook target = do
+    let nameStr = Text.unpack (taskName t)
+        base = Text.unpack (taskBaseBranch t)
+        lbl = taskLabel t
     let worktreeProj = nameStr </> projDir
         -- Session files live inside the worktree so that git add -A commits them
         -- as part of the work item, mirroring sqq-agent.sh's behaviour.
@@ -550,7 +607,7 @@ execTask cfg conn t = do
             putStrLn $ "[agq] Executing prepare hook: " <> h <> " (timeout=" <> show (hookTimeoutSeconds cfg) <> "s)"
             mec <-
                 withHookTimeout (hookTimeoutSeconds cfg) $
-                    runWithCwd worktreeProj h ["prepare", Text.unpack lbl, nameStr, instrFile]
+                    envRun xenv worktreeProj h ["prepare", Text.unpack lbl, nameStr, instrFile]
             case mec of
                 Nothing -> putStrLn "[agq] prepare hook timed out — continuing"
                 Just _ -> return ()
@@ -584,7 +641,7 @@ execTask cfg conn t = do
                     <> " for task '"
                     <> nameStr
                     <> "'"
-            runWithCwdBoth worktreeProj "agents-exe" agentArgs
+            envRunBoth xenv worktreeProj "agents-exe" agentArgs
 
         attemptLoop attempt = do
             (ec, out, err) <- runAttempt attempt
@@ -605,7 +662,8 @@ execTask cfg conn t = do
             <> if ecAgent == ExitSuccess then "success" else "FAILED"
 
     -- Bail out when all attempts are exhausted
-    when (ecAgent /= ExitSuccess) $ do
+    if ecAgent /= ExitSuccess
+      then do
         -- Write full stderr to disk next to the session files
         let errFile = sessDir </> nameStr <> ".err"
         Text.writeFile errFile agentErr
@@ -648,10 +706,9 @@ execTask cfg conn t = do
             SourceGithub n -> void $ runGh ["issue", "comment", show n, "--body", Text.unpack fullErrMsg]
             SourcePrReview n -> void $ runGh ["pr", "comment", show n, "--body", Text.unpack fullErrMsg]
             SourceLocal -> return ()
-        releaseLock conn (taskName t) Failed (Just "agents-exe returned non-zero")
-
-    -- Only continue if agent succeeded
-    when (ecAgent == ExitSuccess) $ do
+            SourceProjectz _ -> return () -- the projectz source posts the failure note itself
+        return (ExecAgentFailed ecAgent agentErr)
+      else do
         let commit =
                 if Text.null (Text.strip commitMsg)
                     then "Update via automation (" <> nameStr <> ")"
@@ -672,7 +729,15 @@ execTask cfg conn t = do
             branchName = nameStr <> "-" <> shortSha <> "." <> show (taskTriesRemaining t)
         void $ runGit ["-C", nameStr, "checkout", "-b", branchName]
         (_, statusOut) <- captureCmd "git" ["-C", nameStr, "status", "--porcelain"]
-        unless (Text.null (Text.strip statusOut)) $ do
+        if Text.null (Text.strip statusOut)
+          then do
+            -- For PR review tasks that produced no code changes, still acknowledge the review
+            case taskSource t of
+                SourcePrReview prNum ->
+                    void $ runGh ["pr", "comment", show prNum, "--body", commit <> "\n\n(No code changes were necessary.)"]
+                _ -> return ()
+            return ExecNoChanges
+          else do
             -- Force-add sub-agent conversation files; they may be in .gitignore.
             let convDirRel = projDir </> sessionsDir cfg </> nameStr
             void $ runGit ["-C", nameStr, "add", "--force", convDirRel]
@@ -688,7 +753,7 @@ execTask cfg conn t = do
                     putStrLn $ "[agq] Executing static-check hook: " <> h <> " (timeout=" <> show (hookTimeoutSeconds cfg) <> "s)"
                     mres <-
                         withHookTimeout (hookTimeoutSeconds cfg) $
-                            runWithCwdBoth worktreeProj h ["static-check", Text.unpack lbl, nameStr, instrFile]
+                            envRunBoth xenv worktreeProj h ["static-check", Text.unpack lbl, nameStr, instrFile]
                     case mres of
                         Nothing -> do
                             putStrLn "[agq] static-check hook timed out — skipping"
@@ -718,7 +783,7 @@ execTask cfg conn t = do
                             putStrLn $ "[agq] Executing check hook: " <> h <> " (timeout=" <> show (hookTimeoutSeconds cfg) <> "s)"
                             mres <-
                                 withHookTimeout (hookTimeoutSeconds cfg) $
-                                    runWithCwdBoth worktreeProj h ["check", Text.unpack lbl, nameStr, instrFile]
+                                    envRunBoth xenv worktreeProj h ["check", Text.unpack lbl, nameStr, instrFile]
                             case mres of
                                 Nothing -> putStrLn "[agq] check hook timed out — skipping PR comment"
                                 Just (_, checkOut, checkErr) -> do
@@ -726,14 +791,19 @@ execTask cfg conn t = do
                                     unless (Text.null checkOutput) $
                                         void $
                                             runGh ["pr", "comment", show prNum, "--body", Text.unpack checkOutput]
+                    return ExecPushedToPr
                 _ -> do
                     putStrLn $ "[agq] Pushing branch '" <> branchName <> "' to origin"
-                    void $ runGit ["-C", nameStr, "push", "-u", "origin", branchName]
+                    ecPush <- runGit ["-C", nameStr, "push", "-u", "origin", branchName]
+                    (_, headOut) <- captureCmd "git" ["-C", nameStr, "rev-parse", "HEAD"]
+                    let headSha = Text.strip headOut
 
                     putStrLn "[agq] Creating pull request"
                     let prTitle = takeWhile (/= '\n') commit
                         closesLine = case taskSource t of
                             SourceGithub n -> "\n\nCloses #" <> show n <> "."
+                            -- the marker projectz's merge webhook matches; agq adds it itself
+                            SourceProjectz fid -> "\n\nprojectz feature `" <> Text.unpack fid <> "`"
                             _ -> ""
                         staticChecksSection =
                             let trimmed = Text.strip staticCheckOutput
@@ -741,7 +811,7 @@ execTask cfg conn t = do
                                     then ""
                                     else "\n\n## Static checks\n\n```\n" <> Text.unpack trimmed <> "```"
                         prBody = commit <> closesLine <> staticChecksSection
-                    (_, prUrl, _) <-
+                    (ecPr, prUrl, prErr) <-
                         captureCmdBoth
                             "gh"
                             [ "pr"
@@ -764,7 +834,7 @@ execTask cfg conn t = do
                             putStrLn $ "[agq] Executing check hook: " <> h <> " (timeout=" <> show (hookTimeoutSeconds cfg) <> "s)"
                             mres <-
                                 withHookTimeout (hookTimeoutSeconds cfg) $
-                                    runWithCwdBoth worktreeProj h ["check", Text.unpack lbl, nameStr, instrFile]
+                                    envRunBoth xenv worktreeProj h ["check", Text.unpack lbl, nameStr, instrFile]
                             case mres of
                                 Nothing -> putStrLn "[agq] check hook timed out — skipping PR comment"
                                 Just (_, checkOut, checkErr) -> do
@@ -773,16 +843,14 @@ execTask cfg conn t = do
                                     unless (Text.null checkOutput || null prUrlStr) $
                                         void $
                                             runCmd "gh" ["pr", "comment", prUrlStr, "--body", Text.unpack checkOutput]
-
-        -- For PR review tasks that produced no code changes, still acknowledge the review
-        when (Text.null (Text.strip statusOut)) $
-            case taskSource t of
-                SourcePrReview prNum ->
-                    void $ runGh ["pr", "comment", show prNum, "--body", commit <> "\n\n(No code changes were necessary.)"]
-                _ -> return ()
-
-        putStrLn $ "[agq] Task '" <> nameStr <> "' complete — releasing lock"
-        releaseLock conn (taskName t) Done Nothing
+                    let prUrlT = Text.strip prUrl
+                    return $
+                        if ecPush /= ExitSuccess
+                            then ExecPublishFailed ("git push of " <> Text.pack branchName <> " failed")
+                            else
+                                if ecPr /= ExitSuccess || Text.null prUrlT
+                                    then ExecPublishFailed ("gh pr create failed:\n" <> prErr)
+                                    else ExecOpenedPr prUrlT branchName headSha
 
 -- ---------------------------------------------------------------------------
 -- cmdMergePRs

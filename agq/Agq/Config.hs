@@ -3,13 +3,15 @@
 module Agq.Config (
     AgqConfig (..),
     AgqLabels (..),
+    ProjectzConfig (..),
     defaultConfig,
     loadConfig,
 ) where
 
-import Data.Aeson (FromJSON, ToJSON)
+import Data.Aeson (FromJSON (..), ToJSON (..))
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as LBS
+import Data.Char (toLower)
 import Data.Map (Map)
 import qualified Data.Map as Map
 import Data.Text (Text)
@@ -54,8 +56,45 @@ data AgqConfig = AgqConfig
     , agents :: Map Text Text
     , hooks :: Map Text Text -- label -> hook script path (relative to worktree project dir)
     , labels :: AgqLabels
+    , projectz :: Maybe ProjectzConfig
+    -- ^ When set, @agq projectz-process@ takes its work from a projectz
+    -- project instead of the SQLite queue (see README, "projectz task source").
     }
     deriving (Generic, Show)
+
+{- | Where agq finds its projectz project. Only 'pzBaseUrl', 'pzProject' and
+'pzKeyFile' are required; the rest have defaults (see the README).
+-}
+data ProjectzConfig = ProjectzConfig
+    { pzBaseUrl :: Text
+    , pzProject :: Text
+    , pzKeyFile :: FilePath
+    -- ^ agq's root key (read, claim, mutate), a 0600 file outside every repository
+    , pzRepoTag :: Maybe Text
+    -- ^ e.g. @repo:agents-exe@: only features carrying it are taken
+    , pzLabels :: Maybe [Text]
+    -- ^ labels served (tag @agq:<label>@); default: the keys of 'projects'
+    , pzRuntimeDir :: Maybe FilePath
+    -- ^ where per-take child keys live; default @$XDG_STATE_HOME/agq/keys@
+    , pzCli :: Maybe FilePath
+    -- ^ the projectz CLI; default @projectz@ on PATH
+    }
+    deriving (Generic, Show)
+
+pzOptions :: Aeson.Options
+pzOptions =
+    Aeson.defaultOptions
+        { Aeson.fieldLabelModifier = lowerFirst . drop 2
+        , Aeson.omitNothingFields = True
+        }
+  where
+    lowerFirst (c : cs) = toLower c : cs
+    lowerFirst [] = []
+
+instance FromJSON ProjectzConfig where
+    parseJSON = Aeson.genericParseJSON pzOptions
+instance ToJSON ProjectzConfig where
+    toJSON = Aeson.genericToJSON pzOptions
 
 instance FromJSON AgqConfig
 instance ToJSON AgqConfig
@@ -83,6 +122,7 @@ defaultConfig =
             Map.fromList
                 [("default", "git-agent-task.sh")]
         , labels = defaultLabels
+        , projectz = Nothing
         }
 
 loadConfig :: FilePath -> IO AgqConfig

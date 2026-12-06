@@ -4,6 +4,14 @@
 
 ### New Features
 
+#### agq: projectz task source
+- `agq projectz-process [--loop]` takes its work from a projectz project instead of the SQLite queue, and keeps no state of its own. It takes the first card of the pinned plan that is unblocked, untaken, not in review, not withheld from agq, and tagged `agq:<label>` (and the configured `repo:<x>` tag); a tagged feature outside the plan is never taken. `agq projectz-next` prints the pick and why the other open cards are skipped
+- Per take: a child key minted from agq's root key (revoked at the end), `take` and a `doing` note, a prompt assembled from the feature's filing note, its newest `spec` note, the briefing and, after a failed take, the failure note and people's notes since; then the usual worktree, hooks, agents-exe and PR. The PR body carries ``projectz feature `<id>` ``; success ends with `projectz finish --pr`, a failure with `projectz release --failed` and the stderr tail. A `429` on `take` stops the loop (exit 75)
+- Hooks and agents-exe run under `projectz run --feature <id>` with every `PROJECTZ_*` variable removed, so the agent never sees a key
+- Configured by a new optional `projectz` block in `agq.json` (`baseUrl`, `project`, `keyFile`, `repoTag`, `labels`, `runtimeDir`, `cli`); a feature's metadata `agq/base-branch` sets its base branch. Needs the `projectz` CLI (with `release --failed`) and `curl`
+- The pipeline that runs one task is now `runTaskPipeline`, which returns an `ExecOutcome` instead of writing to the SQLite queue; `agq exec` and `agq process` behave as before. A new `agq-tests` suite covers the pick and the prompt
+- See `agq/README.md` (projectz task source)
+
 #### agents-server: bash-tool runtime options
 - `agents-server` accepts `--sandbox bwrap|landlock|auto`, `--envdir-root DIR`, `--run-as-mechanism setpriv|sudo|runuser` and `--backend CAPABILITY=BACKEND`, as `agents-exe` does. Before, it could not load a bash tool declaring `runtime.sandbox`, `envdir` or `run_as` at all; `agents-exe … serve` already could
 - The parser is shared: `System.Agents.Tools.ScriptRuntime.Options.parseToolRuntimeOptions`, and `AgentsServer.Server.agentsServerOptions` for the server's whole command line

@@ -3,6 +3,7 @@ module Main where
 import Agq.Commands
 import Agq.Config
 import Agq.DB (initDB)
+import Agq.Projectz (cmdProjectzNext, cmdProjectzProcess)
 
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -33,6 +34,8 @@ data Command
     | MarkDone Text
     | Describe -- output JSON tool description (binary-tool protocol)
     | Run RunOpts -- binary-tool protocol run command
+    | ProjectzNext -- projectz source: what would be taken next
+    | ProjectzProcess Bool -- projectz source: take and run features; loop?
 
 data RunOpts = RunOpts
     { runSubcommand :: Text
@@ -156,6 +159,18 @@ parseCommand =
                 ( info
                     parseMarkDone
                     (progDesc "Mark a task as done and release its lock")
+                )
+            <> command
+                "projectz-next"
+                ( info
+                    (pure ProjectzNext)
+                    (progDesc "projectz source: show what would be taken next from the pinned plan, and why other cards are skipped")
+                )
+            <> command
+                "projectz-process"
+                ( info
+                    (ProjectzProcess <$> switch (long "loop" <> help "Run forever, polling every pollSeconds when nothing is eligible"))
+                    (progDesc "projectz source: take features from the pinned plan and run them (no SQLite queue)")
                 )
             <> command
                 "describe"
@@ -354,6 +369,10 @@ main = do
         Clean d f -> do
             cfg <- loadConfig cfgPath
             cmdClean cfg d f
+        ProjectzNext -> loadConfig cfgPath >>= cmdProjectzNext
+        ProjectzProcess l -> do
+            cfg <- loadConfig cfgPath
+            cmdProjectzProcess cfg l
         _ -> do
             cfg <- loadConfig cfgPath
             withConnection (queueDb cfg) $ \conn -> do
@@ -380,3 +399,5 @@ dispatch cfg conn cmd = case cmd of
     Retry n r -> cmdRetry cfg conn n r
     MarkDone n -> cmdMarkDone cfg conn n
     Run opts -> dispatchRun cfg conn opts
+    ProjectzNext -> cmdProjectzNext cfg
+    ProjectzProcess l -> cmdProjectzProcess cfg l

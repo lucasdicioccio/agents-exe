@@ -438,6 +438,8 @@ executable agq
                     , Agq.Schedule
                     , Agq.Run
                     , Agq.Commands
+                    , Agq.Projectz
+                    , Agq.Projectz.Plan
     build-depends:    base >=4.20,
                       aeson,
                       aeson-pretty,
@@ -454,6 +456,24 @@ executable agq
                       time,
                       unix
     hs-source-dirs:   agq
+    default-language: Haskell2010
+    default-extensions: OverloadedStrings, OverloadedRecordDot
+
+-- The pure half of agq's projectz task source (plan pick, prompt assembly),
+-- tested on fixtures of the projectz server's JSON.
+test-suite agq-tests
+    import:           warnings
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   agq/test, agq
+    main-is:          Main.hs
+    other-modules:    Agq.Projectz.Plan
+    build-depends:    base >=4.20,
+                      aeson,
+                      containers,
+                      tasty,
+                      tasty-hunit,
+                      text,
+                      time
     default-language: Haskell2010
     default-extensions: OverloadedStrings, OverloadedRecordDot
 
