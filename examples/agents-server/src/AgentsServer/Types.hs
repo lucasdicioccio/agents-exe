@@ -37,6 +37,7 @@ module AgentsServer.Types (
     MailPostBody (..),
     MailListBody (..),
     ForkBody (..),
+    ContinueBody (..),
     RawJson (..),
 
     -- * Encoding shared by the two
@@ -484,6 +485,31 @@ instance ToSchema ForkBody where
                 )
             , ("agent", says "Rebind the fork to another agent's slug; absent keeps the source's agent.")
             , ("params", paramsDoc)
+            ]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
+
+-- | @POST \/v1\/sessions\/:id\/continue@ (@todos/helper-call-modes.md@ §5.6, §6).
+data ContinueBody = ContinueBody
+    { nbAgent :: Maybe Text
+    , nbPrompt :: Maybe Text
+    , nbParams :: Maybe (Map Text RawJson)
+    , nbCompact :: Maybe Bool
+    }
+    deriving (Show, Eq, Generic)
+
+instance Aeson.ToJSON ContinueBody where
+    toJSON = Aeson.genericToJSON (bodyOptions 2)
+
+instance Aeson.FromJSON ContinueBody where
+    parseJSON = Aeson.genericParseJSON (bodyOptions 2)
+
+instance ToSchema ContinueBody where
+    declareNamedSchema p =
+        withFieldDocs
+            [ ("agent", says "The agent the session continues with: one of the host's, or a helper of the session's agent. Absent keeps the session's agent.")
+            , ("prompt", says "The first message of the new frame. Required unless compact is set.")
+            , ("params", paramsDoc)
+            , ("compact", says "Replace the conversation by a summary of it (agent and prompt are then not used).")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 

@@ -177,6 +177,12 @@ call mode instead, which is not a disposition (a disposition says how a call
 that returns is run; a mode says what the call means). See
 [Detached helpers](agents-server.md#detached-helpers).
 
+A `tail` call and the `compact` capability replace the session's
+conversation, so a background call still running would deliver its result
+into a context that never made it: both are refused while one runs, unless
+they pass `"abandon_calls": true`, which cancels the running calls first.
+See [Tail calls and compaction](agents-server.md#tail-calls-and-compaction).
+
 `send-to-tool-call` takes `tool_call_id`, `text`, and optionally
 `expects_reply` and `interrupt`. It is `send-message` to the session of the
 helper, found from the call instead of from a session id, with the same mail

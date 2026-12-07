@@ -69,7 +69,7 @@ import qualified Data.Map.Strict as Map
 import System.Agents.Base (AgentId, ConversationId)
 import System.Agents.OS.Core.World (World)
 import System.Agents.OS.Events (OSEmission)
-import System.Agents.Session.Mailbox (MailRouter, RunSubagent, SpawnSession, UnwatchSession, WatchSession)
+import System.Agents.Session.Mailbox (ContinueAs, MailRouter, RunSubagent, SpawnSession, UnwatchSession, WatchSession)
 import System.Agents.Session.Types (Envelope, Session, SessionId, ToolCallId, TrackedToolCall, TurnId)
 import System.Agents.Tools.Bindings.Types (DerivedNarrowing (..), ScopedBinding (..))
 import System.Agents.Tools.Params.Types (ParamValue (..), Params)
@@ -347,6 +347,15 @@ data ToolExecutionContext = ToolExecutionContext
     what @message_parent@ and @helpers {"op": "send"}@ stamp their mail
     with (@todos/helper-call-modes.md@ §4.3). 0 where no session is at hand.
     -}
+    , ctxContinueAs :: Maybe ContinueAs
+    {- ^ @todos/helper-call-modes.md@ §5.2: the hook a tail call or @compact@
+    goes through, copied from 'Agent.ctxContinueAs'. 'Nothing' where there
+    is no session to continue (a helper running inside a tool call).
+    -}
+    , ctxTurnToolCalls :: Int
+    {- ^ How many tool calls the LLM turn being answered holds: a tail call
+    must be the only one (§5.5). 0 where no session is at hand.
+    -}
     , ctxRunSubagent :: Maybe RunSubagent
     {- ^ Phase 5 (@todos/os-as-standalone-server.md@ G10): optional
     @prompt_agent_\<slug\>@-as-a-session hook. Copied straight from
@@ -508,6 +517,8 @@ instance FromJSON ToolExecutionContext where
             <*> pure Nothing
             <*> pure 0
             <*> pure Nothing
+            <*> pure 0
+            <*> pure Nothing
             <*> pure Nothing
             <*> pure Nothing
             <*> pure []
@@ -587,6 +598,8 @@ hydrateContextSnapshot portal mWorld snap =
         , ctxAwaitMail = Nothing
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
+        , ctxContinueAs = Nothing
+        , ctxTurnToolCalls = 0
         , ctxRunSubagent = Nothing
         , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
@@ -630,6 +643,8 @@ mkToolExecutionContext sessId convId tId mAgentId mSession portal stack maxDepth
         , ctxAwaitMail = Nothing
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
+        , ctxContinueAs = Nothing
+        , ctxTurnToolCalls = 0
         , ctxRunSubagent = Nothing
         , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
@@ -681,6 +696,8 @@ mkMinimalContext sessId convId tId portal =
         , ctxAwaitMail = Nothing
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
+        , ctxContinueAs = Nothing
+        , ctxTurnToolCalls = 0
         , ctxRunSubagent = Nothing
         , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
@@ -740,6 +757,8 @@ mkRootContext sessId convId tId mAgentId mSession portal maxDepth =
         , ctxAwaitMail = Nothing
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
+        , ctxContinueAs = Nothing
+        , ctxTurnToolCalls = 0
         , ctxRunSubagent = Nothing
         , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
@@ -801,6 +820,8 @@ mkPortalContext sessId convId tId mAgentId mSession stack maxDepth portal allowe
         , ctxAwaitMail = Nothing
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
+        , ctxContinueAs = Nothing
+        , ctxTurnToolCalls = 0
         , ctxRunSubagent = Nothing
         , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
@@ -851,6 +872,8 @@ mkSubcallContext baseCtx mWorld parentConvId =
         , ctxAwaitMail = Nothing
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
+        , ctxContinueAs = Nothing
+        , ctxTurnToolCalls = 0
         , ctxRunSubagent = Nothing
         , ctxRunMailHops = 0
         , ctxWatchSession = Nothing

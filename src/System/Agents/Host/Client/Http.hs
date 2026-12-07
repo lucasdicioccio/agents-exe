@@ -317,6 +317,12 @@ dispatch t = \case
         get (session sid ["mail"]) [("unread", boolText unreadOnly)] (\_ -> Aeson.withObject "mail" $ \o -> RMail <$> o .: "mail")
     ForkSession sid atTurn newAgent ->
         post (session sid ["fork"]) [] (Aeson.object ["at_turn" .= atTurn, "agent" .= newAgent]) viewMeta
+    ContinueSession sid params ->
+        post
+            (session sid ["continue"])
+            []
+            (Aeson.object ["agent" .= params.cnAgent, "prompt" .= params.cnPrompt, "params" .= params.cnParams, "compact" .= params.cnCompact])
+            plainMeta
     ListSessions query -> fmap RSessions <$> listAll t query
     GetSession sid ->
         get (session sid []) [] (\_ -> Aeson.withObject "session" $ \o -> RSession <$> o .: "session" <*> Aeson.parseJSON (Aeson.Object o))
@@ -377,6 +383,7 @@ listAll t query = go query.sqUpdatedBefore []
                     <> [("status", Text.encodeUtf8 (Text.intercalate "," (map sessionStatusText ss))) | Just ss <- [query.sqStatuses]]
                     <> [("parent", Text.encodeUtf8 (UUID.toText p)) | Just (SessionId p) <- [query.sqParent]]
                     <> [("relation", Text.encodeUtf8 (sessionRelationText r)) | Just r <- [query.sqRelation]]
+                    <> [("include_archived", "true") | not query.sqHideArchives]
                     <> [("before", Char8.pack (iso8601Show b)) | Just b <- [before]]
             req = mkRequest t "GET" ["v1", "sessions"] params Nothing
         page <- roundTrip t req $ \_ -> Aeson.withObject "sessions" $ \o ->
@@ -406,6 +413,7 @@ refineError cmd = \case
     NotAcceptingMessages _ st | Just sid <- cmdSession -> NotAcceptingMessages sid st
     MailboxRejected _ | Just sid <- cmdSession -> MailboxRejected sid
     NarrowingLost _ | Just sid <- cmdSession -> NarrowingLost sid
+    SessionArchived _ | Just sid <- cmdSession -> SessionArchived sid
     UnknownTurn _ _ | ForkSession sid (Just idx) _ <- cmd -> UnknownTurn sid idx
     UnknownAgent _ | Just slug <- cmdAgent -> UnknownAgent slug
     UnknownToken _ | CompleteCall token _ _ _ <- cmd -> UnknownToken token
@@ -424,6 +432,7 @@ refineError cmd = \case
         SendMail sid _ _ -> Just sid
         ListMail sid _ -> Just sid
         ForkSession sid _ _ -> Just sid
+        ContinueSession sid _ -> Just sid
         ListSessions query -> query.sqParent
         GetSession sid -> Just sid
         ListAgents -> Nothing
@@ -436,6 +445,7 @@ refineError cmd = \case
         SpawnSession _ agent _ -> Just agent
         GetAgent slug -> Just slug
         ForkSession _ _ agent -> agent
+        ContinueSession _ params -> params.cnAgent
         _ -> Nothing
 
 -------------------------------------------------------------------------------

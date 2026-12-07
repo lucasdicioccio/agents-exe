@@ -35,12 +35,22 @@ module System.Agents.OneShot (
     oneShotSpawnSession,
     SpawnEnv (..),
     newSpawnEnv,
+
+    -- * Tail calls and compaction of the root session
+    RunFrame,
+    newRunFrame,
+    FrameEnv (..),
+    runRootSession,
+    agentSetQuery,
 ) where
 
 import Control.Concurrent.Async (Async, async, cancel)
 import qualified Control.Applicative as Applicative
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, retry)
 import Control.Exception (Exception, SomeAsyncException, SomeException, displayException, finally, fromException, throwIO, try)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import qualified Data.UUID as UUID
+import qualified Data.UUID.V4 as UUIDv4
 import Control.Monad (unless, when)
 import Data.Dynamic (fromDynamic)
 import Data.Foldable (for_)
@@ -82,6 +92,9 @@ import System.Agents.Session.Loop
 import qualified System.Agents.Tools.Bindings as Bindings
 import System.Agents.Tools.Bindings.Types (Binding (..), BindingValue (..), ScopedBinding (..), WhenUnbound (..))
 import qualified System.Agents.Tools.Helpers as Helpers
+import qualified System.Agents.Tools.TailCall as TailCall
+import System.Agents.Session.Continue
+import System.Agents.Session.Async.Engine (shutdownAsyncEngine)
 import System.Agents.SessionStore (SessionStore)
 import qualified System.Agents.SessionStore as SessionStore
 
@@ -153,7 +166,7 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
     -- Create or use initial session with media support (version 1)
     session0 <- case config.initialSession of
         Just s -> pure s
-        Nothing -> Session [] <$> newSessionId <*> pure Nothing <*> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0
+        Nothing -> Session [] <$> newSessionId <*> pure Nothing <*> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0 <*> pure Nothing
 
     -- Phase 4 (@todos/session-mailbox.md@, D12): one 'MailRouter' for this
     -- run, so a spawned session (and, through it, further descendants) can
@@ -162,22 +175,28 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
     -- be cancelled together with the root, the same way background calls
     -- already are via 'withEngineShutdown' inside 'runUntilBlocked'.
     spawnEnv <- newSpawnEnv store tracer loadedApiKeys
-    let router = spawnEnv.seRouter
-        spawnedVar = spawnEnv.seSpawned
-
     agentWithQuery <-
         agentSetQuery (UserQuery query []) $
             agentWithSessionProgress (config.onSessionProgress convId) $
                 agent1
-    let agent =
-            withSpawnSession (oneShotSpawnSession spawnEnv session0.sessionId node) $
-                withMailRouter router $
-                    agentWithQuery
-    registerOwnMailbox router session0.sessionId Nothing agent
+    -- @todos/helper-call-modes.md@ §7.6: the root session of a run can be
+    -- tail-called and compacted; 'runUntilBlockedWith' does the swap.
+    frame <- newRunFrame node
+    let frameEnv =
+            FrameEnv
+                { feStore = store
+                , feBuildAgent = \node' ->
+                    nodeToAgentWithThinking store config.extraSavePath config.thinkingOutput config.mediaAttachments convId tracer loadedApiKeys node'
+                , feBuildHelper = \helperConv helperNode -> nodeToAgent store Nothing helperConv tracer loadedApiKeys helperNode
+                , feProgress = config.onSessionProgress convId
+                , feConvId = convId
+                , feSpawn = spawnEnv
+                , feFrame = frame
+                }
 
     config.onSessionProgress convId (SessionStarted session0)
     -- The agent returns the final session as part of its stop result.
-    result <- runUntilBlocked convId agent session0 `finally` cancelSpawnedSessions spawnedVar
+    result <- runRootSession frameEnv agentWithQuery session0
     case result of
         Left (llmTurn, finalSession) -> do
             config.onSessionProgress convId (SessionCompleted finalSession)
@@ -188,6 +207,211 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
             -- commands use to find it.
             SessionStore.storeSession store (SessionStore.sessionIdToConversationId pausedSession.sessionId) pausedSession
             pure $ OneShotResult $ pausedReport pausedSession
+
+-------------------------------------------------------------------------------
+-- Tail calls and compaction of the root session (todos/helper-call-modes.md §7.6)
+-------------------------------------------------------------------------------
+
+-- | What changes when the root session of a run continues in a new frame.
+data RunFrame = RunFrame
+    { rfNode :: IORef OSAgentNode
+    -- ^ The node of the agent the session has now.
+    , rfPending :: IORef (Map.Map Text SubagentNarrowing)
+    -- ^ The narrowing of each pending tail call, by the request's id.
+    , rfFloor :: IORef Int
+    -- ^ After a compaction that failed: the size to reach before trying again.
+    }
+
+-- | A 'RunFrame' for a run that starts with the given agent.
+newRunFrame :: OSAgentNode -> IO RunFrame
+newRunFrame node = RunFrame <$> newIORef node <*> newIORef Map.empty <*> newIORef 0
+
+-- | What a run's root session needs to continue in a new frame.
+data FrameEnv = FrameEnv
+    { feStore :: SessionStore
+    -- ^ Where the archives are stored, next to the session.
+    , feBuildAgent :: OSAgentNode -> IO (Agent (LlmTurnContent, Session))
+    -- ^ The agent of a tail-called node, built as the root's was.
+    , feBuildHelper :: ConversationId -> OSAgentNode -> IO (Agent (LlmTurnContent, Session))
+    -- ^ The agent of a summariser helper, run for its answer.
+    , feProgress :: OnSessionProgress
+    , feConvId :: ConversationId
+    , feSpawn :: SpawnEnv
+    , feFrame :: RunFrame
+    }
+
+{- | Run the root session of @agents-exe run@: the agent gets the hooks of
+its front-end (detached helpers in memory, the mail router, tail calls and
+compaction), and 'runUntilBlockedWith' replaces its frame on 'ContinueAs'
+mail and at its compaction threshold. The detached helpers die with it.
+-}
+runRootSession :: FrameEnv -> Agent (LlmTurnContent, Session) -> Session -> IO (Either (LlmTurnContent, Session) Session)
+runRootSession env agent0 session0 = do
+    node <- readIORef env.feFrame.rfNode
+    let router = env.feSpawn.seRouter
+        agent =
+            withContinueAs (oneShotContinueAs env.feFrame agent0.ctxMailbox) $
+                withSpawnSession (oneShotSpawnSession env.feSpawn session0.sessionId node) $
+                    withMailRouter router $
+                        agent0
+    registerOwnMailbox router session0.sessionId Nothing agent
+    runUntilBlockedWith (Just (oneShotFrameSwitch env)) env.feConvId agent session0
+        `finally` cancelSpawnedSessions env.feSpawn.seSpawned
+
+{- | The 'ctxContinueAs' hook of a run's root session: the request is posted
+as control mail to the session's own mailbox, and the loop does the swap.
+-}
+oneShotContinueAs :: RunFrame -> Maybe Mailbox -> ContinueAs
+oneShotContinueAs frame mMailbox call = case mMailbox of
+    Nothing -> pure (Left TailCall.noSessionToContinue)
+    Just mb -> do
+        current <- readIORef frame.rfNode
+        let known = case call.ccTarget of
+                Nothing -> True
+                Just slug -> Maybe.isJust ((call.ccNarrowing.snNode >>= fromDynamic) Applicative.<|> findHelperBelow current slug)
+        if not known
+            then pure $ Left ("no such helper: " <> Maybe.fromMaybe "" call.ccTarget)
+            else do
+                rid <- UUID.toText <$> UUIDv4.nextRandom
+                atomicModifyIORef' frame.rfPending (\m -> (Map.insert rid call.ccNarrowing m, ()))
+                let req = ContinueRequest rid call.ccTarget (Just call.ccPrompt) call.ccReason True
+                sent <-
+                    mb.mbSend
+                        Outgoing
+                            { outId = Nothing
+                            , outFrom = FromSystem "continue"
+                            , outPriority = Normal
+                            , outHops = 0
+                            , outBody = Control (ContinueAs req)
+                            }
+                pure $ either (Left . Text.pack . show) (const (Right rid)) sent
+
+-- | A helper below a node, at any depth, by slug.
+findHelperBelow :: OSAgentNode -> Text -> Maybe OSAgentNode
+findHelperBelow node slug = go node.osNodeChildren
+  where
+    go :: [OSAgentNode] -> Maybe OSAgentNode
+    go [] = Nothing
+    go (c : cs)
+        | Base.slug c.osNodeConfig == slug = Just c
+        | otherwise = go c.osNodeChildren Applicative.<|> go cs
+
+{- | How the root session of a run continues in a new frame: the old turns
+are stored as an archive session next to it, and the session goes on with
+one user turn, for the called agent (a tail call) or the same one (a
+compaction).
+-}
+oneShotFrameSwitch :: FrameEnv -> FrameSwitch (LlmTurnContent, Session)
+oneShotFrameSwitch env = FrameSwitch{fsContinue = continue, fsCompact = compact}
+  where
+    frame = env.feFrame
+
+    continue :: Agent (LlmTurnContent, Session) -> Session -> ContinueRequest -> IO (Either Text (Agent (LlmTurnContent, Session), Session))
+    continue agent sess req = do
+        pending <- atomicModifyIORef' frame.rfPending (\m -> (Map.delete req.crId m, Map.lookup req.crId m))
+        current <- readIORef frame.rfNode
+        case (req.crPrompt, pending) of
+            (Nothing, _) -> pure (Left "the request has no prompt")
+            (_, Nothing) -> pure (Left "the request is unknown to this process")
+            (Just prompt, Just narrowing) -> case req.crTarget of
+                Nothing -> Right <$> newFrame agent current sess req prompt
+                Just slug -> case (narrowing.snNode >>= fromDynamic) Applicative.<|> findHelperBelow current slug of
+                    Nothing -> pure (Left ("no such helper: " <> slug))
+                    Just declared -> do
+                        -- Bindings addressed at the helper wrap a copy of its tools.
+                        calledNode <-
+                            if null narrowing.snHere
+                                then pure declared
+                                else do
+                                    rawTools <- readTVarIO declared.osNodeTools
+                                    let toolBindings = [Binding (sbTool sb) (sbArg sb) (Literal (sbValue sb)) Omit | sb <- narrowing.snHere]
+                                    wrapped <- newTVarIO (map (Bindings.applyBindings toolBindings) rawTools)
+                                    pure declared{osNodeTools = wrapped}
+                        built <- env.feBuildAgent calledNode
+                        let called =
+                                withContinueAs (oneShotContinueAs frame agent.ctxMailbox) $
+                                    withSpawnSession (oneShotSpawnSession env.feSpawn sess.sessionId calledNode) $
+                                        withMailRouter env.feSpawn.seRouter $
+                                            agentWithSessionProgress env.feProgress $
+                                                built
+                                                    { ctxParams = Map.union narrowing.snWith built.ctxParams
+                                                    , ctxInheritedBindings = narrowing.snRest
+                                                    , ctxMailbox = agent.ctxMailbox
+                                                    }
+                        traverse_ shutdownAsyncEngine agent.ctxAsyncEngine
+                        frame' <- newFrame called current sess req prompt
+                        writeIORef frame.rfNode calledNode
+                        pure (Right frame')
+
+    -- Archive the turns and build the session's new first turn.
+    newFrame :: Agent (LlmTurnContent, Session) -> OSAgentNode -> Session -> ContinueRequest -> Text -> IO (Agent (LlmTurnContent, Session), Session)
+    newFrame agent' fromNode sess req prompt = do
+        let archiveId = archiveSessionId sess.sessionId req.crId
+        SessionStore.storeSession env.feStore (SessionStore.sessionIdToConversationId archiveId) (archiveOf archiveId sess)
+        (sess1, envelopes) <- receiveMailForTurn agent' False sess
+        sPrompt <- agent'.sysPrompt
+        sTools <- agent'.sysTools
+        registered <- env.feSpawn.seRouter.mrList
+        tid <- newTurnId
+        let kept = carriedMail (headTurnMail sess <> envelopes)
+            helpers =
+                [ HelperLine sid info.miAgentSlug info.miStatus
+                | (sid, info) <- registered
+                , info.miParent == Just sess.sessionId
+                , info.miRelation == Just RelationDetached
+                ]
+            header = continuationHeader archiveId (Just (Base.slug fromNode.osNodeConfig)) (length sess.turns) helpers
+            query = mergeUserQueries (Just (UserQuery (header <> "\n\n" <> prompt) [])) (mailQuery kept)
+            turn =
+                UserTurn
+                    (UserTurnContent sPrompt sTools query [] kept)
+                    (Just (calculateUserTurnByteUsage sPrompt sTools query []))
+        writeIORef frame.rfFloor 0
+        pure (agent', continuedSession archiveId tid turn sess1)
+
+    -- §6, trigger 2: before a completion, over the agent's threshold.
+    compact :: Agent (LlmTurnContent, Session) -> Session -> IO (Maybe (Agent (LlmTurnContent, Session), Session))
+    compact agent sess = do
+        node <- readIORef frame.rfNode
+        floorBytes <- readIORef frame.rfFloor
+        let cfg = Base.compaction node.osNodeConfig
+            total = sessionTotalBytes sess
+        case cfg >>= (.compactionContextBytes) of
+            Just threshold
+                | nextIsCompletion sess
+                , null (runningToolCallIds sess)
+                , compactionDue threshold floorBytes total -> do
+                    summary <- try (summarise agent node cfg sess)
+                    case summary of
+                        Left (e :: SomeException)
+                            | Maybe.isJust (fromException e :: Maybe SomeAsyncException) -> throwIO e
+                        Right txt | not (Text.null (Text.strip txt)) -> do
+                            rid <- UUID.toText <$> UUIDv4.nextRandom
+                            let req = ContinueRequest ("auto-" <> rid) Nothing Nothing ContinueCompaction False
+                            Just <$> newFrame agent node sess req (compactionPrompt txt (unansweredUserMessage sess))
+                        _ -> do
+                            -- The run goes on uncompacted; try again a tenth later.
+                            writeIORef frame.rfFloor (nextCompactionFloor total)
+                            Text.hPutStrLn stderr "compaction skipped: the summary failed or came back empty"
+                            pure Nothing
+            _ -> pure Nothing
+
+    -- By the helper @compaction.summarizer@ names, run for its answer, or
+    -- by the agent itself in one completion with no tools.
+    summarise :: Agent (LlmTurnContent, Session) -> OSAgentNode -> Maybe Base.CompactionConfig -> Session -> IO Text
+    summarise agent node cfg sess = do
+        let request = summaryRequest (cfg >>= (.compactionInstructions)) sess
+        case Base.compactionSummarizerSlug cfg >>= findHelperBelow node of
+            Just helperNode -> do
+                helperConv <- newConversationId
+                helper <- env.feBuildHelper helperConv helperNode >>= agentSetQuery (UserQuery request [])
+                helperSession <- Session [] <$> newSessionId <*> pure Nothing <*> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0 <*> pure Nothing
+                (llmTurn, _) <- run helperConv helper helperSession
+                pure (extractResponseText llmTurn.llmResponse)
+            Nothing -> do
+                sPrompt <- agent.sysPrompt
+                (response, _) <- agent.complete (LlmCompletion sPrompt [] (Just (UserQuery request [])) [] [] [] Nothing)
+                pure (extractResponseText response)
 
 {- | JSON report printed when a one-shot run stops on deferred tool calls.
 
@@ -458,7 +682,7 @@ oneShotSpawnSession env ownSid node slug narrowing text =
     start :: OSAgentNode -> IO (Either Text SessionId)
     start declared = do
         childConvId <- newConversationId
-        childSession <- Session [] <$> newSessionId <*> pure Nothing <*> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0
+        childSession <- Session [] <$> newSessionId <*> pure Nothing <*> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0 <*> pure Nothing
         let childSid = childSession.sessionId
         -- Bindings addressed at the helper wrap a copy of its tools.
         childNode <-

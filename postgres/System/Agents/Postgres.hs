@@ -95,6 +95,7 @@ import System.Agents.Session.Base (Envelope (..), Session, SessionId (..), Sessi
 import System.Agents.Session.Mailbox (MailStore (..))
 import System.Agents.Session.WatchStore (PersistedWatch (..), WatchStore (..), decodeWatchRequest, encodeWatchRequest)
 import System.Agents.SessionStore (
+    hidesArchives,
     SessionBackend (..),
     SessionLabels (..),
     SessionMeta (..),
@@ -417,6 +418,7 @@ querySessions conn q
                     , (\o -> ("owner = ?", [toField o])) <$> q.sqOwner
                     , (\t -> ("updated_at < ?", [toField t])) <$> q.sqUpdatedBefore
                     , relationCriterion <$> q.sqRelation
+                    , if hidesArchives q then Just ("(relation IS NULL OR relation <> 'archive')", []) else Nothing
                     ]
             relationCriterion :: SessionRelation -> (Text, [Action])
             relationCriterion RelationCall = ("(relation = ? OR (relation IS NULL AND parent_session_id IS NOT NULL))", [toField (sessionRelationText RelationCall)])

@@ -1358,6 +1358,7 @@ markdownPartialTurn = do
                 , repeatTools = False
                 , orderPreference = Chronological
                 , noFunnyStamp = True
+                , withArchives = False
                 }
         md = formatSessionAsMarkdown opts sess
     assertBool "running call listed" ("`run` (`call_run`): running" `Text.isInfixOf` md)
@@ -1868,6 +1869,7 @@ sessionWithCalls calls =
         { turns = [llmTurnWith calls]
         , sessionId = SessionId nil
         , forkedFromSessionId = Nothing
+        , continuedFrom = Nothing
         , turnId = TurnId nil
         , sessionVersion = Just 2
         , sessionExecutionMode = Just Asynchronous
@@ -1914,6 +1916,7 @@ mkAgent world strategy tool =
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
         , ctxRunSubagent = Nothing
+        , ctxContinueAs = Nothing
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
         }

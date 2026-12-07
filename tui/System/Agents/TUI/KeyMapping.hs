@@ -86,6 +86,9 @@ data EventName
     | EventInterruptRun
     | EventCancelAttached
     | EventPauseRun
+    | EventCompactSession
+    | EventContinueWithAgent
+    | EventOpenArchive
     | EventAttachFile
     | EventClearAttachments
     | EventPasteClipboard
@@ -130,6 +133,9 @@ eventNameToText EventTogglePause = "toggle-pause"
 eventNameToText EventInterruptRun = "interrupt-run"
 eventNameToText EventCancelAttached = "cancel-attached"
 eventNameToText EventPauseRun = "pause-run"
+eventNameToText EventCompactSession = "compact-session"
+eventNameToText EventContinueWithAgent = "continue-with-agent"
+eventNameToText EventOpenArchive = "open-archive"
 eventNameToText EventAttachFile = "attach-file"
 eventNameToText EventClearAttachments = "clear-attachments"
 eventNameToText EventPasteClipboard = "paste-clipboard"
@@ -169,6 +175,9 @@ eventNameFromText "toggle-pause" = Just EventTogglePause
 eventNameFromText "interrupt-run" = Just EventInterruptRun
 eventNameFromText "cancel-attached" = Just EventCancelAttached
 eventNameFromText "pause-run" = Just EventPauseRun
+eventNameFromText "compact-session" = Just EventCompactSession
+eventNameFromText "continue-with-agent" = Just EventContinueWithAgent
+eventNameFromText "open-archive" = Just EventOpenArchive
 eventNameFromText "attach-file" = Just EventAttachFile
 eventNameFromText "clear-attachments" = Just EventClearAttachments
 eventNameFromText "paste-clipboard" = Just EventPasteClipboard
@@ -423,6 +432,9 @@ defaultKeyMapping =
             , (EventInterruptRun, [KeyBinding (KeyChar 'u') ctrlModifier])
             , (EventCancelAttached, [KeyBinding (KeyChar 'x') ctrlModifier])
             , (EventPauseRun, [KeyBinding (KeyChar 'b') ctrlModifier])
+            , (EventCompactSession, [KeyBinding (KeyChar 'k') metaModifier])
+            , (EventContinueWithAgent, [KeyBinding (KeyChar 'a') metaModifier])
+            , (EventOpenArchive, [KeyBinding (KeyChar 'h') metaModifier])
             , (EventAttachFile, [KeyBinding (KeyChar 'f') ctrlModifier])
             , (EventClearAttachments, [KeyBinding (KeyChar 'F') (Modifiers True False True)])
             , (EventPasteClipboard, [KeyBinding (KeyChar 'v') ctrlModifier])
@@ -597,6 +609,9 @@ generateHelpContent keymap =
     , "  " <> formatBindings EventInterruptRun <> " - Interrupt attached tool calls (asynchronous agents only)"
     , "  " <> formatBindings EventCancelAttached <> " - Cancel attached tool calls, killing them (asynchronous agents only)"
     , "  " <> formatBindings EventPauseRun <> " - Pause the run itself; press again to resume it"
+    , "  " <> formatBindings EventCompactSession <> " - Compact the session: its conversation is replaced by a summary"
+    , "  " <> formatBindings EventContinueWithAgent <> " - Continue the session with the selected agent, from the editor's message"
+    , "  " <> formatBindings EventOpenArchive <> " - Open the session's newest archive (read-only)"
     , ""
     , "Attachments:"
     , "  " <> formatBindings EventAttachFile <> " - Attach file (opens file browser)"

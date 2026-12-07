@@ -322,6 +322,7 @@ sessionWith pairs =
         (Just 1)
         Nothing
         0
+        Nothing
 
 deriveAgentTableTests :: TestTree
 deriveAgentTableTests =

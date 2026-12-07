@@ -347,6 +347,7 @@ replyRoundTripTest = do
             { turns = []
             , sessionId = sid
             , forkedFromSessionId = Nothing
+            , continuedFrom = Nothing
             , turnId = TurnId UUID.nil
             , sessionVersion = Just 2
             , sessionExecutionMode = Nothing

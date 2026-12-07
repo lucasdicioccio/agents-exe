@@ -198,6 +198,16 @@ answers waits for them with `helpers {"op": "wait"}`. `helpers {"op":
 "stop"}` ends a helper for good here, since there is no stored session to
 start again.
 
+**Tail calls and compaction.** The root agent of a run can tail-call a helper
+whose reference allows the `tail` call mode: the run goes on with the helper
+in a fresh context, in the same session, and the helper's answer is what
+`run` prints. An agent with a `compaction` option is compacted at its
+threshold, and one with the `compact` capability can compact itself. The
+turns that are replaced are stored next to the session, as
+`conv.<archive id>.json` (see `documentation/agents-server.md`, Tail calls
+and compaction). A helper that runs inside its caller's tool call cannot
+tail-call: the call answers with an error saying so.
+
 ### tui
 
 Start the interactive Terminal UI.
@@ -469,6 +479,15 @@ agents-exe session-print --antichronological session.json
 A turn that folded mail in lists it under `📬 Mail`: who sent each message,
 whether it interrupted, and for a detached helper's report the status its
 run stopped with.
+
+A session that was tail-called or compacted shows `Continued from
+(archive): <id>` in its header. `--with-archives` prints its archives first,
+oldest to newest, when they are next to the session file (as
+`conv.<archive id>.json`, where `agents-exe run` stores them):
+
+```bash
+agents-exe session-print --with-archives conv.<id>.json
+```
 
 ### session-edit
 

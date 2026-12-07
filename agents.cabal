@@ -177,6 +177,7 @@ library agents-lib
                     , System.Agents.Tools.SystemToolbox.ToolCallStatus
                     , System.Agents.Tools.SystemToolbox.Mail
                     , System.Agents.Tools.Helpers
+                    , System.Agents.Tools.TailCall
                     , System.Agents.Tools.Trace
                     , System.Agents.Tools.Validation
                     , System.Agents.LLMs.OpenAI
@@ -197,6 +198,7 @@ library agents-lib
                     , System.Agents.Session.Edit
                     , System.Agents.Session.Compat
                     , System.Agents.Session.OpenAI
+                    , System.Agents.Session.Continue
                     , System.Agents.Session.Loop
                     , System.Agents.Session.Step
                     , System.Agents.Session.Wake
@@ -635,6 +637,7 @@ test-suite agents-tests
                     , ProtocolTests
                     , RunnerTests
                     , HelperCallModesTests
+                    , TailCallTests
                     , RunnerCoordinationTests
                     , HostClientTests
                     , HttpClientTests

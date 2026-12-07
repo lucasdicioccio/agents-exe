@@ -906,6 +906,7 @@ mkStepSession calls =
             ]
         , Session.sessionId = stepSessionId
         , Session.forkedFromSessionId = Nothing
+        , Session.continuedFrom = Nothing
         , Session.turnId = Session.TurnId nil
         , Session.sessionVersion = Just 2
         , Session.sessionExecutionMode = Just Session.Asynchronous
@@ -959,6 +960,7 @@ mkAgentWithWorld world mode policy =
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
         , ctxRunSubagent = Nothing
+        , ctxContinueAs = Nothing
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
         }
@@ -1168,6 +1170,7 @@ toolCallStatusTests =
                         { Session.turns = [Session.PartialUserTurn (Session.PartialUserTurnContent (Session.SystemPrompt "test") [] Nothing [tracked] [] False) Nothing]
                         , Session.sessionId = sessId
                         , Session.forkedFromSessionId = Nothing
+                        , Session.continuedFrom = Nothing
                         , Session.turnId = turnId
                         , Session.sessionVersion = Just 2
                         , Session.sessionExecutionMode = Just Session.Asynchronous

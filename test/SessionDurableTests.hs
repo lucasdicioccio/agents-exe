@@ -134,6 +134,7 @@ mkAsyncAgent policy =
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
         , ctxRunSubagent = Nothing
+        , ctxContinueAs = Nothing
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
         }
@@ -160,6 +161,7 @@ mkSessionWithCalls calls =
             ]
         , sessionId = testSessionId
         , forkedFromSessionId = Nothing
+        , continuedFrom = Nothing
         , turnId = TurnId nil
         , sessionVersion = Just 2
         , sessionExecutionMode = Just Asynchronous
@@ -173,6 +175,7 @@ mkFreshSession =
         { turns = []
         , sessionId = testSessionId
         , forkedFromSessionId = Nothing
+        , continuedFrom = Nothing
         , turnId = TurnId nil
         , sessionVersion = Just 2
         , sessionExecutionMode = Just Asynchronous
@@ -452,6 +455,7 @@ mkPendingCompletionSession queryText =
             ]
         , sessionId = testSessionId
         , forkedFromSessionId = Nothing
+        , continuedFrom = Nothing
         , turnId = TurnId nil
         , sessionVersion = Just 2
         , sessionExecutionMode = Just Asynchronous
@@ -772,7 +776,7 @@ minimalBaseAgent =
         , Base.interruptCompletions = Nothing
         , Base.mailInToolResult = Nothing
         , Base.mailScope = Nothing
-        , Base.interruptScope = Nothing, Base.wakeOn = Nothing, Base.streamResultEvents = Nothing, Base.helperCallModes = Nothing, Base.maxDetachedHelpers = Nothing
+        , Base.interruptScope = Nothing, Base.wakeOn = Nothing, Base.streamResultEvents = Nothing, Base.helperCallModes = Nothing, Base.maxDetachedHelpers = Nothing, Base.compaction = Nothing
         }
 
 -- | Tool-call policy config JSON round-trip tests.

@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
@@ -37,6 +38,8 @@ module System.Agents.Session.Loop (
     BlockedOnDeferredCalls (..),
 
     -- * Asynchronous execution with pause/resume
+    runUntilBlockedWith,
+    FrameSwitch (..),
     runAsync,
     runWithProgress,
     runAsyncWithProgress,
@@ -53,11 +56,14 @@ module System.Agents.Session.Loop (
 
 import Control.Exception (Exception, onException, throwIO)
 import Control.Monad (when)
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
 
 import System.Agents.Base (ConversationId)
 import System.Agents.Session.Async.Engine (shutdownAsyncEngine)
 import System.Agents.Session.Base
+import System.Agents.Session.Continue (markTailCallLost)
 import System.Agents.Session.Step
 
 -------------------------------------------------------------------------------
@@ -145,11 +151,37 @@ agent's async engine before returning (mirroring
 'Control' mail the same way).
 -}
 runUntilBlocked :: forall r. ConversationId -> Agent r -> Session -> IO (Either r Session)
-runUntilBlocked convId agent sess =
-    withEngineShutdown agent $ \latest -> go latest agent sess
+runUntilBlocked = runUntilBlockedWith Nothing
+
+{- | What a driver with no 'System.Agents.Host.Runner' needs to replace a
+session's frame (@todos/helper-call-modes.md@ §5.2, §6, §7.6): the root
+session of @agents-exe run@.
+
+'fsContinue' applies a 'ContinueAs' request (a tail call, or the model's
+@compact@): it answers with the agent and the session of the new frame, or
+with the reason nothing was done. 'fsCompact' is asked before each step and
+answers with a compacted frame when the session is over its agent's
+threshold.
+-}
+data FrameSwitch r = FrameSwitch
+    { fsContinue :: Agent r -> Session -> ContinueRequest -> IO (Either Text (Agent r, Session))
+    , fsCompact :: Agent r -> Session -> IO (Maybe (Agent r, Session))
+    }
+
+{- | 'runUntilBlocked', acting on 'ContinueAs' control mail through the given
+'FrameSwitch', where it handles 'Pause' and 'StopRun': between two steps, so
+the step that made a tail call has returned and no completion was asked
+since. Without one, such mail is read past.
+-}
+runUntilBlockedWith :: forall r. Maybe (FrameSwitch r) -> ConversationId -> Agent r -> Session -> IO (Either r Session)
+runUntilBlockedWith mSwitch convId agent sess = do
+    -- Requests already acted on: one in a batch of mixed mail is read again
+    -- until a receive point moves the cursor past it.
+    handledRef <- newIORef []
+    withEngineShutdown agent $ \latest -> go handledRef latest agent sess
   where
-    go :: IORef (Agent r) -> Agent r -> Session -> IO (Either r Session)
-    go latest agent0 sess0
+    go :: IORef [Text] -> IORef (Agent r) -> Agent r -> Session -> IO (Either r Session)
+    go handledRef latest agent0 sess0
         | isBlockedOnDeferredCalls sess0 = pure (Right sess0)
         | otherwise = do
             (sess0', controls) <- applyControlMail agent0 sess0
@@ -159,11 +191,24 @@ runUntilBlocked convId agent sess =
             if StopRun `elem` controls || Pause `elem` controls
                 then pure (Right sess0')
                 else do
-                    (agent1, res) <- runStepM convId agent0 sess0'
+                    handled <- readIORef handledRef
+                    let requests = [req | ContinueAs req <- controls, req.crId `notElem` handled]
+                    modifyIORef' handledRef (map (.crId) requests <>)
+                    (agentF, sessF) <- case (mSwitch, requests) of
+                        (Just switch, req : _) ->
+                            switch.fsContinue agent0 sess0' req >>= \case
+                                Right frame -> pure frame
+                                Left why
+                                    | req.crReason == ContinueTailCall -> pure (agent0, markTailCallLost req.crId why sess0')
+                                    | otherwise -> pure (agent0, sess0')
+                        (Just switch, []) -> fromMaybe (agent0, sess0') <$> switch.fsCompact agent0 sess0'
+                        _ -> pure (agent0, sess0')
+                    writeIORef latest agentF
+                    (agent1, res) <- runStepM convId agentF sessF
                     writeIORef latest agent1
                     case res of
                         Left r -> pure (Left r)
-                        Right sess1 -> go latest agent1 sess1
+                        Right sess1 -> go handledRef latest agent1 sess1
 
 -------------------------------------------------------------------------------
 -- Asynchronous Execution with Progress Callbacks

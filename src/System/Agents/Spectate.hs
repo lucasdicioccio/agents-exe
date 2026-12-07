@@ -202,6 +202,8 @@ applyEvent now ev sp0 = prune (body sp)
         -- Deferred calls and hook failures have panels of their own, later.
         CallsDeferred _ -> id
         HookFailed _ -> id
+        SessionContinued{} -> id
+        CompactionSkipped _ -> id
 
 -- | Make sure a session has a node, and change it.
 withNode :: UTCTime -> SessionId -> (Node -> Node) -> Spectate -> Spectate

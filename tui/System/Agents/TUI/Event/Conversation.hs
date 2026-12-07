@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -57,6 +58,10 @@ module System.Agents.TUI.Event.Conversation (
     handleInterruptConversation,
     handleCancelAttachedConversation,
     handlePauseRunConversation,
+    handleSessionContinued,
+    handleCompactConversation,
+    handleContinueWithAgent,
+    handleOpenArchive,
 
     -- * Draft buffer (§5, D3)
     setConversationDraft,
@@ -98,8 +103,8 @@ import Prod.Tracer (Tracer (..))
 import System.Agents.Base (ConversationId (..))
 import qualified System.Agents.Host.Client as Client
 import System.Agents.OS.Events (ToolCallActivity)
-import System.Agents.Protocol (NewMessage (..), RunMode (..), RunnerError, runnerErrorMessage)
-import System.Agents.Session.Base (DeferredCallView, Session (..), SessionId, SessionStatus (..))
+import System.Agents.Protocol (ContinueParams (..), NewMessage (..), RunMode (..), RunnerError, runnerErrorMessage)
+import System.Agents.Session.Base (ContinueReason (..), DeferredCallView, Session (..), SessionId, SessionRelation (..), SessionStatus (..))
 import System.Agents.SessionStore (SessionMeta (..), conversationIdToSessionId, sessionIdToConversationId)
 import System.Agents.TUI.ToolCallActivity (applyToolCallActivity)
 import System.Agents.TUI.Types (
@@ -182,6 +187,7 @@ mkConversation meta mSess isSubcall parentId depth =
         , conversationParentId = parentId
         , conversationSubcallDepth = depth
         , conversationDraft = emptyDraft :: Draft
+        , conversationArchives = maybe [] (\s -> [a | Just a <- [s.continuedFrom]]) mSess
         , conversationPending = []
         }
   where
@@ -428,6 +434,7 @@ createSubcallConversationEntry tuiAgent convId parentId depth = do
                 , conversationParentId = Just parentId
                 , conversationSubcallDepth = depth
                 , conversationDraft = emptyDraft :: Draft
+                , conversationArchives = []
                 , conversationPending = []
                 }
     addConversationToCore conv
@@ -566,6 +573,8 @@ handleSessionCreated meta = do
         childConvId = sessionIdToConversationId meta.smSessionId
         alreadyKnown = any (\c -> conversationId c == childConvId) convs
     case (alreadyKnown, meta.smParent) of
+        -- An archive gets no conversation (it is opened on demand, read-only).
+        _ | meta.smRelation == Just RelationArchive -> pure ()
         (False, Just parentSid) ->
             case [c | c <- convs, conversationSessionId c == parentSid] of
                 (parentConv : _) -> do
@@ -646,6 +655,112 @@ handlePauseRunConversation = do
                 else do
                     result <- liftIO $ Client.pauseSession client sid
                     reportRunnerResult ("Paused " <> conversationName conv) result
+
+-------------------------------------------------------------------------------
+-- Tail calls and compaction (todos/helper-call-modes.md §7.3)
+-------------------------------------------------------------------------------
+
+{- | The session continues in a new frame (@session.continued@): remember its
+archives and say what happened. The turns are reloaded by the
+@session.updated@ that follows; the new frame's first message starts with
+the line naming the archive and the agent the session had.
+-}
+handleSessionContinued :: ConversationId -> [SessionId] -> Maybe Text.Text -> Maybe Text.Text -> ContinueReason -> EventM N TuiState ()
+handleSessionContinued convId archives fromAgent toAgent reason = do
+    coreRef <- use tuiCore
+    liftIO $ atomically $ modifyTVar coreRef $ \c ->
+        c
+            { _coreConversations =
+                [ if conversationId conv == convId
+                    then
+                        conv
+                            { conversationArchives = archives
+                            , conversationAgentSlug = fromMaybe (conversationAgentSlug conv) toAgent
+                            , conversationName = maybe (conversationName conv) ("@" <>) toAgent
+                            }
+                    else conv
+                | conv <- c ^. coreConversations
+                ]
+            }
+    showStatus StatusInfo $
+        "──── "
+            <> ( case reason of
+                    ContinueCompaction -> "compacted"
+                    ContinueTailCall -> "tail call"
+                    ContinueApi -> "continued"
+               )
+            <> ": @"
+            <> fromMaybe "?" fromAgent
+            <> " → @"
+            <> fromMaybe "?" toAgent
+            <> " (earlier turns archived, x"
+            <> Text.pack (show (length archives))
+            <> ") ────"
+
+-- | Compact the focused session: its conversation is replaced by a summary of it.
+handleCompactConversation :: EventM N TuiState ()
+handleCompactConversation =
+    getFocusedConversation >>= \case
+        Nothing -> showStatus StatusWarning "No conversation selected"
+        Just conv -> do
+            core <- readCore
+            result <-
+                liftIO $
+                    Client.continueSession (core ^. coreClient) (conversationSessionId conv) (ContinueParams Nothing Nothing mempty True)
+            reportRunnerResult ("Compacting " <> conversationName conv) result
+
+{- | Continue the focused session, in place, with the agent selected in the
+agent list, from the message editor's content: the conversation so far is
+archived and the selected agent starts from that message.
+-}
+handleContinueWithAgent :: EventM N TuiState ()
+handleContinueWithAgent = do
+    mConv <- getFocusedConversation
+    selected <- use (tuiUI . agentList . to listSelectedElement)
+    msgLines <- use (tuiUI . messageEditor . to getEditContents)
+    let prompt = Text.strip (Text.intercalate "\n" msgLines)
+    case (mConv, selected) of
+        (Nothing, _) -> showStatus StatusWarning "No conversation selected"
+        (_, Nothing) -> showStatus StatusWarning "No agent selected"
+        _ | Text.null prompt -> showStatus StatusWarning "Write the message the agent starts from first"
+        (Just conv, Just (_, agent)) -> do
+            core <- readCore
+            result <-
+                liftIO $
+                    Client.continueSession
+                        (core ^. coreClient)
+                        (conversationSessionId conv)
+                        (ContinueParams (Just (tuiSlug agent)) (Just prompt) (core ^. coreParams) False)
+            case result of
+                Left err -> showStatus StatusError (runnerErrorMessage err)
+                Right _ -> do
+                    clearEditorAndAttachments conv
+                    markOwnedSession (conversationSessionId conv)
+                    showStatus StatusInfo $ "Continuing " <> conversationName conv <> " with @" <> tuiSlug agent
+
+{- | Open the newest archive of the focused session as a conversation of its
+own, below it. It is read-only: the runner refuses messages to an archive.
+Pressing the key on an archive opens the one before it.
+-}
+handleOpenArchive :: EventM N TuiState ()
+handleOpenArchive =
+    getFocusedConversation >>= \case
+        Nothing -> showStatus StatusWarning "No conversation selected"
+        Just conv -> case conversationArchives conv <> [a | Just s <- [conversationSession conv], Just a <- [s.continuedFrom]] of
+            [] -> showStatus StatusWarning "This session has no archive: it was never continued or compacted"
+            (archiveId : _) -> do
+                core <- readCore
+                let known = any (\c -> conversationSessionId c == archiveId) (core ^. coreConversations)
+                if known
+                    then handleNewConversation (sessionIdToConversationId archiveId)
+                    else
+                        liftIO (Client.getSession (core ^. coreClient) archiveId) >>= \case
+                            Left err -> showStatus StatusError (runnerErrorMessage err)
+                            Right (sess, meta) -> do
+                                let archive = mkConversation meta (Just sess) True (Just (conversationId conv)) (conversationSubcallDepth conv + 1)
+                                addConversationToCore archive{conversationName = conversationName archive <> " (archive)"}
+                                handleNewConversation (conversationId archive)
+                                showStatus StatusInfo "Opened the archive (read-only; fork it to continue from it)"
 
 -------------------------------------------------------------------------------
 -- Core State Manipulation

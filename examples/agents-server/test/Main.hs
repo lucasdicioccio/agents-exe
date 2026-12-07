@@ -101,6 +101,7 @@ main =
             , testCase "declared tools: listed, always deferred, completed by continuation, answered" declaredToolsTest
             , testCase "session tools: declared on create, deferred, kept across a restart, inherited by fork" sessionToolsTest
             , testCase "POST /v1/sessions/:id/fork forks whole, at a turn, with a new agent, and refuses bad input" forkRouteTest
+            , testCase "POST /v1/sessions/:id/continue: a new frame in place, the archive hidden, read-only and forkable" continueRouteTest
             ]
 
 -------------------------------------------------------------------------------
@@ -532,6 +533,69 @@ mailRouteTest = withServer "{}" mockCompletion $ \srv -> do
 
     (missing, err) <- call srv "GET" "/v1/sessions/00000000-0000-0000-0000-000000000000/mail" Nothing
     (missing, field "error" err) @?= (404, "unknown_session")
+
+{- | Continue in place (@todos/helper-call-modes.md@ §5.6, §6): the session
+keeps its id and gets a new frame, its turns go to an archive that default
+listings leave out, that refuses messages (409 archived) and that can be
+forked; a compaction does the same with a summary.
+-}
+continueRouteTest :: Assertion
+continueRouteTest = withServer "{}" mockCompletion $ \srv -> do
+    (created, view) <- call srv "POST" "/v1/sessions?wait=true" (Just (createBody []))
+    created @?= 201
+    let sid = textField "session_id" view
+        turnsBefore = arrayField "turns" (field "session" view)
+        path suffix = "/v1/sessions/" <> sid <> suffix
+    -- A prompt is required unless compact is set.
+    (noPrompt, noPromptErr) <- call srv "POST" (path "/continue") (Just (Aeson.object []))
+    (noPrompt, field "error" noPromptErr) @?= (422, "continue_refused")
+    (unknown, unknownErr) <- call srv "POST" (path "/continue") (Just (Aeson.object ["agent" .= ("nobody" :: Text), "prompt" .= ("go" :: Text)]))
+    (unknown, field "error" unknownErr) @?= (404, "unknown_agent")
+    (continued, _) <- call srv "POST" (path "/continue") (Just (Aeson.object ["prompt" .= ("start again from here" :: Text)]))
+    continued @?= 200
+    _ <- awaitStatus srv sid "idle"
+    (_, afterwards) <- call srv "GET" (path "") Nothing
+    textField "session_id" afterwards @?= sid
+    length (arrayField "turns" (field "session" afterwards)) @?= 2
+    let archive = case field "continuedFrom" (field "session" afterwards) of
+            Aeson.String txt -> txt
+            other -> error ("no archive: " <> show other)
+    -- The archive is listed only when asked for.
+    (_, plain) <- call srv "GET" ("/v1/sessions?parent=" <> sid) Nothing
+    arrayField "sessions" plain @?= []
+    (_, withArchives) <- call srv "GET" ("/v1/sessions?parent=" <> sid <> "&include_archived=true") Nothing
+    map (\s -> (textField "session_id" s, field "relation" s)) (arrayField "sessions" withArchives) @?= [(archive, "archive")]
+    (_, roots) <- call srv "GET" "/v1/sessions" Nothing
+    map (textField "session_id") (arrayField "sessions" roots) @?= [sid]
+    -- It holds the old turns, and is read-only.
+    (_, archived) <- call srv "GET" ("/v1/sessions/" <> archive) Nothing
+    arrayField "turns" (field "session" archived) @?= turnsBefore
+    (refused, refusedErr) <- call srv "POST" ("/v1/sessions/" <> archive <> "/messages") (Just (Aeson.object ["prompt" .= ("hello?" :: Text)]))
+    (refused, field "error" refusedErr) @?= (409, "archived")
+    (refusedAgain, refusedAgainErr) <- call srv "POST" ("/v1/sessions/" <> archive <> "/continue") (Just (Aeson.object ["compact" .= True]))
+    (refusedAgain, field "error" refusedAgainErr) @?= (409, "archived")
+    -- Forking it gives a session that runs.
+    (forkedStatus, forked) <- call srv "POST" ("/v1/sessions/" <> archive <> "/fork") (Just (Aeson.object []))
+    forkedStatus @?= 201
+    field "relation" forked @?= Aeson.Null
+    (posted, _) <- call srv "POST" ("/v1/sessions/" <> textField "session_id" forked <> "/messages") (Just (Aeson.object ["prompt" .= ("and now?" :: Text)]))
+    posted @?= 202
+    -- A compaction, on request: a second archive, chained to the first.
+    (compacted, _) <- call srv "POST" (path "/continue") (Just (Aeson.object ["compact" .= True]))
+    compacted @?= 200
+    let twoArchives = do
+            (_, listed) <- call srv "GET" ("/v1/sessions?parent=" <> sid <> "&relation=archive") Nothing
+            pure (length (arrayField "sessions" listed))
+        poll (n :: Int) = do
+            count <- twoArchives
+            if count == 2 || n <= 0 then pure count else threadDelay 20_000 >> poll (n - 1)
+    poll 200 >>= (@?= 2)
+    -- Deleting the session deletes its archives.
+    _ <- awaitStatus srv sid "idle"
+    (deleted, _) <- call srv "DELETE" (path "") Nothing
+    deleted @?= 200
+    (gone, _) <- call srv "GET" ("/v1/sessions/" <> archive) Nothing
+    gone @?= 404
 
 {- | Fork whole (default), fork at a turn (a prefix), an unknown turn index
 (404 unknown_turn), and an unknown agent slug (404 unknown_agent).
@@ -1288,6 +1352,7 @@ openApiTest = do
                 , "/v1/sessions/{id}"
                 , "/v1/sessions/{id}/cancel"
                 , "/v1/sessions/{id}/cancel-attached"
+                , "/v1/sessions/{id}/continue"
                 , "/v1/sessions/{id}/events"
                 , "/v1/sessions/{id}/fork"
                 , "/v1/sessions/{id}/mail"
@@ -1311,6 +1376,7 @@ openApiTest = do
         expectFields "ResumeBody" ["mode", "params"]
         expectFields "ContinuationBody" ["result", "resume", "params"]
         expectFields "ForkBody" ["at_turn", "agent", "params"]
+        expectFields "ContinueBody" ["agent", "prompt", "params", "compact"]
         expectFields "SetParamsBody" ["params"]
         let known = case field "schemas" (field "components" doc) of
                 Aeson.Object o -> [Key.toText k | k <- KeyMap.keys o]

@@ -1,7 +1,8 @@
 # Spec: helper call modes (return, detached, tail call) and compaction
 
-Status: Delivery 1 (detached helpers, mode (b)) is built: see §10 for what
-it does differently from the text below. Deliveries 2 and 3 are not built.
+Status: Delivery 1 (detached helpers, mode (b)) and Delivery 2 (tail calls
+and compaction, mode (c)) are built: see §10 for what they do differently
+from the text below. Delivery 3 (the serve web UI) is not built.
 The proposal is from 2026-12-07, from an owner request in the project chat
 (projectz feature 5a16253f). The code references were checked against `main`
 at `ac9d00f`; functions are named rather than line numbers.
@@ -737,7 +738,9 @@ recommended, except 5 and 18.
     owner asked for few, substantial increments): detached helpers end to
     end, then tail calls with compaction, then the web UI. See §8.
 
-## 10. Delivery 1 as built
+## 10. As built
+
+### Delivery 1
 
 Built as §8 says (projectz feature 8fe2aa75), documented in
 `documentation/agents-server.md` (Detached helpers). Where the build differs
@@ -803,6 +806,118 @@ from the text above, or had to decide something the text left open:
     grandparent and sibling no). A recipient in a completion or on attached
     calls is covered by the mailbox's own R3a and R4 tests: the mail is
     ordinary `Interrupt` mail once it is accepted.
+
+### Delivery 2
+
+Built as §8 says (projectz feature 3f488af5), documented in
+`documentation/agents-server.md` (Tail calls and compaction). Where the
+build differs from the text above, or had to decide something the text left
+open:
+
+1. **The step returns to the driver (the check §5.2 asked for).** It does.
+   `runStepMSync` and `runStepMAsync` each do one thing per call: a user turn
+   (the tool calls run, the turn is added, the step returns) or one
+   completion. Their inner `go` loops only to ask a completion again after an
+   `Interrupt` cancelled it (R4). So the step that executes a tail call is
+   back in `runLoop` (or `Session.Loop`) before any completion, and no early
+   return was needed.
+2. **The request carries an id, not the envelope's.** §5.2 derives the
+   archive's id from the control envelope's id. `ContinueRequest` has its own
+   `crId` (the tool gets it back and records it in its result), and the
+   archive's id is a UUIDv5 of the session id and that id. Same property:
+   writing the archive twice is harmless.
+3. **Unread mail goes into the new first turn.** §5.2 moves the cursor "past
+   the control envelope". A request can sit behind other unread mail, and a
+   new frame's first step is a completion, not a receive point, so the swap
+   reads everything unread and folds it into the first user turn: what a
+   person, another session or a watch sent is rendered after the prompt, and
+   what belonged to the old frame's tool calls is read past. The mail that
+   was read at the same receive point as the tail call's own result (no model
+   saw it) is carried the same way.
+4. **`ContinueAs` requests are remembered per run.** `applyControlMail`
+   leaves the cursor where it is when the unread batch mixes control and
+   other mail, so a request could be seen twice. Both drivers keep the ids
+   they acted on.
+5. **A tail call lost after a restart.** Only a call whose narrowing has a
+   part (bindings, `with`) is lost with the process (`crLive`): its recorded
+   result is replaced by an error and the run goes on in the old frame, as
+   §5.2 says. A call with no narrowing, a `compact` and a client's request
+   are redone on recovery (the helper is found again by its slug).
+6. **A client's continue is always control mail.** §5.6 says an idle session
+   is swapped at once. It gets the control mail and a run, whose first act
+   is the swap: one code path, and the same result. A client's request (and
+   the runner's own compaction) is refused while tool calls run in the
+   background, with a `compaction.skipped` event; there is no `abandon_calls`
+   on the route.
+7. **A compaction on request also runs.** After any swap the session's head
+   is a user turn, which is not a state a message can be posted to, so the
+   run goes on to a completion: for a compaction with nothing left to answer
+   the first message ends with "Go on from this summary. If nothing is left
+   to do, say so in one line.", and the model's one-line answer leaves the
+   session idle.
+8. **The summariser reads the conversation as text.** §6 says `"self"` is a
+   completion "over its own turns". It is one completion with the agent's
+   system prompt, no tools, and one user message: the instructions and the
+   conversation rendered as text (tool results cut at 4000 characters). A
+   helper summariser gets the same message. Sending the turns themselves
+   with an empty tool list is refused by some providers, and a helper needs
+   the text anyway. The pending tool results at the head are in that text,
+   which is how "as the summariser rendered them" is met.
+9. **The threshold.** `sessionTotalBytes` counts the system prompt and the
+   tools once per user turn, so it grows faster than the context. A session
+   of one turn is never compacted (a first message over the threshold would
+   loop). After a failure the floor is the size it failed at plus a tenth; a
+   successful swap clears it.
+10. **Compaction keeps the agent as it is.** A session that continues with
+    the agent it has is not rebuilt: its narrowing, its secret parameters and
+    its async engine stay. Only a change of agent rebuilds (`newAgent`, the
+    old mailbox kept, the old engine shut down).
+11. **Finding the called agent again.** After a tail call a session's
+    `smAgent` is a helper of the agent it had, which neither its parent nor
+    the host may know. `agentNodeFor` now also looks in the tree of the agent
+    the session's archive records (and an archive is resolved through the
+    lineage of its live session). Without it a tail-called session could not
+    run again after a restart or an eviction.
+12. **A fork of an archive** takes the parent of the live session, not the
+    session itself, and no relation: it stands where the session stood.
+13. **Listing.** `SessionQuery` gains `sqHideArchives`, off in
+    `allSessionsQuery` (the runtime uses it to find everything below a
+    session, archives included) and on in what `GET /v1/sessions` and the
+    TUI's History list ask, unless `include_archived` is set. A query that
+    asks for `relation=archive` gets them either way. No `session.created`
+    is emitted for an archive: `session.continued` names it.
+14. **Errors.** `409 archived` (`SessionArchived`) and `422
+    continue_refused` (`ContinueRefused`, e.g. no prompt); an unknown agent
+    is `404 unknown_agent`. A second event, `compaction.skipped`, says a
+    compaction or a continue was asked and not done.
+15. **Sealed sessions.** A tail call is the agent's own, so the seal does
+    not apply. The route is not among the few a session token may call.
+16. **Parameters.** The session's values are kept when the called agent
+    declares their names, and the call's `with` is laid over the built agent
+    (as for any helper call), not written into the session's values. The
+    message-scope values a run was started with are not carried into the new
+    agent.
+17. **TUI.** The separator is the status line (`──── tail call: @lead →
+    @writer ────`) and the `[continued from session ...]` line that starts
+    the new frame's first message; the conversation view has no line of its
+    own between turns. `[continued xN]` counts the archives the TUI saw on
+    `session.continued`; a session opened from History knows its newest
+    archive only. "continue with agent..." takes the agent selected in the
+    agent list and the editor's content, with no dialog.
+18. **`agents-exe run`.** `runUntilBlockedWith` takes a `FrameSwitch`; the
+    root's archives are stored with the session store (`conv.<id>.json`),
+    which is where `session-print --with-archives` looks. The compaction
+    triggers there are the model and the threshold. The MCP server and the
+    `session` CLI do not install the hook: a tail call there is refused with
+    the same clear error as an in-tool helper's.
+19. **Tests.** As §8 lists, with a scripted LLM on SQLite
+    (`test/TailCallTests.hs`), the route in `agents-server-tests`, the
+    listing rule on Postgres. The crash is staged from its outcome (the
+    archive written, the request unread, the session marked running) and
+    then recovered by a fresh runner. The end-to-end run against the local
+    test agent used the user's trigger and a client's continue: the threshold
+    and a model's tail call need keys in an agent file, and the local agent
+    file may not be copied; both are covered by the scripted tests.
 
 ## Related docs
 

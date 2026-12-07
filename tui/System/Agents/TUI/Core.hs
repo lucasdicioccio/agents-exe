@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TemplateHaskell #-}
@@ -141,7 +142,7 @@ import System.Agents.Host.Client (RunnerClient)
 import qualified System.Agents.Host.Client as Client
 import System.Agents.Host.Runner (ReplayUnavailable (..))
 import qualified System.Agents.Protocol as Protocol
-import System.Agents.Session.Base (SessionId)
+import System.Agents.Session.Base (Session (..), SessionId)
 import System.Agents.SessionStore (sessionIdToConversationId)
 import System.Agents.Tools.Params.Types (ParamName)
 
@@ -309,6 +310,15 @@ bridgeRunnerEvents client chan sub = loop
                 deliver ev
                 loop
 
+    -- A session's archives, newest first, following @continuedFrom@.
+    archiveChain :: Int -> SessionId -> IO [SessionId]
+    archiveChain n archive
+        | n <= 0 = pure [archive]
+        | otherwise =
+            Client.getSession client archive >>= \case
+                Right (sess, _) | Just older <- sess.continuedFrom -> (archive :) <$> archiveChain (n - 1) older
+                _ -> pure [archive]
+
     deliver :: Protocol.Event -> IO ()
     deliver ev = case ev.evBody of
         Protocol.SessionUpdated _meta _headTurn -> withSid ev $ \sid -> do
@@ -335,6 +345,10 @@ bridgeRunnerEvents client chan sub = loop
         Protocol.SubcallFailed childSid msg ->
             writeBChan chan (AppEvent_SubcallFailed (sessionIdToConversationId childSid) msg)
         Protocol.ToolCallProgressed activity -> writeBChan chan (AppEvent_ToolCallActivity activity)
+        Protocol.SessionContinued archive fromAgent toAgent reason -> withSid ev $ \sid -> do
+            archives <- archiveChain (8 :: Int) archive
+            writeBChan chan (AppEvent_SessionContinued (sessionIdToConversationId sid) archives fromAgent toAgent reason)
+        Protocol.CompactionSkipped msg -> writeBChan chan (AppEvent_ShowStatus StatusWarning ("Not continued: " <> msg))
         Protocol.TextDelta _ -> pure ()
         Protocol.ToolCallStarted{} -> pure ()
         Protocol.ToolCallCompleted{} -> pure ()

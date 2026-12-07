@@ -286,6 +286,7 @@ handleTurnNavigationEventWithSubcalls tracer navState ev = do
         AppEvent (AppEvent_SessionFailed convId err) -> showStatus StatusError err >> updateConversationStatus convId ConversationStatus_WaitingForInput
         AppEvent (AppEvent_CallsDeferred convId calls) -> handleCallsDeferred convId calls
         AppEvent (AppEvent_SessionCreated meta) -> handleSessionCreated meta >> markHistoryDirty
+        AppEvent (AppEvent_SessionContinued convId archives fromAgent toAgent reason) -> handleSessionContinued convId archives fromAgent toAgent reason
         AppEvent (AppEvent_SessionDeleted convId) -> handleSessionDeletedEvent convId
         AppEvent (AppEvent_AgentTrace _) -> pure ()
         AppEvent (AppEvent_ShowStatus severity text) -> handleShowStatus severity text
@@ -336,6 +337,7 @@ handleNormalEvent tracer ev = do
         AppEvent (AppEvent_SessionFailed convId err) -> showStatus StatusError err >> updateConversationStatus convId ConversationStatus_WaitingForInput
         AppEvent (AppEvent_CallsDeferred convId calls) -> handleCallsDeferred convId calls
         AppEvent (AppEvent_SessionCreated meta) -> handleSessionCreated meta
+        AppEvent (AppEvent_SessionContinued convId archives fromAgent toAgent reason) -> handleSessionContinued convId archives fromAgent toAgent reason
         AppEvent (AppEvent_SessionDeleted _convId) -> pure ()
         AppEvent (AppEvent_AgentTrace _) -> pure ()
         AppEvent (AppEvent_ShowStatus severity text) -> handleShowStatus severity text
@@ -404,6 +406,18 @@ handleNormalEvent tracer ev = do
             | matchesEvent keymap EventPauseRun vtyEv -> do
                 resetQuitConfirmation
                 handlePauseRunConversation
+        VtyEvent vtyEv
+            | matchesEvent keymap EventCompactSession vtyEv -> do
+                resetQuitConfirmation
+                handleCompactConversation
+        VtyEvent vtyEv
+            | matchesEvent keymap EventContinueWithAgent vtyEv -> do
+                resetQuitConfirmation
+                handleContinueWithAgent
+        VtyEvent vtyEv
+            | matchesEvent keymap EventOpenArchive vtyEv -> do
+                resetQuitConfirmation
+                handleOpenArchive
         VtyEvent vtyEv
             | matchesEvent keymap EventAttachFile vtyEv -> do
                 resetQuitConfirmation
@@ -889,7 +903,7 @@ refreshHistoryIfDirty = do
         tuiUI . historyDirty .= False
         coreRef <- use tuiCore
         core <- liftIO $ readTVarIO coreRef
-        let query = allSessionsQuery{sqLimit = Just historyListLimit}
+        let query = allSessionsQuery{sqLimit = Just historyListLimit, sqHideArchives = True}
         result <- liftIO $ Client.listSessions (core ^. coreClient) query
         case result of
             Right sessions -> handleSessionsRefreshed sessions
@@ -960,6 +974,7 @@ formatSessionMarkdown orderPref session =
                 , repeatTools = False
                 , orderPreference = orderPref
                 , noFunnyStamp = True
+                , withArchives = False
                 }
      in formatSessionAsMarkdown opts session
 

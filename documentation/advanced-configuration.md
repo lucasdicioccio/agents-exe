@@ -89,6 +89,19 @@ A reference can also say what a call to the helper may mean, with
 `toolDirectory`, and `maxDetachedHelpers` bounds a session's detached
 helpers. See [Detached helpers](agents-server.md#detached-helpers).
 
+`tail` in `"call-modes"` lets the agent hand its session over to the helper
+(a tail call), and the agent-level `compaction` option makes the runner
+replace a long conversation by a summary:
+
+```json
+{ "compaction": { "trigger": { "contextBytes": 400000 },
+                  "summarizer": "self",
+                  "instructions": "Keep decisions, open tasks, file paths." } }
+```
+
+The System Toolbox capability `compact` lets the model do it itself. See
+[Tail calls and compaction](agents-server.md#tail-calls-and-compaction).
+
 The `extraAgents` field in an agent's JSON configuration declares references to agents outside the `toolDirectory` hierarchy.
 
 **Field Structure:**

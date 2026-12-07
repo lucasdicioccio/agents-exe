@@ -115,6 +115,7 @@ mkAsyncAgent policy =
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
         , ctxRunSubagent = Nothing
+        , ctxContinueAs = Nothing
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
         }
@@ -134,6 +135,7 @@ mkSessionWithCalls calls =
             ]
         , sessionId = testSessionId
         , forkedFromSessionId = Nothing
+        , continuedFrom = Nothing
         , turnId = TurnId nil
         , sessionVersion = Just 2
         , sessionExecutionMode = Just Asynchronous

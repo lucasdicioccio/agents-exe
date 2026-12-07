@@ -180,6 +180,12 @@ queryTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \sto
     ids allSessionsQuery{sqParent = Just parent.smSessionId, sqRelation = Just RelationDetached} >>= (@?= [helper.smSessionId])
     Just (_, reread) <- backend.sbLoadMeta helper.smSessionId
     (reread.smRelation, reread.smHelperCall) @?= (Just RelationDetached, Just helperCall)
+    -- Archives (§5.4) are left out by a query that hides them, unless it asks for them.
+    archive <- store backend (\m -> m{smAgent = Just "a", smParent = Just parent.smSessionId, smRelation = Just RelationArchive})
+    ids allSessionsQuery{sqParent = Just parent.smSessionId} >>= (@?= map (.smSessionId) [archive, helper, child])
+    ids allSessionsQuery{sqParent = Just parent.smSessionId, sqHideArchives = True} >>= (@?= map (.smSessionId) [helper, child])
+    ids allSessionsQuery{sqHideArchives = True, sqRelation = Just RelationArchive} >>= (@?= [archive.smSessionId])
+    ids allSessionsQuery{sqHideArchives = True, sqAgent = Just "a"} >>= (@?= map (.smSessionId) [other, parent])
   where
     helperCall = HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) True ReportNone
 
