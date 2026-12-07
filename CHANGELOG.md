@@ -4,6 +4,13 @@
 
 ### New Features
 
+#### Helper call modes: the serve web UI
+- The chat page (`agents-exe serve`, `agents-server`) shows a session's **lineage**: its children are listed under it in the sidebar, indented, and a detached helper carries a `detached` badge. Children are asked for through their parent (`GET /v1/sessions?parent=`, three levels down), so they also show for an authenticated caller, whose plain listing has only the sessions it owns
+- **History**: a session that continued in a new context shows a line at the top of its conversation with a link to the earlier turns, and a `history (N)` link in the header listing its archives, oldest first. An archive opens read-only (no message box) with a *Fork from here* button, the undo of a tail call and of a compaction
+- **Compact** and **Continue with agent** buttons in the header: `POST /v1/sessions/:id/continue` with `{"compact": true}`, or with the agent chosen in the sidebar and the message box's text as the prompt (after a confirmation)
+- Live: `session.continued` on the session's feed redraws the conversation, names the reason and the two agents, and updates the history count; `compaction.skipped` shows why nothing was done; the sidebar re-lists on `session.continued`, and a status change keeps an entry's badge and indent
+- See `documentation/agents-server.md` (Finding your way around) and `todos/helper-call-modes.md` (§10, Delivery 3)
+
 #### Helper call modes: tail calls and compaction
 - `"mode": "tail"` on `prompt_agent_<slug>` (for a helper whose reference lists `tail` in `"call-modes"`) is a **tail call**: the session continues with the helper in a fresh context and keeps its id. The turns so far go to an archive, the session's turns become one user message (a generated header, the call's `what`, the mail not answered yet), the session is rebound to the called agent with the call's narrowing, and the same run goes on. Waiters, mail, detached helpers, the owner, the seal and the session token are untouched; a helper called for its answer that tail-calls still returns to its caller. Session parameters are kept by name when the called agent declares them
 - Restrictions: the tail call must be the only tool call of its turn, and no background tool call may be running unless the call passes `"abandon_calls": true`, which cancels them. A tail call from a helper that runs inside its caller's tool call (`agents-exe run`) is refused with an error saying so

@@ -1440,7 +1440,36 @@ uiPageTest = do
             , "nav-open"
             , -- a long session list scrolls instead of squashing its items
               "#sessions li{flex:none;"
+            , -- lineage: children are asked for through their parent and drawn
+              -- under it, a detached helper with a badge
+              "/v1/sessions?limit=50&parent="
+            , "function lineage(sessions)"
+            , "s.relation === 'detached'"
+            , "b.className = 'badge'"
+            , -- archives: listed by relation, shown read-only, forked to undo
+              "relation=archive&parent="
+            , "id='history'"
+            , "'history (' + archives.length + ')'"
+            , "session.continuedFrom"
+            , "body.readonly footer"
+            , "/fork"
+            , -- compact and continue with agent: POST continue
+              "id='compact'"
+            , "id='continue'"
+            , "JSON.stringify({compact: true})"
+            , "JSON.stringify({agent, prompt: text, params: paramValues(['session', 'message'])})"
+            , -- live: the session's feed redraws on a new frame, and says why
+              -- a continue was not done; the list follows the server-wide feed
+              "es.addEventListener('session.continued'"
+            , "es.addEventListener('compaction.skipped'"
+            , "feed.addEventListener('session.continued', relistSoon)"
             ]
+        -- The script's statements are balanced: a cheap guard against a
+        -- literal cut short in the Haskell source.
+        let script = snd (ByteString.breakSubstring "<script>" body)
+            count c = ByteString.count (fromIntegral (fromEnum c)) script
+        assertBool "the page has a script" (not (ByteString.null script))
+        (count '{', count '(', count '[') @?= (count '}', count ')', count ']')
 
 {- | The icon is embedded in the binary and public: a browser asks for it on
 any page, with or without a token.

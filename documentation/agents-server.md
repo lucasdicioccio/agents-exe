@@ -133,6 +133,33 @@ example of the API. Its session list follows `GET /v1/events` (see
 deleted or changed by any other client (another tab, an attached TUI, a
 script) show up without a reload.
 
+**Lineage.** A session's children are drawn under it in the sidebar,
+indented: the helpers it called, and its [detached helpers](#detached-helpers),
+which carry a `detached` badge. Any of them opens like a session of your own;
+a message typed into a detached helper is mail to it. The page finds children
+with `GET /v1/sessions?parent=<id>` (three levels down), since a helper's
+session has no owner and is not in the plain listing of an authenticated
+caller.
+
+**History, compact, continue.** A session whose context was replaced (a
+[tail call, a continue or a compaction](#tail-calls-and-compaction)) shows a
+line at the top of its conversation saying so, with a link to the *earlier
+turns*, and a **history (N)** link in the header that lists its N archives,
+oldest first. An archive opens read-only: no message box, and a *Fork from
+here* button that makes a normal session of it, which is the undo. Two header
+buttons act on the open session:
+
+* **Compact** asks for a compaction (`POST /v1/sessions/:id/continue
+  {"compact": true}`);
+* **Continue with agent** continues it in place with the agent chosen in the
+  sidebar, in a fresh context whose first message is the text in the message
+  box (`{"agent", "prompt", "params"}`). It asks for confirmation first.
+
+Both are followed live: on `session.continued` the conversation is redrawn
+with the line naming the reason and the two agents (`compaction: @lead →
+@lead`), and the history count goes up; a `compaction.skipped` is shown with
+its reason.
+
 **Attachments.** *Attach* adds files to the next message, up to 20 MB in
 total (the body limit is 32 MiB and base64 adds a third). They are sent as
 the `media` field described under
