@@ -3,8 +3,13 @@
 Status: proposal, 2026-12-07, from an owner request in the project chat
 (projectz feature 5a16253f). Nothing here is built. The code references were
 checked against `main` at `ac9d00f`; functions are named rather than line
-numbers. The design ends with open questions for the owner (§9), each with a
-recommended answer; the build starts with Phase 0 (§8) once they are settled.
+numbers.
+
+Reviewed by the owner on 2026-12-07 (project chat, PR #665): the questions of
+§9 are decided. All recommendations were accepted except two: interrupts go
+both ways between a parent and its detached child (question 5), and the
+build is regrouped into three deliveries instead of nine phases (§8,
+question 18). The build starts with Delivery 1.
 
 ## Goal
 
@@ -199,7 +204,8 @@ G4):
 ```
 [detached helper session 9c1e... of session 41aa... (agent "lead").
  Your final answers are sent to that session as mail. To write to it before
- you are done, use message_parent. It may write to you at any time.]
+ you are done, or to ask it a question, use message_parent. It may write to
+ you, and interrupt you, at any time.]
 ```
 
 ### 4.3 The tools each side gets
@@ -209,9 +215,11 @@ tool, so helpers never multiply a session's tools), the mode brings its own
 two tools. They are injected by the runtime, not listed in the agent file:
 
 * **The child** (any session with relation `detached`) gets
-  `message_parent {"text", "expects_reply"?}`. No address to get wrong. It
-  is allowed whatever the child's `mailScope` says (closes G3): a detached
-  child may always write to its direct parent, at `Normal` priority only.
+  `message_parent {"text", "expects_reply"?, "interrupt"?}`. No address to
+  get wrong. It is allowed whatever the child's `mailScope` and
+  `interruptScope` say (closes G3): a detached child may always write to its
+  direct parent, and may interrupt it, for instance to ask a question it
+  cannot go on without.
 * **The parent** (any agent with at least one helper allowing `detached`, or
   with `spawn-session`) gets `helpers`:
 
@@ -224,6 +232,19 @@ two tools. They are injected by the runtime, not listed in the agent file:
 
   `interrupt` follows the existing `interruptScope` (default `children`, so a
   parent may interrupt its detached child).
+
+**Interrupts go both ways** (decided by the owner). A parent and its
+detached child may each send the other `Interrupt` mail; what it does to the
+recipient is the right-hand column of §4.4, the same in both directions. The
+upward permission belongs to the pair, not to a scope: it holds only between
+a detached child and its direct parent, and only through `message_parent`.
+`interruptScope` keeps governing `send-message`, so a child still cannot
+interrupt a grandparent or a sibling. Two things keep it from being abused:
+an interrupt is mail, so it counts in the hop limit below and in the
+mailbox bound; and a parent interrupted while it waits on attached tool
+calls loses nothing, since those calls are detached and keep running (R3a).
+The tool description tells the child to keep `interrupt` for what blocks
+it.
 
 Both are thin wrappers over `sendMessageToSession`, `mrList` and `cancelRun`
 with the address and the permission fixed. `send-message`, `wait` and
@@ -301,7 +322,7 @@ A reference can turn this off with `"report": "none"` (default `"final"`).
 |---|---|---|
 | the parent's call is interrupted or times out | cancelled (`waitForChild`), as today | n/a: there is no call |
 | the parent's run ends normally | n/a | keeps running; its report wakes the parent |
-| the parent's run is cancelled (`cancelRun`, user interrupt) | cancelled through the call | **keeps running** on the server and TUI; stopped with `helpers stop`, by the user, or by deleting |
+| the parent's run is cancelled (`cancelRun`, the user stops it) | cancelled through the call | **keeps running** on the server and TUI; stopped with `helpers stop`, by the user, or by deleting |
 | the parent is deleted | deleted with the subtree | deleted with the subtree; `deleteSession` gains `cancel_running`: when set, runs of `detached` descendants are cancelled first instead of refusing the delete |
 | a detached child is deleted while its parent runs | n/a | allowed: the ancestor check of `deleteSession` exists because call children are written by the parent's calls, which is not true of a detached subtree |
 | the process exits (`agents-exe run`) | dies with it | dies with it (`cancelSpawnedSessions`), as D11 says: a root that wants answers calls `wait` |
@@ -448,7 +469,7 @@ Compaction is a tail call of an agent into itself whose prompt is a summary.
 Because it is (c), it keeps the session id, the mail, the helpers and the
 parameters, and the full history stays in an archive that can be forked.
 
-Three triggers, in the order they would be built:
+Three triggers:
 
 1. **By the model.** A System Toolbox capability `compact`:
    `{"summary": "..."}`. The model writes what it needs to keep; the runtime
@@ -519,7 +540,7 @@ it (a null with a parent reads as `call`). It appears in the session JSON
 
 ### 7.4 Serve web UI
 
-Minimal, late in the plan: children indented under their parent in the
+Minimal, and a delivery of its own (§8): children indented under their parent in the
 sidebar with a `detached` badge, a "history (N)" link listing a session's
 archives, a separator on `session.continued`, a "compact" button.
 
@@ -533,7 +554,7 @@ first.
 | | (a) `return` | (b) `detached` | (c) `tail` |
 |---|---|---|---|
 | agents-server, TUI (runner) | as today | all of §4, durable | all of §5 |
-| `agents-exe run`, MCP server | as today, in-tool | in memory, dies with the root, reports in memory | root session: `Session.Loop` handles `ContinueAs`; an in-tool nested helper: refused with a clear error until the last phase |
+| `agents-exe run`, MCP server | as today, in-tool | in memory, dies with the root, reports in memory | root session: `Session.Loop` handles `ContinueAs`; an in-tool nested helper: refused with a clear error (not planned, §8) |
 
 ## 8. What stays unchanged, and the build plan
 
@@ -543,92 +564,177 @@ its bounds, scopes and hops; `send-message`, `wait`, `watch-session`,
 `send-to-tool-call`; `toolCallPolicyConfig`; fork; `subcall.*` events;
 `SessionStatus` (no new status: `archive` is a relation).
 
-Each phase is one small PR with its tests and its documentation
+### Build plan: three deliveries
+
+The owner asked for few, substantial deliveries rather than many small
+increments. Each delivery below is one PR, a feature that is usable on its
+own when it merges, with its documentation
 (`documentation/agents-server.md`, `documentation/async-tool-calls.md`,
-CHANGELOG).
+`documentation/OS-API.md`, CHANGELOG) and its tests in the same PR.
 
-| Phase | Content | Closes |
-|---|---|---|
-| 0 | Lineage-aware `senderWakeKind`; on the server, agent mail to an idle session starts a run under `wakeOn`. No new surface: this makes `spawn-session` plus `send-message` work as `session-mailbox.md` §5 describes. | G1, G2 |
-| 1 | `call-modes` / `helperCallModes`, the `mode` argument, `detached` on the runner hook without the waiter, the result JSON, the child's header, the `relation` column (two migrations), `maxDetachedHelpers`. | G4, G8 |
-| 2 | `message_parent` and `helpers` (list, send, status, stop); the child-to-parent permission; hops from the mail folded into the run. | G3 |
-| 3 | `HelperReport` on run end: body, rendering, the `report` key, TUI and `session-print` rendering. | G5 |
-| 4 | Lifetime: `cancel_running` on delete, deleting a detached child under a running parent, narrowing persisted and failing closed; `spawn-session` moved onto the same path; `run` parity. | G6, G7 |
-| 5 | `ContinueAs` control mail, `continueSession`, archives, `session.continued`, `mode: tail`, the restrictions. Runner only. | G9 |
-| 6 | `POST /v1/sessions/:id/continue`, the `ContinueSession` command, archive listing filter, TUI rendering and keys. | |
-| 7 | Compaction: the `compact` capability, then the threshold trigger with a summariser, then the user trigger. | |
-| 8 | Web UI lineage and history; tail calls in `run` (root, then in-tool nested). | |
+**Delivery 1: detached helpers, end to end (mode (b)).** Closes G1 to G8.
 
-Phases 0 to 4 deliver (b); 5 and 6 deliver (c); 7 delivers compaction.
-Phase 5 does not depend on 1 to 4 except for the `relation` column and the
-`mode` argument of Phase 1.
+Ships:
 
-## 9. Open questions for the owner
+* the mail fixes everything else stands on: lineage-aware `senderWakeKind`,
+  and on the server a run started when agent mail reaches an idle session,
+  under `wakeOn` (§4.4);
+* the decoration: `call-modes`, `helperCallModes`, the `mode` argument (§2);
+* `detached` on the runner hook without the waiter, the result JSON, the
+  child's header, `maxDetachedHelpers` (§4.1, §4.2);
+* the `relation` column on SQLite and Postgres, in the session JSON and as a
+  listing filter (§7.1);
+* `message_parent` and `helpers`, interrupts both ways, hops from the mail
+  folded into the run (§4.3);
+* `HelperReport` at run end and the `report` key (§4.5);
+* lifetime: `cancel_running` on delete, deleting a detached child under a
+  running parent, narrowing persisted and failing closed, for call children
+  too (§4.6);
+* `spawn-session` moved onto the same path;
+* the TUI (the `detached` tag, reports and interrupts rendered) and
+  `session-print`;
+* `agents-exe run`: the same mode in memory, with narrowing and helpers at
+  any depth.
 
-Each with the answer this spec assumes.
+Tested by:
 
-1. **Where does the decoration live?** Recommended: both. The reference (or
+* unit tests: `senderWakeKind` over lineages; the scope and interrupt
+  permission of `message_parent` (parent yes; grandparent and sibling no);
+  hops; the `call-modes` parser and the tool schema (unchanged when the list
+  is `["return"]`); `HelperReport` rendering and its JSON round trip;
+* runner tests with a scripted LLM, on SQLite and on Postgres where the
+  suite has it: a parent calls a helper detached and ends its turn, the
+  child's report wakes the idle parent, the parent answers with `helpers
+  send`, the child wakes; an interrupt in each direction against a recipient
+  that is in a completion, on attached calls, in `wait`, and idle; a parent's
+  `cancelRun` leaves the child running; delete with and without
+  `cancel_running`; the limit; a restart in the middle (recovery, narrowing
+  restored, `narrowing_lost` when a secret part is gone); both migrations on
+  a database from before;
+* one end-to-end run against the local test agent (`localdev-agents/`): two
+  real agents holding a short detached exchange through agents-server, and
+  the same through `agents-exe run`.
+
+**Delivery 2: tail calls and compaction (mode (c)).** Closes G9.
+
+Ships:
+
+* `ContinueAs` control mail, `Host.Runner.continueSession`, archives
+  (relation `archive`, `continuedFrom`), `session.continued`, the
+  restrictions (§5.1 to §5.5);
+* `mode: "tail"` on `prompt_agent_<slug>`;
+* `POST /v1/sessions/:id/continue`, the `ContinueSession` command, archives
+  left out of default listings (§5.6, §7.1);
+* compaction with its three triggers: the `compact` capability, the
+  `compaction` agent option with a summariser, the user's request (§6);
+* the TUI: turns reloaded with a separator on `session.continued`,
+  `continued xN` and the read-only archive view, the "continue with
+  agent..." and "compact" keys; `session-print --with-archives`;
+* `agents-exe run`: tail calls and compaction of the root session
+  (`Session.Loop`). A tail call from a helper that runs in-tool stays
+  refused with a clear error; it is not planned, since such a helper runs as
+  a real session wherever the runner is.
+
+Tested by:
+
+* unit tests: the parameter carry-over rule, the header, the restriction
+  checks, the archive id being stable, the threshold arithmetic;
+* runner tests with a scripted LLM: a tail call into another agent (the
+  session id is unchanged, an `awaitRun` started before the call gets the
+  called agent's answer, the archive holds the old turns and refuses a
+  message); a mode (a) child that tail-calls and still returns to its
+  caller; mail and a detached helper's report arriving across the swap; a
+  crash between the archive write and the session write, then recovery; a
+  tail call refused with a background call running, and accepted with
+  `abandon_calls`; a fork of an archive running normally; compaction by
+  each trigger, a failing summariser leaving the run untouched, the last
+  user message kept verbatim;
+* one end-to-end run against the local test agent: a long session compacted
+  by the threshold, which then still answers a question about its early
+  turns from the summary.
+
+**Delivery 3: the serve web UI.** The one part that stands alone: other
+code (`AgentsServer/UI.hs`), other tests, and nothing above waits for it.
+
+Ships: children under their parent in the sidebar with a `detached` badge,
+a "history (N)" link to a session's archives, a separator on
+`session.continued`, "compact" and "continue with agent" buttons (§7.4).
+
+Tested by: whatever the page script is tested with today, plus a manual
+pass in a browser over a session with a detached helper and a compacted
+one.
+
+Delivery 2 needs from Delivery 1 only the `relation` column and the `mode`
+argument, so it builds on top of it rather than beside it. Delivery 3 comes
+after both.
+
+## 9. Questions for the owner, as decided
+
+Decided by the owner on 2026-12-07. Each answer is the one this spec
+recommended, except 5 and 18.
+
+1. **Where does the decoration live?** Decided: both. The reference (or
    `helperCallModes`) lists the allowed modes, the call's `mode` argument
    picks one, the first listed is the default, and the default list is
    `["return"]` so existing agents and their tool schemas do not change.
-2. **Mode names.** Recommended: `return`, `detached`, `tail`.
+2. **Mode names.** Decided: `return`, `detached`, `tail`.
 3. **Are the tools of mode (b) injected, or must the agent file list
-   capabilities?** Recommended: injected (`message_parent` for the child,
+   capabilities?** Decided: injected (`message_parent` for the child,
    `helpers` and `wait` for the parent), because the mode is unusable
    without them and the addresses are fixed. `send-message` stays for
    everything else.
 4. **Does a detached child's final answer go to the parent by itself?**
-   Recommended: yes, a `HelperReport` at each run end, so any agent works
+   Decided: yes, a `HelperReport` at each run end, so any agent works
    detached without knowing about mail; `"report": "none"` turns it off.
-5. **May a child interrupt its parent?** Recommended: no. Child mail is
-   `Normal`; the parent may interrupt its child (today's `interruptScope`
-   default).
+5. **May a child interrupt its parent?** Decided: yes, both ways (the
+   recommendation was no). A detached child may interrupt its direct parent
+   through `message_parent`, for instance to ask it a question, which fits
+   with question 4; the parent may interrupt its child. See §4.3.
 6. **Does child mail start a run on an idle parent by default?**
-   Recommended: yes, it is what `wakeOn`'s default (`child` included)
+   Decided: yes, it is what `wakeOn`'s default (`child` included)
    already says; it costs a completion per burst of mail, and an agent can
    remove `child` from `wakeOn`.
 7. **The parent's run is cancelled: what of its detached children?**
-   Recommended: they keep running on the server and the TUI (they are
+   Decided: they keep running on the server and the TUI (they are
    sessions of their own; `helpers stop`, the user, or deletion stops them).
    In `run` they die with the process, as today.
-8. **Deleting a parent whose detached children are running.** Recommended:
+8. **Deleting a parent whose detached children are running.** Decided:
    keep refusing by default, add `cancel_running` to cancel them first; the
    TUI and the web UI ask and then pass it.
-9. **A narrowed detached child after a restart.** Recommended: persist the
+9. **A narrowed detached child after a restart.** Decided: persist the
    non-secret narrowing; when a secret part is lost, the child fails with
-   `narrowing_lost` instead of running wider. (Today's call children run
-   un-narrowed in that case; should they fail closed too? Recommended: yes,
-   in the same PR.)
-10. **Limits.** Recommended: 8 live detached children per parent
+   `narrowing_lost` instead of running wider. Call children, which run
+   un-narrowed in that case today, fail closed too, in Delivery 1.
+10. **Limits.** Decided: 8 live detached children per parent
     (`maxDetachedHelpers`), no time limit, budgets left to
     `todos/buckette-integration.md`.
-11. **Mode (c): same session id, or a new linked session?** Recommended: the
+11. **Mode (c): same session id, or a new linked session?** Decided: the
     same id, with the old turns moved to an archive. Everything that points
     at a session (waiters, mail, helpers, owner, token, secrets) keeps
     working, and a tail-called mode (a) child still returns to its caller.
     The alternative (end the session, start a linked one) makes every
     client follow a redirect.
-12. **Mode (c): what is carried over?** Recommended: only the call's `what`
+12. **Mode (c): what is carried over?** Decided: only the call's `what`
     and a generated header pointing at the archive; parameters by name;
     nothing summarised automatically. Summaries belong to compaction.
-13. **Mode (c) with background calls running.** Recommended: refuse, unless
+13. **Mode (c) with background calls running.** Decided: refuse, unless
     the call passes `abandon_calls`, which cancels them.
-14. **The archive.** Recommended: a read-only child session (relation
+14. **The archive.** Decided: a read-only child session (relation
     `archive`), hidden from default listings, deleted with its session, no
     retention rule of its own; forking it is the undo.
 15. **Does the session ever go back to the original agent after a tail
-    call?** Recommended: no. Later user messages go to the called agent;
+    call?** Decided: no. Later user messages go to the called agent;
     going back is `POST .../continue` with the first agent, or a fork of the
     archive.
-16. **Compaction trigger and summariser.** Recommended: bytes first
+16. **Compaction trigger and summariser.** Decided: bytes first
     (`contextBytes`, already measured), tokens later; `summarizer` is `self`
     by default or a helper's slug; the last unanswered user message is kept
     verbatim; a failed summary cancels the compaction.
-17. **`spawn-session`.** Recommended: keep the capability, implemented on
+17. **`spawn-session`.** Decided: keep the capability, implemented on
     the mode (b) path, so it gains narrowing, the header and reports.
-18. **Build order.** Recommended: (b) first (Phases 0 to 4), then (c) and
-    compaction. If compaction matters sooner, Phases 1 (column and `mode`
-    only), 5, 6, 7 can go first: (c) does not need the mail work.
+18. **Build order.** Decided: three deliveries instead of nine phases (the
+    owner asked for few, substantial increments): detached helpers end to
+    end, then tail calls with compaction, then the web UI. See §8.
 
 ## Related docs
 
