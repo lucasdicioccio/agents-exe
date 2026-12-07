@@ -919,6 +919,60 @@ open:
     and a model's tail call need keys in an agent file, and the local agent
     file may not be copied; both are covered by the scripted tests.
 
+### Delivery 3
+
+Built as §8 says (projectz feature d6d61a2d), in `AgentsServer/UI.hs`, with
+no change to the API. Documented in `documentation/agents-server.md`
+(Finding your way around). Where the build differs from the text above, or
+had to decide something the text left open:
+
+1. **Children are fetched through their parent.** An authenticated caller's
+   `GET /v1/sessions` has only the sessions it owns, and a helper's session
+   has no owner. So after the plain listing the page asks
+   `GET /v1/sessions?parent=<id>` for each session not already known as a
+   child, then for what that found, three levels down: one request per
+   top-level entry at each re-listing (at most 50, the listing's limit).
+   Deeper helpers are not shown under their parent. A lineage query in one
+   request would be an API change, left out of this delivery. An update for
+   a session the list does not show re-lists once, not at each of its turns.
+2. **Which children.** All of them, `call` children too (they were already
+   in an unauthenticated listing), newest first under their parent; only
+   `detached` ones carry a badge. Archives never appear in the sidebar.
+3. **The separator is not only an event.** §7.4 says "a separator on
+   `session.continued`". A session with `continuedFrom` always shows the
+   line at the top of its conversation, with a link to the earlier turns,
+   so it is there after a reload. The reason and the two agents (`api:
+   @lead → @writer`) are on it only when the page saw the event, since the
+   session JSON does not record them.
+4. **Archives are a view, not a conversation.** "history (N)" replaces the
+   conversation by the list, and an archive by its turns with a banner; the
+   message box and the two buttons are hidden meanwhile, and the live
+   session's events do not redraw over it. An archive's own line leads to
+   the archive before it. *Fork from here* is on the archive (§5.4's undo);
+   the page had no fork action before.
+5. **"Continue with agent" has no dialog of its own.** As in the TUI (item
+   17 of Delivery 2): the agent is the one chosen in the sidebar's list, so
+   one of the server's agents and not a helper of the session's agent, and
+   the prompt is the message box's text. The parameter inputs filled in for
+   that agent are sent as `params`. It asks for a confirmation; "compact"
+   does not (nothing is lost either way, but a continue changes who
+   answers).
+6. **`compaction.skipped`** is shown as a line in the conversation and kept
+   across redraws until the next message or the next `session.continued`.
+7. **No delete, so no `cancel_running` question.** §9 decision 8 has the web
+   UI ask before deleting a parent whose detached helpers run. The page has
+   no delete action (as the TUI, item 14 of Delivery 1), so nothing asks.
+8. **Tests.** The page script is tested as it was: `uiPageTest` looks for
+   what the page must contain, now with the lineage, archive, compact,
+   continue and event handlers, and checks that the script's brackets
+   balance. The browser pass was driven, not only manual: headless Firefox
+   over WebDriver BiDi against a mock of the API that lists as an
+   authenticated server does (roots only, children by `parent`), over a
+   session with a detached helper (and a helper of that helper) and a
+   compacted one, at 1200 and 390 pixels wide. The scripts are not in the
+   repository (they need a browser and node); the PR lists what they
+   checked.
+
 ## Related docs
 
 `todos/session-mailbox.md` (mail, receive points, `wakeOn`, scopes, D10 to
