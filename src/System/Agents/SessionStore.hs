@@ -45,6 +45,7 @@ module System.Agents.SessionStore (
     effectiveRelation,
     SessionQuery (..),
     allSessionsQuery,
+    hidesArchives,
     matchesQuery,
     VersionConflict (..),
 
@@ -437,6 +438,12 @@ data SessionQuery = SessionQuery
     (@todos/helper-call-modes.md@ §7.1); @call@ also matches a session with
     a parent and no recorded relation.
     -}
+    , sqHideArchives :: Bool
+    {- ^ Leave archives out (@todos/helper-call-modes.md@ §5.4, §7.1), unless
+    'sqRelation' asks for them. Off in 'allSessionsQuery', which the runtime
+    uses to find everything below a session; on in what a client lists
+    unless it says @include_archived@.
+    -}
     }
     deriving (Show, Eq)
 
@@ -450,6 +457,7 @@ instance Aeson.ToJSON SessionQuery where
             , "updated_before" Aeson..= sqUpdatedBefore q
             , "limit" Aeson..= sqLimit q
             , "relation" Aeson..= sqRelation q
+            , "include_archived" Aeson..= not (sqHideArchives q)
             ]
 
 instance Aeson.FromJSON SessionQuery where
@@ -462,10 +470,15 @@ instance Aeson.FromJSON SessionQuery where
             <*> o Aeson..:? "updated_before"
             <*> o Aeson..:? "limit"
             <*> o Aeson..:? "relation"
+            <*> (maybe True not <$> o Aeson..:? "include_archived")
 
 -- | A query matching every session.
 allSessionsQuery :: SessionQuery
-allSessionsQuery = SessionQuery Nothing Nothing Nothing Nothing Nothing Nothing Nothing
+allSessionsQuery = SessionQuery Nothing Nothing Nothing Nothing Nothing Nothing Nothing False
+
+-- | Whether a query leaves archives out: it hides them and does not ask for them.
+hidesArchives :: SessionQuery -> Bool
+hidesArchives q = q.sqHideArchives && q.sqRelation /= Just RelationArchive
 
 -- | Whether metadata matches a query's criteria (ignoring its limit).
 matchesQuery :: SessionQuery -> SessionMeta -> Bool
@@ -476,6 +489,7 @@ matchesQuery q m =
         && maybe True (\o -> m.smOwner == Just o) q.sqOwner
         && maybe True (m.smUpdatedAt <) q.sqUpdatedBefore
         && maybe True (\r -> effectiveRelation m == Just r) q.sqRelation
+        && not (hidesArchives q && m.smRelation == Just RelationArchive)
 
 -- | Apply a query to metadata listed from a backend that cannot filter itself.
 applyQuery :: SessionQuery -> [SessionMeta] -> [SessionMeta]
@@ -846,6 +860,7 @@ sqliteQuerySessions conn q
                     , (\o -> ("owner = ?", [toField o])) <$> q.sqOwner
                     , (\t -> ("updated_at < ?", [toField t])) <$> q.sqUpdatedBefore
                     , relationCriterion <$> q.sqRelation
+                    , if hidesArchives q then Just ("(relation IS NULL OR relation <> 'archive')", []) else Nothing
                     ]
             relationCriterion RelationCall = ("(relation = ? OR (relation IS NULL AND parent_session_id IS NOT NULL))", [toField (sessionRelationText RelationCall)])
             relationCriterion rel = ("relation = ?", [toField (sessionRelationText rel)])

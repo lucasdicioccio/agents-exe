@@ -508,7 +508,161 @@ report.
 
 `GET /v1/sessions` takes `relation=call|detached|archive` next to `parent=`,
 and every session with a parent shows its `relation` (a session stored
-before the column existed reads as `call`).
+before the column existed reads as `call`). Archives (see [Tail calls and
+compaction](#tail-calls-and-compaction)) are left out unless
+`include_archived=true` or `relation=archive` is given.
+
+## Tail calls and compaction
+
+A helper whose reference allows the `tail` call mode can be **tail-called**:
+the call ends the caller's conversation, and the session continues with the
+helper in a fresh context. **Compaction** is the same operation with the
+agent calling itself and a summary as the prompt. Both keep the session's
+id, so whoever waits on it, mails it or owns it notices nothing but the new
+agent; the turns that are replaced go to an **archive**.
+
+```json
+{ "slug": "lead",
+  "extraAgents": [
+    { "slug": "writer", "path": "writer.json", "call-modes": ["tail"] } ] }
+```
+
+With `tail` as the only mode, `prompt_agent_writer` has no `mode` argument
+and can only be tail-called; with several modes the call picks with `"mode":
+"tail"`.
+
+### What a tail call does
+
+`prompt_agent_writer {"what": "write the report from these findings: ..."}`
+records `{"mode": "tail", "continued_as": "writer", "request": "..."}` as its
+result, and before the next completion:
+
+1. the turns so far are stored as an archive session;
+2. the session's turns become one user message: a generated header, then
+   `what`, then any mail that had not been answered yet;
+3. the session is rebound to the called agent (its system prompt, its tools,
+   the call's `bindings` and `with`);
+4. the same run goes on: no `run.stopped`, no `run.started`, only a
+   `session.continued` event.
+
+```
+[continued from session 7c1e... (agent "lead", 42 turns). The earlier
+conversation is not in your context. Live helper sessions: 9c1e...
+(reviewer, running).]
+
+write the report from these findings: ...
+```
+
+The called agent's final answer is the session's answer. A client that was
+waiting (`?wait=true`, `awaitRun`) gets it; if the session is itself a helper
+called for its answer, its caller gets it as the tool result. A later
+message goes to the called agent: the session does not go back to the first
+one.
+
+| | carried over? |
+|---|---|
+| the conversation | no: archived |
+| the call's `what` | yes: the new first message |
+| session id, owner, parent, seal, session token | yes |
+| unread mail, and mail read with the call's result | yes |
+| detached helpers | yes: they keep their parent, their reports reach the called agent, the header lists them |
+| session parameters | the values whose names the called agent declares (secret ones included); the call's `with` on top |
+| the session's own tools | yes; a name clash with the called agent's tools refuses the call |
+| running background tool calls | no, see below |
+
+Restrictions, each answered with an error as the call's result and nothing
+else done:
+
+* a tail call must be the only tool call of its turn;
+* no tool call may still be running in the background, unless the call passes
+  `"abandon_calls": true`, which cancels them;
+* the target must be known to the session's agent, and its tools must not
+  clash with the session's own.
+
+### The archive
+
+An archive is a stored session with relation `archive`, the live session as
+its parent, and the turns as they were. The live session's `continuedFrom`
+names its newest archive, and each archive names the one before it, which
+gives the whole history in order.
+
+* It is **read-only**: a message, mail, a resume or a continue on it answers
+  `409 archived`.
+* It is **hidden from default listings**: `GET /v1/sessions` leaves archives
+  out unless `include_archived=true` (or `relation=archive`) is given.
+* It is **deleted with its session**.
+* **Forking it is the undo**: `POST /v1/sessions/<archive>/fork` gives a
+  normal session with the old turns and the old agent, at the place in the
+  lineage the session had.
+
+### Continuing from a client
+
+```sh
+curl -s -X POST localhost:8080/v1/sessions/$SID/continue \
+  -H 'content-type: application/json' \
+  -d '{"agent": "writer", "prompt": "Write the report from the findings so far."}'
+```
+
+`POST /v1/sessions/:id/continue {"agent"?, "prompt", "params"?}` is the same
+operation asked by a client: "continue with another agent" in place, where a
+fork with `agent` does it in a copy. `agent` is one of the server's agents or
+a helper of the session's agent; absent, the session keeps its agent and
+only gets a fresh context. An idle session starts a run at once; a running
+one applies the request between two steps (and refuses it, with a
+`compaction.skipped` event, when tool calls are still running in the
+background).
+
+### Compaction
+
+Compaction replaces the conversation by a summary of it. Three triggers:
+
+1. **The model.** With the System Toolbox capability `compact`, the agent
+   calls `compact {"summary": "..."}` when it decides to: it writes what it
+   needs to keep, and its conversation is replaced by it. The restrictions of
+   a tail call apply.
+2. **The runner, on a threshold.**
+
+   ```json
+   { "compaction": { "trigger": { "contextBytes": 400000 },
+                     "summarizer": "self",
+                     "instructions": "Keep decisions, open tasks, file paths." } }
+   ```
+
+   Before an LLM completion, when nothing runs in the background and the
+   session's measured bytes are at or over `contextBytes`, the runner obtains
+   a summary and continues the session from it. `summarizer` is `"self"` (the
+   default: one completion of the agent, with no tools, over the rendered
+   conversation and the instructions) or the slug of one of the agent's
+   helpers, which is called for its answer. The last user message, when it is
+   still unanswered, is kept verbatim after the summary.
+3. **The user.** `POST /v1/sessions/:id/continue {"compact": true}`, or the
+   TUI's compact key: the same as 2, on demand, with or without a
+   `compaction` option on the agent.
+
+A summary that fails or comes back empty cancels the compaction: the run goes
+on in the frame it had, a `compaction.skipped` event says why, and the
+threshold is tried again once the session has grown by a tenth.
+
+The measure is `sessionTotalBytes`: the bytes each turn recorded (system
+prompt, tools, query, tool results, answer). It grows faster than the
+context itself, since every user turn counts the system prompt and the tools
+again, so set the threshold with that in mind.
+
+### Events
+
+`session.continued` carries `archive`, `from_agent`, `to_agent` and `reason`
+(`tail-call`, `compaction` or `api`), on the session's feed and on `GET
+/v1/events`; the usual `session.updated` with the new head turn follows.
+`compaction.skipped` carries a `message`.
+
+### In `agents-exe run`
+
+The root session of a run can be tail-called and compacted (by the model and
+by the threshold); its archives are stored next to it as
+`conv.<archive id>.json`. A helper that runs inside its caller's tool call
+has no session of its own: a tail call from it is refused with an error
+saying so. Under the server and the TUI such a helper is a real session, and
+its tail call works: its caller gets the called agent's answer.
 
 ## Mail
 
@@ -817,6 +971,7 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `POST /v1/sessions/:id/pause` | | `200` session metadata | 404 |
 | `POST /v1/sessions/:id/mail` | `{body, priority?}` | `202` mail `Receipt`: `{id, seq, duplicate}` | 404, see [Mail](#mail) |
 | `GET /v1/sessions/:id/mail?unread=` | | `200 {mail: [Envelope]}` | 404 |
+| `POST /v1/sessions/:id/continue` | `{agent?, prompt, params?}` or `{compact: true}` | `200` session metadata | 404 `unknown_session` / `unknown_agent`, 409 `archived`, 422 `continue_refused` / `tool_name_clash`, see [Tail calls and compaction](#tail-calls-and-compaction) |
 | `POST /v1/sessions/:id/fork` | `{at_turn?, agent?, params?}` | `201` new session, with a `Location` header | 404 `unknown_session` / `unknown_turn` / `unknown_agent`, 422 `tool_name_clash`, see [Parameters](#parameters) |
 | `PUT /v1/sessions/:id/params` | `{params}` | `200` session | 404, 409 `run_in_progress`, 422/403 as in [Parameters](#parameters); `message`-scope names are `422 invalid_params` |
 | `GET /v1/sessions/:id/pending` | | `200 {calls}` | 404 |

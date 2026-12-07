@@ -71,6 +71,7 @@ import System.Agents.OS.Events (ToolCallActivity)
 import System.Agents.Protocol (AgentDescriptor (..), RunMode)
 import System.Agents.Runtime.Trace (Trace)
 import System.Agents.Session.Base (
+    ContinueReason,
     DeferredCallView,
     Session,
     SessionId,
@@ -213,6 +214,10 @@ data AppEvent
       AppEvent_SessionCreated SessionMeta
     | -- | A session was deleted (@session.deleted@).
       AppEvent_SessionDeleted ConversationId
+    | {- | @session.continued@: the session's archives (newest first), the
+      agent it had, the one it has now, and why.
+      -}
+      AppEvent_SessionContinued ConversationId [SessionId] (Maybe Text) (Maybe Text) ContinueReason
     | AppEvent_AgentTrace Trace
     | AppEvent_ShowStatus StatusSeverity Text
     | AppEvent_ClearStatus

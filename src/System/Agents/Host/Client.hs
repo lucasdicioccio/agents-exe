@@ -31,6 +31,7 @@ module System.Agents.Host.Client (
     cancelRun,
     cancelAttachedCalls,
     pauseSession,
+    continueSession,
     sendMail,
     listMail,
     forkSession,
@@ -131,6 +132,8 @@ inProcessClient owner runner =
             wrap RMail <$> Runner.listMail runner sid unreadOnly
         ForkSession sid atTurn newAgent ->
             wrap RSessionMeta <$> Runner.forkSession runner owner sid atTurn newAgent
+        ContinueSession sid params ->
+            wrap RSessionMeta <$> Runner.continueSession runner sid params
         ListSessions query ->
             Right . RSessions <$> Runner.listSessions runner query
         GetSession sid ->
@@ -202,6 +205,12 @@ cancelRun client sid = expect asSessionMeta <$> client.rcCommand (CancelRun sid)
 -- | Cancel every tool call currently attached to a session, without stopping its run.
 cancelAttachedCalls :: RunnerClient -> SessionId -> IO (Either RunnerError SessionMeta)
 cancelAttachedCalls client sid = expect asSessionMeta <$> client.rcCommand (CancelAttached sid)
+
+{- | Continue a session in a new frame, in place: with another agent, or
+compacted (@todos/helper-call-modes.md@ §5.6, §6).
+-}
+continueSession :: RunnerClient -> SessionId -> ContinueParams -> IO (Either RunnerError SessionMeta)
+continueSession client sid params = expect asSessionMeta <$> client.rcCommand (ContinueSession sid params)
 
 -- | Pause a session.
 pauseSession :: RunnerClient -> SessionId -> IO (Either RunnerError SessionMeta)

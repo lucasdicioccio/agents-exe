@@ -302,6 +302,22 @@ conversation. Its reports show in the parent's conversation as `[helper
 "<agent>" (session ...) stopped: <status>]` followed by its answer, and mail
 sent with `interrupt` is marked `, interrupt` in its `[mail ...]` header.
 
+A session that was tail-called or compacted (see
+[Tail calls and compaction](agents-server.md#tail-calls-and-compaction))
+keeps its conversation: its turns are reloaded, the status line names the
+agent it had and the one it has now, the first message of the new frame
+starts with `[continued from session ...]`, and the list shows `[continued
+xN]`. Three keys:
+
+| Key | Action |
+|---|---|
+| `Alt+k` (`compact-session`) | Compact the focused session: its conversation is replaced by a summary |
+| `Alt+a` (`continue-with-agent`) | Continue the focused session, in place, with the agent selected in the agent list, from the message in the editor |
+| `Alt+h` (`open-archive`) | Open the session's newest archive as a conversation below it, tagged `[archive]`; press it again there for the one before |
+
+An archive is read-only: sending it a message is refused. Fork it to go on
+from that point.
+
 Subcall conversations are displayed with tree-branch styling to show parent-child relationships:
 
 ```

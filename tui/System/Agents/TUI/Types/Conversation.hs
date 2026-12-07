@@ -181,6 +181,12 @@ data Conversation = Conversation
     -- ^ Subcall nesting depth (0 = root, 1+ = nested)
     , conversationDraft :: Draft
     -- ^ The unsent draft (§5); never posted until the session's turn.
+    , conversationArchives :: [SessionId]
+    {- ^ The archives of this session, newest first: the turns its tail calls
+    and compactions replaced (@todos/helper-call-modes.md@ §7.3). Refreshed
+    on @session.continued@; a session opened later only knows its newest
+    one, from its own @continuedFrom@.
+    -}
     , conversationPending :: [DeferredCallView]
     {- ^ The run's deferred calls (Phase 3c, @todos/os-as-standalone-server.md@
     Design §4), set from 'AppEvent_CallsDeferred' and cleared on

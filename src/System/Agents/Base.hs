@@ -1167,6 +1167,9 @@ data SystemToolCapability
       SystemToolWatchSession
     | -- | Stop a previously registered watch (@todos/session-mailbox.md@ §7, Phase 6)
       SystemToolUnwatchSession
+    | -- | Replace the session's conversation by a summary the model writes
+      -- (@todos/helper-call-modes.md@ §6)
+      SystemToolCompact
     deriving (Show, Ord, Eq, Generic)
 
 -- | Serialize SystemToolCapability as kebab-case strings.
@@ -1195,6 +1198,7 @@ instance ToJSON SystemToolCapability where
     toJSON SystemToolSpawnSession = Aeson.String "spawn-session"
     toJSON SystemToolWatchSession = Aeson.String "watch-session"
     toJSON SystemToolUnwatchSession = Aeson.String "unwatch-session"
+    toJSON SystemToolCompact = Aeson.String "compact"
 
 -- | Parse SystemToolCapability from kebab-case strings.
 instance FromJSON SystemToolCapability where
@@ -1224,7 +1228,8 @@ instance FromJSON SystemToolCapability where
             "spawn-session" -> return SystemToolSpawnSession
             "watch-session" -> return SystemToolWatchSession
             "unwatch-session" -> return SystemToolUnwatchSession
-            other -> fail $ "Invalid SystemToolCapability: " ++ Text.unpack other ++ ". Expected one of: date, operating-system, env-vars, running-user, hostname, working-directory, process-info, uptime, attach-file, list-sessions, search-sessions, read-session, get-session-stats, list-directory, execute-command, get-tool-call-status, list-running-tool-calls, cancel-tool-call, wait, send-message, send-to-tool-call, spawn-session, watch-session, unwatch-session."
+            "compact" -> return SystemToolCompact
+            other -> fail $ "Invalid SystemToolCapability: " ++ Text.unpack other ++ ". Expected one of: date, operating-system, env-vars, running-user, hostname, working-directory, process-info, uptime, attach-file, list-sessions, search-sessions, read-session, get-session-stats, list-directory, execute-command, get-tool-call-status, list-running-tool-calls, cancel-tool-call, wait, send-message, send-to-tool-call, spawn-session, watch-session, unwatch-session, compact."
 
 {- | Scope of accessible sessions for session introspection capabilities.
 
@@ -2435,8 +2440,54 @@ data Agent
     {- ^ @todos/helper-call-modes.md@ §4.6: how many live (not deleted)
     detached helper sessions one session of this agent may have. Default 8.
     -}
+    , compaction :: Maybe CompactionConfig
+    {- ^ @todos/helper-call-modes.md@ §6: when and how the runner compacts a
+    session of this agent by itself. Unset: never by itself (the model's
+    @compact@ capability and the user's request still work).
+    -}
     }
     deriving (Show, Eq, Generic)
+
+{- | An agent's @compaction@ option (@todos/helper-call-modes.md@ §6):
+
+> "compaction": { "trigger": { "contextBytes": 400000 },
+>                 "summarizer": "self",
+>                 "instructions": "Keep decisions, open tasks, file paths." }
+
+'compactionContextBytes' is compared to the session's measured bytes
+('System.Agents.Session.Types.sessionTotalBytes') before an LLM completion.
+'compactionSummarizer' is @"self"@ (one completion of the agent itself, with
+no tools; the default) or the slug of one of its helpers, called for its
+answer.
+-}
+data CompactionConfig = CompactionConfig
+    { compactionContextBytes :: Maybe Int
+    , compactionSummarizer :: Maybe Text
+    , compactionInstructions :: Maybe Text
+    }
+    deriving (Show, Eq, Generic)
+
+instance ToJSON CompactionConfig where
+    toJSON cfg =
+        Aeson.object $
+            ["trigger" .= Aeson.object ["contextBytes" .= n] | Just n <- [cfg.compactionContextBytes]]
+                ++ ["summarizer" .= s | Just s <- [cfg.compactionSummarizer]]
+                ++ ["instructions" .= i | Just i <- [cfg.compactionInstructions]]
+
+instance FromJSON CompactionConfig where
+    parseJSON = Aeson.withObject "CompactionConfig" $ \v -> do
+        trigger <- v .:? "trigger"
+        bytes <- maybe (pure Nothing) (Aeson.withObject "CompactionConfig.trigger" (.:? "contextBytes")) trigger
+        case bytes of
+            Just n | n <= (0 :: Int) -> fail "compaction.trigger.contextBytes must be positive"
+            _ -> pure ()
+        CompactionConfig bytes <$> v .:? "summarizer" <*> v .:? "instructions"
+
+-- | The summariser of an agent's compactions: 'Nothing' is the agent itself.
+compactionSummarizerSlug :: Maybe CompactionConfig -> Maybe Text
+compactionSummarizerSlug cfg = case cfg >>= (.compactionSummarizer) of
+    Just "self" -> Nothing
+    other -> other
 
 -- | Custom JSON options for Agent - uses camelCase to match existing format
 agentOptions :: Aeson.Options

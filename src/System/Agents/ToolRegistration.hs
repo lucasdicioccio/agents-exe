@@ -156,6 +156,10 @@ import qualified System.Agents.Tools.SqliteToolbox as SqliteTools
 import qualified System.Agents.Tools.SystemToolbox as SystemTools
 import qualified System.Agents.Tools.SystemToolbox.ToolCallStatus as ToolCallStatus
 import qualified System.Agents.Tools.SystemToolbox.Mail as Mail
+import qualified System.Agents.Session.Continue as SessionContinue
+import qualified System.Agents.Session.Mailbox as SessionMailbox
+import qualified System.Agents.Session.Types as SessionTypes
+import qualified System.Agents.Tools.TailCall as TailCall
 
 type Tool call = ToolBase.Tool Trace call
 
@@ -1458,6 +1462,24 @@ buildSystemToolParams box =
                 , propertyRequired = False
                 }
 
+        -- compact parameters (todos/helper-call-modes.md §6)
+        compactSummaryParam =
+            ParamProperty
+                { propertyKey = "summary"
+                , propertyType = StringParamType
+                , propertyDescription =
+                    "For compact: everything you need to keep to go on (goal, decisions, findings, open tasks, exact names). "
+                        <> "Your conversation is replaced by it, so call compact alone in its turn"
+                , propertyRequired = False
+                }
+        compactAbandonParam =
+            ParamProperty
+                { propertyKey = "abandon_calls"
+                , propertyType = BoolParamType
+                , propertyDescription = "For compact: cancel the tool calls still running in the background instead of refusing (default: false)"
+                , propertyRequired = False
+                }
+
         -- watch-session / unwatch-session parameters
         watchSessionSessionParam =
             ParamProperty
@@ -1590,6 +1612,7 @@ buildSystemToolParams box =
                         then [spawnSessionAgentParam, spawnSessionMessageParam]
                         else []
                    )
+                ++ (if hasCapability SystemToolCompact then [compactSummaryParam, compactAbandonParam] else [])
                 ++ ( if hasCapability SystemToolWatchSession
                         then [watchSessionSessionParam, watchSessionEventsParam, watchSessionToolParam, watchSessionTtlParam]
                         else []
@@ -1624,6 +1647,7 @@ capabilityToText SystemToolSendToToolCall = "send-to-tool-call"
 capabilityToText SystemToolSpawnSession = "spawn-session"
 capabilityToText SystemToolWatchSession = "watch-session"
 capabilityToText SystemToolUnwatchSession = "unwatch-session"
+capabilityToText SystemToolCompact = "compact"
 
 {- | Register all tools from a System toolbox.
 
@@ -2435,6 +2459,8 @@ systemTool box =
                                                         then handleWatchSession ctx v
                                                         else if cap == "unwatch-session"
                                                             then handleUnwatchSession ctx v
+                                                          else if cap == "compact"
+                                                            then handleCompact ctx v
                                                             else if cap == "list-sessions"
                                                                 then handleListSessions tracer ctx
                                                                 else do
@@ -2546,6 +2572,27 @@ systemTool box =
                     Left err -> pure $ SystemToolError call err
                     Right watchResult ->
                         pure $ SystemToolResult call $ SystemTools.QueryResult "watch-session" (Aeson.toJSON watchResult) 0
+
+    -- Handle the compact capability (todos/helper-call-modes.md §6): a tail
+    -- call of the agent into itself, with the model's summary as the prompt.
+    handleCompact :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
+    handleCompact ctx params =
+        case KeyMap.lookup "summary" params of
+            Just (Aeson.String summary) | not (Text.null (Text.strip summary)) -> do
+                let abandon = KeyMap.lookup "abandon_calls" params == Just (Aeson.Bool True)
+                    request =
+                        SessionMailbox.ContinueCall
+                            { SessionMailbox.ccTarget = Nothing
+                            , SessionMailbox.ccPrompt = SessionContinue.compactionPrompt summary Nothing
+                            , SessionMailbox.ccReason = SessionTypes.ContinueCompaction
+                            , SessionMailbox.ccNarrowing = SessionMailbox.noNarrowing
+                            }
+                continued <- TailCall.requestContinue ctx abandon request
+                case continued of
+                    Left err -> pure $ SystemToolError call (SystemTools.SystemInfoError err)
+                    Right requestId ->
+                        pure $ SystemToolResult call $ SystemTools.QueryResult "compact" (TailCall.compactResult requestId) 0
+            _ -> pure $ SystemToolError call (SystemTools.SystemInfoError "compact needs a non-empty \"summary\"")
 
     -- Handle the unwatch-session capability (todos/session-mailbox.md, Phase 6)
     handleUnwatchSession :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())

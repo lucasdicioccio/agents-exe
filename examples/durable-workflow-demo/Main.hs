@@ -170,6 +170,7 @@ mkDemoAgent convId = do
             , ctxMailRouter = Nothing
             , ctxSpawnSession = Nothing
             , ctxRunSubagent = Nothing
+            , ctxContinueAs = Nothing
             , ctxWatchSession = Nothing
             , ctxUnwatchSession = Nothing
             , ctxInterruptCompletions = False
@@ -203,6 +204,7 @@ mkDemoSession = do
             , sessionVersion = Just 2
             , sessionExecutionMode = Just Asynchronous
             , mailCursor = 0
+            , continuedFrom = Nothing
             }
 
 -------------------------------------------------------------------------------

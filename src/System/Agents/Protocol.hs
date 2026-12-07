@@ -53,6 +53,8 @@ module System.Agents.Protocol (
 
     -- * Commands and replies (Phase 3a)
     Command (..),
+    ContinueParams (..),
+    ContinueReason (..),
     Reply (..),
 ) where
 
@@ -72,6 +74,7 @@ import qualified Data.UUID as UUID
 import System.Agents.Media.Types (MediaAttachment (..))
 import System.Agents.OS.Events (ToolCallActivity)
 import System.Agents.Session.Base (
+    ContinueReason (..),
     ContinuationToken (..),
     DeferredCallView,
     Envelope,
@@ -143,6 +146,8 @@ eventKind = \case
     SessionCreated{} -> "session.created"
     SessionDeleted{} -> "session.deleted"
     HookFailed{} -> "hook.failed"
+    SessionContinued{} -> "session.continued"
+    CompactionSkipped{} -> "compaction.skipped"
 
 {- | The body of an 'Event'. Every constructor that used to carry a
 'SessionId' (the old @SessionEvent@) no longer does: it is 'evSession'
@@ -195,6 +200,17 @@ data EventBody
     | -- | A tool-call hook (before\/after command hook) failed. Not a
       -- session failure: the run continues.
       HookFailed Text
+    | {- | The session continues in a new frame (@todos/helper-call-modes.md@
+      §7.2): the archive holding its earlier turns, the agent it had, the
+      agent it has now, and why (a tail call, a compaction, a client's
+      request). Followed by the usual 'SessionUpdated' with the new head turn.
+      -}
+      SessionContinued SessionId (Maybe Text) (Maybe Text) ContinueReason
+    | {- | A compaction, a tail call or a client's @continue@ was asked for
+      and not done (a summary that failed or came back empty, a target that
+      is gone): the run goes on in the frame it had.
+      -}
+      CompactionSkipped Text
     deriving (Show, Eq)
 
 instance Aeson.ToJSON Event where
@@ -246,6 +262,9 @@ bodyPairs = \case
     SessionCreated meta -> metaPairs meta
     SessionDeleted sid -> ["session_id" .= sid]
     HookFailed msg -> ["message" .= msg]
+    SessionContinued archive fromAgent toAgent reason ->
+        ["archive" .= archive, "from_agent" .= fromAgent, "to_agent" .= toAgent, "reason" .= reason]
+    CompactionSkipped msg -> ["message" .= msg]
   where
     metaPairs meta = case Aeson.toJSON meta of
         Aeson.Object o -> KeyMap.toList o
@@ -271,6 +290,8 @@ bodyFromKindAndObject kind o = case kind of
     "session.created" -> SessionCreated <$> Aeson.parseJSON (Aeson.Object o)
     "session.deleted" -> SessionDeleted <$> o .: "session_id"
     "hook.failed" -> HookFailed <$> o .: "message"
+    "session.continued" -> SessionContinued <$> o .: "archive" <*> o .:? "from_agent" <*> o .:? "to_agent" <*> o .: "reason"
+    "compaction.skipped" -> CompactionSkipped <$> o .: "message"
     other -> fail ("unknown event kind: " <> Text.unpack other)
 
 -------------------------------------------------------------------------------
@@ -396,6 +417,13 @@ data RunnerError
       does not run again, rather than run wider than it was called.
       -}
       NarrowingLost SessionId
+    | {- | The session is an archive (@todos/helper-call-modes.md@ §5.4): the
+      turns a tail call or a compaction replaced. It is read-only; fork it
+      to get a session that runs.
+      -}
+      SessionArchived SessionId
+    | -- | A @continue@ request that cannot be done, with the reason.
+      ContinueRefused Text
     | {- | A 'RunnerClient' helper ('System.Agents.Host.Client') got a
       'Reply' of the wrong shape for the 'Command' it sent -- a bug in the
       dispatch table ('inProcessClient'\/a future @httpClient@), not
@@ -431,6 +459,8 @@ runnerErrorCode = \case
     ToolNameClash _ -> "tool_name_clash"
     UnknownTurn{} -> "unknown_turn"
     NarrowingLost _ -> "narrowing_lost"
+    SessionArchived _ -> "archived"
+    ContinueRefused _ -> "continue_refused"
     UnexpectedReply -> "unexpected_reply"
     TransportError _ -> "transport_error"
 
@@ -454,6 +484,9 @@ runnerErrorMessage = \case
     UnknownTurn sid idx -> "session " <> showId sid <> " has no turn at index " <> Text.pack (show idx)
     NarrowingLost sid ->
         "session " <> showId sid <> " is a narrowed helper whose secret bindings were lost in a restart; it cannot run again (call the helper again)"
+    SessionArchived sid ->
+        "session " <> showId sid <> " is an archive (the turns a tail call or a compaction replaced): it is read-only, fork it to continue from it"
+    ContinueRefused why -> why
     UnexpectedReply -> "the runner answered with a reply of the wrong shape for this command"
     TransportError msg -> msg
   where
@@ -502,6 +535,8 @@ runnerErrorFromKnownCode code msg = case code of
     "tool_name_clash" -> Just (ToolNameClash [])
     "unknown_turn" -> Just (UnknownTurn placeholderSessionId 0)
     "narrowing_lost" -> Just (NarrowingLost placeholderSessionId)
+    "archived" -> Just (SessionArchived placeholderSessionId)
+    "continue_refused" -> Just (ContinueRefused msg)
     "unexpected_reply" -> Just UnexpectedReply
     "transport_error" -> Just (TransportError msg)
     _ -> Nothing
@@ -782,6 +817,11 @@ data Command
     | -- | Source session, turn index (newest-first, 'Nothing' = whole
       -- session), new agent slug ('Nothing' keeps the source's).
       ForkSession SessionId (Maybe Int) (Maybe Text)
+    | {- | Continue a session in a new frame, in place
+      (@todos/helper-call-modes.md@ §5.6, §6): with another agent, or
+      compacted.
+      -}
+      ContinueSession SessionId ContinueParams
     | ListSessions SessionQuery
     | GetSession SessionId
     | ListAgents
@@ -789,6 +829,20 @@ data Command
     | DeleteSession SessionId DeleteMode
     | AwaitRun SessionId NominalDiffTime
     | Stats
+    deriving (Show, Eq)
+
+{- | What a 'ContinueSession' asks (@POST /v1/sessions/:id/continue@):
+continue with 'cnAgent' (absent: the same agent) from 'cnPrompt', with
+'cnParams' as session parameters; or, with 'cnCompact', replace the
+conversation by a summary of it (then 'cnAgent' and 'cnPrompt' are not
+used).
+-}
+data ContinueParams = ContinueParams
+    { cnAgent :: Maybe Text
+    , cnPrompt :: Maybe Text
+    , cnParams :: Map ParamName Aeson.Value
+    , cnCompact :: Bool
+    }
     deriving (Show, Eq)
 
 -- | The @cmd@ tag a 'Command' encodes and decodes by.
@@ -805,6 +859,7 @@ commandTag = \case
     SendMail{} -> "send_mail"
     ListMail{} -> "list_mail"
     ForkSession{} -> "fork_session"
+    ContinueSession{} -> "continue_session"
     ListSessions{} -> "list_sessions"
     GetSession{} -> "get_session"
     ListAgents -> "list_agents"
@@ -834,6 +889,8 @@ commandPairs = \case
     SendMail sid priority body -> ["session_id" .= sid, "priority" .= priority, "body" .= body]
     ListMail sid unreadOnly -> ["session_id" .= sid, "unread" .= unreadOnly]
     ForkSession sid atTurn newAgent -> ["session_id" .= sid, "at_turn" .= atTurn, "agent" .= newAgent]
+    ContinueSession sid params ->
+        ["session_id" .= sid, "agent" .= params.cnAgent, "prompt" .= params.cnPrompt, "params" .= params.cnParams, "compact" .= params.cnCompact]
     ListSessions query -> ["query" .= query]
     GetSession sid -> ["session_id" .= sid]
     ListAgents -> []
@@ -858,6 +915,10 @@ instance Aeson.FromJSON Command where
             "send_mail" -> SendMail <$> o .: "session_id" <*> o .: "priority" <*> o .: "body"
             "list_mail" -> ListMail <$> o .: "session_id" <*> o .: "unread"
             "fork_session" -> ForkSession <$> o .: "session_id" <*> o .:? "at_turn" <*> o .:? "agent"
+            "continue_session" ->
+                ContinueSession
+                    <$> o .: "session_id"
+                    <*> (ContinueParams <$> o .:? "agent" <*> o .:? "prompt" <*> paramsField o <*> (maybe False id <$> o .:? "compact"))
             "list_sessions" -> ListSessions <$> o .: "query"
             "get_session" -> GetSession <$> o .: "session_id"
             "list_agents" -> pure ListAgents

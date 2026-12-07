@@ -242,6 +242,7 @@ sessionFoldingTests =
                     { turns = [llmTurn]
                     , sessionId = SessionId UUID.nil
                     , forkedFromSessionId = Nothing
+                    , continuedFrom = Nothing
                     , turnId = TurnId UUID.nil
                     }
                 state = foldSession session
@@ -260,6 +261,7 @@ createEmptySession =
         { turns = []
         , sessionId = SessionId UUID.nil
         , forkedFromSessionId = Nothing
+        , continuedFrom = Nothing
         , turnId = TurnId UUID.nil
         }
 
@@ -274,6 +276,7 @@ createSessionWithToolCalls calls =
             { turns = [llmTurn]
             , sessionId = SessionId UUID.nil
             , forkedFromSessionId = Nothing
+            , continuedFrom = Nothing
             , turnId = TurnId UUID.nil
             }
 
@@ -287,6 +290,7 @@ createSessionWithSkillEnableCalls skillNames =
             { turns = [llmTurn]
             , sessionId = SessionId UUID.nil
             , forkedFromSessionId = Nothing
+            , continuedFrom = Nothing
             , turnId = TurnId UUID.nil
             }
 

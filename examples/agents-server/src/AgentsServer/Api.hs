@@ -54,6 +54,7 @@ import System.Agents.Host (AgentEditError (..), Host (..), deleteStoredAgent, fo
 import System.Agents.Host.Runner hiding (getAgent, listAgents)
 import qualified System.Agents.Host.Runner as Runner
 import System.Agents.Protocol (
+    ContinueParams (..),
     runModeFromText,
     runnerErrorCode,
     runnerErrorMessage,
@@ -149,6 +150,8 @@ fromRunnerError e = ApiError (statusFor (runnerErrorCode e)) (runnerErrorCode e)
         "tool_name_clash" -> status422
         "mailbox_full" -> status429
         "narrowing_lost" -> status409
+        "archived" -> status409
+        "continue_refused" -> status422
         _ -> status500
 
 {- | On an existing session a missing required parameter is a conflict with
@@ -262,6 +265,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
     ("GET", ["v1", "sessions", sid, "mail"]) -> withSession sid (mailListH env req)
     ("PUT", ["v1", "sessions", sid, "params"]) -> withSession sid (paramsPutH env req)
     ("POST", ["v1", "sessions", sid, "fork"]) -> withSession sid (forkH env req caller)
+    ("POST", ["v1", "sessions", sid, "continue"]) -> withSession sid (continueH env req)
     ("GET", ["v1", "sessions", sid, "events"]) -> withSession sid (eventsH env req)
     ("GET", ["v1", "events"]) -> allEventsH env req caller
     ("POST", ["v1", "continuations", token]) -> continuationH env req caller token
@@ -283,7 +287,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
         ["v1", "agents", _] -> True
         ["v1", "sessions"] -> True
         ["v1", "sessions", _] -> True
-        ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "events", "params", "token"]
+        ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "events", "params", "token"]
         ["v1", "events"] -> True
         ["v1", "continuations", _] -> True
         ["mcp"] -> True
@@ -553,6 +557,7 @@ listSessionsH env req caller@(Caller owner) = do
     unless (limit >= 1 && limit <= 500) $ badRequest "limit must be between 1 and 500"
     before <- traverse parseTime (param "before" params)
     relation <- traverse (\txt -> maybe (badRequest "relation must be one of: call, detached, archive") pure (parseSessionRelation txt)) (param "relation" params)
+    let includeArchived = param "include_archived" params `elem` [Just "true", Just "1"]
     -- Sub-sessions record no owner: list them through their parent.
     mapM_ (authorize env caller) parent
     let query =
@@ -564,6 +569,9 @@ listSessionsH env req caller@(Caller owner) = do
                 , sqUpdatedBefore = before
                 , sqLimit = Just limit
                 , sqRelation = relation
+                , -- Archives (the turns a tail call or a compaction replaced)
+                  -- are left out unless asked for.
+                  sqHideArchives = not includeArchived
                 }
     metas <- listSessions env.envRunner query
     let nextBefore
@@ -657,12 +665,26 @@ whether this mail was ever read.
 pauseH :: ServerEnv -> SessionId -> IO Response
 pauseH env sid = json status200 <$> orThrow (pauseSession env.envRunner sid)
 
+{- | Continue a session in a new frame, in place
+(@todos/helper-call-modes.md@ §5.6, §6): @{agent?, prompt, params?}@
+continues it with another agent (or the same one) from @prompt@;
+@{compact: true}@ replaces its conversation by a summary. The turns so far
+go to an archive session. An idle session starts a run; a running one
+applies the request between two steps. Answers the session's metadata.
+-}
+continueH :: ServerEnv -> Request -> SessionId -> IO Response
+continueH env req sid = do
+    body <- jsonBodyOrEmpty req
+    request <- parseBody body $ \o ->
+        ContinueParams <$> o .:? "agent" <*> o .:? "prompt" <*> paramsField o <*> (fromMaybe False <$> o .:? "compact")
+    json status200 <$> orThrow (continueSession env.envRunner sid request)
+
 {- | Fork a session (G6): @{at_turn?, agent?, params?}@. @params@ are new
 values overlaid on the source's non-secret ones (§5.2), validated like any
 request's. @at_turn@ is a 0-based
 turn index, newest first (as the TUI's own turn navigation counts them);
 absent, the whole session is copied. @agent@ rebinds the fork to another
-agent (also covers "continue with another agent": a fork with no
+agent (also covers "continue with another agent" in a copy: a fork with no
 @at_turn@, or @at_turn: 0@, and an @agent@). Starts no run.
 -}
 forkH :: ServerEnv -> Request -> Caller -> SessionId -> IO Response

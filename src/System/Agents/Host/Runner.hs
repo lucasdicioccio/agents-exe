@@ -56,6 +56,7 @@ module System.Agents.Host.Runner (
     listMail,
     forkSession,
     forkSessionWithParams,
+    continueSession,
     setSessionParams,
     resume,
     completeCall,
@@ -111,11 +112,14 @@ import Data.Aeson ((.=))
 import Control.Applicative ((<|>))
 import Data.Dynamic (fromDynamic)
 import Data.Foldable (for_, toList)
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import qualified Data.UUID as UUID
+import qualified Data.UUID.V4 as UUIDv4
 import Data.List (nub)
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (catMaybes, fromMaybe, isJust)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Sequence (Seq)
 import qualified Data.Sequence as Seq
 import qualified Data.Set as Set
@@ -138,6 +142,7 @@ import System.Agents.OS.Events (OSEmission (..))
 import System.Agents.Protocol (
     AgentDescriptor (..),
     AgentParameter (..),
+    ContinueParams (..),
     DeleteMode (..),
     DeletionPlan (..),
     Event (..),
@@ -157,7 +162,10 @@ import System.Agents.Session.Async (ContinuationStore (..))
 import System.Agents.Session.Async.Engine (shutdownAsyncEngine)
 import System.Agents.Session.AgentConfig (matchGlob)
 import System.Agents.Session.Base hiding (SessionProgress (..))
+import System.Agents.Session.Continue
 import System.Agents.Session.Step (
+    calculateUserTurnByteUsage,
+    mergeUserQueries,
     applyContinuationMail,
     applyControlMail,
     mailQuery,
@@ -295,6 +303,22 @@ data LiveSession = LiveSession
     stored agent's node is only released once no session uses it
     ('retireWhenUnused').
     -}
+    , lsPendingContinue :: TVar (Map Text PendingContinue)
+    {- ^ The part of each pending 'ContinueAs' request that cannot travel in
+    its control mail (@todos/helper-call-modes.md@ §5.2): the call's
+    narrowing, which holds a node and possibly secret values, and a client's
+    parameter values. Keyed by the request's id; gone after a restart.
+    -}
+    , lsCompactFloor :: TVar Int
+    {- ^ After a compaction that failed: the size the session must reach
+    before the runner tries again (§6).
+    -}
+    }
+
+-- | What a pending 'ContinueAs' request keeps in memory.
+data PendingContinue = PendingContinue
+    { pcNarrowing :: SubagentNarrowing
+    , pcOverlay :: Params
     }
 
 -- | A versioned write lost to a writer outside this runner.
@@ -449,6 +473,8 @@ getLive runner sid = do
             <*> newTVarIO False
             <*> newTVarIO False
             <*> newTVarIO Nothing
+            <*> newTVarIO Map.empty
+            <*> newTVarIO 0
 
 lookupLive :: SessionRunner -> SessionId -> IO (Maybe LiveSession)
 lookupLive runner sid = Map.lookup sid <$> readTVarIO runner.srLive
@@ -851,6 +877,7 @@ newAgent runner live owner sessionTools relation node = do
             withWatchSession (serverWatchSession runner sid) (serverUnwatchSession runner) $
                 withSpawnSession (serverSpawnSession runner node sid) $
                     withRunSubagent (serverRunSubagent runner node) $
+                      withContinueAs (serverContinueAs runner live) $
                         withMailRouter (serverMailRouter runner) $
                             withMailbox mailbox $
                                 withExecutionMode Asynchronous agent
@@ -1032,6 +1059,9 @@ serverMailRouter runner =
                 Nothing ->
                     sbLoadMeta runner.srHost.hostBackend sid >>= \case
                         Nothing -> pure Nothing
+                        -- An archive takes no mail (§5.4 of
+                        -- @todos/helper-call-modes.md@).
+                        Just (_sess, meta) | meta.smRelation == Just RelationArchive -> pure Nothing
                         Just (_sess, meta) -> do
                             mb <- newDurableMailbox runner.srHost.hostMail sid
                             info <- mailboxInfoFor meta
@@ -1289,6 +1319,9 @@ watchedEventPayload event = case event of
     SessionCreated meta -> Aeson.object ["session_id" .= meta.smSessionId]
     SessionDeleted sid -> Aeson.object ["session_id" .= sid]
     HookFailed msg -> Aeson.object ["message" .= msg]
+    SessionContinued archive fromAgent toAgent reason ->
+        Aeson.object ["archive" .= archive, "from_agent" .= fromAgent, "to_agent" .= toAgent, "reason" .= reason]
+    CompactionSkipped msg -> Aeson.object ["message" .= msg]
 
 {- | Whether 'targetSid' is reachable from 'ownSid' under the given
 'MailScope', walking each session's recorded parent up from the target for
@@ -1352,9 +1385,14 @@ agentNodeFor runner meta = case meta.smAgent of
     -- host's agents.
     resolve :: Int -> SessionMeta -> Text -> IO (Maybe OSAgentNode)
     resolve depth m slug = do
-        viaParent <- case m.smParent of
+        -- An archive stands where its live session stood (§5.4 of
+        -- @todos/helper-call-modes.md@): its lineage is that session's.
+        lineageParent <- case (m.smRelation, m.smParent) of
+            (Just RelationArchive, Just liveSid) -> (>>= (.smParent) . snd) <$> backend.sbLoadMeta liveSid
+            (_, parent) -> pure parent
+        viaParent <- case lineageParent of
             Just parent | depth > 0 ->
-                runner.srHost.hostBackend.sbLoadMeta parent >>= \case
+                backend.sbLoadMeta parent >>= \case
                     Just (_, parentMeta) | Just parentSlug <- parentMeta.smAgent -> do
                         mParentNode <- resolve (depth - 1) parentMeta parentSlug
                         pure (mParentNode >>= \parentNode -> findHelperNode parentNode slug)
@@ -1362,7 +1400,28 @@ agentNodeFor runner meta = case meta.smAgent of
             _ -> pure Nothing
         case viaParent of
             Just node -> pure (Just node)
-            Nothing -> lookupAgent runner.srHost slug
+            Nothing ->
+                lookupAgent runner.srHost slug >>= \case
+                    Just node -> pure (Just node)
+                    Nothing | depth > 0 -> viaArchive depth m slug
+                    Nothing -> pure Nothing
+
+    -- A session a tail call continued runs a helper of the agent it had
+    -- before, which neither its parent nor the host may know: look in the
+    -- tree of the agent its archive records.
+    viaArchive :: Int -> SessionMeta -> Text -> IO (Maybe OSAgentNode)
+    viaArchive depth m slug =
+        backend.sbLoadMeta m.smSessionId >>= \case
+            Just (sess, _) | Just archiveId <- sess.continuedFrom ->
+                backend.sbLoadMeta archiveId >>= \case
+                    Just (_, archiveMeta) | Just archiveSlug <- archiveMeta.smAgent -> do
+                        mNode <- resolve (depth - 1) archiveMeta archiveSlug
+                        pure $ mNode >>= \node ->
+                            if Base.slug node.osNodeConfig == slug then Just node else findHelperNode node slug
+                    _ -> pure Nothing
+            _ -> pure Nothing
+
+    backend = runner.srHost.hostBackend
 
 -- | The parameters an agent declares.
 nodeParameterDecls :: OSAgentNode -> [ParameterDecl]
@@ -1487,7 +1546,11 @@ and decides whether to stop; the step itself runs without the lock.
 -}
 runLoop :: SessionRunner -> LiveSession -> RunMode -> RunnerAgent -> IO ()
 runLoop runner live mode agent0 = do
-    outcome <- try (go agent0 0 False)
+    -- The 'ContinueAs' requests this run already acted on: one that sits in
+    -- a batch of mixed mail is read again until a receive point moves the
+    -- cursor past it.
+    handledRef <- newIORef Set.empty
+    outcome <- try (go handledRef agent0 0 False)
     case outcome of
         Right () -> pure ()
         Left (e :: SomeException)
@@ -1497,10 +1560,9 @@ runLoop runner live mode agent0 = do
     sid = live.lsSessionId
     convId = sessionIdToConversationId sid
 
-    go :: RunnerAgent -> Int -> Bool -> IO ()
-    go agent steps finished = do
+    go handledRef agent steps finished = do
         next <- withMVar live.lsLock $ \_ -> do
-            (sess0, meta) <- applyInbox runner agent live
+            (sess0, meta0) <- applyInbox runner agent live
             -- Phase 3/6 (@todos/session-mailbox.md@ §4): unread 'Control'
             -- mail this run reacts to without waiting for the next receive
             -- point. When every envelope currently unread is a 'Control'
@@ -1512,13 +1574,36 @@ runLoop runner live mode agent0 = do
             -- (once this run, or a later one, actually steps) is what
             -- renders it, and advancing the cursor here would silently
             -- drop it unread.
-            (sess, controls) <- applyControlMail agent sess0
+            (sess1, controls) <- applyControlMail agent sess0
             forM_ [ids | CancelCalls ids <- controls] $ mapM_ (cancelAttachedCall agent)
-            when (CancelAllAttached `elem` controls) $ mapM_ (cancelAttachedCall agent) (runningToolCallIds sess)
+            when (CancelAllAttached `elem` controls) $ mapM_ (cancelAttachedCall agent) (runningToolCallIds sess1)
+            -- @todos/helper-call-modes.md@ §5.2: a 'ContinueAs' request
+            -- replaces the frame here, between two steps, so the step that
+            -- made a tail call has returned and no completion was asked
+            -- since. A request with its prompt is applied at once; one that
+            -- needs a summary first is handed out of the lock.
+            handled <- readIORef handledRef
+            let requests = [req | ContinueAs req <- controls, req.crId `Set.notMember` handled]
+            modifyIORef' handledRef (Set.union (Set.fromList (map (.crId) requests)))
+            (agent1, sess, meta, swapped, toSummarise) <- case requests of
+                (req : _)
+                    | Just prompt <- req.crPrompt ->
+                        continueLocked runner live agent sess1 meta0 req (req.crReason == ContinueApi) prompt >>= \case
+                            Right (agent', sess', meta') -> pure (agent', sess', meta', True, Nothing)
+                            Left why -> do
+                                emit runner sid $ CompactionSkipped why
+                                let kept
+                                        | req.crReason == ContinueTailCall = markTailCallLost req.crId why sess1
+                                        | otherwise = sess1
+                                pure (agent, kept, meta0, False, Nothing)
+                    | otherwise -> pure (agent, sess1, meta0, False, Just req)
+                [] -> do
+                    auto <- thresholdCompaction meta0 sess1
+                    pure (agent, sess1, meta0, False, auto)
             let stopRequested = StopRun `elem` controls
                 pauseRequested = Pause `elem` controls
                 stop =
-                    finished
+                    (finished && not swapped && isNothing (toSummarise >>= userAsked))
                         || stopRequested
                         || pauseRequested
                         || (mode == StepOnce && steps >= 1)
@@ -1527,7 +1612,7 @@ runLoop runner live mode agent0 = do
                 then do
                     when pauseRequested $ do
                         cancelsCalls <- agentBoolOption runner meta Base.pauseCancelsCalls
-                        when cancelsCalls $ mapM_ (cancelAttachedCall agent) (runningToolCallIds sess)
+                        when cancelsCalls $ mapM_ (cancelAttachedCall agent1) (runningToolCallIds sess)
                     let status
                             | pauseRequested = StatusPaused
                             | otherwise = sessionStatusOf sess
@@ -1539,23 +1624,335 @@ runLoop runner live mode agent0 = do
                             CallsDeferred (pendingDeferredCalls sess)
                     emit runner sid $ RunStopped status
                     pure (Left status)
-                else pure (Right sess)
+                else pure (Right (agent1, sess, toSummarise))
         case next of
-          -- The run is over and its lock released: tell the parent of a
-          -- detached helper, and pick up agent mail that arrived too late
-          -- for the run's last receive point.
-          Left status -> afterRunStopped runner sid False (mode == UntilBlocked && status == StatusIdle)
-          Right sess -> do
-            (agent', result) <- runStepM convId agent sess
-            atomically $ writeTVar live.lsAgent (Just agent')
-            let (sess', done) = case result of
-                    Left (_, final) -> (final, True)
-                    Right s -> (s, False)
-            emitToolCallEvents runner sid sess sess'
-            withMVar live.lsLock $ \_ -> do
-                (_, meta) <- latestOrThrow live
-                void $ storeOrThrow runner live meta sess' StatusRunning
-            go agent' (steps + 1) done
+            -- The run is over and its lock released: tell the parent of a
+            -- detached helper, and pick up agent mail that arrived too late
+            -- for the run's last receive point.
+            Left status -> afterRunStopped runner sid False (mode == UntilBlocked && status == StatusIdle)
+            Right (agent1, sess, Nothing) -> stepWith handledRef agent1 steps sess
+            Right (agent1, sess, Just req) ->
+                compact agent1 sess req >>= \case
+                    -- The session is stored in its new frame: go on from it.
+                    Right agent2 -> go handledRef agent2 steps False
+                    Left why -> do
+                        -- §6: the run goes on uncompacted, an event says so,
+                        -- and the next attempt waits until the session has
+                        -- grown by a tenth again.
+                        atomically $ writeTVar live.lsCompactFloor (nextCompactionFloor (sessionTotalBytes sess))
+                        emit runner sid $ CompactionSkipped why
+                        stepWith handledRef agent1 steps sess
+
+    stepWith handledRef agent steps sess = do
+        (agent', result) <- runStepM convId agent sess
+        atomically $ writeTVar live.lsAgent (Just agent')
+        let (sess', done) = case result of
+                Left (_, final) -> (final, True)
+                Right s -> (s, False)
+        emitToolCallEvents runner sid sess sess'
+        withMVar live.lsLock $ \_ -> do
+            (_, meta) <- latestOrThrow live
+            void $ storeOrThrow runner live meta sess' StatusRunning
+        go handledRef agent' (steps + 1 :: Int) done
+
+    -- A compaction somebody asked for (the user, or the model), as opposed
+    -- to the runner's own threshold: it is done even on a run that has
+    -- nothing else left to do.
+    userAsked :: ContinueRequest -> Maybe ContinueRequest
+    userAsked req = if "auto-" `Text.isPrefixOf` req.crId then Nothing else Just req
+
+    -- §6, trigger 2: before an LLM completion over a finished user turn,
+    -- with nothing running, when the session is over its agent's threshold.
+    thresholdCompaction :: SessionMeta -> Session -> IO (Maybe ContinueRequest)
+    thresholdCompaction meta sess
+        | not (nextIsCompletion sess) || not (null (runningToolCallIds sess)) = pure Nothing
+        | otherwise = do
+            mNode <- either (const Nothing) Just <$> sessionNodeFor runner live meta
+            floorBytes <- readTVarIO live.lsCompactFloor
+            case mNode >>= Base.compaction . osNodeConfig >>= (.compactionContextBytes) of
+                Just threshold | compactionDue threshold floorBytes (sessionTotalBytes sess) -> do
+                    rid <- newRequestId
+                    pure $ Just $ ContinueRequest ("auto-" <> rid) Nothing Nothing ContinueCompaction False
+                _ -> pure Nothing
+
+    -- Obtain the summary outside the lock (it is an LLM call), then swap.
+    compact :: RunnerAgent -> Session -> ContinueRequest -> IO (Either Text RunnerAgent)
+    compact agent sess req = do
+        summary <- try (summarise runner live agent sess)
+        case summary of
+            Left (e :: SomeException)
+                | isJust (fromException e :: Maybe SomeAsyncException) -> throwIO e
+                | otherwise -> pure $ Left ("the summary failed: " <> Text.pack (displayException e))
+            Right (Left err) -> pure $ Left ("the summary failed: " <> err)
+            Right (Right txt)
+                | Text.null (Text.strip txt) -> pure $ Left "the summary came back empty"
+                | otherwise ->
+                    withMVar live.lsLock $ \_ -> do
+                        (_, meta) <- latestOrThrow live
+                        fmap (\(agent', _, _) -> agent')
+                            <$> continueLocked runner live agent sess meta req True (compactionPrompt txt (unansweredUserMessage sess))
+
+-------------------------------------------------------------------------------
+-- Continuing a session in a new frame (todos/helper-call-modes.md §5, §6)
+-------------------------------------------------------------------------------
+
+-- | A fresh id for a 'ContinueAs' request.
+newRequestId :: IO Text
+newRequestId = UUID.toText <$> UUIDv4.nextRandom
+
+{- | The agent a session continues with: its slug, its node, and whether it
+is the agent the session already has. 'Nothing' as target is that agent. A
+named one is the node a tail call hands over, else a helper in the tree of
+the session's agent, else one of the host's agents.
+-}
+resolveContinueTarget :: SessionRunner -> LiveSession -> SessionMeta -> Maybe Text -> Maybe SubagentNarrowing -> IO (Either Text (Text, OSAgentNode, Bool))
+resolveContinueTarget runner live meta target mNarrowing = do
+    current <- either (const Nothing) Just <$> sessionNodeFor runner live meta
+    case target of
+        Nothing ->
+            pure $ case current of
+                Just node -> Right (Base.slug node.osNodeConfig, node, True)
+                Nothing -> Left "the session's agent is not known to this host any more"
+        Just slug -> do
+            fromRegistry <- lookupAgent runner.srHost slug
+            let handed = mNarrowing >>= (.snNode) >>= fromDynamic
+                helper = current >>= \node -> findHelperNode node slug
+                itself = current >>= \node -> if Base.slug node.osNodeConfig == slug then Just node else Nothing
+            pure $ case handed <|> helper <|> fromRegistry <|> itself of
+                Just node -> Right (slug, node, False)
+                Nothing -> Left ("no such agent: " <> slug)
+
+{- | Post a 'ContinueAs' request to a session's own mailbox, keeping what
+cannot travel with it in memory.
+-}
+postContinue :: SessionRunner -> LiveSession -> ContinueRequest -> PendingContinue -> IO (Either Text ())
+postContinue runner live req pending =
+    sessionMailbox runner live.lsSessionId >>= \case
+        Nothing -> pure (Left "the session has no mailbox")
+        Just mb -> do
+            atomically $ modifyTVar' live.lsPendingContinue (Map.insert req.crId pending)
+            sent <-
+                mb.mbSend
+                    Outgoing
+                        { outId = Nothing
+                        , outFrom = FromSystem "continue"
+                        , outPriority = Normal
+                        , outHops = 0
+                        , outBody = Control (ContinueAs req)
+                        }
+            case sent of
+                Right _ -> pure (Right ())
+                Left err -> do
+                    atomically $ modifyTVar' live.lsPendingContinue (Map.delete req.crId)
+                    pure (Left ("the session's mailbox refused the request: " <> Text.pack (show err)))
+
+{- | The hook behind a tail call and the @compact@ capability
+('ctxContinueAs'), for a session the runner runs: the target and the
+session's own tools are checked, then the request is posted as control mail
+to the session itself. 'runLoop' does the swap between two steps. Called
+from inside a tool call, so not under the session's lock.
+-}
+serverContinueAs :: SessionRunner -> LiveSession -> ContinueCall -> IO (Either Text Text)
+serverContinueAs runner live call =
+    readTVarIO live.lsLatest >>= \case
+        Nothing -> pure (Left "the session's state is not loaded")
+        Just (_, meta) ->
+            resolveContinueTarget runner live meta call.ccTarget (Just call.ccNarrowing) >>= \case
+                Left err -> pure (Left err)
+                Right (slug, node, same) -> do
+                    clashes <- if same then pure [] else sessionToolClashes node meta.smTools
+                    case clashes of
+                        (_ : _) -> pure $ Left (toolClashText slug clashes)
+                        [] -> do
+                            rid <- newRequestId
+                            let req =
+                                    ContinueRequest
+                                        { crId = rid
+                                        , crTarget = if same then Nothing else Just slug
+                                        , crPrompt = Just call.ccPrompt
+                                        , crReason = call.ccReason
+                                        , crLive = isNarrowed call.ccNarrowing
+                                        }
+                            fmap (const rid) <$> postContinue runner live req (PendingContinue call.ccNarrowing Map.empty)
+
+toolClashText :: Text -> [Text] -> Text
+toolClashText slug clashes =
+    "the session's own tools clash with the tools of agent '" <> slug <> "': " <> Text.intercalate ", " clashes
+
+{- | Replace a session's frame (§5.2), under its lock, during its run:
+
+1. the turns so far go to an archive, under an id derived from the request's
+   (writing it twice is harmless);
+2. the session is stored with one user turn (the header, the prompt, the
+   mail that was unread), the called agent, and the mail cursor past
+   everything read, in one versioned write;
+3. the live agent is rebuilt for the called agent, with the call's
+   narrowing, keeping the mailbox; the old async engine is shut down. A
+   session that continues with the agent it has (a compaction) keeps its
+   agent as it is;
+4. @session.continued@ is emitted.
+
+'Left' says why nothing was done: the session is as it was. With @strict@
+(a client's request, or the runner's own compaction), a tool call still
+running in the background refuses the swap; a tail call or @compact@ checked
+that itself, and what is still running then is cancelled.
+-}
+continueLocked :: SessionRunner -> LiveSession -> RunnerAgent -> Session -> SessionMeta -> ContinueRequest -> Bool -> Text -> IO (Either Text (RunnerAgent, Session, SessionMeta))
+continueLocked runner live agent sess meta req strict prompt = do
+    pending <- atomically $ stateTVar live.lsPendingContinue $ \m -> (Map.lookup req.crId m, Map.delete req.crId m)
+    let narrowing = maybe noNarrowing (.pcNarrowing) pending
+        overlay = maybe Map.empty (.pcOverlay) pending
+        running = runningToolCallIds sess
+    target <- resolveContinueTarget runner live meta req.crTarget (Just narrowing)
+    case target of
+        _ | req.crLive && isNothing pending -> pure $ Left "it was lost in a restart (its narrowing was held in memory): call again"
+        _ | strict && not (null running) -> pure $ Left "tool calls are still running in the background"
+        Left err -> pure (Left err)
+        Right (slug, declared, same) -> do
+            clashes <- if same then pure [] else sessionToolClashes declared meta.smTools
+            case clashes of
+                (_ : _) -> pure $ Left (toolClashText slug clashes)
+                [] -> do
+                    mapM_ (cancelAttachedCall agent) running
+                    writeArchive
+                    (agent', call) <-
+                        if same
+                            then pure (agent, meta.smHelperCall)
+                            else rebuild slug declared narrowing overlay
+                    (sess1, envelopes) <- receiveMailForTurn agent' False sess
+                    sPrompt <- agent'.sysPrompt
+                    sTools <- agent'.sysTools
+                    helpers <- backend.sbQuery allSessionsQuery{sqParent = Just sid, sqRelation = Just RelationDetached}
+                    tid <- newTurnId
+                    let kept = carriedMail (headTurnMail sess <> envelopes)
+                        header =
+                            continuationHeader
+                                archiveId
+                                meta.smAgent
+                                (length sess.turns)
+                                [HelperLine h.smSessionId h.smAgent (sessionStatusText h.smStatus) | h <- helpers]
+                        query = mergeUserQueries (Just (UserQuery (header <> "\n\n" <> prompt) [])) (mailQuery kept)
+                        turn =
+                            UserTurn
+                                (UserTurnContent sPrompt sTools query [] kept)
+                                (Just (calculateUserTurnByteUsage sPrompt sTools query []))
+                        sess' = continuedSession archiveId tid turn sess1
+                    meta' <- storeOrThrow runner live meta{smAgent = Just slug, smHelperCall = call} sess' StatusRunning
+                    atomically $ do
+                        writeTVar live.lsAgent (Just agent')
+                        writeTVar live.lsCompactFloor 0
+                    emit runner sid $ SessionContinued archiveId meta.smAgent (Just slug) req.crReason
+                    pure $ Right (agent', sess', meta')
+  where
+    sid = live.lsSessionId
+    backend = runner.srHost.hostBackend
+    archiveId = archiveSessionId sid req.crId
+
+    writeArchive :: IO ()
+    writeArchive = do
+        existing <- backend.sbLoadMeta archiveId
+        when (isNothing existing) $ do
+            now <- getCurrentTime
+            let archiveMeta =
+                    (freshSessionMeta archiveId now)
+                        { smAgent = meta.smAgent
+                        , smOwner = meta.smOwner
+                        , smParent = Just sid
+                        , smRelation = Just RelationArchive
+                        , smStatus = StatusIdle
+                        , smTools = meta.smTools
+                        , smSecurity = meta.smSecurity
+                        }
+            void $ backend.sbCompareAndStore archiveMeta (archiveOf archiveId sess)
+
+    -- The agent of the new frame, and what is stored of the call that made it.
+    rebuild :: Text -> OSAgentNode -> SubagentNarrowing -> Params -> IO (RunnerAgent, Maybe HelperCallInfo)
+    rebuild _slug declared narrowing overlay = do
+        node <- narrowedNode declared narrowing.snHere
+        owner <- rootOwner runner meta.smOwner meta.smParent
+        -- §5.3: the session keeps the values the called agent declares.
+        atomically $
+            modifyTVar' live.lsParams (carryOverParams [d.paramName | d <- nodeParameterDecls declared] Map.empty)
+        built <- newAgent runner live owner meta.smTools meta.smRelation node
+        forM_ agent.ctxAsyncEngine shutdownAsyncEngine
+        let narrowed = isNarrowed narrowing
+            report = maybe ReportFinal (.hciReport) meta.smHelperCall
+            stored = (helperCallInfo narrowing){hciReport = report}
+            call
+                | narrowed || isJust meta.smHelperCall = Just stored
+                | otherwise = Nothing
+            adjusted = if narrowed then applyNarrowing narrowing built else built
+        atomically $ writeTVar live.lsNarrowed (narrowed && stored.hciSecretPart)
+        pure (withParams overlay adjusted{ctxMailbox = agent.ctxMailbox}, call)
+
+{- | A summary of a session's conversation, for a compaction (§6): by the
+helper the agent's @compaction.summarizer@ names, called for its answer, or
+by the agent itself, in one completion with no tools.
+-}
+summarise :: SessionRunner -> LiveSession -> RunnerAgent -> Session -> IO (Either Text Text)
+summarise runner live agent sess = do
+    mMeta <- fmap snd <$> readTVarIO live.lsLatest
+    mNode <- case mMeta of
+        Nothing -> pure Nothing
+        Just meta -> either (const Nothing) Just <$> sessionNodeFor runner live meta
+    let cfg = mNode >>= Base.compaction . osNodeConfig
+        request = summaryRequest (cfg >>= (.compactionInstructions)) sess
+    case (Base.compactionSummarizerSlug cfg, mNode) of
+        (Just slug, Just node) ->
+            serverRunSubagent runner node live.lsSessionId slug noNarrowing request >>= \case
+                Left err -> pure (Left err)
+                Right (_, waiter) -> waiter
+        _ -> do
+            sPrompt <- agent.sysPrompt
+            (response, _) <- agent.complete (LlmCompletion sPrompt [] (Just (UserQuery request [])) [] [] [] Nothing)
+            pure $ maybe (Left "the summary came back empty") Right response.responseText
+
+{- | Continue a session in a new frame on a client's request
+(@POST /v1/sessions/:id/continue@, §5.6 and §6): with another agent from a
+prompt, or compacted. The request is posted as control mail; a session with
+no run gets one started, whose first act is the swap, and a running one
+applies it between two steps.
+-}
+continueSession :: SessionRunner -> SessionId -> ContinueParams -> IO (Either RunnerError SessionMeta)
+continueSession runner sid params =
+    unlessArchive runner sid $ withLive runner sid $ \live ->
+        loadLatest runner live >>= \case
+            Nothing -> pure $ Left $ UnknownSession sid
+            Just (sess, meta)
+                | not params.cnCompact && maybe True (Text.null . Text.strip) params.cnPrompt ->
+                    pure $ Left $ ContinueRefused "a \"prompt\" is required, unless \"compact\" is set"
+                | otherwise ->
+                    resolveContinueTarget runner live meta (if params.cnCompact then Nothing else params.cnAgent) Nothing >>= \case
+                        Left err -> pure $ Left $ maybe (ContinueRefused err) UnknownAgent (if params.cnCompact then Nothing else params.cnAgent)
+                        Right (slug, node, same) ->
+                            (if same then pure [] else sessionToolClashes node meta.smTools) >>= \case
+                                clashes@(_ : _) -> pure $ Left $ ToolNameClash clashes
+                                [] ->
+                                    prepareParams runner live node params.cnParams >>= \case
+                                        Left err -> pure (Left err)
+                                        Right overlay -> do
+                                            rid <- newRequestId
+                                            let req =
+                                                    ContinueRequest
+                                                        { crId = rid
+                                                        , crTarget = if same then Nothing else Just slug
+                                                        , crPrompt = if params.cnCompact then Nothing else params.cnPrompt
+                                                        , crReason = if params.cnCompact then ContinueCompaction else ContinueApi
+                                                        , crLive = False
+                                                        }
+                                            active <- readTVarIO live.lsRun
+                                            elsewhere <- if isJust active then pure False else heldElsewhere runner sid
+                                            let idle = not (isJust active || elsewhere)
+                                            -- An idle session needs its agent to start the run that swaps.
+                                            ready <- if idle then fmap (const ()) <$> sessionAgent runner live meta else pure (Right ())
+                                            case ready of
+                                                Left err -> pure (Left err)
+                                                Right () ->
+                                                    postContinue runner live req (PendingContinue noNarrowing overlay) >>= \case
+                                                        Left _ -> pure $ Left $ MailboxRejected sid
+                                                        Right ()
+                                                            | idle -> startRun runner live UntilBlocked Map.empty sess meta
+                                                            | otherwise -> pure (Right meta)
 
 -- | Whether an agent's JSON config enables a given boolean option, looked
 -- up by the session's recorded agent slug.
@@ -2004,7 +2401,7 @@ createSessionForNodeAt runner sid parent owner slug node origin security tools m
                                 -- empty turn list; 'store' is given it
                                 -- explicitly like every other branch here.
                                 tid <- newTurnId
-                                let sess = Session [] sid Nothing tid (Just 2) (Just Asynchronous) 0
+                                let sess = Session [] sid Nothing tid (Just 2) (Just Asynchronous) 0 Nothing
                                 store runner live meta0 sess StatusReady Nothing >>= \case
                                     Left conflict -> pure (Left (Conflict conflict))
                                     Right meta -> do
@@ -2044,7 +2441,7 @@ run already in progress folds it in at its next R1\/R2 receive point (see
 -}
 postMessage :: SessionRunner -> SessionId -> NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
 postMessage runner sid message mode supplied =
-    withLive runner sid $ \live -> do
+    unlessArchive runner sid $ withLive runner sid $ \live -> do
         active <- readTVarIO live.lsRun
         elsewhere <- if isJust active then pure False else heldElsewhere runner sid
         if isJust active || elsewhere
@@ -2153,10 +2550,19 @@ postMessage runner sid message mode supplied =
                                         }
                             pure $ either (const (Left (MailboxRejected sid))) (const (Right meta)) sent
 
+{- | Refuse an operation on an archive (@todos/helper-call-modes.md@ §5.4):
+it is read-only, and forking it is how to go on from it.
+-}
+unlessArchive :: SessionRunner -> SessionId -> IO (Either RunnerError a) -> IO (Either RunnerError a)
+unlessArchive runner sid action =
+    runner.srHost.hostBackend.sbLoadMeta sid >>= \case
+        Just (_, meta) | meta.smRelation == Just RelationArchive -> pure $ Left $ SessionArchived sid
+        _ -> action
+
 -- | Start a run on a session that has none.
 resume :: SessionRunner -> SessionId -> RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
 resume runner sid mode supplied =
-    withLive runner sid $ \live ->
+    unlessArchive runner sid $ withLive runner sid $ \live ->
         withIdle runner live $ \sess meta ->
             sessionNodeFor runner live meta >>= \case
                 Left err -> pure (Left err)
@@ -2399,7 +2805,7 @@ agent's @resumeOnAnyMail@ option is set and this mail's sender classifies
 -}
 sendMail :: SessionRunner -> SessionId -> Maybe Text -> Priority -> MailBody -> IO (Either RunnerError Receipt)
 sendMail runner sid owner priority body =
-    withLive runner sid $ \live -> do
+    unlessArchive runner sid $ withLive runner sid $ \live -> do
         mMailbox <- sessionMailbox runner sid
         case mMailbox of
             Nothing -> pure $ Left $ UnknownSession sid
@@ -2517,6 +2923,11 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
         newSid <- newSessionId
         newTid <- newTurnId
         now <- getCurrentTime
+        -- A fork of an archive stands where the archived session stood: it
+        -- has that session's parent, not the session itself.
+        forkParent <- case (sourceMeta.smRelation, sourceMeta.smParent) of
+            (Just RelationArchive, Just liveSid) -> (>>= (.smParent) . snd) <$> runner.srHost.hostBackend.sbLoadMeta liveSid
+            (_, parent) -> pure parent
         let keptTurns = maybe sourceSess.turns (`drop` sourceSess.turns) atTurn
             forked =
                 Session
@@ -2527,13 +2938,14 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
                     , sessionVersion = Just 2
                     , sessionExecutionMode = sourceSess.sessionExecutionMode
                     , mailCursor = 0
+                    , continuedFrom = sourceSess.continuedFrom
                     }
             status = sessionStatusOf forked
             meta0 =
                 (freshSessionMeta newSid now)
                     { smAgent = Just slug
                     , smOwner = owner
-                    , smParent = sourceMeta.smParent
+                    , smParent = forkParent
                     , smParams = sourceMeta.smParams
                     , smTools = sourceMeta.smTools
                     }
@@ -3109,7 +3521,7 @@ deleteSession runner sid mode =
     ancestorsOf = go []
       where
         go seen m = case m.smParent of
-            Just p | p `notElem` seen, m.smRelation /= Just RelationDetached -> do
+            Just p | p `notElem` seen, m.smRelation `notElem` [Just RelationDetached, Just RelationArchive] -> do
                 loaded <- host.hostBackend.sbLoadMeta p
                 case loaded of
                     Just (_, pm) -> (p :) <$> go (p : seen) pm

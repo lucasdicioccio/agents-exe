@@ -92,6 +92,8 @@ import System.Agents.ToolSchema (ParamProperty (..), ParamType (..))
 -- DuplicateRecordFields allows both Agent and ToolExecutionContext to have the same field names.
 import qualified System.Agents.Tools.Bindings as Bindings
 import qualified System.Agents.Tools.Helpers as Helpers
+import qualified System.Agents.Tools.TailCall as TailCall
+import qualified System.Agents.Session.Continue as SessionContinue
 import System.Agents.Tools.Bindings.Types (
     AgentAddress (..),
     AgentBinding (..),
@@ -135,6 +137,10 @@ data PromptOtherAgent = PromptOtherAgent
     {- ^ The call mode (@todos/helper-call-modes.md@ §2), among the ones the
     reference allows; absent means its default (the first one listed).
     -}
+    , poaAbandonCalls :: Maybe Bool
+    {- ^ For a tail call (§5.5): cancel the session's tool calls still
+    running in the background instead of refusing the call.
+    -}
     , poaAs :: Maybe Text
     {- ^ Reuses a narrowing @derive_agent@ saved under this name for this
     helper, earlier in the session (§8.4). Its @bindings@ apply before this
@@ -151,6 +157,7 @@ instance Aeson.FromJSON PromptOtherAgent where
             <*> v Aeson..:? "bindings"
             <*> v Aeson..:? "with"
             <*> v Aeson..:? "mode"
+            <*> v Aeson..:? "abandon_calls"
             <*> v Aeson..:? "as"
 
 -------------------------------------------------------------------------------
@@ -237,7 +244,8 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
         [] -> CallReturn
 
     -- The @mode@ argument exists only when there is a choice to make.
-    modeProps = case callModes of
+    modeProps = modeChoice ++ abandonProp
+    modeChoice = case callModes of
         (_ : _ : _) ->
             [ ParamProperty
                 { propertyKey = "mode"
@@ -249,6 +257,16 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                 }
             ]
         _ -> []
+    abandonProp =
+        [ ParamProperty
+                { propertyKey = "abandon_calls"
+                , propertyType = BoolParamType
+                , propertyDescription =
+                    "for a \"tail\" call: cancel your tool calls still running in the background instead of refusing the call (default false)"
+                , propertyRequired = False
+                }
+        | CallTail `elem` callModes
+        ]
 
     describeMode :: CallMode -> Text
     describeMode mode = case mode of
@@ -256,7 +274,9 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
         CallDetached ->
             "\"detached\": the helper runs in a session of its own next to yours, this call returns its session id at once, "
                 <> "and you talk by mail (its answers arrive as mail; you write with the io_helpers tool)"
-        CallTail -> "\"tail\": your session continues with the helper in a fresh context"
+        CallTail ->
+            "\"tail\": your session continues with the helper in a fresh context: your conversation is archived, "
+                <> "\"what\" is all the helper gets, and its answer is the session's answer. Call it alone in its turn"
 
     toolText = case callModes of
         [CallReturn] -> "asks a prompt to the expert agent: " <> Base.slug agent
@@ -313,7 +333,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
 
     -- Run the sub-agent with the given prompt and execution context
     runSubAgent :: ToolExecutionContext -> PromptOtherAgent -> IO CByteString.ByteString
-    runSubAgent ctx (PromptOtherAgent query mBindingsArg mCallWith mModeArg mAs)
+    runSubAgent ctx (PromptOtherAgent query mBindingsArg mCallWith mModeArg mAbandon mAs)
         | Left err <- chosenMode = pure $ Text.encodeUtf8 err
         | not narrowable, Just _ <- mBindingsArg =
             pure $ Text.encodeUtf8 $ "agent '" <> Base.slug agent <> "' is not narrowable: 'bindings' on this call is refused"
@@ -351,10 +371,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
             Left err -> pure $ Text.encodeUtf8 err
             Right ownScoped -> case chosenMode of
                 Left err -> pure $ Text.encodeUtf8 err
-                Right CallTail ->
-                    pure $
-                        Text.encodeUtf8 $
-                            "agent '" <> Base.slug agent <> "': the \"tail\" call mode is not available yet (todos/helper-call-modes.md, Delivery 2)"
+                Right CallTail -> runTailCall ctx query (mAbandon == Just True) ownScoped callWith
                 Right mode -> runSubAgentWithBindings ctx mode query ownScoped callWith
 
     runSubAgentWithBindings :: ToolExecutionContext -> CallMode -> Text -> [ScopedBinding] -> Map.Map ParamName BindingValue -> IO CByteString.ByteString
@@ -436,6 +453,38 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                         traverse_ ($ childSessionId) (Ctx.ctxRecordChildSession ctx)
                         runSubAgentViaRunner (Ctx.ctxEmit ctx) parentSessionId depth childSessionId waiter
             (_, Nothing) -> runSubAgentInTool ctx parentBaseConvId parentCallStack subcallBaseConvId subcallCallStack query hereBindings restBindings callWith
+
+    {- A tail call (@todos/helper-call-modes.md@ §5.2): the restrictions
+    are checked, the request is posted as control mail to the session's own
+    mailbox, and the loop's driver replaces the frame before the next
+    completion. Where the agent has no session of its own (a helper running
+    in-tool), the call is refused.
+    -}
+    runTailCall :: ToolExecutionContext -> Text -> Bool -> [ScopedBinding] -> Map.Map ParamName BindingValue -> IO CByteString.ByteString
+    runTailCall ctx query abandon ownScoped callWith = do
+        let inheritedHere = if narrowable then reRootBindings (Base.slug agent) ctx.ctxInheritedBindings else []
+            allScoped = ownScoped ++ inheritedHere
+            refWith = fromMaybe Map.empty mWith
+            narrowing =
+                SessionBase.SubagentNarrowing
+                    { SessionBase.snNode = Just (toDyn node)
+                    , SessionBase.snHere = [sb | sb <- allScoped, sbAddress sb == AgentHere]
+                    , SessionBase.snRest = [sb | sb <- allScoped, sbAddress sb /= AgentHere]
+                    , SessionBase.snWith = resolveWith ctx.ctxParams (Map.union refWith (Map.difference callWith refWith))
+                    , SessionBase.snMode = CallTail
+                    , SessionBase.snReport = helperRef.hrReport
+                    }
+            request =
+                SessionBase.ContinueCall
+                    { SessionBase.ccTarget = Just (Base.slug agent)
+                    , SessionBase.ccPrompt = query
+                    , SessionBase.ccReason = SessionBase.ContinueTailCall
+                    , SessionBase.ccNarrowing = narrowing
+                    }
+        continued <- TailCall.requestContinue ctx abandon request
+        pure . LByteString.toStrict . Aeson.encode $ case continued of
+            Left err -> Aeson.object ["mode" .= ("tail" :: Text), "error" .= err]
+            Right requestId -> SessionContinue.tailCallResult (Base.slug agent) requestId
 
     detachedResult :: SessionBase.SessionId -> CByteString.ByteString
     detachedResult child = LByteString.toStrict $ Aeson.encode $ Helpers.detachedCallResult (Base.slug agent) child
@@ -539,7 +588,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
         -- like its conversation so that its own sub-agents can name it as parent
         let subcallSessionId = SessionStore.conversationIdToSessionId subcallBaseConvId
         let parentSessionId = SessionStore.conversationIdToSessionId parentBaseConvId
-        session0 <- Session [] subcallSessionId Nothing <$> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0
+        session0 <- Session [] subcallSessionId Nothing <$> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0 <*> pure Nothing
 
         -- Phase 4 (@todos/session-mailbox.md@ §5): report this call's own
         -- child session id back to its tracking entity (if one is watching,

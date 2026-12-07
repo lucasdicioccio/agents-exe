@@ -30,6 +30,8 @@ module System.Agents.Session.Mailbox (
     SessionSummary (..),
     SpawnSession,
     RunSubagent,
+    ContinueCall (..),
+    ContinueAs,
     SubagentNarrowing (..),
     noNarrowing,
     WatchRequest (..),
@@ -53,6 +55,7 @@ import System.Agents.Tools.Params.Types (ParamName, ParamValue)
 
 import System.Agents.Session.Types (
     CallMode (..),
+    ContinueReason (..),
     Cursor,
     Envelope (..),
     HelperReportMode (..),
@@ -427,6 +430,28 @@ data SubagentNarrowing = SubagentNarrowing
     , snReport :: HelperReportMode
     -- ^ For a detached helper: whether its run ends are mailed to its parent (§4.5).
     }
+
+{- | A request, made by a tool call of the session itself, to continue the
+session in a new frame (@todos/helper-call-modes.md@ §5.2): a helper called
+with @"mode": "tail"@, or the @compact@ capability. 'ccTarget' is the agent
+the session continues with ('Nothing': the same one), 'ccNarrowing' what the
+call adds to it.
+-}
+data ContinueCall = ContinueCall
+    { ccTarget :: Maybe Text
+    , ccPrompt :: Text
+    , ccReason :: ContinueReason
+    , ccNarrowing :: SubagentNarrowing
+    }
+
+{- | The hook a tail call goes through: it checks what only the front-end
+knows (the target, the session's own tools), posts the 'ContinueAs' control
+mail to the session's own mailbox, and answers with the request's id, or
+with the reason for refusing. The driver of the loop does the swap. Only the
+agent of a session has it: a helper that runs inside a tool call has no
+session to continue.
+-}
+type ContinueAs = ContinueCall -> IO (Either Text Text)
 
 -- | No narrowing at all: a plain declared helper, called for its answer.
 noNarrowing :: SubagentNarrowing

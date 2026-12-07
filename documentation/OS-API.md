@@ -789,6 +789,18 @@ the child is recorded with `smRelation = Just RelationDetached`, talks to its
 parent by mail (`message_parent`, `helpers`), and reports each run end as a
 `HelperReport` (`documentation/agents-server.md`, Detached helpers).
 
+A call with the `tail` call mode does not create a session: it goes through
+the caller's `ctxContinueAs` hook, which posts `Control (ContinueAs request)`
+to the session's own mailbox. The driver of the loop
+(`Host.Runner.runLoop`, or `Session.Loop.runUntilBlockedWith` with a
+`FrameSwitch` for `agents-exe run`) replaces the session's frame where it
+handles `Pause` and `StopRun`: between two steps, so the step that made the
+call has returned and no completion was asked since. The pure parts (the
+archive's id, the header, the restrictions, the compaction threshold) are in
+`System.Agents.Session.Continue`; `Host.Runner.continueSession` is the same
+operation for a client (`documentation/agents-server.md`, Tail calls and
+compaction).
+
 ### The Runner's Event Stream
 
 `System.Agents.Host.Runner.toEventBody` is the one place that converts

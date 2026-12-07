@@ -196,7 +196,7 @@ runMailHopsTest = do
     let userMail = Envelope mid 9 (FromUser Nothing) Normal 0 now (UserMessage (UserQuery "hello" []))
         userTurn mail = UserTurn (UserTurnContent (SystemPrompt "") [] (Just (UserQuery "q" [])) [] mail) Nothing
         llmTurn = LlmTurn (LlmTurnContent (LlmResponse (Just "ok") Nothing Aeson.Null Nothing) []) Nothing
-        session turns = Session turns (sidN 1) Nothing (TurnId UUID.nil) (Just 2) Nothing 0
+        session turns = Session turns (sidN 1) Nothing (TurnId UUID.nil) (Just 2) Nothing 0 Nothing
     -- Newest first. A plain user message: fresh mail.
     runMailHops (session [userTurn []]) @?= 0
     runMailHops (session []) @?= 0

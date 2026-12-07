@@ -96,6 +96,7 @@ type SessionsAPI =
                     :> QueryParam "status" Text
                     :> QueryParam "parent" SessionId
                     :> QueryParam "relation" Text
+                    :> QueryParam "include_archived" Bool
                     :> QueryParam "limit" Int
                     :> QueryParam "before" UTCTime
                     :> Get '[JSON] SessionListBody
@@ -184,6 +185,18 @@ type SessionsAPI =
                                 :> "fork"
                                 :> ReqBody '[JSON] ForkBody
                                 :> PostCreated '[JSON] SessionBody
+                            :<|> Summary "Continue this session in a new frame (tail call, compaction)"
+                                :> Description
+                                    "Replaces the session's conversation in place and keeps its id. With a prompt \
+                                    \(and optionally an agent) the session continues with that agent from that \
+                                    \message; with compact set, its conversation is replaced by a summary of it. \
+                                    \The turns so far go to an archive session (relation archive, read-only, \
+                                    \listed with include_archived), which can be forked. An idle session starts a \
+                                    \run; a running one applies the request between two steps. 409 archived on \
+                                    \an archive."
+                                :> "continue"
+                                :> ReqBody '[JSON] ContinueBody
+                                :> Post '[JSON] SessionMetaBody
                        )
            )
 

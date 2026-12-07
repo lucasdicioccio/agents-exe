@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -40,6 +41,10 @@ import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as Text
 import qualified Data.Text.Lazy as TextLazy
 import qualified Data.Text.Lazy.Encoding as TextLazyEncoding
+import Control.Monad (forM_, when)
+import qualified Data.UUID as UUID
+import System.Directory (doesFileExist)
+import System.FilePath (takeDirectory, (</>))
 import System.IO (stderr)
 
 import System.Agents.LLMs.OpenAI (TokenUsage (..))
@@ -104,6 +109,11 @@ data SessionPrintOptions = SessionPrintOptions
     -- ^ Order preference for displaying session steps
     , noFunnyStamp :: Bool
     -- ^ Whether to skip the ASCII art logo stamp in the header
+    , withArchives :: Bool
+    {- ^ Also print the session's archives, oldest first: the turns its tail
+    calls and compactions replaced (@todos/helper-call-modes.md@ §7.5). They
+    are looked for next to the session file, as @conv.\<archive id\>.json@.
+    -}
     }
 
 -- | Token usage statistics aggregated across a session.
@@ -168,8 +178,29 @@ handleSessionPrint opts = do
         Left err -> do
             Text.hPutStrLn stderr $ "Error loading session file: " <> Text.pack err
         Right session -> do
+            when opts.withArchives $ do
+                archives <- loadArchiveChain (takeDirectory opts.sessionPrintFile) (16 :: Int) session.continuedFrom
+                forM_ (reverse archives) $ \case
+                    Right archive -> do
+                        Text.putStr (formatSessionAsMarkdown opts archive)
+                        Text.putStrLn "\n---\n"
+                    Left missing ->
+                        Text.putStrLn $ "_Archive " <> formatSessionId missing <> " was not found next to the session file._\n\n---\n"
             let markdown = formatSessionAsMarkdown opts session
             Text.putStr markdown
+  where
+    -- Newest first: each archive names the one before it.
+    loadArchiveChain :: FilePath -> Int -> Maybe Session.SessionId -> IO [Either Session.SessionId Session.Session]
+    loadArchiveChain _ _ Nothing = pure []
+    loadArchiveChain dir n (Just archiveId@(Session.SessionId uuid))
+        | n <= 0 = pure []
+        | otherwise = do
+            let path = dir </> ("conv." <> UUID.toString uuid <> ".json")
+            exists <- doesFileExist path
+            loaded <- if exists then Aeson.eitherDecodeFileStrict' path else pure (Left "missing")
+            case loaded of
+                Right archive -> (Right archive :) <$> loadArchiveChain dir (n - 1) archive.continuedFrom
+                Left _ -> pure [Left archiveId]
 
 {- | Elide a document by keeping leading and trailing portions.
 
@@ -711,6 +742,7 @@ formatSessionInfo session =
         <> formatSessionId session.sessionId
         <> "\n"
         <> maybe "" (\sid -> "**🍴 Forked from:** " <> formatSessionId sid <> "\n") session.forkedFromSessionId
+        <> maybe "" (\sid -> "**⏭ Continued from (archive):** " <> formatSessionId sid <> "\n") session.continuedFrom
 
 -- | Extract UUID text from SessionId.
 formatSessionId :: Session.SessionId -> Text.Text

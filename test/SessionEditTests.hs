@@ -54,6 +54,7 @@ mkTestSession n = Session.Session
         ]
     , Session.sessionId = Session.SessionId undefined  -- Use undefined for tests
     , Session.forkedFromSessionId = Nothing
+    , Session.continuedFrom = Nothing
     , Session.turnId = Session.TurnId undefined  -- Use undefined for tests
     , Session.sessionVersion = Just 1
     }
@@ -95,6 +96,7 @@ mkSessionWithToolCalls = Session.Session
         ]
     , Session.sessionId = Session.SessionId undefined
     , Session.forkedFromSessionId = Nothing
+    , Session.continuedFrom = Nothing
     , Session.turnId = Session.TurnId undefined
     , Session.sessionVersion = Just 1
     }

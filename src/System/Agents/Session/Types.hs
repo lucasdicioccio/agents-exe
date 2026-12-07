@@ -85,6 +85,9 @@ module System.Agents.Session.Types (
     MailLineage (..),
     senderWakeKindIn,
     CallMode (..),
+    ContinueReason (..),
+    continueReasonText,
+    ContinueRequest (..),
     callModeText,
     parseCallMode,
     HelperReportMode (..),
@@ -360,7 +363,7 @@ newSessionFromPrompt :: SessionId -> SystemPrompt -> [SystemTool] -> UserQuery -
 newSessionFromPrompt sid sPrompt sTools query = do
     tid <- newTurnId
     let initialTurn = UserTurn (UserTurnContent sPrompt sTools (Just query) [] []) Nothing
-    pure $ Session [initialTurn] sid Nothing tid (Just 2) (Just Asynchronous) 0
+    pure $ Session [initialTurn] sid Nothing tid (Just 2) (Just Asynchronous) 0 Nothing
 
 -------------------------------------------------------------------------------
 -- Async/Continuation Types
@@ -996,7 +999,74 @@ data ControlMsg
     -- as opposed to an 'Interrupt'-priority 'UserMessage' which only
     -- detaches).
     | StopRun
+    | ContinueAs ContinueRequest
+    {- ^ Replace the session's frame (@todos/helper-call-modes.md@ §5.2): a
+    tail call, a compaction, or a client's request. The driver of the loop
+    performs the swap where it handles 'Pause' and 'StopRun'.
+    -}
     deriving (Show, Eq, Ord, Generic)
+
+{- | Why a session's frame is replaced (@todos/helper-call-modes.md@ §5.2):
+a helper called with @"mode": "tail"@, a compaction (by the model, the
+runner's threshold or the user), or a client's @continue@ request.
+-}
+data ContinueReason
+    = ContinueTailCall
+    | ContinueCompaction
+    | ContinueApi
+    deriving (Show, Eq, Ord, Enum, Bounded, Generic)
+
+continueReasonText :: ContinueReason -> Text
+continueReasonText reason = case reason of
+    ContinueTailCall -> "tail-call"
+    ContinueCompaction -> "compaction"
+    ContinueApi -> "api"
+
+instance ToJSON ContinueReason where
+    toJSON = Aeson.String . continueReasonText
+
+instance FromJSON ContinueReason where
+    parseJSON = Aeson.withText "ContinueReason" $ \t ->
+        maybe (fail $ "Unknown continue reason: " ++ Text.unpack t) pure $
+            lookup t [(continueReasonText r, r) | r <- [minBound .. maxBound]]
+
+{- | The serialisable part of a request to continue a session in a new frame
+(@todos/helper-call-modes.md@ §5.2). What cannot be serialised (the call's
+narrowing: a node, possibly secret values) stays in memory on the live
+session, under 'crId'; 'crLive' says there was such a part, so that a
+request read back after a restart is refused instead of running wider.
+-}
+data ContinueRequest = ContinueRequest
+    { crId :: Text
+    -- ^ Unique per request; the archive's session id derives from it.
+    , crTarget :: Maybe Text
+    -- ^ The agent the session continues with; 'Nothing' is the same agent.
+    , crPrompt :: Maybe Text
+    {- ^ The new frame's first message. 'Nothing' for a compaction whose
+    summary the driver has yet to obtain.
+    -}
+    , crReason :: ContinueReason
+    , crLive :: Bool
+    -- ^ Whether a part of the request is held in memory only.
+    }
+    deriving (Show, Eq, Ord, Generic)
+
+instance ToJSON ContinueRequest where
+    toJSON req =
+        Aeson.object $
+            ["id" .= req.crId, "reason" .= req.crReason]
+                ++ ["target" .= t | Just t <- [req.crTarget]]
+                ++ ["prompt" .= p | Just p <- [req.crPrompt]]
+                ++ ["live" .= True | req.crLive]
+
+instance FromJSON ContinueRequest where
+    parseJSON = Aeson.withObject "ContinueRequest" $ \v ->
+        ContinueRequest
+            <$> v .: "id"
+            <*> v .:? "target"
+            <*> v .:? "prompt"
+            <*> v .: "reason"
+            <*> v .:? "live" .!= False
 
 instance ToJSON ControlMsg where
     toJSON msg = case msg of
@@ -1005,6 +1075,7 @@ instance ToJSON ControlMsg where
         CancelCalls ids -> Aeson.object ["tag" .= ("cancelCalls" :: Text), "toolCallIds" .= ids]
         CancelAllAttached -> Aeson.object ["tag" .= ("cancelAllAttached" :: Text)]
         StopRun -> Aeson.object ["tag" .= ("stopRun" :: Text)]
+        ContinueAs req -> Aeson.object ["tag" .= ("continueAs" :: Text), "request" .= req]
 
 instance FromJSON ControlMsg where
     parseJSON = Aeson.withObject "ControlMsg" $ \v -> do
@@ -1015,6 +1086,7 @@ instance FromJSON ControlMsg where
             "cancelCalls" -> CancelCalls <$> v .: "toolCallIds"
             "cancelAllAttached" -> pure CancelAllAttached
             "stopRun" -> pure StopRun
+            "continueAs" -> ContinueAs <$> v .: "request"
             _ -> fail $ "Unknown ControlMsg tag: " ++ Text.unpack tag
 
 {- | How far a sending agent's mail (or its 'Interrupt' priority) may reach,
@@ -2186,6 +2258,11 @@ data Session
     is the mailbox's ack). Defaults to 0 for sessions predating the mailbox,
     equivalent to "nothing read yet".
     -}
+    , continuedFrom :: Maybe SessionId
+    {- ^ The archive session holding the turns this session had before its
+    newest tail call or compaction (@todos/helper-call-modes.md@ §5.4).
+    Archives chain the same way, which gives the whole history in order.
+    -}
     }
     deriving (Show, Ord, Eq, Generic)
 
@@ -2201,6 +2278,7 @@ instance ToJSON Session where
                 ++ ["sessionVersion" .= v | Just v <- [s.sessionVersion]]
                 ++ ["sessionExecutionMode" .= m | Just m <- [s.sessionExecutionMode]]
                 ++ ["mailCursor" .= s.mailCursor | s.mailCursor /= 0]
+                ++ ["continuedFrom" .= a | Just a <- [s.continuedFrom]]
 
 -- | Custom FromJSON for Session that handles missing fields.
 instance FromJSON Session where
@@ -2213,6 +2291,7 @@ instance FromJSON Session where
             <*> v .:? "sessionVersion"
             <*> v .:? "sessionExecutionMode"
             <*> v .:? "mailCursor" .!= 0
+            <*> v .:? "continuedFrom"
 
 -------------------------------------------------------------------------------
 -- Session Migration

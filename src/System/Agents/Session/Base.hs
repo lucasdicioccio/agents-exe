@@ -74,6 +74,9 @@ module System.Agents.Session.Base (
     MailLineage (..),
     senderWakeKindIn,
     CallMode (..),
+    ContinueReason (..),
+    continueReasonText,
+    ContinueRequest (..),
     callModeText,
     parseCallMode,
     HelperReportMode (..),
@@ -211,12 +214,15 @@ module System.Agents.Session.Base (
     withMailRouter,
     withSpawnSession,
     withRunSubagent,
+    withContinueAs,
     withWatchSession,
     withInterruptCompletions,
     withMailInToolResult,
     withEmit,
     SpawnSession,
     RunSubagent,
+    ContinueCall (..),
+    ContinueAs,
     SubagentNarrowing (..),
     noNarrowing,
 ) where
@@ -236,6 +242,8 @@ import System.Agents.Session.Mailbox (
     SessionSummary (..),
     SpawnSession,
     RunSubagent,
+    ContinueCall (..),
+    ContinueAs,
     SubagentNarrowing (..),
     noNarrowing,
     UnwatchSession,
@@ -494,6 +502,12 @@ data Agent r = Agent
     'ctxCancelToolCall' on 'ToolExecutionContext'. Handed down to sub-agents
     the same way 'ctxMailRouter' is.
     -}
+    , ctxContinueAs :: Maybe ContinueAs
+    {- ^ Optional hook to continue this session in a new frame
+    (@todos/helper-call-modes.md@ §5.2): a tail call or a compaction asked
+    for by one of the session's own tool calls. Installed by the driver of
+    the session's loop; never handed down to a helper that runs in-tool.
+    -}
     , ctxRunSubagent :: Maybe RunSubagent
     {- ^ Optional @prompt_agent_\<slug\>@-as-a-session hook
     (@todos/os-as-standalone-server.md@, Phase 5, G10). When present (the
@@ -570,6 +584,12 @@ Phase 4).
 -}
 withSpawnSession :: SpawnSession -> Agent r -> Agent r
 withSpawnSession spawn agent = agent{ctxSpawnSession = Just spawn}
+
+{- | Install the hook a session's own tail calls and @compact@ go through
+(@todos/helper-call-modes.md@ §5.2).
+-}
+withContinueAs :: ContinueAs -> Agent r -> Agent r
+withContinueAs hook agent = agent{ctxContinueAs = Just hook}
 
 {- | Install a @prompt_agent_\<slug\>@-as-a-session hook on an agent
 (@todos/os-as-standalone-server.md@, Phase 5).

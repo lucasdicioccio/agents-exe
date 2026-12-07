@@ -1698,6 +1698,12 @@ buildContext agent sess convId =
             , Ctx.ctxSpawnSession = agent.ctxSpawnSession
             , -- Phase 5 (@todos/os-as-standalone-server.md@ G10): copied the same way.
               Ctx.ctxRunSubagent = agent.ctxRunSubagent
+            , -- @todos/helper-call-modes.md@ §5.2, §5.5: the tail-call hook, and
+              -- how many calls the turn being answered holds.
+              Ctx.ctxContinueAs = agent.ctxContinueAs
+            , Ctx.ctxTurnToolCalls = case [llm.llmToolCalls | LlmTurn llm _ <- sess.turns] of
+                (calls : _) -> length calls
+                [] -> 0
             , -- @todos/helper-call-modes.md@ §4.3: what the session's own
               -- mail to its parent or its helpers is stamped with.
               Ctx.ctxRunMailHops = runMailHops sess

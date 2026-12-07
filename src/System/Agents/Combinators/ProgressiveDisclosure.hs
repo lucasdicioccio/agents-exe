@@ -109,7 +109,7 @@ agentEvaluateActiveTools tracer liveParams exposeBindings readTools agent = do
     -- Use nil UUIDs for initial empty session
     let emptySessionId = SessionId nilUUID
     let emptyTurnId = TurnId nilUUID
-    let emptySession = Session [] emptySessionId Nothing emptyTurnId (Just 1) Nothing 0
+    let emptySession = Session [] emptySessionId Nothing emptyTurnId (Just 1) Nothing 0 Nothing
     sessionRef <- newIORef emptySession
 
     let rTools = filterTools sessionRef readTools

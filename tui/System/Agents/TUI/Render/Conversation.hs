@@ -161,7 +161,13 @@ renderNestedConversationItem st hasFocus isSelected ancestorIsLasts isLast conv 
         detachedSuffix = case conversationMeta conv >>= (.smRelation) of
             Just RelationDetached -> " [detached]"
             _ -> ""
-        fullText = baseText <> detachedSuffix <> turnSuffix <> attachmentSuffix <> draftSuffix
+        -- Tail calls and compactions (§7.3): how many times the session
+        -- continued in a new frame, its earlier turns being in archives.
+        continuedSuffix = case (conversationMeta conv >>= (.smRelation), length (conversationArchives conv)) of
+            (Just RelationArchive, _) -> " [archive]"
+            (_, 0) -> ""
+            (_, n) -> " [continued x" <> Text.pack (show n) <> "]"
+        fullText = baseText <> detachedSuffix <> continuedSuffix <> turnSuffix <> attachmentSuffix <> draftSuffix
         -- Determine the appropriate attribute
         attr =
             if isSelected && hasFocus
