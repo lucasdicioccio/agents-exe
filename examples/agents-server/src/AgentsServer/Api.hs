@@ -58,7 +58,7 @@ import System.Agents.Protocol (
     runnerErrorCode,
     runnerErrorMessage,
  )
-import System.Agents.Session.Base (ContinuationToken (..), Priority (..), Session, SessionId (..), SessionStatus (..), UserToolResponse (..), parseSessionStatus, pendingDeferredCalls)
+import System.Agents.Session.Base (ContinuationToken (..), Priority (..), Session, SessionId (..), SessionStatus (..), UserToolResponse (..), parseSessionRelation, parseSessionStatus, pendingDeferredCalls)
 import System.Agents.Session.Wake (findSessionForToken)
 import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..), SessionSecurity (..), allSessionsQuery)
 import System.Agents.Tools.Params.Types (ParamName)
@@ -148,6 +148,7 @@ fromRunnerError e = ApiError (statusFor (runnerErrorCode e)) (runnerErrorCode e)
         "params_required" -> status422
         "tool_name_clash" -> status422
         "mailbox_full" -> status429
+        "narrowing_lost" -> status409
         _ -> status500
 
 {- | On an existing session a missing required parameter is a conflict with
@@ -551,6 +552,7 @@ listSessionsH env req caller@(Caller owner) = do
     limit <- maybe (pure 50) (parseNumber "limit") (param "limit" params)
     unless (limit >= 1 && limit <= 500) $ badRequest "limit must be between 1 and 500"
     before <- traverse parseTime (param "before" params)
+    relation <- traverse (\txt -> maybe (badRequest "relation must be one of: call, detached, archive") pure (parseSessionRelation txt)) (param "relation" params)
     -- Sub-sessions record no owner: list them through their parent.
     mapM_ (authorize env caller) parent
     let query =
@@ -561,6 +563,7 @@ listSessionsH env req caller@(Caller owner) = do
                 , sqOwner = maybe owner (const Nothing) parent
                 , sqUpdatedBefore = before
                 , sqLimit = Just limit
+                , sqRelation = relation
                 }
     metas <- listSessions env.envRunner query
     let nextBefore
@@ -593,7 +596,12 @@ getH env req sid = do
 deleteH :: ServerEnv -> Request -> SessionId -> IO Response
 deleteH env req sid = do
     dryRun <- boolParam "dry_run" False req
-    plan <- orThrow $ deleteSession env.envRunner sid (if dryRun then DryRun else DeleteForReal)
+    cancelRunning <- boolParam "cancel_running" False req
+    let mode
+            | dryRun = DryRun
+            | cancelRunning = DeleteCancellingRuns
+            | otherwise = DeleteForReal
+    plan <- orThrow $ deleteSession env.envRunner sid mode
     pure $ json status200 (Aeson.toJSON plan)
 
 -- | Whether a request may carry @params@: a session token holder never may.

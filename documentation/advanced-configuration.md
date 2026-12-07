@@ -83,6 +83,12 @@ Use cases:
 
 ### Configuration via extraAgents
 
+A reference can also say what a call to the helper may mean, with
+`"call-modes"` (`return`, `detached`, `tail`; the first is the default) and
+`"report"`; the agent-level `helperCallModes` covers helpers found through
+`toolDirectory`, and `maxDetachedHelpers` bounds a session's detached
+helpers. See [Detached helpers](agents-server.md#detached-helpers).
+
 The `extraAgents` field in an agent's JSON configuration declares references to agents outside the `toolDirectory` hierarchy.
 
 **Field Structure:**

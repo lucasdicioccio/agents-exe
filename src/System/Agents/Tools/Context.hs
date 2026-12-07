@@ -341,6 +341,12 @@ data ToolExecutionContext = ToolExecutionContext
     hook. Copied straight from 'Agent.ctxSpawnSession'. 'Nothing' when the
     front-end has not installed one.
     -}
+    , ctxRunMailHops :: Int
+    {- ^ The hop count for mail this session sends on its own initiative
+    ('System.Agents.Session.Types.runMailHops', from the session's turns):
+    what @message_parent@ and @helpers {"op": "send"}@ stamp their mail
+    with (@todos/helper-call-modes.md@ §4.3). 0 where no session is at hand.
+    -}
     , ctxRunSubagent :: Maybe RunSubagent
     {- ^ Phase 5 (@todos/os-as-standalone-server.md@ G10): optional
     @prompt_agent_\<slug\>@-as-a-session hook. Copied straight from
@@ -500,6 +506,7 @@ instance FromJSON ToolExecutionContext where
             <*> pure Nothing
             <*> pure Nothing
             <*> pure Nothing
+            <*> pure 0
             <*> pure Nothing
             <*> pure Nothing
             <*> pure Nothing
@@ -581,6 +588,7 @@ hydrateContextSnapshot portal mWorld snap =
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
         , ctxRunSubagent = Nothing
+        , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
         , ctxUnwatchSession = Nothing
         , ctxSessionToolCalls = []
@@ -623,6 +631,7 @@ mkToolExecutionContext sessId convId tId mAgentId mSession portal stack maxDepth
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
         , ctxRunSubagent = Nothing
+        , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
         , ctxUnwatchSession = Nothing
         , ctxSessionToolCalls = []
@@ -673,6 +682,7 @@ mkMinimalContext sessId convId tId portal =
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
         , ctxRunSubagent = Nothing
+        , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
         , ctxUnwatchSession = Nothing
         , ctxSessionToolCalls = []
@@ -731,6 +741,7 @@ mkRootContext sessId convId tId mAgentId mSession portal maxDepth =
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
         , ctxRunSubagent = Nothing
+        , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
         , ctxUnwatchSession = Nothing
         , ctxSessionToolCalls = []
@@ -791,6 +802,7 @@ mkPortalContext sessId convId tId mAgentId mSession stack maxDepth portal allowe
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
         , ctxRunSubagent = Nothing
+        , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
         , ctxUnwatchSession = Nothing
         , ctxSessionToolCalls = []
@@ -840,6 +852,7 @@ mkSubcallContext baseCtx mWorld parentConvId =
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
         , ctxRunSubagent = Nothing
+        , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
         , ctxUnwatchSession = Nothing
         , ctxSessionToolCalls = []

@@ -467,10 +467,24 @@ listDeleteTest = withServer "{}" mockCompletion $ \srv -> do
         [] -> assertFailure "no sessions created"
     (dryStatus, dry) <- call srv "DELETE" ("/v1/sessions/" <> target <> "?dry_run=true") Nothing
     (dryStatus, field "dry_run" dry, field "sessions" dry) @?= (200, Aeson.Bool True, Aeson.toJSON [target])
-    (stillThere, _) <- call srv "GET" ("/v1/sessions/" <> target) Nothing
+    (stillThere, root) <- call srv "GET" ("/v1/sessions/" <> target) Nothing
     stillThere @?= 200
-    (deleted, plan) <- call srv "DELETE" ("/v1/sessions/" <> target) Nothing
-    (deleted, field "dry_run" plan) @?= (200, Aeson.Bool False)
+    -- The relation (todos/helper-call-modes.md §7.1): none for a root; a
+    -- session created under a parent is a detached one, and the listing
+    -- filters on it.
+    field "relation" root @?= Aeson.Null
+    (_, childView) <- call srv "POST" "/v1/sessions" (Just (Aeson.object ["agent" .= ("server-test" :: Text), "prompt" .= ("help" :: Text), "run" .= ("none" :: Text), "parent" .= target]))
+    let child = textField "session_id" childView
+    field "relation" childView @?= "detached"
+    (_, detachedList) <- call srv "GET" ("/v1/sessions?parent=" <> target <> "&relation=detached") Nothing
+    map (textField "session_id") (arrayField "sessions" detachedList) @?= [child]
+    (_, callList) <- call srv "GET" ("/v1/sessions?parent=" <> target <> "&relation=call") Nothing
+    arrayField "sessions" callList @?= []
+    (bogusRelation, _) <- call srv "GET" "/v1/sessions?relation=bogus" Nothing
+    bogusRelation @?= 400
+    -- cancel_running deletes like a plain delete when nothing below runs.
+    (deleted, plan) <- call srv "DELETE" ("/v1/sessions/" <> target <> "?cancel_running=true") Nothing
+    (deleted, field "dry_run" plan, field "sessions" plan) @?= (200, Aeson.Bool False, Aeson.toJSON [child, target])
     (gone, err) <- call srv "GET" ("/v1/sessions/" <> target) Nothing
     (gone, field "error" err) @?= (404, "unknown_session")
 

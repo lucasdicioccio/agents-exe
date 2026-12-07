@@ -156,7 +156,12 @@ renderNestedConversationItem st hasFocus isSelected ancestorIsLasts isLast conv 
             if draftIsEmpty (conversationDraft conv)
                 then ""
                 else " [draft " <> Text.pack (show (draftParagraphCount (conversationDraft conv))) <> "p]"
-        fullText = baseText <> turnSuffix <> attachmentSuffix <> draftSuffix
+        -- A detached helper (todos/helper-call-modes.md §7.3): a session of
+        -- its own next to its parent, which stays after the parent's turn.
+        detachedSuffix = case conversationMeta conv >>= (.smRelation) of
+            Just RelationDetached -> " [detached]"
+            _ -> ""
+        fullText = baseText <> detachedSuffix <> turnSuffix <> attachmentSuffix <> draftSuffix
         -- Determine the appropriate attribute
         attr =
             if isSelected && hasFocus

@@ -26,7 +26,7 @@ import System.Agents.Tools.EndpointPredicate (EndpointPredicate)
 import System.Agents.Tools.PostgREST.Types (HttpMethod (..))
 import System.Agents.Tools.Secrets (Secret)
 import System.Agents.Tools.Skills.Types (SkillName, SkillSource)
-import System.Agents.Session.Types (AsyncYieldStrategy, Decorator, ExecutionMode, MailScope, ToolCallDisposition, WakeOnKind)
+import System.Agents.Session.Types (AsyncYieldStrategy, CallMode (..), Decorator, ExecutionMode, HelperReportMode (..), MailScope, ToolCallDisposition, WakeOnKind)
 
 -- Import FileSandbox types for unified sandboxing
 import System.Agents.FileSandbox.Predicate (PathPredicate (..))
@@ -182,8 +182,53 @@ data ExtraAgentRef
     this helper's announce, and any binding addressed at it (or below) is
     refused.
     -}
+    , extraAgentCallModes :: Maybe [CallMode]
+    {- ^ @call-modes@ (@todos/helper-call-modes.md@ §2): what a call to this
+    helper may mean, among @return@, @detached@ and @tail@. The first one
+    is the default; with more than one, @prompt_agent_\<slug\>@ takes a
+    @mode@ argument. Absent: the referring agent's @helperCallModes@, else
+    @["return"]@. An empty list is refused.
+    -}
+    , extraAgentReport :: Maybe HelperReportMode
+    {- ^ @report@ (§4.5): whether this helper, called @detached@, mails its
+    parent each time one of its runs stops. Default @"final"@.
+    -}
     }
     deriving (Show, Ord, Eq, Generic)
+
+{- | The call modes of a helper: its reference's @call-modes@, else the
+referring agent's @helperCallModes@, else @["return"]@. Never empty.
+-}
+resolveCallModes :: Maybe [CallMode] -> Maybe [CallMode] -> [CallMode]
+resolveCallModes fromRef fromAgent = case (fromRef, fromAgent) of
+    (Just modes@(_ : _), _) -> modes
+    (_, Just modes@(_ : _)) -> modes
+    _ -> [CallReturn]
+
+{- | What one agent's reference to a helper says about calling it, as the
+@prompt_agent_\<slug\>@ tool needs it.
+-}
+data HelperRef = HelperRef
+    { hrWith :: Maybe (Map ParamName BindingValue)
+    {- ^ The reference's @with@ (@todos/tool-partial-application.md@, §7).
+    'Nothing' for a child reached through a toolDirectory.
+    -}
+    , hrNarrowable :: Bool
+    -- ^ Whether the reference is narrowable (§8, Phase 6): 'True' for a toolDirectory child.
+    , hrCallModes :: [CallMode]
+    -- ^ The allowed call modes, default first; never empty ('resolveCallModes').
+    , hrReport :: HelperReportMode
+    -- ^ Whether the helper, called detached, reports its run ends to its parent.
+    }
+    deriving (Show, Eq)
+
+-- | A helper called the way every helper was before call modes: for its answer.
+plainHelperRef :: Maybe (Map ParamName BindingValue) -> Bool -> HelperRef
+plainHelperRef with narrowable = HelperRef with narrowable [CallReturn] ReportFinal
+
+-- | How many live detached helpers one session may have, by default (§4.6).
+defaultMaxDetachedHelpers :: Int
+defaultMaxDetachedHelpers = 8
 
 -- | Custom JSON options for ExtraAgentRef to use hyphenated field names
 extraAgentRefOptions :: Aeson.Options
@@ -220,9 +265,13 @@ names its helpers by slug alone (see "System.Agents.AgentStore"). An agent
 file still needs it.
 -}
 instance FromJSON ExtraAgentRef where
-    parseJSON = Aeson.withObject "ExtraAgentRef" $ \o ->
-        Aeson.genericParseJSON extraAgentRefOptions $
-            Aeson.Object (KeyMap.insertWith (\_ given -> given) "path" (Aeson.String "") o)
+    parseJSON = Aeson.withObject "ExtraAgentRef" $ \o -> do
+        ref <-
+            Aeson.genericParseJSON extraAgentRefOptions $
+                Aeson.Object (KeyMap.insertWith (\_ given -> given) "path" (Aeson.String "") o)
+        case extraAgentCallModes ref of
+            Just [] -> fail "call-modes must list at least one of: return, detached, tail"
+            _ -> pure ref
 
 -------------------------------------------------------------------------------
 -- Bash Toolbox Configuration
@@ -2375,6 +2424,16 @@ data Agent
     {- ^ @todos/bash-tools-v2.md@ §2.2: how many of its latest events the
     result of a @stream@ bash tool keeps (the count of the earlier ones is
     stated). Default 200 when unset.
+    -}
+    , helperCallModes :: Maybe [CallMode]
+    {- ^ @todos/helper-call-modes.md@ §2: the call modes of every helper of
+    this agent that does not say otherwise (a helper found through
+    @toolDirectory@ has no reference to carry @call-modes@). Default
+    @["return"]@ when unset.
+    -}
+    , maxDetachedHelpers :: Maybe Int
+    {- ^ @todos/helper-call-modes.md@ §4.6: how many live (not deleted)
+    detached helper sessions one session of this agent may have. Default 8.
     -}
     }
     deriving (Show, Eq, Generic)

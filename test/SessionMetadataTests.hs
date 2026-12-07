@@ -225,7 +225,7 @@ migrationTests =
             initializeSessionSchema conn
             initializeSessionSchema conn
             versions <- query_ conn "SELECT version FROM schema_migrations WHERE component = 'sessions' ORDER BY version" :: IO [Only Int]
-            map fromOnly versions @?= [1, 2, 3, 4, 5, 6]
+            map fromOnly versions @?= [1, 2, 3, 4, 5, 6, 7]
         ]
 
 -------------------------------------------------------------------------------
@@ -325,7 +325,7 @@ subAgentParentTest = do
                         else mockCompletion completion
                 }
     childAgentId <- AgentId <$> nextRandom
-    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent deps child "parent" childAgentId Nothing True]
+    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent deps child "parent" childAgentId (Base.plainHelperRef Nothing True)]
     sid <- newSessionId
     let convId = sessionIdToConversationId sid
     agent <- buildAgent silent deps RootAgent convId parent
@@ -389,7 +389,7 @@ subAgentMailboxTest = do
                             | otherwise -> mockCompletion completion
                 }
     childAgentId <- AgentId <$> nextRandom
-    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent deps child "parent" childAgentId Nothing True]
+    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent deps child "parent" childAgentId (Base.plainHelperRef Nothing True)]
     sid <- newSessionId
     let convId = sessionIdToConversationId sid
     agent <- withMailRouter router <$> buildAgent silent deps RootAgent convId parent

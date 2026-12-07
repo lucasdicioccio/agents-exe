@@ -82,6 +82,18 @@ module System.Agents.Session.Types (
     WakeOnKind (..),
     defaultWakeOn,
     senderWakeKind,
+    MailLineage (..),
+    senderWakeKindIn,
+    CallMode (..),
+    callModeText,
+    parseCallMode,
+    HelperReportMode (..),
+    SessionRelation (..),
+    sessionRelationText,
+    parseSessionRelation,
+    helperReportMaxChars,
+    truncateHelperAnswer,
+    runMailHops,
     notifyProgress,
     isNotifyProgress,
     notifyProgressText,
@@ -1070,13 +1082,9 @@ instance FromJSON WakeOnKind where
 defaultWakeOn :: [WakeOnKind]
 defaultWakeOn = [WakeOnUser, WakeOnTool, WakeOnParent, WakeOnChild]
 
-{- | Best-effort classification of an envelope's sender into a 'WakeOnKind'
-(§5). 'FromSession' is classified as 'WakeOnPeer': distinguishing a parent
-from a child from a genuine peer needs the *recipient's* lineage, which a
-pure function over the envelope alone cannot resolve (a caller with a
-'System.Agents.Session.Mailbox.MailRouter' in scope, e.g. a future watch or
-send-message auto-wake, can classify more precisely by walking lineage
-itself before falling back to this).
+{- | Classification of an envelope's sender into a 'WakeOnKind' (§5) when
+nothing is known about the recipient's lineage: 'FromSession' is a
+'WakeOnPeer'. Use 'senderWakeKindIn' wherever the lineage is at hand.
 -}
 senderWakeKind :: Sender -> WakeOnKind
 senderWakeKind sender = case sender of
@@ -1084,6 +1092,125 @@ senderWakeKind sender = case sender of
     FromToolCall _ -> WakeOnTool
     FromSystem _ -> WakeOnTool
     FromSession{} -> WakeOnPeer
+
+{- | What 'senderWakeKindIn' needs to tell a parent from a child from a peer
+(@todos/helper-call-modes.md@ §4.4): the recipient, its parent, and the
+parent of the sending session (when the sender is a session and it is known).
+-}
+data MailLineage = MailLineage
+    { mlRecipient :: SessionId
+    , mlRecipientParent :: Maybe SessionId
+    , mlSenderParent :: Maybe SessionId
+    }
+    deriving (Show, Eq)
+
+{- | Lineage-aware 'senderWakeKind': mail @FromSession s@ is 'WakeOnParent'
+when @s@ is the recipient's parent, 'WakeOnChild' when the recipient is
+@s@'s parent, 'WakeOnPeer' otherwise. With it the default @wakeOn@ (which
+has @parent@ and @child@ but not @peer@) wakes a parent on its helper's mail
+and a helper on its parent's, with no configuration.
+-}
+senderWakeKindIn :: MailLineage -> Sender -> WakeOnKind
+senderWakeKindIn lineage sender = case sender of
+    FromSession s _
+        | lineage.mlRecipientParent == Just s -> WakeOnParent
+        | lineage.mlSenderParent == Just lineage.mlRecipient -> WakeOnChild
+        | otherwise -> WakeOnPeer
+    other -> senderWakeKind other
+
+{- | What a call to a helper agent means (@todos/helper-call-modes.md@ §2):
+'CallReturn' runs the helper to its final answer, which is the tool result;
+'CallDetached' starts it as a session of its own and returns at once;
+'CallTail' continues the caller's session with the helper (Delivery 2: it
+is parsed, and refused when called).
+-}
+data CallMode
+    = CallReturn
+    | CallDetached
+    | CallTail
+    deriving (Show, Eq, Ord, Enum, Bounded, Generic)
+
+callModeText :: CallMode -> Text
+callModeText mode = case mode of
+    CallReturn -> "return"
+    CallDetached -> "detached"
+    CallTail -> "tail"
+
+parseCallMode :: Text -> Maybe CallMode
+parseCallMode txt = lookup txt [(callModeText m, m) | m <- [minBound .. maxBound]]
+
+instance ToJSON CallMode where
+    toJSON = Aeson.String . callModeText
+
+instance FromJSON CallMode where
+    parseJSON = Aeson.withText "CallMode" $ \t ->
+        maybe (fail $ "Unknown call mode: " ++ Text.unpack t ++ ". Expected one of: return, detached, tail.") pure (parseCallMode t)
+
+{- | Whether a detached helper's run ends are mailed to its parent (§4.5):
+@"final"@ (the default) or @"none"@.
+-}
+data HelperReportMode
+    = ReportFinal
+    | ReportNone
+    deriving (Show, Eq, Ord, Enum, Bounded, Generic)
+
+instance ToJSON HelperReportMode where
+    toJSON mode = Aeson.String $ case mode of
+        ReportFinal -> "final"
+        ReportNone -> "none"
+
+instance FromJSON HelperReportMode where
+    parseJSON = Aeson.withText "HelperReportMode" $ \t -> case t of
+        "final" -> pure ReportFinal
+        "none" -> pure ReportNone
+        _ -> fail $ "Unknown report mode: " ++ Text.unpack t ++ ". Expected \"final\" or \"none\"."
+
+{- | How a session with a parent relates to it (@todos/helper-call-modes.md@
+§7.1). A session with a parent and no recorded relation reads as
+'RelationCall'.
+-}
+data SessionRelation
+    = RelationCall
+    -- ^ A call/return helper call: its life is its parent's tool call.
+    | RelationDetached
+    -- ^ A detached helper: a session of its own, talking to its parent by mail.
+    | RelationArchive
+    -- ^ The turns a tail call or a compaction replaced (Delivery 2).
+    deriving (Show, Eq, Ord, Enum, Bounded, Generic)
+
+sessionRelationText :: SessionRelation -> Text
+sessionRelationText rel = case rel of
+    RelationCall -> "call"
+    RelationDetached -> "detached"
+    RelationArchive -> "archive"
+
+parseSessionRelation :: Text -> Maybe SessionRelation
+parseSessionRelation txt = lookup txt [(sessionRelationText r, r) | r <- [minBound .. maxBound]]
+
+instance ToJSON SessionRelation where
+    toJSON = Aeson.String . sessionRelationText
+
+instance FromJSON SessionRelation where
+    parseJSON = Aeson.withText "SessionRelation" $ \t ->
+        maybe (fail $ "Unknown session relation: " ++ Text.unpack t) pure (parseSessionRelation t)
+
+-- | The most of a helper's answer a 'HelperReport' carries: 16 KiB of text.
+helperReportMaxChars :: Int
+helperReportMaxChars = 16 * 1024
+
+{- | Cut a helper's answer for its report, with a line saying how to read the
+rest.
+-}
+truncateHelperAnswer :: SessionId -> Text -> Text
+truncateHelperAnswer sid answer0
+    | Text.length answer <= helperReportMaxChars = answer
+    | otherwise =
+        Text.take helperReportMaxChars answer
+            <> "\n[answer cut at 16 KiB; read the rest with io_helpers {\"op\": \"status\", \"session\": \""
+            <> (case sid of SessionId uuid -> UUID.toText uuid)
+            <> "\"} or read-session]"
+  where
+    answer = Text.strip answer0
 
 {- | The payload of an 'Envelope'.
 
@@ -1105,6 +1232,12 @@ data MailBody
     {- ^ A running tool call asks for the model's attention (a progress
     payload at the notify level, see 'notifyProgress'): the call, the id the
     provider gave it (the one the model knows), the tool name, the payload.
+    -}
+    | HelperReport SessionId SessionStatus (Maybe Text)
+    {- ^ A detached helper's run stopped (@todos/helper-call-modes.md@ §4.5):
+    the helper's session, the status it stopped with, and its final answer
+    when the run ended on one (or the failure's detail). Sent to its parent
+    by the runtime, 'FromSession' the helper.
     -}
     | Control ControlMsg
     deriving (Show, Eq, Ord, Generic)
@@ -1139,6 +1272,9 @@ instance ToJSON MailBody where
                 , "tool" .= toolName
                 , "payload" .= payload
                 ]
+        HelperReport sid status answer ->
+            Aeson.object
+                ["tag" .= ("helperReport" :: Text), "sessionId" .= sid, "status" .= status, "answer" .= answer]
         Control msg -> Aeson.object ["tag" .= ("control" :: Text), "message" .= msg]
 
 instance FromJSON MailBody where
@@ -1151,6 +1287,7 @@ instance FromJSON MailBody where
             "continuationResult" -> ContinuationResult <$> v .: "token" <*> v .: "result"
             "watchedEvent" -> WatchedEvent <$> v .: "sessionId" <*> v .: "name" <*> v .: "payload"
             "toolCallNotice" -> ToolCallNotice <$> v .: "toolCallId" <*> v .:? "providerCallId" <*> v .: "tool" <*> v .: "payload"
+            "helperReport" -> HelperReport <$> v .: "sessionId" <*> v .: "status" <*> v .:? "answer"
             "control" -> Control <$> v .: "message"
             _ -> fail $ "Unknown MailBody tag: " ++ Text.unpack tag
 
@@ -2121,3 +2258,43 @@ type OnSessionProgress = SessionProgress -> IO ()
 -- | A no-op session progress handler for when tracking is not needed.
 ignoreSessionProgress :: OnSessionProgress
 ignoreSessionProgress = const (pure ())
+
+{- | The hop count for mail a session sends on its own initiative
+(@todos/helper-call-modes.md@ §4.3): one more than the highest hop count
+among the agent mail ('AgentMessage', 'HelperReport') folded into its turns
+since its last message from a user, and 0 when there is none. Together with
+the mailbox's hop limit this bounds a parent and a helper that keep
+answering each other with nobody else in the loop.
+-}
+runMailHops :: Session -> Int
+runMailHops sess = go 0 False sess.turns
+  where
+    go :: Int -> Bool -> [Turn] -> Int
+    go highest seen [] = if seen then highest + 1 else 0
+    go highest seen (turn : older) =
+        let mail = case turn of
+                UserTurn content _ -> content.userMail
+                PartialUserTurn content _ -> content.pUserMail
+                LlmTurn _ _ -> []
+            agentHops = [e.envHops | e <- mail, isAgentMail e.envBody]
+            highest' = maximum (highest : agentHops)
+            seen' = seen || not (null agentHops)
+            fromUser = case turn of
+                UserTurn content _ ->
+                    any isUserMail mail
+                        || (null mail && null content.userToolResponses && content.userQuery /= Nothing)
+                _ -> False
+         in if fromUser
+                then (if seen' then highest' + 1 else 0)
+                else go highest' seen' older
+
+    isAgentMail :: MailBody -> Bool
+    isAgentMail body = case body of
+        AgentMessage{} -> True
+        HelperReport{} -> True
+        _ -> False
+
+    isUserMail :: Envelope -> Bool
+    isUserMail e = case (e.envFrom, e.envBody) of
+        (FromUser _, UserMessage _) -> True
+        _ -> False

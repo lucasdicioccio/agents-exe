@@ -29,7 +29,9 @@ import Data.Maybe (isJust)
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Time (getCurrentTime)
-import Database.PostgreSQL.Simple (close, connectPostgreSQL, execute_, query_)
+import Database.PostgreSQL.Simple (Only (..), close, connectPostgreSQL, execute, execute_, query_)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEncoding
 import Network.Socket (Family (AF_INET), SockAddr (..), SocketType (Stream), bind, defaultProtocol, getSocketName, socket, tupleToHostAddress)
 import qualified Network.Socket as Socket
 import Prod.Tracer (silent)
@@ -45,6 +47,7 @@ import Test.Tasty.HUnit
 
 import qualified Data.Aeson.Types as Aeson
 import System.Agents.AgentFactory (Completion)
+import System.Agents.AgentTree (OSAgentNode (..))
 import System.Agents.AgentStore (AgentStore (..), StoredAgent (..))
 import qualified System.Agents.Base as Base
 import System.Agents.Host
@@ -57,7 +60,14 @@ import System.Agents.Session.Base (
     Envelope (..),
     LlmCompletion (..),
     LlmResponse (..),
+    HelperReportMode (..),
     LlmToolCall (..),
+    LlmTurnContent (..),
+    Session (..),
+    SessionId,
+    SessionRelation (..),
+    Turn (..),
+    UserTurnContent (..),
     MailBody (..),
     Mailbox (..),
     Outgoing (..),
@@ -93,6 +103,8 @@ main = do
                         [ testCase "migrations run once" (migrationsTest baseUrl)
                         , testCase "compare-and-store, labels, and conflicts" (casTest baseUrl)
                         , testCase "queries filter, order, and limit" (queryTest baseUrl)
+                        , testCase "a database from before gets the relation columns; old rows read as before" (relationMigrationTest baseUrl)
+                        , testCase "a detached helper: its report wakes the idle parent, on Postgres" (detachedHelperTest baseUrl)
                         , testCase "concurrent compare-and-stores: exactly one wins" (concurrentCasTest baseUrl)
                         , testCase "a runner flow: deferred call, completion, cascade delete" (runnerTest baseUrl)
                         , testCase "stored agents: put, replace, list, delete" (agentStoreTest baseUrl)
@@ -113,7 +125,7 @@ migrationsTest baseUrl = withDatabase baseUrl $ \url -> do
     withPostgresStores url $ \_ -> pure ()
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT component, version FROM schema_migrations ORDER BY component, version" :: IO [(Text, Int)]
-        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("session_watches", 1)]
+        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("session_watches", 1)]
 
 casTest :: String -> Assertion
 casTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do
@@ -161,13 +173,131 @@ queryTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \sto
     ids allSessionsQuery{sqStatuses = Just []} >>= (@?= [])
     ids allSessionsQuery{sqLimit = Just 2} >>= (@?= map (.smSessionId) [other, child])
     ids allSessionsQuery{sqUpdatedBefore = Just child.smUpdatedAt} >>= (@?= [parent.smSessionId])
+    -- The relation (todos/helper-call-modes.md §7.1): a child with none recorded is a call child.
+    helper <- store backend (\m -> m{smAgent = Just "b", smParent = Just parent.smSessionId, smRelation = Just RelationDetached, smHelperCall = Just helperCall})
+    ids allSessionsQuery{sqRelation = Just RelationDetached} >>= (@?= [helper.smSessionId])
+    ids allSessionsQuery{sqRelation = Just RelationCall} >>= (@?= [child.smSessionId])
+    ids allSessionsQuery{sqParent = Just parent.smSessionId, sqRelation = Just RelationDetached} >>= (@?= [helper.smSessionId])
+    Just (_, reread) <- backend.sbLoadMeta helper.smSessionId
+    (reread.smRelation, reread.smHelperCall) @?= (Just RelationDetached, Just helperCall)
   where
+    helperCall = HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) True ReportNone
+
     store :: SessionBackend -> (SessionMeta -> SessionMeta) -> IO SessionMeta
     store backend f = do
         sid <- newSessionId
         sess <- newSessionFromPrompt sid (SystemPrompt "sys") [] (UserQuery "hello" [])
         now <- getCurrentTime
         expectRight =<< backend.sbCompareAndStore (f (freshSessionMeta sid now)) sess
+
+{- | The @sessions@ table as migration 5 left it, with a root and a child
+stored: migration 6 adds the columns, and the old rows read back unchanged.
+-}
+relationMigrationTest :: String -> Assertion
+relationMigrationTest baseUrl = withDatabase baseUrl $ \url -> do
+    -- A current schema, taken back to what it was before migration 6.
+    withPostgresStores url $ \_ -> pure ()
+    rootSid <- newSessionId
+    childSid <- newSessionId
+    bracket (connectPostgreSQL url) close $ \conn -> do
+        void $ execute_ conn "ALTER TABLE sessions DROP COLUMN relation, DROP COLUMN helper_call"
+        void $ execute_ conn "DELETE FROM schema_migrations WHERE component = 'sessions' AND version = 6"
+        now <- getCurrentTime
+        rootSess <- newSessionFromPrompt rootSid (SystemPrompt "sys") [] (UserQuery "hello" [])
+        childSess <- newSessionFromPrompt childSid (SystemPrompt "sys") [] (UserQuery "help" [])
+        let insert :: SessionId -> Session -> Maybe SessionId -> IO ()
+            insert sid sess parent =
+                void $
+                    execute
+                        conn
+                        "INSERT INTO sessions (session_id, created_at, updated_at, json, agent_slug, parent_session_id, status, version) VALUES (?, ?, ?, ?, 'pg-test', ?, 'ready', 1)"
+                        (jsonText (Aeson.toJSON sid), now, now, lazyText (Aeson.encode sess), fmap (jsonText . Aeson.toJSON) parent)
+        insert rootSid rootSess Nothing
+        insert childSid childSess (Just rootSid)
+    withPostgresStores url $ \stores -> do
+        let backend = stores.hsSessions
+        Just (_, rootMeta) <- backend.sbLoadMeta rootSid
+        Just (_, childMeta) <- backend.sbLoadMeta childSid
+        (rootMeta.smRelation, rootMeta.smHelperCall) @?= (Nothing, Nothing)
+        (childMeta.smRelation, childMeta.smParent) @?= (Nothing, Just rootSid)
+        effectiveRelation childMeta @?= Just RelationCall
+        (map (.smSessionId) <$> backend.sbQuery allSessionsQuery{sqRelation = Just RelationCall}) >>= (@?= [childSid])
+    bracket (connectPostgreSQL url) close $ \conn -> do
+        rows <- query_ conn "SELECT version FROM schema_migrations WHERE component = 'sessions' ORDER BY version" :: IO [Only Int]
+        map fromOnly rows @?= [1, 2, 3, 4, 5, 6]
+  where
+    jsonText :: Aeson.Value -> Text
+    jsonText (Aeson.String t) = t
+    jsonText other = lazyText (Aeson.encode other)
+    lazyText = TextEncoding.decodeUtf8 . LByteString.toStrict
+
+{- | A lead agent calls its reviewer helper detached, from agent files, on
+Postgres stores: the call returns at once, the helper's report starts a run
+on the idle lead, and the relation is stored.
+-}
+detachedHelperTest :: String -> Assertion
+detachedHelperTest baseUrl = withDatabase baseUrl $ \url -> withSystemTempDirectory "agents-pg-helpers" $ \dir -> do
+    let agentFile slug extra =
+            Aeson.object
+                [ "tag" .= ("OpenAIAgentDescription" :: Text)
+                , "contents"
+                    .= Aeson.object
+                        ( [ "slug" .= (slug :: Text)
+                          , "apiKeyId" .= ("none" :: Text)
+                          , "flavor" .= ("OpenAIv1" :: Text)
+                          , "modelUrl" .= ("http://127.0.0.1:1" :: Text)
+                          , "modelName" .= ("mock" :: Text)
+                          , "announce" .= ("a test agent" :: Text)
+                          , "systemPrompt" .= ["You are a test" :: Text]
+                          , "builtinToolboxes" .= ([] :: [Text])
+                          , "mcpServers" .= ([] :: [Text])
+                          ]
+                            <> extra
+                        )
+                ]
+        reference = Aeson.object ["slug" .= ("reviewer" :: Text), "path" .= ("reviewer.json" :: Text), "call-modes" .= (["return", "detached"] :: [Text])]
+        detachedCall =
+            LlmToolCall $
+                Aeson.object
+                    [ "id" .= ("call_detached" :: Text)
+                    , "type" .= ("function" :: Text)
+                    , "function" .= Aeson.object ["name" .= ("io_prompt_agent_reviewer" :: Text), "arguments" .= ("{\"what\": \"review\", \"mode\": \"detached\"}" :: Text)]
+                    ]
+        say :: Text -> IO (LlmResponse, [LlmToolCall])
+        say txt = pure (LlmResponse (Just txt) Nothing Aeson.Null Nothing, [])
+        script :: OSAgentNode -> Completion
+        script node completion
+            | Base.slug node.osNodeConfig == "reviewer" = say "reviewed on postgres"
+            | not (null completion.completeToolResponses) = say "ok"
+            | maybe False (\(UserQuery q _) -> "[helper" `Text.isInfixOf` q) completion.completeQuery = say "all done"
+            | otherwise = pure (LlmResponse Nothing Nothing Aeson.Null Nothing, [detachedCall])
+    LByteString.writeFile (dir </> "lead.json") (Aeson.encode (agentFile "lead" ["extraAgents" .= [reference]]))
+    LByteString.writeFile (dir </> "reviewer.json") (Aeson.encode (agentFile "reviewer" []))
+    writeFile (dir </> "keys.json") "{}"
+    let cfg = (defaultHostConfig [dir </> "lead.json"] (Just (dir </> "keys.json")) "unused.db"){hcCompletion = Just script}
+    withPostgresStores url $ \stores ->
+        withHostStores cfg stores silent $ \host ->
+            withSessionRunner host $ \runner -> do
+                meta <- expectRight =<< createSession runner "lead" (NewMessage "go" [] False) (Just UntilBlocked)
+                let lead = meta.smSessionId
+                    lastAnswers sid =
+                        getSession runner sid >>= \case
+                            Just (sess, m) -> pure (m.smStatus, [txt | LlmTurn llm _ <- sess.turns, Just txt <- [llm.llmResponse.responseText]])
+                            Nothing -> pure (StatusFailed, [])
+                    waitFor :: IO Bool -> IO ()
+                    waitFor check = go (250 :: Int)
+                      where
+                        go 0 = assertFailure "condition not reached in time"
+                        go n = check >>= \ok -> if ok then pure () else threadDelay 20_000 >> go (n - 1)
+                waitFor $ (\(status, texts) -> status == StatusIdle && take 1 texts == ["all done"]) <$> lastAnswers lead
+                [child] <- listSessions runner allSessionsQuery{sqParent = Just lead, sqRelation = Just RelationDetached}
+                child.smAgent @?= Just "reviewer"
+                Just (leadSess, _) <- getSession runner lead
+                let reports = [e | UserTurn content _ <- leadSess.turns, e <- content.userMail, HelperReport{} <- [e.envBody]]
+                map (.envFrom) reports @?= [FromSession child.smSessionId (Just "reviewer")]
+                -- The parent is deleted with its idle helper.
+                plan <- expectRight =<< deleteSession runner lead DeleteCancellingRuns
+                plan.dpSessions @?= [child.smSessionId, lead]
 
 concurrentCasTest :: String -> Assertion
 concurrentCasTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do

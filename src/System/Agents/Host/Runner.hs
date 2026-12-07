@@ -62,6 +62,9 @@ module System.Agents.Host.Runner (
     cancelRun,
     serverMailRouter,
     serverSpawnSession,
+    serverRunSubagent,
+    wakeOnMail,
+    reportRunStopped,
     serverWatchSession,
     serverUnwatchSession,
     getSession,
@@ -125,6 +128,7 @@ import System.Timeout (timeout)
 import System.Agents.AgentFactory (AgentDeps (..), AgentRole (..), buildAgent)
 import System.Agents.AgentTree (OSAgentNode (..), releaseAgentNode)
 import qualified System.Agents.Tools.Bindings as Bindings
+import qualified System.Agents.Tools.Helpers as Helpers
 import System.Agents.Tools.Bindings.Types (Binding (..), BindingValue (..), ScopedBinding (..), WhenUnbound (..))
 import qualified System.Agents.Base as Base
 import System.Agents.AgentStore (StoredAgent (..))
@@ -147,6 +151,7 @@ import System.Agents.Protocol (
     ToolDescriptor (..),
     eventKind,
     nextEventSeq,
+    runnerErrorMessage,
  )
 import System.Agents.Session.Async (ContinuationStore (..))
 import System.Agents.Session.Async.Engine (shutdownAsyncEngine)
@@ -155,6 +160,8 @@ import System.Agents.Session.Base hiding (SessionProgress (..))
 import System.Agents.Session.Step (
     applyContinuationMail,
     applyControlMail,
+    mailQuery,
+    receiveMailForTurn,
     buildContext,
     cancelAttachedCall,
     refreshHeadPartialTurn,
@@ -167,6 +174,8 @@ import System.Agents.SessionStore (
     SessionMeta (..),
     SessionQuery (..),
     SessionSecurity (..),
+    HelperCallInfo (..),
+    effectiveRelation,
     VersionConflict,
     allSessionsQuery,
     freshSessionMeta,
@@ -385,7 +394,9 @@ shutdownSessionRunner runner = do
             reruns <- maybe False (not . null . rerunnableCalls . fst) <$> readTVarIO live.lsLatest
             if reruns
                 then leaveRunning live handle
-                else void $ cancelRun runner live.lsSessionId
+                else -- Unreported: a report to the parent of a detached helper
+                -- would start a run on it while the runner shuts down.
+                    void $ cancelRunWith False runner live.lsSessionId
         mAgent <- readTVarIO live.lsAgent
         forM_ (mAgent >>= (.ctxAsyncEngine)) shutdownAsyncEngine
   where
@@ -682,16 +693,90 @@ sessionAgent :: SessionRunner -> LiveSession -> SessionMeta -> IO (Either Runner
 sessionAgent runner live meta =
     readTVarIO live.lsAgent >>= \case
         Just agent -> pure (Right agent)
-        Nothing -> case meta.smAgent of
-            Nothing -> pure $ Left $ UnknownAgent ""
-            Just slug ->
-                lookupAgent runner.srHost slug >>= \case
-                    Nothing -> pure $ Left $ UnknownAgent slug
-                    Just node -> do
+        Nothing ->
+            agentNodeFor runner meta >>= \case
+                Left err -> pure (Left err)
+                Right declared -> case meta.smHelperCall of
+                    -- @todos/helper-call-modes.md@ §4.6: the secret part of
+                    -- this helper's narrowing lived in the agent that is
+                    -- gone. Fail closed, never wider.
+                    Just call | call.hciSecretPart -> do
+                        failNarrowingLost runner live
+                        pure $ Left $ NarrowingLost meta.smSessionId
+                    mCall -> do
                         owner <- rootOwner runner meta.smOwner meta.smParent
-                        agent <- newAgent runner live owner meta.smTools node
+                        let narrowing = maybe noNarrowing persistedNarrowing mCall
+                        node <- narrowedNode declared narrowing.snHere
+                        built <- newAgent runner live owner meta.smTools meta.smRelation node
+                        let agent = if isNarrowed narrowing then applyNarrowing narrowing built else built
                         atomically $ writeTVar live.lsAgent (Just agent)
                         pure $ Right agent
+
+{- | Mark a helper session whose secret narrowing is gone as failed
+(@narrowing_lost@), once, and tell its parent when it is a detached helper
+(call under the session's lock).
+-}
+failNarrowingLost :: SessionRunner -> LiveSession -> IO ()
+failNarrowingLost runner live =
+    loadLatest runner live >>= \case
+        Just (sess, meta)
+            | not (meta.smStatus == StatusFailed && meta.smStatusDetail == Just narrowingLostDetail) -> do
+                stored <- store runner live meta sess StatusFailed (Just narrowingLostDetail)
+                for_ stored $ \_ -> do
+                    runTracer runner.srHost.hostTracer $ HostNarrowingLost meta.smSessionId
+                    emit runner live.lsSessionId $ SessionFailed narrowingLostDetail
+                    -- Not under this session's lock: the report takes the parent's.
+                    void $ async $ reportRunStopped runner live.lsSessionId False
+        _ -> pure ()
+
+-- | The status detail of a helper session that lost its secret narrowing.
+narrowingLostDetail :: Text
+narrowingLostDetail = "narrowing_lost"
+
+-- | Whether a call narrows its helper at all.
+isNarrowed :: SubagentNarrowing -> Bool
+isNarrowed narrowing = not (null narrowing.snHere && null narrowing.snRest && Map.null narrowing.snWith)
+
+-- | The part of a call's narrowing that is stored with the session (§4.6).
+helperCallInfo :: SubagentNarrowing -> HelperCallInfo
+helperCallInfo narrowing =
+    HelperCallInfo
+        { hciHere = filter (not . sbSecret) narrowing.snHere
+        , hciRest = filter (not . sbSecret) narrowing.snRest
+        , hciWith = Map.map (.pvValue) (Map.filter (not . (.pvSecret)) narrowing.snWith)
+        , hciSecretPart =
+            any sbSecret (narrowing.snHere <> narrowing.snRest) || any (.pvSecret) (Map.elems narrowing.snWith)
+        , hciReport = narrowing.snReport
+        }
+
+-- | The narrowing a stored 'HelperCallInfo' gives back: its non-secret part.
+persistedNarrowing :: HelperCallInfo -> SubagentNarrowing
+persistedNarrowing call =
+    noNarrowing
+        { snHere = call.hciHere
+        , snRest = call.hciRest
+        , snWith = Map.map (\v -> ParamValue v False) call.hciWith
+        , snReport = call.hciReport
+        }
+
+{- | The helper's node with the bindings addressed at it wrapping a copy of
+its tools: the shared, loaded toolboxes are never mutated.
+-}
+narrowedNode :: OSAgentNode -> [ScopedBinding] -> IO OSAgentNode
+narrowedNode declared [] = pure declared
+narrowedNode declared here = do
+    rawTools <- readTVarIO declared.osNodeTools
+    let toolBindings = [Binding (sbTool sb) (sbArg sb) (Literal (sbValue sb)) Omit | sb <- here]
+    wrapped <- newTVarIO (map (Bindings.applyBindings toolBindings) rawTools)
+    pure declared{osNodeTools = wrapped}
+
+-- | A call's @with@ values and deeper bindings, on the helper's built agent.
+applyNarrowing :: SubagentNarrowing -> RunnerAgent -> RunnerAgent
+applyNarrowing narrowing agent =
+    agent
+        { ctxParams = Map.union narrowing.snWith agent.ctxParams
+        , ctxInheritedBindings = narrowing.snRest
+        }
 
 {- | The owner a session's agent is built for: the session's own, else the
 owner of its root session (see 'sessionOwner'). Works before the session is
@@ -736,8 +821,8 @@ resume. Its tool list re-reads 'LiveSession.lsParams' fresh on every turn
 reappears as the session's own parameters are set, without ever rebuilding
 the agent.
 -}
-newAgent :: SessionRunner -> LiveSession -> Maybe Text -> [Base.DeclaredToolSpec] -> OSAgentNode -> IO RunnerAgent
-newAgent runner live owner sessionTools node = do
+newAgent :: SessionRunner -> LiveSession -> Maybe Text -> [Base.DeclaredToolSpec] -> Maybe SessionRelation -> OSAgentNode -> IO RunnerAgent
+newAgent runner live owner sessionTools relation node = do
     atomically $ writeTVar live.lsNode (Just node)
     let host = runner.srHost
         sid = live.lsSessionId
@@ -750,7 +835,11 @@ newAgent runner live owner sessionTools node = do
                 owner
                 deps0
                     { adLiveParams = readTVarIO live.lsParams
-                    , adSessionTools = map (registerDeclaredTool sessionToolboxName) sessionTools
+                    , adSessionTools =
+                        map (registerDeclaredTool sessionToolboxName) sessionTools
+                            -- @todos/helper-call-modes.md@ §4.3: a detached
+                            -- helper may always write to its parent.
+                            <> [Helpers.messageParentTool | relation == Just RelationDetached]
                     }
     agent <- buildAgent (contramap HostAgentTrace host.hostTracer) deps RootAgent (sessionIdToConversationId sid) node
     -- Phase 3 (@todos/session-mailbox.md@): every server-run session has a
@@ -760,7 +849,7 @@ newAgent runner live owner sessionTools node = do
     pure $
         withEmit (emit runner sid . toEventBody) $
             withWatchSession (serverWatchSession runner sid) (serverUnwatchSession runner) $
-                withSpawnSession (serverSpawnSession runner sid) $
+                withSpawnSession (serverSpawnSession runner node sid) $
                     withRunSubagent (serverRunSubagent runner node) $
                         withMailRouter (serverMailRouter runner) $
                             withMailbox mailbox $
@@ -780,14 +869,14 @@ toEventBody = \case
     EmitToolCallActivity activity -> ToolCallProgressed activity
     EmitError msg -> HookFailed msg
 
-{- | The server's @spawn-session@ hook (§5): reuses 'spawnSession'
-(durable, recorded with 'sid' as parent) and reports only the new
-'SessionId' as text, or an error, to the calling LLM.
+{- | The server's @spawn-session@ hook (§5), on the path of a detached
+helper call (@todos/helper-call-modes.md@ §4.1): the helper is resolved in
+the caller's own tree, then among the host's agents; it gets the header,
+reports its run ends, and is narrowed by what the caller inherited.
 -}
-serverSpawnSession :: SessionRunner -> SessionId -> Text -> Text -> IO (Either Text SessionId)
-serverSpawnSession runner sid slug text = do
-    result <- spawnSession runner sid slug (NewMessage text [] False)
-    pure $ either (Left . runnerErrorText) (Right . (.smSessionId)) result
+serverSpawnSession :: SessionRunner -> OSAgentNode -> SessionId -> Text -> SubagentNarrowing -> Text -> IO (Either Text SessionId)
+serverSpawnSession runner rootNode sid slug narrowing text =
+    fmap fst <$> serverRunSubagent runner rootNode sid slug narrowing{snMode = CallDetached} text
 
 -- | Render a 'RunnerError' as text, for hooks that report to the LLM rather than the HTTP API.
 runnerErrorText :: RunnerError -> Text
@@ -816,44 +905,74 @@ narrowing is gone (only non-secret values could be persisted, and bindings
 may be secret), so a narrowed child resumed later runs un-narrowed.
 -}
 serverRunSubagent :: SessionRunner -> OSAgentNode -> SessionId -> Text -> SubagentNarrowing -> Text -> IO (Either Text (SessionId, IO (Either Text Text)))
-serverRunSubagent runner rootNode parentSid slug narrowing prompt =
-    case (narrowing.snNode >>= fromDynamic) <|> findHelperNode rootNode slug of
+serverRunSubagent runner rootNode parentSid slug narrowing prompt = do
+    -- A detached helper may also be one of the host's own agents (what
+    -- @spawn-session@ always resolved against).
+    fromRegistry <- if detached then lookupAgent runner.srHost slug else pure Nothing
+    case (narrowing.snNode >>= fromDynamic) <|> findHelperNode rootNode slug <|> fromRegistry of
         Nothing -> pure $ Left ("no such helper: " <> slug)
         Just declared -> do
             mParent <- runner.srHost.hostBackend.sbLoadMeta parentSid
             let mOwner = mParent >>= (.smOwner) . snd
-                narrowed = not (null narrowing.snHere && null narrowing.snRest && Map.null narrowing.snWith)
-            -- Bindings addressed at the helper wrap its tools for this session
-            -- only; the shared, loaded toolboxes are never mutated.
-            node <-
-                if null narrowing.snHere
-                    then pure declared
-                    else do
-                        rawTools <- readTVarIO declared.osNodeTools
-                        let toolBindings = [Binding (sbTool sb) (sbArg sb) (Literal (sbValue sb)) Omit | sb <- narrowing.snHere]
-                        wrapped <- newTVarIO (map (Bindings.applyBindings toolBindings) rawTools)
-                        pure declared{osNodeTools = wrapped}
-            let adjust agent =
-                    agent
-                        { ctxParams = Map.union narrowing.snWith agent.ctxParams
-                        , ctxInheritedBindings = narrowing.snRest
-                        }
-            result <-
-                createSessionForNodeWith
-                    runner
-                    (Just parentSid)
-                    mOwner
-                    slug
-                    node
-                    (if narrowed then Just adjust else Nothing)
-                    noSecurity
-                    []
-                    (Just (NewMessage prompt [] False))
-                    (Just UntilBlocked)
-                    Map.empty
-            case result of
-                Left err -> pure $ Left (runnerErrorText err)
-                Right meta -> pure $ Right (meta.smSessionId, waitForChild runner meta.smSessionId)
+                parentAgent = mParent >>= (.smAgent) . snd
+                narrowed = isNarrowed narrowing
+                call = helperCallInfo narrowing
+            refused <- if detached then detachedLimitReached runner parentSid (snd <$> mParent) else pure Nothing
+            case refused of
+                Just err -> pure (Left err)
+                Nothing -> do
+                    -- Bindings addressed at the helper wrap its tools for this
+                    -- session only.
+                    node <- narrowedNode declared narrowing.snHere
+                    sid <- newSessionId
+                    let text
+                            | detached = Helpers.detachedHelperHeader sid parentSid parentAgent <> prompt
+                            | otherwise = prompt
+                        origin =
+                            SessionOrigin
+                                { soRelation = Just (if detached then RelationDetached else RelationCall)
+                                , soHelperCall = if detached || narrowed then Just call else Nothing
+                                , soAdjust = if narrowed then Just (applyNarrowing narrowing) else Nothing
+                                }
+                    result <-
+                        createSessionForNodeAt
+                            runner
+                            sid
+                            (Just parentSid)
+                            mOwner
+                            slug
+                            node
+                            origin
+                            noSecurity
+                            []
+                            (Just (NewMessage text [] False))
+                            (Just UntilBlocked)
+                            Map.empty
+                    case result of
+                        Left err -> pure $ Left (runnerErrorText err)
+                        Right meta -> pure $ Right (meta.smSessionId, waitForChild runner meta.smSessionId)
+  where
+    detached = narrowing.snMode == CallDetached
+
+{- | 'Just' the refusal when a session already has as many live detached
+helpers as its agent allows (@maxDetachedHelpers@, default 8;
+@todos/helper-call-modes.md@ §4.6).
+-}
+detachedLimitReached :: SessionRunner -> SessionId -> Maybe SessionMeta -> IO (Maybe Text)
+detachedLimitReached runner parentSid mParent = do
+    mNode <- maybe (pure Nothing) (fmap (either (const Nothing) Just) . agentNodeFor runner) mParent
+    let limit = fromMaybe Base.defaultMaxDetachedHelpers (mNode >>= Base.maxDetachedHelpers . osNodeConfig)
+    existing <- runner.srHost.hostBackend.sbQuery allSessionsQuery{sqParent = Just parentSid, sqRelation = Just RelationDetached}
+    pure $
+        if length existing >= limit
+            then
+                Just $
+                    "this session already has "
+                        <> Text.pack (show (length existing))
+                        <> " detached helper sessions, the most it may have ("
+                        <> Text.pack (show limit)
+                        <> "): reuse one (io_helpers {\"op\": \"list\"}), or have one deleted first"
+            else Nothing
 
 -- | Find a helper reachable from 'node''s own declared children, at any depth, by slug.
 findHelperNode :: OSAgentNode -> Text -> Maybe OSAgentNode
@@ -908,7 +1027,7 @@ serverMailRouter runner =
         { mrRegister = \_sid _info _mb -> pure (pure ())
         , mrLookup = \sid -> do
             mLive <- lookupLiveMailbox sid
-            case mLive of
+            fmap (fmap (wakingMailbox sid)) <$> case mLive of
                 Just found -> pure (Just found)
                 Nothing ->
                     sbLoadMeta runner.srHost.hostBackend sid >>= \case
@@ -920,8 +1039,43 @@ serverMailRouter runner =
         , mrList = do
             metas <- sbQuery runner.srHost.hostBackend allSessionsQuery
             mapM (\meta -> (,) meta.smSessionId <$> mailboxInfoFor meta) metas
+        , mrSummary = \sid ->
+            fmap
+                ( \(sess, meta) ->
+                    SessionSummary
+                        { ssumStatus = sessionStatusText meta.smStatus
+                        , ssumTurnCount = length sess.turns
+                        , ssumLastAnswer = lastAnswer sess
+                        }
+                )
+                <$> getSession runner sid
+        , mrStop = \sid ->
+            cancelRun runner sid >>= \case
+                Right meta -> pure $ Right (sessionStatusText meta.smStatus)
+                Left (NoActiveRun _) ->
+                    maybe (Left "unknown session") (Right . sessionStatusText . (.smStatus) . snd) <$> getSession runner sid
+                Left err -> pure $ Left (runnerErrorMessage err)
         }
   where
+    {- @todos/helper-call-modes.md@ §4.4: mail from another session, or a
+    helper's report, accepted for a session with no run starts one when
+    the recipient's @wakeOn@ says so ('wakeOnMail'). The envelope is
+    accepted and durable first.
+    -}
+    wakingMailbox :: SessionId -> Mailbox -> Mailbox
+    wakingMailbox sid mb =
+        mb
+            { mbSend = \outgoing -> do
+                sent <- mb.mbSend outgoing
+                case sent of
+                    Right receipt
+                        | not receipt.rcptDuplicate
+                        , isWakingMail outgoing.outFrom outgoing.outBody ->
+                            wakeOnMail runner sid
+                    _ -> pure ()
+                pure sent
+            }
+
     {- | If this session already has a live agent in this process, its
     'ctxMailbox' is the one whose in-memory 'TVar' any active run actually
     reads. Opening a *second* 'newDurableMailbox' for the same session
@@ -958,6 +1112,7 @@ serverMailRouter runner =
                 , miStatus = sessionStatusText meta.smStatus
                 , miMailScope = scope
                 , miInterruptScope = iscope
+                , miRelation = effectiveRelation meta
                 }
 
     {- | A session's own @mailScope@\/@interruptScope@ (§5 Permissions),
@@ -967,7 +1122,12 @@ serverMailRouter runner =
     -}
     agentMailScopes :: SessionMeta -> IO (MailScope, MailScope)
     agentMailScopes meta = do
-        mNode <- maybe (pure Nothing) (lookupAgent runner.srHost) meta.smAgent
+        -- The host's own agents first: no store read, and listing every
+        -- session asks this once per session.
+        registered <- maybe (pure Nothing) (lookupAgent runner.srHost) meta.smAgent
+        mNode <- case registered of
+            Just node -> pure (Just node)
+            Nothing -> either (const Nothing) Just <$> agentNodeFor runner meta
         let mCfg = osNodeConfig <$> mNode
         pure
             ( fromMaybe MailScopeSubtree (mCfg >>= Base.mailScope)
@@ -1168,11 +1328,41 @@ isWithinScope runner MailScopeSubtree ownSid targetSid = go targetSid (32 :: Int
 withParams :: Params -> RunnerAgent -> RunnerAgent
 withParams overlay agent = agent{ctxParams = Map.union overlay agent.ctxParams}
 
+{- | The node a live session's agent was built from, when it has one, else
+the one its recorded slug resolves to ('agentNodeFor'). A helper wired into
+its caller's tool without being declared below it is only known this way.
+-}
+sessionNodeFor :: SessionRunner -> LiveSession -> SessionMeta -> IO (Either RunnerError OSAgentNode)
+sessionNodeFor runner live meta = do
+    hasAgent <- isJust <$> readTVarIO live.lsAgent
+    mNode <- readTVarIO live.lsNode
+    case mNode of
+        Just node | hasAgent -> pure (Right node)
+        _ -> agentNodeFor runner meta
+
 -- | The loaded node for a session's agent, by its recorded slug.
 agentNodeFor :: SessionRunner -> SessionMeta -> IO (Either RunnerError OSAgentNode)
 agentNodeFor runner meta = case meta.smAgent of
     Nothing -> pure $ Left $ UnknownAgent ""
-    Just slug -> maybe (Left (UnknownAgent slug)) Right <$> lookupAgent runner.srHost slug
+    Just slug -> maybe (Left (UnknownAgent slug)) Right <$> resolve (16 :: Int) meta slug
+  where
+    -- A session with a parent runs one of that parent's helpers, which the
+    -- host's own registry may not know: look in the parent agent's tree
+    -- first (as the call that created the session did), then among the
+    -- host's agents.
+    resolve :: Int -> SessionMeta -> Text -> IO (Maybe OSAgentNode)
+    resolve depth m slug = do
+        viaParent <- case m.smParent of
+            Just parent | depth > 0 ->
+                runner.srHost.hostBackend.sbLoadMeta parent >>= \case
+                    Just (_, parentMeta) | Just parentSlug <- parentMeta.smAgent -> do
+                        mParentNode <- resolve (depth - 1) parentMeta parentSlug
+                        pure (mParentNode >>= \parentNode -> findHelperNode parentNode slug)
+                    _ -> pure Nothing
+            _ -> pure Nothing
+        case viaParent of
+            Just node -> pure (Just node)
+            Nothing -> lookupAgent runner.srHost slug
 
 -- | The parameters an agent declares.
 nodeParameterDecls :: OSAgentNode -> [ParameterDecl]
@@ -1254,7 +1444,7 @@ is unknown: the next run reports that instead.
 -}
 lostRequiredParams :: SessionRunner -> LiveSession -> SessionMeta -> IO [ParamName]
 lostRequiredParams runner live meta =
-    agentNodeFor runner meta >>= \case
+    sessionNodeFor runner live meta >>= \case
         Left _ -> pure []
         Right node -> do
             resolved <- readTVarIO node.osNodeParams
@@ -1348,9 +1538,14 @@ runLoop runner live mode agent0 = do
                         emit runner sid $
                             CallsDeferred (pendingDeferredCalls sess)
                     emit runner sid $ RunStopped status
-                    pure Nothing
-                else pure (Just sess)
-        for_ next $ \sess -> do
+                    pure (Left status)
+                else pure (Right sess)
+        case next of
+          -- The run is over and its lock released: tell the parent of a
+          -- detached helper, and pick up agent mail that arrived too late
+          -- for the run's last receive point.
+          Left status -> afterRunStopped runner sid False (mode == UntilBlocked && status == StatusIdle)
+          Right sess -> do
             (agent', result) <- runStepM convId agent sess
             atomically $ writeTVar live.lsAgent (Just agent')
             let (sess', done) = case result of
@@ -1366,7 +1561,7 @@ runLoop runner live mode agent0 = do
 -- up by the session's recorded agent slug.
 agentBoolOption :: SessionRunner -> SessionMeta -> (Base.Agent -> Maybe Bool) -> IO Bool
 agentBoolOption runner meta field = do
-    mNode <- maybe (pure Nothing) (lookupAgent runner.srHost) meta.smAgent
+    mNode <- either (const Nothing) Just <$> agentNodeFor runner meta
     pure $ fromMaybe False (mNode >>= field . osNodeConfig)
 
 {- | Whether the given 'WakeOnKind' is in an agent's configured @wakeOn@
@@ -1374,9 +1569,156 @@ list (§5 "Scheduling rule"), defaulting to 'defaultWakeOn' when unset.
 -}
 agentWakesOn :: SessionRunner -> SessionMeta -> WakeOnKind -> IO Bool
 agentWakesOn runner meta kind = do
-    mNode <- maybe (pure Nothing) (lookupAgent runner.srHost) meta.smAgent
+    mNode <- either (const Nothing) Just <$> agentNodeFor runner meta
     let kinds = fromMaybe defaultWakeOn (mNode >>= Base.wakeOn . osNodeConfig)
     pure (kind `elem` kinds)
+
+-------------------------------------------------------------------------------
+-- Detached helpers: waking on mail, reporting back (todos/helper-call-modes.md §4)
+-------------------------------------------------------------------------------
+
+{- | Mail that may start a run on a session that has none (§4.4): a message
+from another session, or a helper's report. Mail from a user, a tool call
+or the system keeps the rules it had.
+-}
+isWakingMail :: Sender -> MailBody -> Bool
+isWakingMail from body = case (from, body) of
+    (FromSession{}, AgentMessage{}) -> True
+    (_, HelperReport{}) -> True
+    _ -> False
+
+{- | Start a run on a session that has none and has unread mail that wakes
+it (§4.4, the scheduling rule of @todos/session-mailbox.md@ §5): the
+sender's kind, with the lineage ('senderWakeKindIn'), must be in the
+recipient agent's @wakeOn@. An idle session gets its unread mail as a new
+user turn, which is what its run then answers; a paused one also needs
+@resumeOnAnyMail@. A session waiting on deferred calls, a failed one, or
+one whose run another process holds, is left alone: the mail is queued.
+
+One call starts at most one run, and a run folds in everything unread, so
+a burst of mail costs one completion. Failures are traced, never thrown:
+the mail was accepted, which is all its sender is owed.
+-}
+wakeOnMail :: SessionRunner -> SessionId -> IO ()
+wakeOnMail runner sid = guarded runner $ withLive runner sid $ \live -> do
+    active <- readTVarIO live.lsRun
+    elsewhere <- if isJust active then pure False else heldElsewhere runner sid
+    unless (isJust active || elsewhere) $
+        loadLatest runner live >>= \case
+            Just (sess, meta)
+                | meta.smStatus `elem` [StatusIdle, StatusReady, StatusPaused] ->
+                    sessionAgent runner live meta >>= \case
+                        Left _ -> pure ()
+                        Right agent -> for_ agent.ctxMailbox $ \mb -> do
+                            when runner.srHost.hostCoordination.coEnabled mb.mbSync
+                            unread <- atomically (mb.mbUnread sess.mailCursor)
+                            wakers <- filterM (wakes meta) [e | e <- unread, isWakingMail e.envFrom e.envBody]
+                            resumeOk <-
+                                if meta.smStatus == StatusPaused
+                                    then agentBoolOption runner meta Base.resumeOnAnyMail
+                                    else pure True
+                            when (not (null wakers) && resumeOk) $ start live agent sess meta
+            _ -> pure ()
+  where
+    wakes :: SessionMeta -> Envelope -> IO Bool
+    wakes meta e = do
+        senderParent <- case e.envFrom of
+            FromSession from _ -> (>>= (.smParent) . snd) <$> runner.srHost.hostBackend.sbLoadMeta from
+            _ -> pure Nothing
+        agentWakesOn runner meta (senderWakeKindIn (MailLineage meta.smSessionId meta.smParent senderParent) e.envFrom)
+
+    start :: LiveSession -> RunnerAgent -> Session -> SessionMeta -> IO ()
+    start live agent sess meta =
+        sessionNodeFor runner live meta >>= \case
+            Left _ -> pure ()
+            Right node ->
+                prepareParams runner live node Map.empty >>= \case
+                    Left _ -> pure ()
+                    Right overlay
+                        | not (null (missingRequiredParams node agent overlay)) -> pure ()
+                        | meta.smStatus == StatusIdle || null sess.turns ->
+                            -- Nothing is pending: the mail is the next user turn.
+                            mailTurn agent sess >>= \case
+                                Nothing -> pure ()
+                                Just sess' ->
+                                    store runner live meta sess' StatusReady Nothing >>= \case
+                                        Left _ -> pure ()
+                                        Right meta' -> void $ startRun runner live UntilBlocked overlay sess' meta'
+                        -- A turn is pending already: the run's own receive
+                        -- points fold the mail in.
+                        | otherwise -> void $ startRun runner live UntilBlocked overlay sess meta
+
+    mailTurn :: RunnerAgent -> Session -> IO (Maybe Session)
+    mailTurn agent sess = do
+        (sess1, envelopes) <- receiveMailForTurn agent False sess
+        case mailQuery envelopes of
+            Nothing -> pure Nothing
+            Just query -> do
+                sPrompt <- agent.sysPrompt
+                sTools <- agent.sysTools
+                tid <- newTurnId
+                let turn = UserTurn (UserTurnContent sPrompt sTools (Just query) [] envelopes) Nothing
+                pure $ Just sess1{turns = turn : sess1.turns, turnId = tid}
+
+{- | Tell the parent of a detached helper that one of its runs stopped
+(§4.5): 'HelperReport' mail with the status and, when the run ended on a
+final answer, that answer (or the failure's detail). Nothing is sent for a
+session that is not a detached helper, for a reference with @"report":
+"none"@, or for a run that stopped paused, on deferred calls, or with more
+to do (a client stepping it one step at a time) unless it was cancelled:
+then the parent is told it stopped. The report
+counts as @child@ mail for the parent's @wakeOn@. When the parent's mailbox
+refuses it (full, or the hop limit is reached) the report is dropped and
+traced: the answer stays in the helper's session.
+
+Not to be called under the helper's lock holder's parent lock: it sends
+through 'serverMailRouter', which may start a run on the parent.
+-}
+reportRunStopped :: SessionRunner -> SessionId -> Bool -> IO ()
+reportRunStopped runner sid cancelled = guarded runner $
+    getSession runner sid >>= \case
+        Just (sess, meta)
+            | meta.smRelation == Just RelationDetached
+            , Just parent <- meta.smParent
+            , maybe ReportFinal (.hciReport) meta.smHelperCall == ReportFinal
+            , meta.smStatus `elem` ([StatusIdle, StatusFailed] <> [StatusReady | cancelled]) -> do
+                let answer = case meta.smStatus of
+                        StatusIdle -> truncateHelperAnswer sid <$> lastAnswer sess
+                        StatusFailed -> meta.smStatusDetail
+                        _ -> Nothing
+                    outgoing =
+                        Outgoing
+                            { outId = Nothing
+                            , outFrom = FromSession sid meta.smAgent
+                            , outPriority = Normal
+                            , outHops = runMailHops sess
+                            , outBody = HelperReport sid meta.smStatus answer
+                            }
+                (serverMailRouter runner).mrLookup parent >>= \case
+                    Nothing -> dropped parent "the parent session is gone"
+                    Just (_, mb) ->
+                        mb.mbSend outgoing >>= \case
+                            Right _ -> pure ()
+                            Left err -> dropped parent (Text.pack (show err))
+        _ -> pure ()
+  where
+    dropped parent reason = runTracer runner.srHost.hostTracer $ HostHelperReportDropped sid parent reason
+
+-- | The text of a session's most recent answer: its newest 'LlmTurn' that has some.
+lastAnswer :: Session -> Maybe Text
+lastAnswer sess =
+    case [txt | LlmTurn llm _ <- sess.turns, Just txt <- [llm.llmResponse.responseText], not (Text.null txt)] of
+        (txt : _) -> Just txt
+        [] -> Nothing
+
+{- | What follows a run's end, outside the session's lock: the report to the
+parent of a detached helper, and, when asked, a look at the mail that
+arrived after the run's last receive point.
+-}
+afterRunStopped :: SessionRunner -> SessionId -> Bool -> Bool -> IO ()
+afterRunStopped runner sid cancelled recheckMail = do
+    reportRunStopped runner sid cancelled
+    when recheckMail $ wakeOnMail runner sid
 
 {- | Every tracked call visible in the head turn, if it is a
 'PartialUserTurn' -- the only turn shape that still carries per-call state
@@ -1485,20 +1827,24 @@ sessionMailbox runner sid = do
 
 -- | Record a failed run: the last stored version, marked failed.
 failRun :: SessionRunner -> LiveSession -> Text -> IO ()
-failRun runner live reason = withMVar live.lsLock $ \_ -> do
-    ours <- stillHoldsRun runner live.lsSessionId
-    if ours
-        then do
-            loaded <- loadLatest runner live
-            for_ loaded $ \(sess, meta) ->
-                void $ store runner live meta sess StatusFailed (Just reason)
-            atomically $ writeTVar live.lsRun Nothing
-            releaseRun runner live.lsSessionId
-            emit runner live.lsSessionId $ SessionFailed reason
-            emit runner live.lsSessionId $ RunStopped StatusFailed
-        else -- Another process took the session over: what failed here is its
-        -- write meeting ours. The session is theirs, so nothing is stored.
-            stopLocally runner live
+failRun runner live reason = do
+    ours <- withMVar live.lsLock $ \_ -> do
+        ours <- stillHoldsRun runner live.lsSessionId
+        if ours
+            then do
+                loaded <- loadLatest runner live
+                for_ loaded $ \(sess, meta) ->
+                    void $ store runner live meta sess StatusFailed (Just reason)
+                atomically $ writeTVar live.lsRun Nothing
+                releaseRun runner live.lsSessionId
+                emit runner live.lsSessionId $ SessionFailed reason
+                emit runner live.lsSessionId $ RunStopped StatusFailed
+            else -- Another process took the session over: what failed here is its
+            -- write meeting ours. The session is theirs, so nothing is stored.
+                stopLocally runner live
+        pure ours
+    -- A detached helper's failure is reported to its parent with its detail.
+    when ours $ afterRunStopped runner live.lsSessionId False False
 
 -------------------------------------------------------------------------------
 -- Operations
@@ -1555,7 +1901,20 @@ createSessionWithTools runner parent owner slug message mode supplied security t
         Just node ->
             sessionToolClashes node tools >>= \case
                 clashes@(_ : _) -> pure $ Left $ ToolNameClash clashes
-                [] -> createSessionForNodeWith runner parent owner slug node Nothing security tools message mode supplied
+                [] -> do
+                    sid <- newSessionId
+                    -- A session a client creates under a parent is a session
+                    -- of its own next to it (@todos/helper-call-modes.md@
+                    -- §7.1): detached, and silent, since nothing asked for
+                    -- its answers.
+                    let origin = case parent of
+                            Nothing -> plainOrigin
+                            Just _ ->
+                                plainOrigin
+                                    { soRelation = Just RelationDetached
+                                    , soHelperCall = Just (helperCallInfo noNarrowing{snReport = ReportNone})
+                                    }
+                    createSessionForNodeAt runner sid parent owner slug node origin security tools message mode supplied
 
 {- | Change a session's delegation controls (e.g. revoke its session token)
 at any time, also while a run is active: the new value is stored with a
@@ -1577,35 +1936,62 @@ updateSessionSecurity runner sid change =
                         | n > 1 -> attempt live (n - 1)
                         | otherwise -> pure (Left (Conflict conflict))
 
-{- | Like 'createSessionSecured', given an already-resolved 'OSAgentNode'
-instead of a slug to look up on the host's root registry. Factored out for
-Phase 5 (@todos/os-as-standalone-server.md@ G10): a @prompt_agent_\<slug\>@
-call already has the exact (possibly narrowed) node it wants to run in
-hand, and must not go through 'lookupAgent', which only knows about
-root-registered agents, not a caller's own declared helpers.
-
-For a narrowed helper the built agent is passed through the given
-adjustment (its parameter overlay and inherited bindings) and kept as the
-session's agent, which then may not be evicted ('lsNarrowed').
+{- | How a new session comes to be, beyond its agent and its parent
+(@todos/helper-call-modes.md@ §4.6, §7.1).
 -}
-createSessionForNodeWith :: SessionRunner -> Maybe SessionId -> Maybe Text -> Text -> OSAgentNode -> Maybe (RunnerAgent -> RunnerAgent) -> SessionSecurity -> [Base.DeclaredToolSpec] -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
-createSessionForNodeWith runner parent owner slug node adjust security tools message mode supplied = do
-    sid <- newSessionId
+data SessionOrigin = SessionOrigin
+    { soRelation :: Maybe SessionRelation
+    -- ^ Its relation to its parent, recorded with it.
+    , soHelperCall :: Maybe HelperCallInfo
+    -- ^ What the helper call that creates it adds, as stored with the session.
+    , soAdjust :: Maybe (RunnerAgent -> RunnerAgent)
+    -- ^ The call's narrowing, applied to the built agent.
+    }
+
+-- | A session nothing narrows and with no recorded relation.
+plainOrigin :: SessionOrigin
+plainOrigin = SessionOrigin Nothing Nothing Nothing
+
+{- | Like 'createSessionSecured', given an already-resolved 'OSAgentNode'
+instead of a slug to look up on the host's root registry, a session id
+chosen by the caller (a detached helper's first message names its own
+session), and the session's origin. A @prompt_agent_\<slug\>@ call already
+has the exact (possibly narrowed) node it wants to run in hand, and must not
+go through 'lookupAgent', which only knows about root-registered agents, not
+a caller's own declared helpers (@todos/os-as-standalone-server.md@ G10).
+
+The agent built for a narrowed helper stays in memory for as long as the
+narrowing has a secret part ('lsNarrowed'): that part is stored nowhere, so
+an eviction would lose it. A narrowing without one is rebuilt from what is
+stored ('sessionAgent').
+-}
+createSessionForNodeAt :: SessionRunner -> SessionId -> Maybe SessionId -> Maybe Text -> Text -> OSAgentNode -> SessionOrigin -> SessionSecurity -> [Base.DeclaredToolSpec] -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
+createSessionForNodeAt runner sid parent owner slug node origin security tools message mode supplied = do
+    let adjust = origin.soAdjust
     withLive runner sid $ \live -> do
       -- Always from the node in hand: a helper that is not also a root
       -- agent is unknown to 'lookupAgent', and 'sessionAgent' below would
       -- refuse it (sending the call back to the in-tool path, which knows
       -- neither the session's owner nor its keys).
       agentOwner <- rootOwner runner owner parent
-      built <- newAgent runner live agentOwner tools node
+      built <- newAgent runner live agentOwner tools origin.soRelation node
       atomically $ do
           writeTVar live.lsAgent (Just (maybe built ($ built) adjust))
-          when (isJust adjust) $ writeTVar live.lsNarrowed True
+          when (isJust adjust && maybe True (.hciSecretPart) origin.soHelperCall) $ writeTVar live.lsNarrowed True
       prepareParams runner live node supplied >>= \case
             Left err -> pure (Left err)
             Right overlay -> do
                 now <- getCurrentTime
-                let meta0 = (freshSessionMeta sid now){smAgent = Just slug, smOwner = owner, smParent = parent, smSecurity = security, smTools = tools}
+                let meta0 =
+                        (freshSessionMeta sid now)
+                            { smAgent = Just slug
+                            , smOwner = owner
+                            , smParent = parent
+                            , smSecurity = security
+                            , smTools = tools
+                            , smRelation = origin.soRelation
+                            , smHelperCall = origin.soHelperCall
+                            }
                 sessionAgent runner live meta0 >>= \case
                     Left err -> pure (Left err)
                     Right agent -> case missingRequiredParams node agent overlay of
@@ -1700,7 +2086,7 @@ postMessage runner sid message mode supplied =
                                             case mode of
                                                 Nothing -> pure (Right meta)
                                                 Just m ->
-                                                    agentNodeFor runner meta >>= \case
+                                                    sessionNodeFor runner live meta >>= \case
                                                         Left err -> pure (Left err)
                                                         Right node ->
                                                             prepareParams runner live node supplied >>= \case
@@ -1725,7 +2111,7 @@ postMessage runner sid message mode supplied =
                              in if not acceptable
                                     then pure $ Left $ NotAcceptingMessages sid status
                                     else
-                                        agentNodeFor runner meta >>= \case
+                                        sessionNodeFor runner live meta >>= \case
                                             Left err -> pure (Left err)
                                             Right node ->
                                                 prepareParams runner live node supplied >>= \case
@@ -1772,7 +2158,7 @@ resume :: SessionRunner -> SessionId -> RunMode -> Map ParamName Aeson.Value -> 
 resume runner sid mode supplied =
     withLive runner sid $ \live ->
         withIdle runner live $ \sess meta ->
-            agentNodeFor runner meta >>= \case
+            sessionNodeFor runner live meta >>= \case
                 Left err -> pure (Left err)
                 Right node ->
                     prepareParams runner live node supplied >>= \case
@@ -1815,7 +2201,7 @@ completeCall runner token result autoResume supplied = do
             host.hostBackend.sbLoadMeta sid >>= \case
                 Nothing -> pure $ Left $ UnknownSession sid
                 Just (_, meta) ->
-                    agentNodeFor runner meta >>= \case
+                    sessionNodeFor runner live meta >>= \case
                         Left err -> pure (Left err)
                         Right node ->
                             prepareParams runner live node supplied >>= \case
@@ -1891,16 +2277,26 @@ results are applied, and the session is stored with the status its turns
 imply. The session keeps its agent, with a fresh engine on the next run.
 -}
 cancelRun :: SessionRunner -> SessionId -> IO (Either RunnerError SessionMeta)
-cancelRun runner sid = do
+cancelRun runner sid = cancelRunWith True runner sid
+
+{- | 'cancelRun', saying whether the stop is reported to the parent of a
+detached helper (@todos/helper-call-modes.md@ §4.5). A delete that cancels
+the runs below a session does not report them: the report would start a run
+on the very session being deleted.
+-}
+cancelRunWith :: Bool -> SessionRunner -> SessionId -> IO (Either RunnerError SessionMeta)
+cancelRunWith report runner sid = do
     mRun <- maybe (pure Nothing) (readTVarIO . (.lsRun)) =<< lookupLive runner sid
     case mRun of
         Nothing -> noRun
         Just handle -> do
             -- Not under the lock: the run takes it to store its steps.
             cancel handle
-            withLive runner sid $ \live -> do
+            (tornDown, result) <- withLive runner sid $ \live -> do
                 owned <- readTVarIO live.lsRun
-                if owned /= Just handle then current live else tearDown live
+                if owned /= Just handle then (,) False <$> current live else (,) True <$> tearDown live
+            when (report && tornDown) $ afterRunStopped runner sid True False
+            pure result
   where
     -- The cancelled run had already stopped (and maybe another started).
     current live =
@@ -2033,7 +2429,7 @@ sendMail runner sid owner priority body =
                         resumeOk <- agentBoolOption runner meta Base.resumeOnAnyMail
                         wakes <- agentWakesOn runner meta (senderWakeKind (FromUser owner))
                         when (resumeOk && wakes) $
-                            agentNodeFor runner meta >>= \case
+                            sessionNodeFor runner live meta >>= \case
                                 Left _ -> pure ()
                                 Right node ->
                                     prepareParams runner live node Map.empty >>= \case
@@ -2170,7 +2566,7 @@ setSessionParams :: SessionRunner -> SessionId -> Map ParamName Aeson.Value -> I
 setSessionParams runner sid supplied =
     withLive runner sid $ \live ->
         withIdle runner live $ \sess meta ->
-            agentNodeFor runner meta >>= \case
+            sessionNodeFor runner live meta >>= \case
                 Left err -> pure (Left err)
                 Right node -> do
                     let messageScoped =
@@ -2418,14 +2814,27 @@ recoverSession runner sid = withLive runner sid $ \live -> do
         loadLatest runner live >>= \case
             Just (sess, meta) | meta.smStatus == StatusRunning -> do
                 lost <- lostRequiredParams runner live meta
-                let (failedSess, failedIds) = failRunningCalls (TextResponse (lostParamsMessage lost)) sess
+                -- A narrowed helper whose secret bindings died with the
+                -- process does not run again (§4.6 of
+                -- @todos/helper-call-modes.md@): fail closed.
+                noAgent <- (== Nothing) . fmap (const ()) <$> readTVarIO live.lsAgent
+                let narrowingLost = noAgent && maybe False (.hciSecretPart) meta.smHelperCall
+                    (failedSess, failedIds) = failRunningCalls (TextResponse (lostParamsMessage lost)) sess
                     (stored, detail)
+                        | narrowingLost = (sess, Just narrowingLostDetail)
                         | null lost || null failedIds = (sess, Nothing)
                         | otherwise = (failedSess, Just ("params_required: " <> Text.intercalate ", " lost))
-                store runner live meta stored (sessionStatusOf stored) detail >>= \case
+                    status
+                        | narrowingLost = StatusFailed
+                        | otherwise = sessionStatusOf stored
+                store runner live meta stored status detail >>= \case
                     Right _ -> do
-                        for_ detail $ \_ ->
-                            runTracer runner.srHost.hostTracer $ HostRecoveredParamsRequired meta.smSessionId lost
+                        if narrowingLost
+                            then do
+                                runTracer runner.srHost.hostTracer $ HostNarrowingLost meta.smSessionId
+                                void $ async $ reportRunStopped runner meta.smSessionId False
+                            else for_ detail $ \_ ->
+                                runTracer runner.srHost.hostTracer $ HostRecoveredParamsRequired meta.smSessionId lost
                         pure (Just meta.smSessionId)
                     -- The previous owner may still be writing its last step.
                     Left _ | n > 1 -> attempt live (n - 1)
@@ -2626,6 +3035,11 @@ deleteSession runner sid mode =
         Just (_, meta) -> do
             tree <- descendantsFirst [sid]
             ancestors <- ancestorsOf meta
+            -- @cancel_running@: the runs below the session are cancelled
+            -- first, when the session itself and what is above it are free.
+            when (mode == DeleteCancellingRuns) $ do
+                above <- filterM hasActiveRun (sid : ancestors)
+                when (null above) $ cancelBelow (filter (/= sid) tree)
             busy <- filterM hasActiveRun (tree <> ancestors)
             case busy of
                 (owner : _) -> pure $ Left $ RunInProgress owner
@@ -2634,8 +3048,24 @@ deleteSession runner sid mode =
                         counts <- mapM host.hostContinuations.csCountSession tree
                         pure $ Right $ DeletionPlan tree (sum counts) True
                     DeleteForReal -> deleteAll tree 0
+                    DeleteCancellingRuns -> deleteAll tree 0
   where
     host = runner.srHost
+
+    -- Cancel the runs of these sessions, unreported, and give the calls
+    -- they were waiting on (cancelled with them) a moment to wind down.
+    cancelBelow :: [SessionId] -> IO ()
+    cancelBelow sessions = do
+        running <- filterM hasActiveRun sessions
+        forM_ running $ \s -> void $ cancelRunWith False runner s
+        let settle :: Int -> IO ()
+            settle n = do
+                still <- filterM hasActiveRun sessions
+                unless (null still || n <= 0) $ do
+                    forM_ still $ \s -> void $ cancelRunWith False runner s
+                    threadDelay 50_000
+                    settle (n - 1)
+        unless (null running) $ settle 100
 
     deleteAll [] removed = pure $ Right $ DeletionPlan [] removed False
     deleteAll (s : rest) removed = do
@@ -2671,11 +3101,15 @@ deleteSession runner sid mode =
                 others <- go (s : seen <> below) rest
                 pure $ nub (below <> [s] <> others)
 
+    -- The sessions above whose calls write into this one: the chain of
+    -- call\/return parents. A detached helper is not written by its
+    -- parent's calls, so the chain stops at one, and such a helper (or
+    -- anything below it) can be deleted while its parent runs.
     ancestorsOf :: SessionMeta -> IO [SessionId]
     ancestorsOf = go []
       where
         go seen m = case m.smParent of
-            Just p | p `notElem` seen -> do
+            Just p | p `notElem` seen, m.smRelation /= Just RelationDetached -> do
                 loaded <- host.hostBackend.sbLoadMeta p
                 case loaded of
                     Just (_, pm) -> (p :) <$> go (p : seen) pm

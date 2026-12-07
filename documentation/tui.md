@@ -294,6 +294,14 @@ When agents call other agents as tools (via `prompt_agent_<slug>`), the subcall 
 
 ### Visual Hierarchy
 
+A helper called with the `detached` call mode (see
+[Detached helpers](agents-server.md#detached-helpers)) is a conversation of
+its own under its parent, tagged `[detached]` in the list. It stays after the
+parent's turn ends, and you can open it and type into it like any other
+conversation. Its reports show in the parent's conversation as `[helper
+"<agent>" (session ...) stopped: <status>]` followed by its answer, and mail
+sent with `interrupt` is marked `, interrupt` in its `[mail ...]` header.
+
 Subcall conversations are displayed with tree-branch styling to show parent-child relationships:
 
 ```

@@ -784,6 +784,10 @@ whole `Session`, snapshotted after every step, purely for the TUI's
 benefit): there is no runner-event equivalent. Phase 5 gives a real
 sub-agent session its own `SessionUpdated` events instead, once
 `prompt_agent_*` spawns through `spawnSession` rather than running inline.
+A call with the `detached` call mode takes the same hook and does not wait:
+the child is recorded with `smRelation = Just RelationDetached`, talks to its
+parent by mail (`message_parent`, `helpers`), and reports each run end as a
+`HelperReport` (`documentation/agents-server.md`, Detached helpers).
 
 ### The Runner's Event Stream
 

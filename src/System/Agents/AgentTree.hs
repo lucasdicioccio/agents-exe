@@ -106,7 +106,9 @@ import qualified System.FilePath as FilePath
 -- Import ToolLoader qualified to avoid name collisions with LoadingError
 import qualified System.Agents.AgentTree.ToolLoader as ToolLoader
 import System.Agents.AgentTree.Trace
+import System.Agents.Session.Types (CallMode (..), HelperReportMode (..))
 import qualified System.Agents.Tools.Bindings as Bindings
+import qualified System.Agents.Tools.Helpers as Helpers
 import System.Agents.Tools.Bindings.Types (AgentAddress (..), BindingValue, ScopedBinding (..))
 import System.Agents.Tools.Context (ToolExecutionContext (..))
 import qualified System.Agents.Tools.IO as IOTools
@@ -435,13 +437,12 @@ data Props = Props
     -- ^ Path to API keys file (for resolving ApiKey secret sources)
     , rootAgentFile :: FilePath
     , interactiveTracer :: Tracer IO TreeTrace
-    , agentToTool :: OSAgentNode -> AgentSlug -> AgentId -> Maybe (Map ParamName BindingValue) -> Bool -> ToolRegistration
-    {- ^ Function to create a tool registration from an agent node. The
-    'with' map, when present, is this reference's @with@
-    (@todos/tool-partial-application.md@, §7): 'Nothing' for a child
-    reached through a toolDirectory, which gets no reference site to hang
-    one on. The 'Bool' is whether this reference is narrowable (§8, Phase
-    6): 'True' for a child reached through a toolDirectory.
+    , agentToTool :: OSAgentNode -> AgentSlug -> AgentId -> AgentsBase.HelperRef -> ToolRegistration
+    {- ^ Function to create a tool registration from an agent node, given
+    what the reference to it says ('AgentsBase.HelperRef'): its @with@
+    (@todos/tool-partial-application.md@, §7; none for a child reached
+    through a toolDirectory), whether it is narrowable (§8, Phase 6), and
+    its call modes (@todos/helper-call-modes.md@ §2).
     -}
     , sessionCatalog :: SessionCatalog
     -- ^ Sessions visible to session introspection capabilities (e.g., @list-sessions@)
@@ -856,11 +857,37 @@ wireAgentTools props graph nodeMap (nodeSlug, node) =
 
             withErrors <- concat <$> mapM (\(n, mw, _) -> checkWith node n mw) validExtras
 
+            -- Call modes (@todos/helper-call-modes.md@ §2): the reference's
+            -- @call-modes@, else this agent's @helperCallModes@, else
+            -- @["return"]@.
+            let refs = Maybe.fromMaybe [] (extraAgents node.nodeConfig)
+                refFor helperSlug = List.find (\r -> r.extraAgentSlug == helperSlug) refs
+                helperRef helperNode mWith narrowable =
+                    let mRef = refFor (slug (osNodeConfig helperNode))
+                     in AgentsBase.HelperRef
+                            { AgentsBase.hrWith = mWith
+                            , AgentsBase.hrNarrowable = narrowable
+                            , AgentsBase.hrCallModes =
+                                AgentsBase.resolveCallModes
+                                    (mRef >>= AgentsBase.extraAgentCallModes)
+                                    (AgentsBase.helperCallModes node.nodeConfig)
+                            , AgentsBase.hrReport = Maybe.fromMaybe ReportFinal (mRef >>= AgentsBase.extraAgentReport)
+                            }
+                helperRefs = [(helperNode, helperRef helperNode mWith narrowable) | (helperNode, mWith, narrowable) <- allHelpers]
+
             -- Create tool registrations for helper agents
             let helperTools =
-                    [ props.agentToTool helperNode (slug (osNodeConfig helperNode)) (osNodeAgentId helperNode) mWith narrowable
-                    | (helperNode, mWith, narrowable) <- allHelpers
+                    [ props.agentToTool helperNode (slug (osNodeConfig helperNode)) (osNodeAgentId helperNode) ref
+                    | (helperNode, ref) <- helperRefs
                     ]
+
+            -- The @helpers@ tool (§4.3) comes with the detached mode: an
+            -- agent gets it when one of its helpers may be called detached,
+            -- or when it has the @spawn-session@ capability.
+            let canDetach =
+                    any (\(_, ref) -> CallDetached `elem` ref.hrCallModes) helperRefs
+                        || agentHasSpawnSession node.nodeConfig
+                detachedTools = [Helpers.helpersTool | canDetach]
 
             -- describe_agent (§8.2, Phase 6): one tool per agent that has
             -- helpers, letting its own model discover what is still open
@@ -883,9 +910,17 @@ wireAgentTools props graph nodeMap (nodeSlug, node) =
                     ]
 
             -- Atomically append helper tools to the node's tools TVar
-            atomically $ modifyTVar' (osNodeTools osNode) (\existingTools -> existingTools ++ helperTools ++ describeTools ++ deriveTools)
+            atomically $ modifyTVar' (osNodeTools osNode) (\existingTools -> existingTools ++ helperTools ++ describeTools ++ deriveTools ++ detachedTools)
 
             pure withErrors
+
+-- | Whether an agent lists the @spawn-session@ System Toolbox capability.
+agentHasSpawnSession :: Agent -> Bool
+agentHasSpawnSession agent =
+    or
+        [ AgentsBase.SystemToolSpawnSession `elem` box.systemToolboxCapabilities
+        | AgentsBase.SystemToolbox box <- Maybe.fromMaybe [] (builtinToolboxes agent)
+        ]
 
 {- | Checks one extra-agents reference's @with@ (§7, Phase 5): every key
 must be a parameter the child declares, and every required session-scope

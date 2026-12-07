@@ -176,6 +176,7 @@ library agents-lib
                     , System.Agents.Tools.SystemToolbox.Types
                     , System.Agents.Tools.SystemToolbox.ToolCallStatus
                     , System.Agents.Tools.SystemToolbox.Mail
+                    , System.Agents.Tools.Helpers
                     , System.Agents.Tools.Trace
                     , System.Agents.Tools.Validation
                     , System.Agents.LLMs.OpenAI
@@ -633,6 +634,7 @@ test-suite agents-tests
                     , OpenAIStreamTests
                     , ProtocolTests
                     , RunnerTests
+                    , HelperCallModesTests
                     , RunnerCoordinationTests
                     , HostClientTests
                     , HttpClientTests

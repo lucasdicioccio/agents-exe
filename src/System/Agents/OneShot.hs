@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -32,16 +33,23 @@ module System.Agents.OneShot (
 
     -- * Agent-to-agent (session-mailbox Phase 4), exposed for testing
     oneShotSpawnSession,
+    SpawnEnv (..),
+    newSpawnEnv,
 ) where
 
 import Control.Concurrent.Async (Async, async, cancel)
-import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO)
-import Control.Exception (Exception, finally)
+import qualified Control.Applicative as Applicative
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, retry)
+import Control.Exception (Exception, SomeAsyncException, SomeException, displayException, finally, fromException, throwIO, try)
+import Control.Monad (unless, when)
+import Data.Dynamic (fromDynamic)
+import Data.Foldable (for_)
+import qualified Data.Map.Strict as Map
+import qualified Data.Text as Text
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Foldable (traverse_)
-import qualified Data.List as List
 import qualified Data.Maybe as Maybe
 import Data.Text (Text)
 import qualified Data.Text.Encoding as Text
@@ -50,6 +58,7 @@ import Prod.Tracer (Tracer (..))
 import System.IO (stderr)
 
 import System.Agents.AgentFactory (
+    AgentDeps (..),
     AgentRole (..),
     Trace (..),
     buildAgent,
@@ -70,6 +79,9 @@ import qualified System.Agents.LLMs.OpenAI as OpenAI
 import System.Agents.Media.Types (MediaAttachment)
 import System.Agents.Session.Base
 import System.Agents.Session.Loop
+import qualified System.Agents.Tools.Bindings as Bindings
+import System.Agents.Tools.Bindings.Types (Binding (..), BindingValue (..), ScopedBinding (..), WhenUnbound (..))
+import qualified System.Agents.Tools.Helpers as Helpers
 import System.Agents.SessionStore (SessionStore)
 import qualified System.Agents.SessionStore as SessionStore
 
@@ -149,15 +161,16 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
     -- as threads with their own in-memory mailbox, tracked here so they can
     -- be cancelled together with the root, the same way background calls
     -- already are via 'withEngineShutdown' inside 'runUntilBlocked'.
-    router <- newMailRouter
-    spawnedVar <- newTVarIO []
+    spawnEnv <- newSpawnEnv store tracer loadedApiKeys
+    let router = spawnEnv.seRouter
+        spawnedVar = spawnEnv.seSpawned
 
     agentWithQuery <-
         agentSetQuery (UserQuery query []) $
             agentWithSessionProgress (config.onSessionProgress convId) $
                 agent1
     let agent =
-            withSpawnSession (oneShotSpawnSession store tracer loadedApiKeys router spawnedVar session0.sessionId node) $
+            withSpawnSession (oneShotSpawnSession spawnEnv session0.sessionId node) $
                 withMailRouter router $
                     agentWithQuery
     registerOwnMailbox router session0.sessionId Nothing agent
@@ -349,51 +362,198 @@ registerOwnMailbox :: MailRouter -> SessionId -> Maybe SessionId -> Agent r -> I
 registerOwnMailbox router sid mParent agent = case agent.ctxMailbox of
     Nothing -> pure ()
     Just mb -> do
-        _ <- router.mrRegister sid (MailboxInfo Nothing mParent "running" MailScopeSubtree MailScopeChildren) mb
+        _ <- router.mrRegister sid (MailboxInfo Nothing mParent "running" MailScopeSubtree MailScopeChildren Nothing) mb
         pure ()
 
 -- | Cancel every session thread started by 'oneShotSpawnSession' for this run.
 cancelSpawnedSessions :: TVar [Async ()] -> IO ()
 cancelSpawnedSessions spawnedVar = readTVarIO spawnedVar >>= mapM_ cancel
 
-{- | The @run@ front-end's @spawn-session@ hook (@todos/session-mailbox.md@,
-Phase 4, §5): @<slug>@ is resolved among the caller's own declared helpers
-(@'osNodeChildren'@), the same universe @prompt_agent_\<slug\>@ draws from,
-narrowed the same way a fresh call/return sub-agent is built (via
-'nodeToAgent') -- unlike the server's @spawn-session@, which resolves
-against every agent the host knows about, since @run@ has no such registry.
+{- | What the @run@ front-end keeps for its detached helper sessions
+(@todos/helper-call-modes.md@ §7.6): they live in this process's memory and
+die with the root.
+-}
+data SpawnEnv = SpawnEnv
+    { seStore :: SessionStore
+    , seTracer :: Tracer IO Trace
+    , seApiKeys :: LoadedApiKeys
+    , seRouter :: MailRouter
+    , seSpawned :: TVar [Async ()]
+    -- ^ Every helper thread, cancelled with the root ('cancelSpawnedSessions').
+    , seHelpers :: TVar (Map.Map SessionId (Async (), SessionSummary))
+    -- ^ Each helper's thread and what @helpers {"op": "status"}@ says of it.
+    }
 
-The child runs as its own thread with its own in-memory mailbox, tracked in
-'spawnedVar' so 'runOneShotWithConfig' can cancel it alongside the root
-(the spec's "a thread ... cancelled with the root like background calls
-are"). It is not call\/return: this returns as soon as the child session
-exists, without waiting for (or ever returning) its answer, which arrives
-by mail instead.
+-- | A fresh 'SpawnEnv', with its own 'MailRouter' and no helper yet.
+newSpawnEnv :: SessionStore -> Tracer IO Trace -> LoadedApiKeys -> IO SpawnEnv
+newSpawnEnv store tracer loadedApiKeys = do
+    spawnedVar <- newTVarIO []
+    helpersVar <- newTVarIO Map.empty
+    router <- helperRouter helpersVar <$> newMailRouter
+    pure $ SpawnEnv store tracer loadedApiKeys router spawnedVar helpersVar
+
+{- | The run's 'MailRouter' with what the @helpers@ tool asks of it: a
+helper's summary as its thread last reported it, and stopping one by
+cancelling its thread (in @run@ a stopped helper is over: there is no
+stored session to start again).
+-}
+helperRouter :: TVar (Map.Map SessionId (Async (), SessionSummary)) -> MailRouter -> MailRouter
+helperRouter helpersVar router =
+    router
+        { mrSummary = \sid -> fmap snd . Map.lookup sid <$> readTVarIO helpersVar
+        , mrStop = \sid ->
+            (Map.lookup sid <$> readTVarIO helpersVar) >>= \case
+                Nothing -> pure (Left "unknown helper session")
+                Just (thread, summary) -> do
+                    cancel thread
+                    pure $ Right $ if summary.ssumStatus == "running" then "stopped" else summary.ssumStatus
+        }
+
+{- | The @run@ front-end's hook for a detached helper
+(@todos/helper-call-modes.md@ §4.1, §7.6): @prompt_agent_\<slug\> {"mode":
+"detached"}@ and the @spawn-session@ capability both come here. The helper
+is the node the calling tool hands over, else one found by slug below the
+caller, at any depth. It is narrowed as the call says, the same way an
+in-tool call narrows its helper.
+
+The child runs as its own thread with its own in-memory mailbox, tracked so
+that it is cancelled with the root. This returns as soon as the child
+exists. The child gets the header and the @message_parent@ tool; each time
+its run ends, its answer is mailed to its parent as a 'HelperReport', and it
+then waits for mail (its parent's @helpers {"op": "send"}@) to run again. A
+root that wants the answers waits for them (@helpers {"op": "wait"}@): the
+process ends with the root's run.
 -}
 oneShotSpawnSession ::
-    SessionStore ->
-    Tracer IO Trace ->
-    LoadedApiKeys ->
-    MailRouter ->
-    TVar [Async ()] ->
+    SpawnEnv ->
     SessionId ->
     OSAgentNode ->
     Text ->
+    SubagentNarrowing ->
     Text ->
     IO (Either Text SessionId)
-oneShotSpawnSession store tracer loadedApiKeys router spawnedVar ownSid node slug text =
-    case List.find (\child -> Base.slug child.osNodeConfig == slug) node.osNodeChildren of
+oneShotSpawnSession env ownSid node slug narrowing text =
+    case (narrowing.snNode >>= fromDynamic) Applicative.<|> findHelper node.osNodeChildren of
         Nothing -> pure $ Left ("no such helper: " <> slug)
-        Just childNode -> do
-            childConvId <- newConversationId
-            childSession <- Session [] <$> newSessionId <*> pure Nothing <*> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0
-            childAgent0 <- nodeToAgent store Nothing childConvId tracer loadedApiKeys childNode
-            childAgentWithQuery <- agentSetQuery (UserQuery text []) childAgent0
-            let childAgent =
-                    withSpawnSession (oneShotSpawnSession store tracer loadedApiKeys router spawnedVar childSession.sessionId childNode) $
-                        withMailRouter router $
-                            childAgentWithQuery
-            registerOwnMailbox router childSession.sessionId (Just ownSid) childAgent
-            a <- async $ () <$ runUntilBlocked childConvId childAgent childSession
-            atomically $ modifyTVar' spawnedVar (a :)
-            pure $ Right childSession.sessionId
+        Just declared -> do
+            registered <- env.seRouter.mrList
+            let existing = [() | (_, info) <- registered, info.miParent == Just ownSid, info.miRelation == Just RelationDetached]
+                limit = Maybe.fromMaybe Base.defaultMaxDetachedHelpers (Base.maxDetachedHelpers node.osNodeConfig)
+            if length existing >= limit
+                then
+                    pure . Left $
+                        "this session already has "
+                            <> Text.pack (show (length existing))
+                            <> " detached helper sessions, the most it may have ("
+                            <> Text.pack (show limit)
+                            <> ")"
+                else start declared
+  where
+    findHelper :: [OSAgentNode] -> Maybe OSAgentNode
+    findHelper [] = Nothing
+    findHelper (c : cs)
+        | Base.slug c.osNodeConfig == slug = Just c
+        | otherwise = findHelper c.osNodeChildren Applicative.<|> findHelper cs
+
+    start :: OSAgentNode -> IO (Either Text SessionId)
+    start declared = do
+        childConvId <- newConversationId
+        childSession <- Session [] <$> newSessionId <*> pure Nothing <*> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0
+        let childSid = childSession.sessionId
+        -- Bindings addressed at the helper wrap a copy of its tools.
+        childNode <-
+            if null narrowing.snHere
+                then pure declared
+                else do
+                    rawTools <- readTVarIO declared.osNodeTools
+                    let toolBindings = [Binding (sbTool sb) (sbArg sb) (Literal (sbValue sb)) Omit | sb <- narrowing.snHere]
+                    wrapped <- newTVarIO (map (Bindings.applyBindings toolBindings) rawTools)
+                    pure declared{osNodeTools = wrapped}
+        let deps = (fileAgentDeps env.seStore env.seApiKeys){adSessionTools = [Helpers.messageParentTool]}
+        built <- buildAgent env.seTracer deps RootAgent childConvId childNode
+        let narrowedAgent =
+                built
+                    { ctxParams = Map.union narrowing.snWith built.ctxParams
+                    , ctxInheritedBindings = narrowing.snRest
+                    }
+            header = Helpers.detachedHelperHeader childSid ownSid (Just (Base.slug node.osNodeConfig))
+        childAgentWithQuery <- agentSetQuery (UserQuery (header <> text) []) narrowedAgent
+        let childAgent =
+                withSpawnSession (oneShotSpawnSession env childSid childNode) $
+                    withMailRouter env.seRouter $
+                        childAgentWithQuery
+            childSlug = Base.slug declared.osNodeConfig
+            info status =
+                MailboxInfo
+                    { miAgentSlug = Just childSlug
+                    , miParent = Just ownSid
+                    , miStatus = status
+                    , miMailScope = Maybe.fromMaybe MailScopeSubtree (Base.mailScope declared.osNodeConfig)
+                    , miInterruptScope = Maybe.fromMaybe MailScopeChildren (Base.interruptScope declared.osNodeConfig)
+                    , miRelation = Just RelationDetached
+                    }
+            setStatus :: Text -> Session -> IO ()
+            setStatus status sess = do
+                for_ childAgent.ctxMailbox $ \mb -> env.seRouter.mrRegister childSid (info status) mb
+                atomically $
+                    modifyTVar' env.seHelpers $
+                        Map.adjust (fmap (const (SessionSummary status (length sess.turns) (lastAnswer sess)))) childSid
+            report :: SessionStatus -> Maybe Text -> Session -> IO ()
+            report status answer sess =
+                when (narrowing.snReport == ReportFinal) $ do
+                    parent <- env.seRouter.mrLookup ownSid
+                    for_ parent $ \(_, mb) ->
+                        mb.mbSend
+                            Outgoing
+                                { outId = Nothing
+                                , outFrom = FromSession childSid (Just childSlug)
+                                , outPriority = Normal
+                                , outHops = runMailHops sess
+                                , outBody = HelperReport childSid status answer
+                                }
+            -- One run, its report, then the wait for the parent's next mail.
+            loop :: Session -> IO ()
+            loop sess = do
+                setStatus "running" sess
+                outcome <- try (runUntilBlocked childConvId childAgent sess)
+                case outcome of
+                    Left (e :: SomeException)
+                        | Maybe.isJust (fromException e :: Maybe SomeAsyncException) -> do
+                            setStatus "stopped" sess
+                            throwIO e
+                        | otherwise -> do
+                            setStatus "failed" sess
+                            report StatusFailed (Just (Text.pack (displayException e))) sess
+                    Right (Right paused) -> setStatus "waiting_external" paused
+                    Right (Left (_, finalSession)) -> do
+                        setStatus "idle" finalSession
+                        report StatusIdle (truncateHelperAnswer childSid <$> lastAnswer finalSession) finalSession
+                        next <- awaitMailTurn finalSession
+                        loop next
+            awaitMailTurn :: Session -> IO Session
+            awaitMailTurn sess = do
+                (sess1, envelopes) <- receiveMailForTurn childAgent True sess
+                case mailQuery envelopes of
+                    Nothing -> awaitMailTurn sess1
+                    Just query -> do
+                        sPrompt <- childAgent.sysPrompt
+                        sTools <- childAgent.sysTools
+                        tid <- newTurnId
+                        let turn = UserTurn (UserTurnContent sPrompt sTools (Just query) [] envelopes) Nothing
+                        pure sess1{turns = turn : sess1.turns, turnId = tid}
+        for_ childAgent.ctxMailbox $ \mb -> env.seRouter.mrRegister childSid (info "running") mb
+        thread <- async $ do
+            -- The thread's own entry exists before its first status update.
+            atomically $ readTVar env.seHelpers >>= \m -> unless (Map.member childSid m) retry
+            loop childSession
+        atomically $ do
+            modifyTVar' env.seSpawned (thread :)
+            modifyTVar' env.seHelpers (Map.insert childSid (thread, SessionSummary "running" 0 Nothing))
+        pure $ Right childSid
+
+-- | The text of a session's most recent answer: its newest 'LlmTurn' that has some.
+lastAnswer :: Session -> Maybe Text
+lastAnswer sess =
+    case [txt | LlmTurn llm _ <- sess.turns, Just txt <- [llm.llmResponse.responseText], not (Text.null txt)] of
+        (txt : _) -> Just txt
+        [] -> Nothing

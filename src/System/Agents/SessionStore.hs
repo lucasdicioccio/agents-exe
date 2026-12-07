@@ -39,6 +39,10 @@ module System.Agents.SessionStore (
     encodeSessionTools,
     decodeSessionTools,
     freshSessionMeta,
+    HelperCallInfo (..),
+    encodeHelperCall,
+    decodeHelperCall,
+    effectiveRelation,
     SessionQuery (..),
     allSessionsQuery,
     matchesQuery,
@@ -104,6 +108,7 @@ import Control.Exception (IOException, bracket, catch, try)
 import Control.Monad (filterM, forM, forM_, unless)
 import qualified Data.Aeson.Types as AesonTypes
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.ByteString.Lazy.Char8 as BSL
@@ -127,13 +132,18 @@ import System.IO.Error (ioeGetErrorString)
 
 import System.Agents.Base (ConversationId (..), DeclaredToolSpec)
 import System.Agents.Session.Types (
+    HelperReportMode (..),
     Session (..),
     SessionId (..),
+    SessionRelation (..),
     SessionStatus (..),
+    parseSessionRelation,
+    sessionRelationText,
     parseSessionStatus,
     sessionStatusOf,
     sessionStatusText,
  )
+import System.Agents.Tools.Bindings.Types (ScopedBinding)
 import System.Agents.Tools.Params.Types (ParamName)
 
 -------------------------------------------------------------------------------
@@ -233,8 +243,76 @@ data SessionMeta = SessionMeta
     always deferred. Fixed at creation, inherited by a fork, persisted so a
     restarted host rebuilds the session's agent with them.
     -}
+    , smRelation :: Maybe SessionRelation
+    {- ^ How the session relates to its parent (@todos/helper-call-modes.md@
+    §7.1): a call\/return helper call, a detached helper, an archive.
+    'Nothing' for a root session and for rows stored before the column
+    existed; see 'effectiveRelation'.
+    -}
+    , smHelperCall :: Maybe HelperCallInfo
+    {- ^ What the helper call that created this session added to its agent
+    (§4.6): kept so that a host that rebuilds the agent (after a restart or
+    an eviction) narrows it the same way, or refuses to run it. Never
+    serialized to a client.
+    -}
     }
     deriving (Show, Eq)
+
+{- | The relation of a session to its parent, reading a session with a
+parent and no recorded relation as a call\/return child.
+-}
+effectiveRelation :: SessionMeta -> Maybe SessionRelation
+effectiveRelation m = case (m.smRelation, m.smParent) of
+    (Just rel, _) -> Just rel
+    (Nothing, Just _) -> Just RelationCall
+    (Nothing, Nothing) -> Nothing
+
+{- | The part of a helper call's narrowing that may be stored
+(@todos/helper-call-modes.md@ §4.6): bindings and @with@ values that are not
+secret, and whether a secret part existed. A secret value is never stored;
+a session whose secret part is no longer in memory does not run again
+(@narrowing_lost@): fail closed, never wider.
+-}
+data HelperCallInfo = HelperCallInfo
+    { hciHere :: [ScopedBinding]
+    -- ^ Non-secret bindings addressed at the helper itself.
+    , hciRest :: [ScopedBinding]
+    -- ^ Non-secret bindings addressed below the helper.
+    , hciWith :: Map ParamName Aeson.Value
+    -- ^ Non-secret resolved @with@ values.
+    , hciSecretPart :: Bool
+    -- ^ Whether the call also carried secret bindings or @with@ values.
+    , hciReport :: HelperReportMode
+    -- ^ For a detached helper: whether its run ends are mailed to its parent.
+    }
+    deriving (Show, Eq)
+
+instance Aeson.ToJSON HelperCallInfo where
+    toJSON h =
+        Aeson.object
+            [ "here" Aeson..= h.hciHere
+            , "rest" Aeson..= h.hciRest
+            , "with" Aeson..= h.hciWith
+            , "secret_part" Aeson..= h.hciSecretPart
+            , "report" Aeson..= h.hciReport
+            ]
+
+instance Aeson.FromJSON HelperCallInfo where
+    parseJSON = Aeson.withObject "HelperCallInfo" $ \o ->
+        HelperCallInfo
+            <$> (fromMaybe [] <$> o Aeson..:? "here")
+            <*> (fromMaybe [] <$> o Aeson..:? "rest")
+            <*> (fromMaybe Map.empty <$> o Aeson..:? "with")
+            <*> (fromMaybe False <$> o Aeson..:? "secret_part")
+            <*> (fromMaybe ReportFinal <$> o Aeson..:? "report")
+
+-- | The JSON kept in the @helper_call@ column.
+encodeHelperCall :: HelperCallInfo -> Text
+encodeHelperCall = TextEnc.decodeUtf8 . LByteString.toStrict . Aeson.encode
+
+-- | Read the @helper_call@ column back; anything unreadable is none.
+decodeHelperCall :: Text -> Maybe HelperCallInfo
+decodeHelperCall = Aeson.decodeStrict' . TextEnc.encodeUtf8
 
 {- | The delegation controls of a session (@todos/tool-partial-application.md@
 §5.1): @seal@ freezes its parameters against everyone but its owner, and a
@@ -289,6 +367,7 @@ instance Aeson.ToJSON SessionMeta where
             , "sealed" Aeson..= m.smSecurity.ssSealed
             ]
                 <> ["tools" Aeson..= m.smTools | not (null m.smTools)]
+                <> ["relation" Aeson..= rel | Just rel <- [effectiveRelation m]]
 
 instance Aeson.FromJSON SessionMeta where
     parseJSON = Aeson.withObject "SessionMeta" $ \v ->
@@ -305,6 +384,8 @@ instance Aeson.FromJSON SessionMeta where
             <*> (fromMaybe Map.empty <$> v Aeson..:? "params")
             <*> ((\sealed -> SessionSecurity (fromMaybe False sealed) Nothing) <$> v Aeson..:? "sealed")
             <*> (fromMaybe [] <$> v Aeson..:? "tools")
+            <*> v Aeson..:? "relation"
+            <*> v Aeson..:? "helper_call"
 
 -- | Metadata for a session that was never stored (version 0).
 freshSessionMeta :: SessionId -> UTCTime -> SessionMeta
@@ -322,6 +403,8 @@ freshSessionMeta sid now =
         , smParams = Map.empty
         , smSecurity = noSecurity
         , smTools = []
+        , smRelation = Nothing
+        , smHelperCall = Nothing
         }
 
 {- | The metadata an unconditional store ('sbStoreLabelled') writes, given the
@@ -349,6 +432,11 @@ data SessionQuery = SessionQuery
     , sqOwner :: Maybe Text
     , sqUpdatedBefore :: Maybe UTCTime
     , sqLimit :: Maybe Int
+    , sqRelation :: Maybe SessionRelation
+    {- ^ Only sessions with this relation to their parent
+    (@todos/helper-call-modes.md@ §7.1); @call@ also matches a session with
+    a parent and no recorded relation.
+    -}
     }
     deriving (Show, Eq)
 
@@ -361,6 +449,7 @@ instance Aeson.ToJSON SessionQuery where
             , "owner" Aeson..= sqOwner q
             , "updated_before" Aeson..= sqUpdatedBefore q
             , "limit" Aeson..= sqLimit q
+            , "relation" Aeson..= sqRelation q
             ]
 
 instance Aeson.FromJSON SessionQuery where
@@ -372,10 +461,11 @@ instance Aeson.FromJSON SessionQuery where
             <*> o Aeson..:? "owner"
             <*> o Aeson..:? "updated_before"
             <*> o Aeson..:? "limit"
+            <*> o Aeson..:? "relation"
 
 -- | A query matching every session.
 allSessionsQuery :: SessionQuery
-allSessionsQuery = SessionQuery Nothing Nothing Nothing Nothing Nothing Nothing
+allSessionsQuery = SessionQuery Nothing Nothing Nothing Nothing Nothing Nothing Nothing
 
 -- | Whether metadata matches a query's criteria (ignoring its limit).
 matchesQuery :: SessionQuery -> SessionMeta -> Bool
@@ -385,6 +475,7 @@ matchesQuery q m =
         && maybe True (\p -> m.smParent == Just p) q.sqParent
         && maybe True (\o -> m.smOwner == Just o) q.sqOwner
         && maybe True (m.smUpdatedAt <) q.sqUpdatedBefore
+        && maybe True (\r -> effectiveRelation m == Just r) q.sqRelation
 
 -- | Apply a query to metadata listed from a backend that cannot filter itself.
 applyQuery :: SessionQuery -> [SessionMeta] -> [SessionMeta]
@@ -468,7 +559,12 @@ fileSessionBackend (FileSessionStore path) =
     write :: SessionMeta -> Session -> IO ()
     write meta sess = do
         storeSession simpleStore (sessionIdToConversationId meta.smSessionId) sess
-        LByteString.writeFile (metaPath meta.smSessionId) (Aeson.encode meta)
+        -- The helper call is never part of the JSON a client reads, so the
+        -- sidecar adds it here; 'Aeson.FromJSON' reads it back.
+        let sidecar = case (Aeson.toJSON meta, meta.smHelperCall) of
+                (Aeson.Object o, Just call) -> Aeson.Object (KeyMap.insert "helper_call" (Aeson.toJSON call) o)
+                (value, _) -> value
+        LByteString.writeFile (metaPath meta.smSessionId) (Aeson.encode sidecar)
 
     storeLabelled :: SessionLabels -> SessionId -> Session -> IO ()
     storeLabelled labels sid sess = do
@@ -578,6 +674,12 @@ sessionMigrations =
         execute_ conn [sql| ALTER TABLE sessions ADD COLUMN security TEXT NOT NULL DEFAULT '{}' |]
     , Migration 6 $ \conn ->
         execute_ conn [sql| ALTER TABLE sessions ADD COLUMN tools TEXT NOT NULL DEFAULT '[]' |]
+    , -- Helper call modes (todos/helper-call-modes.md §7.1, §4.6): how a
+      -- session relates to its parent, and what its helper call added.
+      -- Both stay null for the sessions stored before.
+      Migration 7 $ \conn -> do
+        execute_ conn [sql| ALTER TABLE sessions ADD COLUMN relation TEXT |]
+        execute_ conn [sql| ALTER TABLE sessions ADD COLUMN helper_call TEXT |]
     ]
 
 -- | Create or migrate the SQLite session schema.
@@ -618,12 +720,12 @@ encodeSession = TextEnc.decodeUtf8 . LByteString.toStrict . Aeson.encode
 
 -- | Columns read into a 'SessionMeta', in 'MetaRow' order.
 metaColumns :: Text
-metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools"
+metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call"
 
-type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text)
+type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text)
 
 metaFromRow :: MetaRow -> Maybe SessionMeta
-metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools)) = do
+metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall)) = do
     uuid <- UUID.fromText sid
     pure
         SessionMeta
@@ -639,6 +741,8 @@ metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, u
             , smParams = fromMaybe Map.empty (Aeson.decodeStrict' (TextEnc.encodeUtf8 params))
             , smSecurity = decodeSecurity security
             , smTools = decodeSessionTools tools
+            , smRelation = relation >>= parseSessionRelation
+            , smHelperCall = helperCall >>= decodeHelperCall
             }
 
 -- | JSON-encode a map of session parameters for the @params@ column.
@@ -685,14 +789,15 @@ sqliteCompareAndStore conn meta sess = do
         columns =
             (now, encodeSession sess, meta.smAgent, sessionIdText <$> meta.smParent)
                 :. (meta.smOwner, sessionStatusText meta.smStatus, meta.smStatusDetail, encodeParams meta.smParams, encodeSecurity meta.smSecurity, encodeSessionTools meta.smTools)
+                :. (sessionRelationText <$> meta.smRelation, encodeHelperCall <$> meta.smHelperCall)
     rows <-
         if meta.smVersion == 0
             then
                 query
                     conn
                     [sql| INSERT INTO sessions
-                            (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools)
-                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                            (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools, relation, helper_call)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
                           ON CONFLICT(session_id) DO UPDATE SET
                             updated_at = excluded.updated_at,
                             json = excluded.json,
@@ -704,7 +809,9 @@ sqliteCompareAndStore conn meta sess = do
                             version = sessions.version + 1,
                             params = excluded.params,
                             security = excluded.security,
-                            tools = excluded.tools
+                            tools = excluded.tools,
+                            relation = excluded.relation,
+                            helper_call = excluded.helper_call
                           WHERE sessions.version = 0
                           RETURNING version, created_at |]
                     ((sid, now) :. columns)
@@ -713,7 +820,8 @@ sqliteCompareAndStore conn meta sess = do
                     conn
                     [sql| UPDATE sessions SET
                             updated_at = ?, json = ?, agent_slug = ?, parent_session_id = ?,
-                            owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?, tools = ?
+                            owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?, tools = ?,
+                            relation = ?, helper_call = ?
                           WHERE session_id = ? AND version = ?
                           RETURNING version, created_at |]
                     (columns :. (sid, meta.smVersion))
@@ -737,7 +845,10 @@ sqliteQuerySessions conn q
                     , (\p -> ("parent_session_id = ?", [toField (sessionIdText p)])) <$> q.sqParent
                     , (\o -> ("owner = ?", [toField o])) <$> q.sqOwner
                     , (\t -> ("updated_at < ?", [toField t])) <$> q.sqUpdatedBefore
+                    , relationCriterion <$> q.sqRelation
                     ]
+            relationCriterion RelationCall = ("(relation = ? OR (relation IS NULL AND parent_session_id IS NOT NULL))", [toField (sessionRelationText RelationCall)])
+            relationCriterion rel = ("relation = ?", [toField (sessionRelationText rel)])
             whereClause
                 | null criteria = ""
                 | otherwise = " WHERE " <> Text.intercalate " AND " (map fst criteria)
