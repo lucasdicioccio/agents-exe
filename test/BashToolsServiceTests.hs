@@ -166,7 +166,7 @@ mailTest =
         base <- sessionContext 1
         router <- newMailRouter
         mb <- newInMemoryMailbox
-        _ <- router.mrRegister base.ctxSessionId (MailboxInfo Nothing Nothing "running" MailScopeSubtree MailScopeChildren) mb
+        _ <- router.mrRegister base.ctxSessionId (MailboxInfo Nothing Nothing "running" MailScopeSubtree MailScopeChildren Nothing) mb
         let ctx = base{ctxMailRouter = Just router}
         pid <- startOk reg desc ctx
         -- the ready line is an event: it is mailed

@@ -195,6 +195,13 @@ data HostTrace
     | -- | A recovered session whose running calls were failed because these
       -- required parameters are no longer bound (see 'Runner.recoverOnStartup').
       HostRecoveredParamsRequired !SessionId ![Text]
+    | {- | A detached helper's report could not be delivered to its parent
+      (its mailbox is full, or the hop limit is reached): the answer stays
+      in the helper's session (@todos/helper-call-modes.md@ §4.5).
+      -}
+      HostHelperReportDropped !SessionId !SessionId !Text
+    | -- | A narrowed helper session lost its secret narrowing and was failed (§4.6).
+      HostNarrowingLost !SessionId
     | -- | @watch-session@ registrations re-registered at boot, by watch id
       -- (G11, @todos/os-as-standalone-server.md@; see 'Runner.recoverWatches').
       HostRecoveredWatches ![Text]

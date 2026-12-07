@@ -170,6 +170,13 @@ calls:
 Calls are addressed by the `tool_call_id` the model itself used (e.g.
 `call_abc`); the internal UUID also works.
 
+A background `prompt_agent_<slug>` call is still a call: one answer, and the
+helper's run is over when it is given. A helper that should live next to its
+caller and talk with it over several rounds is called with the `detached`
+call mode instead, which is not a disposition (a disposition says how a call
+that returns is run; a mode says what the call means). See
+[Detached helpers](agents-server.md#detached-helpers).
+
 `send-to-tool-call` takes `tool_call_id`, `text`, and optionally
 `expects_reply` and `interrupt`. It is `send-message` to the session of the
 helper, found from the call instead of from a session id, with the same mail

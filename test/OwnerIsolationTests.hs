@@ -150,7 +150,7 @@ keysHost port owners = do
                 , hostOwnerApiKeys = Map.fromList [(owner, loaded keys) | (owner, keys) <- owners]
                 }
     agentId <- AgentId <$> nextRandom
-    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child "parent" agentId Nothing True]
+    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child "parent" agentId (Base.plainHelperRef Nothing True)]
     pure (host, parent)
 
 {- | An OpenAI-compatible endpoint recording each request's model and

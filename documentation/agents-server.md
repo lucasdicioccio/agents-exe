@@ -52,6 +52,9 @@ cabal run agents-server -- \
 | `--set NAME=VALUE`, `--set-json NAME=JSON` | (none) | Set a process-scope parameter value, shared by every session. Repeatable. See [Parameters](#parameters). |
 | `--pin NAME=VALUE`, `--pin-json NAME=JSON` | (none) | Like `--set`, but sessions cannot override it. Repeatable. See [Parameters](#parameters). |
 
+A helper called `detached` runs next to its caller instead of inside one
+tool call: see [Detached helpers](#detached-helpers).
+
 Sub-agents (`prompt_agent_<slug>` calls) run as real sessions of their own:
 the child is created, stored in the same database and linked to the calling
 session as its parent (`smParent` / `GET /v1/sessions?parent=`), *before*
@@ -376,6 +379,137 @@ the run applies it either way.
 
 ---
 
+## Detached helpers
+
+A call to a helper agent (`prompt_agent_<slug>`) has a **call mode**. The
+agent file says which modes a helper allows, and the call picks one.
+
+```json
+{ "extraAgents": [
+    { "slug": "reviewer", "path": "reviewer.json",
+      "call-modes": ["return", "detached"] } ] }
+```
+
+| key | where | meaning |
+|---|---|---|
+| `call-modes` | an `extraAgents` reference | A non-empty list among `return`, `detached`, `tail`. The first one is the default. |
+| `helperCallModes` | the agent | The same list, for every helper that does not say otherwise (a helper found through `toolDirectory` has no reference). |
+| `report` | an `extraAgents` reference | `"final"` (default) or `"none"`: whether the helper, called detached, mails its parent each time one of its runs stops. |
+| `maxDetachedHelpers` | the agent | How many live (not deleted) detached helper sessions one session may have. Default 8. |
+
+With nothing set, every helper allows `["return"]` and its tool schema is
+exactly what it was. With more than one mode the tool gains an optional
+`mode` argument; with exactly one there is nothing to choose and no
+argument. `tail` is parsed and refused when called: it comes with tail calls
+and compaction (`todos/helper-call-modes.md`, Delivery 2).
+
+* **`return`**: the helper runs to its final answer, which is the tool
+  result. The child session has `"relation": "call"`. This is the sub-agent
+  call described above, under any `toolCallPolicyConfig` disposition.
+* **`detached`**: the helper runs in a session of its own next to the
+  caller's. The call returns at once:
+
+  ```json
+  { "mode": "detached", "session_id": "9c1e...", "agent": "reviewer",
+    "status": "running", "note": "This helper runs alongside you. ..." }
+  ```
+
+  The child session has `"relation": "detached"`. There are no `subcall.*`
+  events for it (they are a started/completed pair around a call that
+  returns); it is announced by `session.created`. Its first message is the
+  call's `what`, after a header saying whose helper it is and how its
+  answers travel.
+
+The mode brings two tools, added by the runtime and not listed in an agent
+file. In a tool list they carry the `io_` prefix of every built-in tool, as
+`io_prompt_agent_<slug>` does:
+
+* The helper gets **`message_parent`** `{"text", "expects_reply"?,
+  "interrupt"?}`: it writes to its direct parent before it is done, for
+  instance to ask a question. It is allowed whatever the helper's `mailScope`
+  and `interruptScope` say, `interrupt` included. That permission belongs to
+  the pair: `send-message` still follows the scopes, so a helper cannot
+  write to a grandparent or a sibling this way.
+* The parent (any agent with a helper that allows `detached`, or with the
+  `spawn-session` capability) gets **`helpers`**:
+
+  | `op` | arguments | result |
+  |---|---|---|
+  | `list` | | its detached helpers: session id, agent, status, unread reports |
+  | `send` | `session`, `text`, `expects_reply`?, `interrupt`? | a receipt and the helper's status; the text is the helper's next message. `interrupt` follows the parent's `interruptScope` (default `children`, so it is allowed) |
+  | `status` | `session` | status, turn count, the start of its last answer |
+  | `stop` | `session` | cancels the helper's run; the session stays |
+  | `wait` | `timeout_seconds`? | waits for mail, such as a helper's answer (the `wait` capability, for agents that do not list it) |
+
+**Reports.** Each time a detached helper's run stops, the server mails its
+parent a `helperReport` (`{tag, sessionId, status, answer}`): the status and,
+when the run ended on a final answer, that answer (cut at 16 KiB, with a
+line saying how to read the rest), or the detail of a failure. The parent's
+model reads it as:
+
+```
+[helper "reviewer" (session 9c1e...) stopped: idle]
+The migration drops an index that report_daily depends on.
+```
+
+So any agent can be used detached without knowing about mail: its final
+answer of each run is its message to the parent, and the parent's `helpers
+send` is its next user message. A run that stops `paused` or
+`waiting_external` is not reported. A parent whose mailbox is full, or a
+report past the hop limit, is dropped and logged
+(`sessions.helper_report_dropped`): the answer stays in the helper's
+session.
+
+**Waking.** Mail from another session, and a helper's report, start a run
+(`until_blocked`) on a recipient that is `idle` or `ready` with no run, when
+the sender's kind is in the recipient agent's `wakeOn`. The kind uses the
+lineage: mail from the recipient's parent is `parent`, mail from one of its
+children is `child`, anything else from a session is `peer`. The default
+`wakeOn` (`user`, `tool`, `parent`, `child`) therefore wakes a parent on its
+helper's mail and a helper on its parent's, and an agent can remove `child`
+to be left alone. A burst of mail costs one run: a run folds in everything
+unread. A `paused` recipient also needs `resumeOnAnyMail`; one that is
+`waiting_external` or `failed` is not woken, and the mail stays queued.
+Mail a user posts (`POST .../mail`) keeps its rule: it wakes a paused session
+only.
+
+**Hops.** `message_parent`, `helpers send` and reports are stamped with one
+more than the highest hop count among the agent mail folded into the
+sender's turns since its last message from a user (0 when there is none).
+With the mailbox's limit of 16 hops, a parent and a helper that keep
+answering each other stop after about eight rounds unless a user speaks.
+
+**Lifetime.**
+
+| event | a `call` child | a `detached` child |
+|---|---|---|
+| the parent's call is interrupted or times out | cancelled | (there is no call) |
+| the parent's run ends | | keeps running; its report wakes the parent |
+| the parent's run is cancelled | cancelled through the call | keeps running; stop it with `helpers stop`, `POST .../cancel`, or a delete |
+| the parent is deleted | deleted with it | deleted with it; refused while it runs unless `cancel_running=true` |
+| it is deleted while its parent runs | refused | allowed |
+| the server restarts | recovered | recovered; see below |
+
+**Narrowing across restarts.** What a call narrows (`bindings`, `with`,
+`as`) is stored with the child session when it is not secret, so a server
+that rebuilds the child's agent, after a restart or an eviction, narrows it
+the same way. A secret binding or `with` value is never stored. A child that
+had one and lost it with the process does not run again: it is marked
+`failed` with the detail `narrowing_lost` (requests on it answer `409
+narrowing_lost`), and a detached helper's parent gets a report saying so.
+This holds for `call` children too, which used to resume un-narrowed.
+
+The `spawn-session` capability takes the same path as a detached call: the
+helper is looked up among the caller's own helpers, at any depth, then
+among the server's agents; it gets the header, it reports, and it counts in
+`maxDetachedHelpers`. A session a client creates under a parent (`POST
+/v1/sessions` with `parent`) is `detached` too, with no header and no
+report.
+
+`GET /v1/sessions` takes `relation=call|detached|archive` next to `parent=`,
+and every session with a parent shows its `relation` (a session stored
+before the column existed reads as `call`).
+
 ## Mail
 
 `POST /v1/sessions/:id/mail` generalizes the `interrupt` flag on
@@ -689,7 +823,7 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `GET /v1/sessions/:id/events?after=` | | `200 text/event-stream` | 404 |
 | `GET /v1/events?scope=&after=` | | `200 text/event-stream` | 403 `forbidden` (`scope=all` without authentication off or an admin owner) |
 | `POST /v1/continuations/:token?wait=&timeout=` | `{result, resume?, params?}` | `202` or `200` session | 404 `unknown_token`, 409 `token_already_completed`, 409 `conflict`, see [Parameters](#parameters) |
-| `DELETE /v1/sessions/:id?dry_run=` | | `200 {sessions, continuations, dry_run}` | 404, 409 `run_in_progress` |
+| `DELETE /v1/sessions/:id?dry_run=&cancel_running=` | | `200 {sessions, continuations, dry_run}` | 404, 409 `run_in_progress` |
 
 `prompt` on create may be omitted (with no `media` either): this stores an
 idle session with no turn at all, `status: "ready"`, ready for a later
@@ -773,8 +907,13 @@ whether the pause has taken effect yet.
 
 **Deleting** removes the session, all its sub-sessions, and their
 continuation tokens. It is refused while a run is active on any of them or on
-a parent session. `dry_run=true` answers with what would be removed and
-changes nothing.
+a parent session whose helper call it is. `dry_run=true` answers with what
+would be removed and changes nothing. `cancel_running=true` first cancels the
+runs below the session (its [detached helpers](#detached-helpers), which may
+well be running while the session itself is idle) instead of refusing because
+of them; a run on the session itself still refuses the delete. A detached
+helper can be deleted while its parent runs: unlike a helper call that
+returns, nothing of the parent writes into it.
 
 ### Postgres
 

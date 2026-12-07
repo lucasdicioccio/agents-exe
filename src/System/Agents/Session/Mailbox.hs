@@ -27,6 +27,7 @@ module System.Agents.Session.Mailbox (
     MailScope (..),
     MailRouter (..),
     newMailRouter,
+    SessionSummary (..),
     SpawnSession,
     RunSubagent,
     SubagentNarrowing (..),
@@ -51,10 +52,13 @@ import System.Agents.Tools.Bindings.Types (ScopedBinding)
 import System.Agents.Tools.Params.Types (ParamName, ParamValue)
 
 import System.Agents.Session.Types (
+    CallMode (..),
     Cursor,
     Envelope (..),
+    HelperReportMode (..),
     MailBody (..),
     MailScope (..),
+    SessionRelation,
     Outgoing (..),
     Receipt (..),
     SendError (..),
@@ -304,6 +308,22 @@ data MailboxInfo = MailboxInfo
     , miInterruptScope :: MailScope
     -- ^ How far this session's 'Interrupt' priority may reach (default
     -- 'MailScopeChildren').
+    , miRelation :: Maybe SessionRelation
+    {- ^ How the session relates to 'miParent' (@todos/helper-call-modes.md@
+    §7.1), when the front-end records it: a detached helper may always
+    write to its direct parent, whatever the scopes above say.
+    -}
+    }
+    deriving (Show, Eq)
+
+{- | What @helpers {"op": "status"}@ reports about one session
+(@todos/helper-call-modes.md@ §4.3).
+-}
+data SessionSummary = SessionSummary
+    { ssumStatus :: Text
+    , ssumTurnCount :: Int
+    , ssumLastAnswer :: Maybe Text
+    -- ^ The text of its most recent answer, when it has given one.
     }
     deriving (Show, Eq)
 
@@ -321,6 +341,16 @@ data MailRouter = MailRouter
     -- ^ Register a session's mailbox; returns the action that unregisters it.
     , mrLookup :: SessionId -> IO (Maybe (MailboxInfo, Mailbox))
     , mrList :: IO [(SessionId, MailboxInfo)]
+    , mrSummary :: SessionId -> IO (Maybe SessionSummary)
+    {- ^ A session's status, turn count and last answer, where the
+    front-end can tell (the server reads its store; @run@ keeps what its
+    in-memory sessions report). 'Nothing' for an unknown session.
+    -}
+    , mrStop :: SessionId -> IO (Either Text Text)
+    {- ^ Stop a session's run, leaving the session in place (the server's
+    @cancelRun@; in @run@, cancelling its thread). The text says what
+    happened, for the calling model.
+    -}
     }
 
 -- | A fresh, empty, in-memory 'MailRouter'.
@@ -334,6 +364,8 @@ newMailRouter = do
                 pure $ atomically $ modifyTVar' tableVar (Map.delete sid)
             , mrLookup = \sid -> Map.lookup sid <$> readTVarIO tableVar
             , mrList = fmap (fmap fst) . Map.toList <$> readTVarIO tableVar
+            , mrSummary = \sid -> fmap (\(info, _) -> SessionSummary info.miStatus 0 Nothing) . Map.lookup sid <$> readTVarIO tableVar
+            , mrStop = \_ -> pure (Left "stopping a session is not available in this context")
             }
 
 {- | A @spawn-session@ hook (@todos/session-mailbox.md@, Phase 4, §5): a
@@ -343,7 +375,7 @@ error to report to the LLM. Defined here (rather than next to 'Agent' in
 'System.Agents.Tools.Context.ToolExecutionContext', and that module cannot
 import "System.Agents.Session.Base" without a cycle.
 -}
-type SpawnSession = Text -> Text -> IO (Either Text SessionId)
+type SpawnSession = Text -> SubagentNarrowing -> Text -> IO (Either Text SessionId)
 
 {- | A @prompt_agent_\<slug\>@ hook (@todos/os-as-standalone-server.md@ Phase
 5, G10): when the calling agent was built by 'System.Agents.Host.Runner',
@@ -387,11 +419,18 @@ data SubagentNarrowing = SubagentNarrowing
     -- ^ Bindings addressed below the helper: its own 'ctxInheritedBindings'.
     , snWith :: Map.Map ParamName ParamValue
     -- ^ Resolved @with@ values, overlaid on the helper's own parameters.
+    , snMode :: CallMode
+    {- ^ What the call means (@todos/helper-call-modes.md@ §2). With
+    'CallDetached' the runner records the child as a detached helper and the
+    caller does not run the waiter it is handed.
+    -}
+    , snReport :: HelperReportMode
+    -- ^ For a detached helper: whether its run ends are mailed to its parent (§4.5).
     }
 
--- | No narrowing at all: a plain declared helper.
+-- | No narrowing at all: a plain declared helper, called for its answer.
 noNarrowing :: SubagentNarrowing
-noNarrowing = SubagentNarrowing Nothing [] [] Map.empty
+noNarrowing = SubagentNarrowing Nothing [] [] Map.empty CallReturn ReportFinal
 
 {- | A @watch-session@ request (@todos/session-mailbox.md@, Phase 6, §7): the
 target session, an optional filter on 'SessionEvent' kinds (as their

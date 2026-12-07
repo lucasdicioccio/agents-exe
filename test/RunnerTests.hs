@@ -67,7 +67,7 @@ import qualified System.Agents.Base as Base
 import System.Agents.Host
 import System.Agents.Host.Coordination (noCoordination)
 import System.Agents.Host.Runner
-import System.Agents.OneShot (oneShotSpawnSession)
+import System.Agents.OneShot (oneShotSpawnSession, newSpawnEnv, SpawnEnv (..))
 import System.Agents.Session.Async (ContinuationStore (..), mkSqliteContinuationStore)
 import System.Agents.Session.Base hiding (SessionProgress (..))
 import System.Agents.Session.Mailbox (Mailbox (..), MailboxInfo (..), MailRouter (..), newInMemoryMailbox, newMailRouter)
@@ -629,7 +629,7 @@ deleteTest = do
                 then readMVar gate >> mockCompletion c
                 else firstThen [childCall, remoteCall "call_2"] c
     agentId <- AgentId <$> nextRandom
-    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child "parent" agentId Nothing True]
+    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child "parent" agentId (Base.plainHelperRef Nothing True)]
     withSessionRunner host $ \runner -> do
         meta <- expectRight =<< createSessionAs runner (Just "alice") "parent" (Just (message "delegate")) (Just UntilBlocked) Map.empty
         let sid = meta.smSessionId
@@ -1073,7 +1073,7 @@ spawnSessionTest = do
         turnId <- newTurnId
         let ctx =
                 (mkMinimalContext callerSid (sessionIdToConversationId callerSid) turnId dummyPortal)
-                    { Ctx.ctxSpawnSession = Just (serverSpawnSession runner callerSid)
+                    { Ctx.ctxSpawnSession = Just (serverSpawnSession runner callerNode callerSid)
                     }
         result <- expectRight =<< Mail.spawnSession ctx SpawnSessionParams{sspAgent = "test-agent", sspMessage = "get started"}
         childSid <- case UUID.fromText (ssrSessionId result) of
@@ -1102,12 +1102,12 @@ listSessionsMergeTest = do
     _ <-
         router.mrRegister
             persistedSid
-            (MailboxInfo (Just "persisted-agent") Nothing "running" MailScopeSubtree MailScopeChildren)
+            (MailboxInfo (Just "persisted-agent") Nothing "running" MailScopeSubtree MailScopeChildren Nothing)
             mb
     _ <-
         router.mrRegister
             liveOnlySid
-            (MailboxInfo (Just "live-agent") Nothing "running" MailScopeSubtree MailScopeChildren)
+            (MailboxInfo (Just "live-agent") Nothing "running" MailScopeSubtree MailScopeChildren Nothing)
             mb
     let idText sid = case sid of SessionId uuid -> UUID.toText uuid
         catalogResult =
@@ -1146,13 +1146,14 @@ fake-completion seam in @run@'s current design to drive one in a test).
 oneShotSpawnSessionTest :: Assertion
 oneShotSpawnSessionTest = withSystemTempDirectory "oneshot-spawn-session" $ \dir -> do
     let store = mkSimpleSessionStore dir
-    router <- newMailRouter
-    spawnedVar <- newTVarIO []
+    env <- newSpawnEnv store silent []
+    let router = env.seRouter
+        spawnedVar = env.seSpawned
     ownSid <- SessionId <$> nextRandom
     helperNode <- testNode "{}"
     callerNode <- testNode "{}"
     let callerWithHelper = callerNode{osNodeChildren = [helperNode]}
-    result <- oneShotSpawnSession store silent [] router spawnedVar ownSid callerWithHelper "test-agent" "get started"
+    result <- oneShotSpawnSession env ownSid callerWithHelper "test-agent" noNarrowing{snMode = CallDetached} "get started"
     childSid <- case result of
         Right sid -> pure sid
         Left err -> assertFailure ("expected spawn-session to succeed, got " <> Text.unpack err) >> error "unreachable"
@@ -1167,11 +1168,10 @@ oneShotSpawnSessionTest = withSystemTempDirectory "oneshot-spawn-session" $ \dir
 oneShotSpawnSessionUnknownSlugTest :: Assertion
 oneShotSpawnSessionUnknownSlugTest = withSystemTempDirectory "oneshot-spawn-session-unknown" $ \dir -> do
     let store = mkSimpleSessionStore dir
-    router <- newMailRouter
-    spawnedVar <- newTVarIO []
+    env <- newSpawnEnv store silent []
     ownSid <- SessionId <$> nextRandom
     callerNode <- testNode "{}"
-    result <- oneShotSpawnSession store silent [] router spawnedVar ownSid callerNode "no-such-helper" "hi"
+    result <- oneShotSpawnSession env ownSid callerNode "no-such-helper" noNarrowing{snMode = CallDetached} "hi"
     case result of
         Left _ -> pure ()
         Right sid -> assertFailure ("expected an unknown slug to be refused, got session " <> show sid)
@@ -1775,7 +1775,7 @@ subcallEventsTest = do
                 then mockCompletion c
                 else firstThen [childCall] c
     agentId <- AgentId <$> nextRandom
-    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child "parent" agentId Nothing True]
+    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child "parent" agentId (Base.plainHelperRef Nothing True)]
     withSessionRunner host $ \runner -> do
         meta <- expectRight =<< createSession runner "parent" (message "delegate") Nothing
         let sid = meta.smSessionId
@@ -1811,7 +1811,7 @@ subcallAsSessionTest = do
                 then mockCompletion c
                 else firstThen [childCall] c
     agentId <- AgentId <$> nextRandom
-    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child "parent" agentId Nothing True]
+    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child "parent" agentId (Base.plainHelperRef Nothing True)]
     withSessionRunner host $ \runner -> do
         meta <- expectRight =<< createSession runner "parent" (message "delegate") Nothing
         let sid = meta.smSessionId
@@ -1902,7 +1902,7 @@ sendToToolCallTest = do
     systemTools <- either fail pure =<< registerSystemTools box
     atomically $
         writeTVar parent.osNodeTools $
-            OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child0 "parent" agentId Nothing True : systemTools
+            OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child0 "parent" agentId (Base.plainHelperRef Nothing True) : systemTools
     withSessionRunner host $ \runner -> do
         meta <- expectRight =<< createSession runner "parent" (message "delegate") (Just UntilBlocked)
         let sid = meta.smSessionId
@@ -1950,7 +1950,7 @@ subcallNarrowedAsSessionTest = do
                 then mockCompletion c
                 else firstThen [childCall] c
     agentId <- AgentId <$> nextRandom
-    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child "parent" agentId Nothing True]
+    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child "parent" agentId (Base.plainHelperRef Nothing True)]
     withSessionRunner host $ \runner -> do
         meta <- expectRight =<< createSession runner "parent" (message "delegate") Nothing
         let sid = meta.smSessionId
@@ -1988,7 +1988,7 @@ subcallCancelChildTest = do
                 then readMVar gate >> mockCompletion c
                 else firstThen [childCall] c
     agentId <- AgentId <$> nextRandom
-    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child "parent" agentId Nothing True]
+    atomically $ writeTVar parent.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps child "parent" agentId (Base.plainHelperRef Nothing True)]
     withSessionRunner host $ \runner -> do
         meta <- expectRight =<< createSession runner "parent" (message "delegate") Nothing
         let sid = meta.smSessionId

@@ -767,7 +767,7 @@ formatPartialUserTurn opts content =
             Hidden -> ""
             _ | null finished -> ""
             _ -> "\n### 📥 Tool Responses\n\n" <> formatToolResponses opts.showToolCallResults finished
-     in querySection <> callsSection <> responsesSection
+     in querySection <> formatMailSection content.pUserMail <> callsSection <> responsesSection
   where
     formatTrackedCall :: Session.TrackedToolCall -> Text.Text
     formatTrackedCall tc =
@@ -818,7 +818,38 @@ formatUserTurn opts isFirstTurn content =
             _ | null content.userToolResponses -> ""
             _ -> "\n### 📥 Tool Responses\n\n" <> formatToolResponses opts.showToolCallResults content.userToolResponses
      in
-        systemPromptSection <> querySection <> toolsSection <> toolResponsesSection
+        systemPromptSection <> querySection <> formatMailSection content.userMail <> toolsSection <> toolResponsesSection
+
+{- | The mail folded into a turn, one line per envelope: who sent it, whether
+it interrupted, and for a detached helper's report the status its run
+stopped with (@todos/helper-call-modes.md@ §4.5). The text of each is in the
+turn's query, where the model read it.
+-}
+formatMailSection :: [Session.Envelope] -> Text.Text
+formatMailSection envelopes =
+    case [line | e <- envelopes, Just line <- [mailLine e]] of
+        [] -> ""
+        entries -> "\n### 📬 Mail\n\n" <> Text.unlines entries
+  where
+    mailLine :: Session.Envelope -> Maybe Text.Text
+    mailLine e = case e.envBody of
+        Session.Control _ -> Nothing
+        Session.HelperReport sid status _ ->
+            Just $ "- 🤝 helper report from " <> sender e.envFrom <> " (session " <> formatSessionId sid <> "): stopped " <> Session.sessionStatusText status
+        Session.AgentMessage _ _ expectsReply ->
+            Just $ "- ✉️ message from " <> sender e.envFrom <> interrupt e <> (if expectsReply then ", expects reply" else "")
+        Session.UserMessage _ -> Just $ "- ✉️ message from " <> sender e.envFrom <> interrupt e
+        _ -> Just $ "- ✉️ mail from " <> sender e.envFrom
+
+    interrupt :: Session.Envelope -> Text.Text
+    interrupt e = if e.envPriority == Session.Interrupt then " ⚡ interrupt" else ""
+
+    sender :: Session.Sender -> Text.Text
+    sender from = case from of
+        Session.FromUser owner -> "user" <> maybe "" (\o -> " (" <> o <> ")") owner
+        Session.FromSession sid slug -> maybe "" (\a -> "agent `" <> a <> "` ") slug <> "session " <> formatSessionId sid
+        Session.FromToolCall _ -> "a tool call"
+        Session.FromSystem source -> source
 
 -- | Format LLM turn content.
 formatLlmTurn :: SessionPrintOptions -> Session.LlmTurnContent -> Text.Text

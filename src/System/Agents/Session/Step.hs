@@ -18,6 +18,7 @@ import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Time
+import qualified Data.UUID as UUID
 import qualified System.Timeout
 
 import Data.Void (Void)
@@ -1321,9 +1322,27 @@ appendMailToLastToolResult (UserQuery mailText mailAttachments) responses =
 
 -- | Render one non-'Control' envelope as a block of text.
 renderMailEnvelope :: Envelope -> Text.Text
-renderMailEnvelope e =
-    "[mail " <> messageIdText e.envId <> " " <> senderText e.envFrom <> replyHint <> "]\n" <> bodyText
+renderMailEnvelope e = case e.envBody of
+    -- @todos/helper-call-modes.md@ §4.5: a detached helper's run stopped.
+    HelperReport sid status _ ->
+        "[helper "
+            <> helperName
+            <> "(session "
+            <> (case sid of SessionId uuid -> UUID.toText uuid)
+            <> ") stopped: "
+            <> sessionStatusText status
+            <> "]"
+            <> (if Text.null bodyText then "" else "\n" <> bodyText)
+    _ -> "[mail " <> messageIdText e.envId <> " " <> senderText e.envFrom <> replyHint <> interruptHint <> "]\n" <> bodyText
   where
+    helperName = case e.envFrom of
+        FromSession _ (Just slug) -> "\"" <> slug <> "\" "
+        _ -> ""
+
+    interruptHint = case (e.envPriority, e.envBody) of
+        (Interrupt, AgentMessage{}) -> ", interrupt"
+        _ -> ""
+
     replyHint = case e.envBody of
         AgentMessage _ _ True -> ", expects reply"
         _ -> ""
@@ -1355,6 +1374,7 @@ renderMailEnvelope e =
                 <> toolName
                 <> ") notifies:\n"
                 <> notifyProgressText payload
+        HelperReport _ _ answer -> fromMaybe "" answer
         Control _ -> ""
 
     renderMailResult (TextResponse txt) = txt
@@ -1678,6 +1698,9 @@ buildContext agent sess convId =
             , Ctx.ctxSpawnSession = agent.ctxSpawnSession
             , -- Phase 5 (@todos/os-as-standalone-server.md@ G10): copied the same way.
               Ctx.ctxRunSubagent = agent.ctxRunSubagent
+            , -- @todos/helper-call-modes.md@ §4.3: what the session's own
+              -- mail to its parent or its helpers is stamped with.
+              Ctx.ctxRunMailHops = runMailHops sess
             , -- Phase 6 (@todos/session-mailbox.md@ §7): copied the same way.
               Ctx.ctxWatchSession = agent.ctxWatchSession
             , Ctx.ctxUnwatchSession = agent.ctxUnwatchSession

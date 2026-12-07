@@ -1,9 +1,10 @@
 # Spec: helper call modes (return, detached, tail call) and compaction
 
-Status: proposal, 2026-12-07, from an owner request in the project chat
-(projectz feature 5a16253f). Nothing here is built. The code references were
-checked against `main` at `ac9d00f`; functions are named rather than line
-numbers.
+Status: Delivery 1 (detached helpers, mode (b)) is built: see §10 for what
+it does differently from the text below. Deliveries 2 and 3 are not built.
+The proposal is from 2026-12-07, from an owner request in the project chat
+(projectz feature 5a16253f). The code references were checked against `main`
+at `ac9d00f`; functions are named rather than line numbers.
 
 Reviewed by the owner on 2026-12-07 (project chat, PR #665): the questions of
 §9 are decided. All recommendations were accepted except two: interrupts go
@@ -735,6 +736,73 @@ recommended, except 5 and 18.
 18. **Build order.** Decided: three deliveries instead of nine phases (the
     owner asked for few, substantial increments): detached helpers end to
     end, then tail calls with compaction, then the web UI. See §8.
+
+## 10. Delivery 1 as built
+
+Built as §8 says (projectz feature 8fe2aa75), documented in
+`documentation/agents-server.md` (Detached helpers). Where the build differs
+from the text above, or had to decide something the text left open:
+
+1. **Tool names.** The two tools are `io_helpers` and `io_message_parent` in
+   a tool list, since every built-in tool carries the `io_` prefix
+   (`io_prompt_agent_<slug>` does). The header and the call's note use those
+   names.
+2. **`wait` is an operation of `helpers`.** §4.3 says an agent with `helpers`
+   gets `wait` too. System Toolbox capabilities are not tools of their own
+   (they are values of one `system_info` tool's `capability` argument), so
+   one cannot be injected alone: `helpers {"op": "wait", "timeout_seconds"?}`
+   does the same thing (`wait {"for": "mail"}`).
+3. **`tail`** is accepted in `call-modes` and refused when called, with a
+   message naming Delivery 2.
+4. **Reports carry hops too.** §4.3 gives the hop rule for `helpers send` and
+   `message_parent` only. A report is the helper's answer to its parent's
+   mail, so without hops on it a parent answering every report would never
+   meet the limit. `runMailHops` applies to all three.
+5. **Which mail wakes an idle session.** Mail from another session
+   (`AgentMessage` sent `FromSession`) and `HelperReport`. `AgentMessage`
+   posted by a user over `POST /v1/sessions/:id/mail`, and the mail a
+   service process posts, keep the rule they had (a paused session only).
+6. **Mail that arrives as a run ends.** A run that stops `idle` looks at its
+   mailbox once more after releasing the session, and starts again when
+   waking mail is unread: mail accepted after the run's last receive point
+   would otherwise wait for the next message.
+7. **`cancel_running`** is the delete mode `DeleteCancellingRuns` in the
+   protocol (`?cancel_running=true` over HTTP). It cancels every run below
+   the session, not only those of detached helpers (a detached helper's own
+   call children run with it), and it does not report those stops to the
+   session being deleted.
+8. **A session a client creates under a parent** (`POST /v1/sessions` with
+   `parent`, `Runner.spawnSession`) is recorded `detached`, with `report:
+   none` and no header: it is a session of its own, and nothing asked for
+   its answers.
+9. **Storage.** Two columns, `relation` and `helper_call` (JSON: the
+   non-secret bindings and `with` values, whether a secret part existed, the
+   report mode), in one migration per database. A session whose narrowing
+   has a secret part stays in memory as before (it is not evicted); one
+   without is evicted and rebuilt from `helper_call`.
+10. **A helper session's agent is found through its parent.** The runner
+    used to look a session's agent up by slug among the host's root agents,
+    so a message, a resume or a wake on a child whose agent is only a helper
+    failed once its live state was gone. It is now resolved in the parent
+    session's agent tree first.
+11. **`helpers list`** gives session id, agent, status and unread reports;
+    last activity is left to `helpers status` (status, turn count, start of
+    the last answer).
+12. **`agents-exe run`.** After each run the helper's thread waits for mail
+    and runs again on it; `helpers stop` ends the thread for good, since
+    there is no stored session to start again.
+13. **Depth.** §4.6 says the depth of detached helpers starting detached
+    helpers is bounded by the call-stack depth. Under the runner every
+    session's agent is the root of its own call stack, so that bound does
+    not apply (it does not apply to returning calls either). Only
+    `maxDetachedHelpers` per session bounds the tree today. Left open.
+14. **TUI.** The TUI has no delete action, so nothing there asks about
+    `cancel_running`. The web UI is Delivery 3.
+15. **Tests.** The interrupt tests cover a recipient inside `wait` and an
+    idle one, in both directions, and the permission (parent yes,
+    grandparent and sibling no). A recipient in a completion or on attached
+    calls is covered by the mailbox's own R3a and R4 tests: the mail is
+    ordinary `Interrupt` mail once it is accepted.
 
 ## Related docs
 

@@ -84,7 +84,7 @@ import UnliftIO.Exception (tryAny)
 import System.Agents.Host.Client (RunnerClient (..), Subscription (..))
 import System.Agents.Host.Runner (ReplayUnavailable (..))
 import System.Agents.Protocol
-import System.Agents.Session.Base (ContinuationToken (..), SessionId (..), sessionStatusText)
+import System.Agents.Session.Base (ContinuationToken (..), SessionId (..), sessionRelationText, sessionStatusText)
 import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..))
 import System.Agents.Tools.Params.Types (ParamName)
 
@@ -323,7 +323,7 @@ dispatch t = \case
     ListAgents -> get ["v1", "agents"] [] (\_ v -> RAgents <$> Aeson.parseJSON v)
     GetAgent slug -> get ["v1", "agents", slug] [] (\_ v -> RAgent <$> Aeson.parseJSON v)
     DeleteSession sid mode ->
-        send "DELETE" (session sid []) [("dry_run", boolText (mode == DryRun))] Nothing (\_ v -> RDeletion <$> Aeson.parseJSON v)
+        send "DELETE" (session sid []) [("dry_run", boolText (mode == DryRun)), ("cancel_running", boolText (mode == DeleteCancellingRuns))] Nothing (\_ v -> RDeletion <$> Aeson.parseJSON v)
     AwaitRun sid limit ->
         let req = (mkRequest t "GET" (session sid []) [("wait", "true"), ("timeout", seconds limit)] Nothing){Http.responseTimeout = micros (limit + t.tConfig.hccCommandTimeout)}
          in roundTrip t req (\status v -> RAwait <$> Aeson.parseJSON v <*> pure (status == 202))
@@ -376,6 +376,7 @@ listAll t query = go query.sqUpdatedBefore []
                     <> [("agent", Text.encodeUtf8 a) | Just a <- [query.sqAgent]]
                     <> [("status", Text.encodeUtf8 (Text.intercalate "," (map sessionStatusText ss))) | Just ss <- [query.sqStatuses]]
                     <> [("parent", Text.encodeUtf8 (UUID.toText p)) | Just (SessionId p) <- [query.sqParent]]
+                    <> [("relation", Text.encodeUtf8 (sessionRelationText r)) | Just r <- [query.sqRelation]]
                     <> [("before", Char8.pack (iso8601Show b)) | Just b <- [before]]
             req = mkRequest t "GET" ["v1", "sessions"] params Nothing
         page <- roundTrip t req $ \_ -> Aeson.withObject "sessions" $ \o ->
@@ -404,6 +405,7 @@ refineError cmd = \case
     NoActiveRun _ | Just sid <- cmdSession -> NoActiveRun sid
     NotAcceptingMessages _ st | Just sid <- cmdSession -> NotAcceptingMessages sid st
     MailboxRejected _ | Just sid <- cmdSession -> MailboxRejected sid
+    NarrowingLost _ | Just sid <- cmdSession -> NarrowingLost sid
     UnknownTurn _ _ | ForkSession sid (Just idx) _ <- cmd -> UnknownTurn sid idx
     UnknownAgent _ | Just slug <- cmdAgent -> UnknownAgent slug
     UnknownToken _ | CompleteCall token _ _ _ <- cmd -> UnknownToken token

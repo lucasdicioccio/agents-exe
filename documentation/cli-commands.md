@@ -187,6 +187,17 @@ agents-exe run \
   --file ./source-code.py
 ```
 
+**Detached helpers.** A helper whose reference allows the `detached` call
+mode (`"call-modes"`, see `documentation/agents-server.md`, Detached helpers)
+can be called detached in `run` too. It then lives in this process's memory:
+it runs as a thread next to the root agent, is narrowed as the call says, is
+found at any depth below the caller, gets `message_parent`, and mails its
+answer to its parent each time one of its runs ends. The process ends with
+the root agent's run, and its helpers with it: a root that wants their
+answers waits for them with `helpers {"op": "wait"}`. `helpers {"op":
+"stop"}` ends a helper for good here, since there is no stored session to
+start again.
+
 ### tui
 
 Start the interactive Terminal UI.
@@ -454,6 +465,10 @@ agents-exe session-print --n-turns 5 session.json
 # Reverse order
 agents-exe session-print --antichronological session.json
 ```
+
+A turn that folded mail in lists it under `📬 Mail`: who sent each message,
+whether it interrupted, and for a detached helper's report the status its
+run stopped with.
 
 ### session-edit
 

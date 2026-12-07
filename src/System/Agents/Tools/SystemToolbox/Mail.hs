@@ -21,6 +21,8 @@ entitled to send.
 -}
 module System.Agents.Tools.SystemToolbox.Mail (
     sendMessageToSession,
+    SendPolicy (..),
+    sendMessageWith,
     sendToToolCall,
     spawnSession,
     watchSession,
@@ -46,8 +48,10 @@ import System.Agents.OS.Conversation.Types (
     isToolCallCompleted,
  )
 import System.Agents.OS.Core.World (getComponent)
-import System.Agents.Session.Mailbox (MailRouter (..), Mailbox (..), MailboxInfo (..), WatchRequest (..))
+import System.Agents.Session.Mailbox (MailRouter (..), Mailbox (..), MailboxInfo (..), SubagentNarrowing (..), WatchRequest (..), noNarrowing)
+import System.Agents.Tools.Bindings.Types (AgentAddress (..), ScopedBinding (..), reRootBindings)
 import System.Agents.Session.Types (
+    CallMode (..),
     Envelope (..),
     MailBody (..),
     MailScope (..),
@@ -86,7 +90,35 @@ router knows it via its own registration); reports back the recipient's
 status alongside the receipt.
 -}
 sendMessageToSession :: ToolExecutionContext -> SendMessageParams -> IO (Either QueryError SendMessageResult)
-sendMessageToSession ctx params = case ctxMailRouter ctx of
+sendMessageToSession = sendMessageWith ScopedSend
+
+{- | Who decides whether a message may be sent, and with which priority
+(@todos/helper-call-modes.md@ §4.3).
+-}
+data SendPolicy
+    = -- | @send-message@: the sender's @mailScope@ and @interruptScope@ decide.
+      ScopedSend
+    | {- | @message_parent@: a detached helper writing to its direct parent.
+      Always allowed, 'Interrupt' included, whatever the helper's scopes
+      say: the permission belongs to the pair. The caller has checked that
+      the recipient is that parent.
+      -}
+      ToParentSend
+    | {- | @helpers {"op": "send"}@: a parent writing to its own detached
+      helper. Always allowed; 'Interrupt' follows the parent's
+      @interruptScope@ (default @children@). The caller has checked that
+      the recipient is such a helper.
+      -}
+      ToHelperSend
+    deriving (Show, Eq)
+
+{- | 'sendMessageToSession' under a given 'SendPolicy'. Under the two pair
+policies the hop count is the one of the sender's current run
+('ctxRunMailHops'), not only that of an @in_reply_to@, so a parent and a
+helper answering each other meet the hop limit.
+-}
+sendMessageWith :: SendPolicy -> ToolExecutionContext -> SendMessageParams -> IO (Either QueryError SendMessageResult)
+sendMessageWith policy ctx params = case ctxMailRouter ctx of
     Nothing -> pure $ Left $ SystemInfoError "agent-to-agent mail is not available in this context"
     Just router -> case parseSessionId (smpTo params) of
         Nothing -> pure $ Left $ SystemInfoError ("not a session id: " <> smpTo params)
@@ -102,17 +134,26 @@ sendMessageToSession ctx params = case ctxMailRouter ctx of
                     mOwnInfo <- (fmap fst) <$> router.mrLookup ownSid
                     let ownMailScope = maybe MailScopeSubtree miMailScope mOwnInfo
                         ownInterruptScope = maybe MailScopeChildren miInterruptScope mOwnInfo
-                    withinScope <- isWithinScope router ownMailScope ownSid toSid
+                    withinScope <-
+                        if policy == ScopedSend
+                            then isWithinScope router ownMailScope ownSid toSid
+                            else pure True
                     if not withinScope
                         then pure $ Left $ sendErrorToQueryError NotPermitted
                         else do
                             ownSlug <- resolveOwnSlug router ownSid
                             let mInReplyTo = parseMessageId =<< smpInReplyTo params
-                            hops <- replyHops router ownSid mInReplyTo
+                            replyingHops <- replyHops router ownSid mInReplyTo
+                            let hops
+                                    | policy == ScopedSend = replyingHops
+                                    | otherwise = max replyingHops (ctxRunMailHops ctx)
                             canInterrupt <-
-                                if smpInterrupt params
-                                    then isWithinScope router ownInterruptScope ownSid toSid
-                                    else pure False
+                                if not (smpInterrupt params)
+                                    then pure False
+                                    else
+                                        if policy == ToParentSend
+                                            then pure True
+                                            else isWithinScope router ownInterruptScope ownSid toSid
                             let priority = if canInterrupt then Interrupt else Normal
                                 outgoing =
                                     Outgoing
@@ -196,7 +237,17 @@ spawnSession :: ToolExecutionContext -> SpawnSessionParams -> IO (Either QueryEr
 spawnSession ctx params = case ctxSpawnSession ctx of
     Nothing -> pure $ Left $ SystemInfoError "spawn-session is not available in this context"
     Just spawn -> do
-        result <- spawn (sspAgent params) (sspMessage params)
+        -- The same path as @prompt_agent_<slug> {"mode": "detached"}@
+        -- (@todos/helper-call-modes.md@ §4.1), with no narrowing of its own:
+        -- the caller's inherited bindings still apply to the helper.
+        let inherited = reRootBindings (sspAgent params) (ctxInheritedBindings ctx)
+            narrowing =
+                noNarrowing
+                    { snHere = [sb | sb <- inherited, sbAddress sb == AgentHere]
+                    , snRest = [sb | sb <- inherited, sbAddress sb /= AgentHere]
+                    , snMode = CallDetached
+                    }
+        result <- spawn (sspAgent params) narrowing (sspMessage params)
         pure $ either (Left . SystemInfoError) (Right . mkResult) result
   where
     mkResult :: SessionId -> SpawnSessionResult

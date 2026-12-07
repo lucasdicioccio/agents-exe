@@ -95,6 +95,7 @@ type SessionsAPI =
                     :> QueryParam "agent" Text
                     :> QueryParam "status" Text
                     :> QueryParam "parent" SessionId
+                    :> QueryParam "relation" Text
                     :> QueryParam "limit" Int
                     :> QueryParam "before" UTCTime
                     :> Get '[JSON] SessionListBody
@@ -110,6 +111,7 @@ type SessionsAPI =
                                     "Removes the session, its sub-sessions, and their continuation \
                                     \tokens. Refused while a run is active."
                                 :> QueryParam "dry_run" Bool
+                                :> QueryParam "cancel_running" Bool
                                 :> Delete '[JSON] DeletePlanBody
                             :<|> Summary "Send another message"
                                 :> "messages"

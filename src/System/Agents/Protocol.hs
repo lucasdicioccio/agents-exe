@@ -391,6 +391,11 @@ data RunnerError
       (newest first), which this carries instead.
       -}
       UnknownTurn SessionId Int
+    | {- | The session is a narrowed helper whose secret narrowing was lost
+      with the process that held it (@todos/helper-call-modes.md@ §4.6): it
+      does not run again, rather than run wider than it was called.
+      -}
+      NarrowingLost SessionId
     | {- | A 'RunnerClient' helper ('System.Agents.Host.Client') got a
       'Reply' of the wrong shape for the 'Command' it sent -- a bug in the
       dispatch table ('inProcessClient'\/a future @httpClient@), not
@@ -425,6 +430,7 @@ runnerErrorCode = \case
     MailboxRejected _ -> "mailbox_full"
     ToolNameClash _ -> "tool_name_clash"
     UnknownTurn{} -> "unknown_turn"
+    NarrowingLost _ -> "narrowing_lost"
     UnexpectedReply -> "unexpected_reply"
     TransportError _ -> "transport_error"
 
@@ -446,6 +452,8 @@ runnerErrorMessage = \case
     MailboxRejected sid -> "session " <> showId sid <> " has too much unread mail; try again later"
     ToolNameClash names -> "session tool name(s) already taken by the agent's tools, or declared twice: " <> Text.intercalate ", " names
     UnknownTurn sid idx -> "session " <> showId sid <> " has no turn at index " <> Text.pack (show idx)
+    NarrowingLost sid ->
+        "session " <> showId sid <> " is a narrowed helper whose secret bindings were lost in a restart; it cannot run again (call the helper again)"
     UnexpectedReply -> "the runner answered with a reply of the wrong shape for this command"
     TransportError msg -> msg
   where
@@ -493,6 +501,7 @@ runnerErrorFromKnownCode code msg = case code of
     "mailbox_full" -> Just (MailboxRejected placeholderSessionId)
     "tool_name_clash" -> Just (ToolNameClash [])
     "unknown_turn" -> Just (UnknownTurn placeholderSessionId 0)
+    "narrowing_lost" -> Just (NarrowingLost placeholderSessionId)
     "unexpected_reply" -> Just UnexpectedReply
     "transport_error" -> Just (TransportError msg)
     _ -> Nothing
@@ -505,17 +514,24 @@ runnerErrorFromKnownCode code msg = case code of
 -- Deletion
 -------------------------------------------------------------------------------
 
-data DeleteMode = DryRun | DeleteForReal
+{- | How to delete a session. 'DeleteCancellingRuns' is 'DeleteForReal' that
+first cancels the runs of the detached helpers below the session instead of
+refusing because of them (@todos/helper-call-modes.md@ §4.6,
+@cancel_running@).
+-}
+data DeleteMode = DryRun | DeleteForReal | DeleteCancellingRuns
     deriving (Show, Eq)
 
 instance Aeson.ToJSON DeleteMode where
     toJSON DryRun = Aeson.String "dry_run"
     toJSON DeleteForReal = Aeson.String "delete"
+    toJSON DeleteCancellingRuns = Aeson.String "delete_cancel_running"
 
 instance Aeson.FromJSON DeleteMode where
     parseJSON = Aeson.withText "DeleteMode" $ \case
         "dry_run" -> pure DryRun
         "delete" -> pure DeleteForReal
+        "delete_cancel_running" -> pure DeleteCancellingRuns
         other -> fail ("unknown delete mode: " <> Text.unpack other)
 
 data DeletionPlan = DeletionPlan

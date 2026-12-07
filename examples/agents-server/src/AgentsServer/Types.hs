@@ -630,6 +630,8 @@ data SessionMetaBody = SessionMetaBody
     -- ^ Incremented on every stored change.
     , smbCreatedAt :: UTCTime
     , smbUpdatedAt :: UTCTime
+    , smbRelation :: Maybe Text
+    -- ^ @call@, @detached@ or @archive@, for a session with a parent.
     , smbTools :: Maybe [DeclaredToolSpec]
     -- ^ The session's own declared tools, when it was created with some.
     }
@@ -648,7 +650,8 @@ instance ToSchema SessionMetaBody where
             , ("status_detail", says "Why the last run failed.")
             , ("version", says "Incremented on every stored change; a conflicting write answers 409.")
             , ("owner", says "Who the session belongs to, when the server authenticates callers.")
-            , ("parent_session_id", says "Set when a sub-agent created this session as a tool call.")
+            , ("parent_session_id", says "The session this one is a child of: the caller of a helper call, or the session a detached helper works for.")
+            , ("relation", oneOfValues "How the session relates to its parent: call (a helper call that returns its answer), detached (a helper session of its own, talking to its parent by mail), archive. Absent for a root session." ["call", "detached", "archive"])
             , ("tools", says "The tools this session declared for itself at creation (POST /v1/sessions `tools`); absent when none.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 3) p

@@ -1646,8 +1646,8 @@ sendToToolCallFixture childParent = do
     ownMb <- newInMemoryMailbox
     let childSid = SessionId (UUID.fromWords 0 0 0 7)
         s0 = sessionWithCalls [mkCall "call_helper" "prompt_agent_helper", mkCall "call_slow" "slow"]
-        info parent = MailboxInfo (Just "helper") parent "running" MailScopeSubtree MailScopeChildren
-    _ <- router.mrRegister s0.sessionId (MailboxInfo (Just "caller") Nothing "running" MailScopeSubtree MailScopeChildren) ownMb
+        info parent = MailboxInfo (Just "helper") parent "running" MailScopeSubtree MailScopeChildren Nothing
+    _ <- router.mrRegister s0.sessionId (MailboxInfo (Just "caller") Nothing "running" MailScopeSubtree MailScopeChildren Nothing) ownMb
     _ <- router.mrRegister childSid (info (childParent s0.sessionId)) childMb
     let agent = (mkAgent world (YieldOnTimeout 20) (subAgentLikeToolCall childSid gate)){ctxMailRouter = Just router}
     (a1, s1) <- stepOk agent s0

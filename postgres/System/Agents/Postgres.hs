@@ -91,7 +91,7 @@ import qualified System.Agents.Base as Base
 import System.Agents.Host (HostStores (..))
 import System.Agents.Host.Coordination (Coordination (..), LeaseResult (..), SessionSignal (..))
 import System.Agents.Session.Async (ContinuationStore (..), ContinuationToken (..), ToolContinuationSnapshot (..))
-import System.Agents.Session.Base (Envelope (..), Session, SessionId (..), SessionStatus (..), UserToolResponse, messageIdText, parseSessionStatus, sessionStatusOf, sessionStatusText)
+import System.Agents.Session.Base (Envelope (..), Session, SessionId (..), SessionRelation (..), SessionStatus (..), UserToolResponse, messageIdText, parseSessionRelation, parseSessionStatus, sessionRelationText, sessionStatusOf, sessionStatusText)
 import System.Agents.Session.Mailbox (MailStore (..))
 import System.Agents.Session.WatchStore (PersistedWatch (..), WatchStore (..), decodeWatchRequest, encodeWatchRequest)
 import System.Agents.SessionStore (
@@ -100,8 +100,10 @@ import System.Agents.SessionStore (
     SessionMeta (..),
     SessionQuery (..),
     VersionConflict (..),
+    decodeHelperCall,
     decodeSecurity,
     decodeSessionTools,
+    encodeHelperCall,
     encodeSecurity,
     encodeSessionTools,
     noLabels,
@@ -217,6 +219,13 @@ sessionMigrations =
         statements
             [ "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS tools TEXT NOT NULL DEFAULT '[]'"
             ]
+    , -- Helper call modes (todos/helper-call-modes.md §7.1, §4.6): how a
+      -- session relates to its parent, and what its helper call added.
+      PgMigration 6 $
+        statements
+            [ "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS relation TEXT"
+            , "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS helper_call TEXT"
+            ]
     ]
 
 continuationMigrations :: [PgMigration]
@@ -289,12 +298,12 @@ nowMicros = do
     pure t{utctDayTime = fromInteger (floor (utctDayTime t * 1000000)) / 1000000}
 
 metaColumns :: Query
-metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools"
+metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call"
 
-type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text)
+type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text)
 
 metaFromRow :: MetaRow -> Maybe SessionMeta
-metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools)) = do
+metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall)) = do
     uuid <- UUID.fromText sid
     pure
         SessionMeta
@@ -310,6 +319,8 @@ metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, u
             , smParams = fromMaybe mempty (decodeJson params)
             , smSecurity = decodeSecurity security
             , smTools = decodeSessionTools tools
+            , smRelation = relation >>= parseSessionRelation
+            , smHelperCall = helperCall >>= decodeHelperCall
             }
 
 storeLabelled :: Connection -> SessionLabels -> SessionId -> Session -> IO ()
@@ -350,14 +361,15 @@ compareAndStore conn meta sess = do
         columns =
             (now, encodeJson sess, meta.smAgent, sessionIdText <$> meta.smParent)
                 :. (meta.smOwner, sessionStatusText meta.smStatus, meta.smStatusDetail, encodeJson meta.smParams, encodeSecurity meta.smSecurity, encodeSessionTools meta.smTools)
+                :. (sessionRelationText <$> meta.smRelation, encodeHelperCall <$> meta.smHelperCall)
     rows <-
         if meta.smVersion == 0
             then
                 query
                     conn
                     "INSERT INTO sessions\
-                    \ (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools)\
-                    \ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)\
+                    \ (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools, relation, helper_call)\
+                    \ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)\
                     \ ON CONFLICT (session_id) DO UPDATE SET\
                     \ updated_at = excluded.updated_at,\
                     \ json = excluded.json,\
@@ -369,7 +381,9 @@ compareAndStore conn meta sess = do
                     \ version = sessions.version + 1,\
                     \ params = excluded.params,\
                     \ security = excluded.security,\
-                    \ tools = excluded.tools\
+                    \ tools = excluded.tools,\
+                    \ relation = excluded.relation,\
+                    \ helper_call = excluded.helper_call\
                     \ WHERE sessions.version = 0\
                     \ RETURNING version, created_at"
                     ((sid, now) :. columns)
@@ -378,7 +392,8 @@ compareAndStore conn meta sess = do
                     conn
                     "UPDATE sessions SET\
                     \ updated_at = ?, json = ?, agent_slug = ?, parent_session_id = ?,\
-                    \ owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?, tools = ?\
+                    \ owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?, tools = ?,\
+                    \ relation = ?, helper_call = ?\
                     \ WHERE session_id = ? AND version = ?\
                     \ RETURNING version, created_at"
                     (columns :. (sid, meta.smVersion))
@@ -401,7 +416,11 @@ querySessions conn q
                     , (\p -> ("parent_session_id = ?", [toField (sessionIdText p)])) <$> q.sqParent
                     , (\o -> ("owner = ?", [toField o])) <$> q.sqOwner
                     , (\t -> ("updated_at < ?", [toField t])) <$> q.sqUpdatedBefore
+                    , relationCriterion <$> q.sqRelation
                     ]
+            relationCriterion :: SessionRelation -> (Text, [Action])
+            relationCriterion RelationCall = ("(relation = ? OR (relation IS NULL AND parent_session_id IS NOT NULL))", [toField (sessionRelationText RelationCall)])
+            relationCriterion rel = ("relation = ?", [toField (sessionRelationText rel)])
             whereClause
                 | null criteria = ""
                 | otherwise = " WHERE " <> Text.intercalate " AND " (map fst criteria)

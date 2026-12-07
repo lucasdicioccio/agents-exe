@@ -29,6 +29,7 @@ import Data.Dynamic (toDyn)
 import Data.Foldable (traverse_)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Char8 as CByteString
+import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -41,6 +42,7 @@ import System.Agents.AgentFactory (AgentDeps, AgentRole (..), buildAgent)
 import qualified System.Agents.AgentFactory as AgentFactory
 import System.Agents.AgentTree (OSAgentNode (..))
 import qualified System.Agents.Base as Base
+import System.Agents.Base (HelperRef (..))
 import System.Agents.OS.Conversation (
     ConversationConfig (..),
     ConversationState (..),
@@ -60,6 +62,10 @@ import qualified System.Agents.OS.Core.World as OSWorld
 import System.Agents.OS.Events (OSEmission (..))
 import System.Agents.Session.Base (
     Agent (..),
+    CallMode (..),
+    SessionRelation (..),
+    callModeText,
+    parseCallMode,
     LlmResponse (..),
     LlmTurnContent (..),
     MailBody (UserMessage),
@@ -85,6 +91,7 @@ import System.Agents.ToolSchema (ParamProperty (..), ParamType (..))
 -- Import ToolExecutionContext with qualified access to avoid ambiguity with Agent fields.
 -- DuplicateRecordFields allows both Agent and ToolExecutionContext to have the same field names.
 import qualified System.Agents.Tools.Bindings as Bindings
+import qualified System.Agents.Tools.Helpers as Helpers
 import System.Agents.Tools.Bindings.Types (
     AgentAddress (..),
     AgentBinding (..),
@@ -124,6 +131,10 @@ data PromptOtherAgent = PromptOtherAgent
     the calling model. Cannot refill a parameter the reference's @with@
     already fills.
     -}
+    , poaMode :: Maybe Text
+    {- ^ The call mode (@todos/helper-call-modes.md@ §2), among the ones the
+    reference allows; absent means its default (the first one listed).
+    -}
     , poaAs :: Maybe Text
     {- ^ Reuses a narrowing @derive_agent@ saved under this name for this
     helper, earlier in the session (§8.4). Its @bindings@ apply before this
@@ -139,6 +150,7 @@ instance Aeson.FromJSON PromptOtherAgent where
             <$> v Aeson..: "what"
             <*> v Aeson..:? "bindings"
             <*> v Aeson..:? "with"
+            <*> v Aeson..:? "mode"
             <*> v Aeson..:? "as"
 
 -------------------------------------------------------------------------------
@@ -199,23 +211,57 @@ turnAgentRuntimeIntoIOTool ::
     Base.AgentSlug ->
     -- | The ID of the calling agent (for tracing)
     Base.AgentId ->
-    {- | This reference's @with@ (@todos/tool-partial-application.md@, §7):
-    fills the child's parameters from the caller's 'ctxParams' at call
-    time. 'Nothing' for a child reached through a toolDirectory.
+    {- | What the reference to this helper says. Its @with@
+    (@todos/tool-partial-application.md@, §7) fills the child's parameters
+    from the caller's 'ctxParams' at call time. When it is not narrowable
+    (§8, Phase 6), any @bindings@/@with@ on this call, and any inherited
+    binding addressed at this agent or below, are refused. Its call modes
+    (@todos/helper-call-modes.md@ §2) say what a call may mean: with more
+    than one the tool takes a @mode@ argument, with exactly one the schema
+    is the one it always was.
     -}
-    Maybe (Map.Map ParamName BindingValue) ->
-    {- | Whether this reference is narrowable (@todos/tool-partial-application.md@,
-    §8, Phase 6): 'True' for a child reached through a toolDirectory. When
-    'False', any @bindings@/@with@ on this call, and any inherited binding
-    addressed at this agent or below, are refused.
-    -}
-    Bool ->
+    Base.HelperRef ->
     -- | The resulting tool registration
     ToolRegistration
-turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId mWith narrowable =
-    registerIOScriptInLLM io props
+turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
+    registerIOScriptInLLM io (props ++ modeProps)
   where
     agent = node.osNodeConfig
+    mWith = helperRef.hrWith
+    narrowable = helperRef.hrNarrowable
+    callModes = case helperRef.hrCallModes of
+        [] -> [CallReturn]
+        modes -> modes
+    defaultMode = case callModes of
+        (m : _) -> m
+        [] -> CallReturn
+
+    -- The @mode@ argument exists only when there is a choice to make.
+    modeProps = case callModes of
+        (_ : _ : _) ->
+            [ ParamProperty
+                { propertyKey = "mode"
+                , propertyType = EnumParamType (map callModeText callModes)
+                , propertyDescription =
+                    "what this call means (default \"" <> callModeText defaultMode <> "\"): "
+                        <> Text.intercalate "; " (map describeMode callModes)
+                , propertyRequired = False
+                }
+            ]
+        _ -> []
+
+    describeMode :: CallMode -> Text
+    describeMode mode = case mode of
+        CallReturn -> "\"return\": the helper runs to its final answer, which is this call's result"
+        CallDetached ->
+            "\"detached\": the helper runs in a session of its own next to yours, this call returns its session id at once, "
+                <> "and you talk by mail (its answers arrive as mail; you write with the io_helpers tool)"
+        CallTail -> "\"tail\": your session continues with the helper in a fresh context"
+
+    toolText = case callModes of
+        [CallReturn] -> "asks a prompt to the expert agent: " <> Base.slug agent
+        [mode] -> "asks a prompt to the expert agent: " <> Base.slug agent <> " (" <> describeMode mode <> ")"
+        _ -> "asks a prompt to the expert agent: " <> Base.slug agent <> " (see \"mode\" for what the call may mean)"
 
     -- Define the parameter properties for the LLM tool schema
     props =
@@ -261,13 +307,14 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId mWith narrowabl
         IOTools.IOScript
             ( IOTools.IOScriptDescription
                 ("prompt_agent_" <> Base.slug agent)
-                ("asks a prompt to the expert agent: " <> Base.slug agent)
+                toolText
             )
             runSubAgent
 
     -- Run the sub-agent with the given prompt and execution context
     runSubAgent :: ToolExecutionContext -> PromptOtherAgent -> IO CByteString.ByteString
-    runSubAgent ctx (PromptOtherAgent query mBindingsArg mCallWith mAs)
+    runSubAgent ctx (PromptOtherAgent query mBindingsArg mCallWith mModeArg mAs)
+        | Left err <- chosenMode = pure $ Text.encodeUtf8 err
         | not narrowable, Just _ <- mBindingsArg =
             pure $ Text.encodeUtf8 $ "agent '" <> Base.slug agent <> "' is not narrowable: 'bindings' on this call is refused"
         | not narrowable, Just _ <- mCallWith =
@@ -287,13 +334,31 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId mWith narrowabl
                         (dn.dnBindings ++ fromMaybe [] mBindingsArg)
                         (Map.union (fromMaybe Map.empty mCallWith) dn.dnWith)
       where
+        -- The mode of this call: the one asked for, when the reference
+        -- allows it, else the reference's default.
+        chosenMode :: Either Text CallMode
+        chosenMode = case mModeArg of
+            Nothing -> Right defaultMode
+            Just txt -> case parseCallMode txt of
+                Just mode | mode `elem` callModes -> Right mode
+                _ ->
+                    Left $
+                        "agent '" <> Base.slug agent <> "' cannot be called with mode '" <> txt <> "': allowed "
+                            <> Text.intercalate ", " (map callModeText callModes)
+
         proceed :: [AgentBinding] -> Map.Map ParamName BindingValue -> IO CByteString.ByteString
         proceed bindingsArg callWith = case resolveCallBindings ctx.ctxParams bindingsArg of
             Left err -> pure $ Text.encodeUtf8 err
-            Right ownScoped -> runSubAgentWithBindings ctx query ownScoped callWith
+            Right ownScoped -> case chosenMode of
+                Left err -> pure $ Text.encodeUtf8 err
+                Right CallTail ->
+                    pure $
+                        Text.encodeUtf8 $
+                            "agent '" <> Base.slug agent <> "': the \"tail\" call mode is not available yet (todos/helper-call-modes.md, Delivery 2)"
+                Right mode -> runSubAgentWithBindings ctx mode query ownScoped callWith
 
-    runSubAgentWithBindings :: ToolExecutionContext -> Text -> [ScopedBinding] -> Map.Map ParamName BindingValue -> IO CByteString.ByteString
-    runSubAgentWithBindings ctx query ownScoped callWith = do
+    runSubAgentWithBindings :: ToolExecutionContext -> CallMode -> Text -> [ScopedBinding] -> Map.Map ParamName BindingValue -> IO CByteString.ByteString
+    runSubAgentWithBindings ctx mode query ownScoped callWith = do
         -- Extract the conversation ID from the execution context for tracing
         -- ctx.ctxConversationId is Base.ConversationId
         let parentBaseConvId = ctx.ctxConversationId
@@ -334,9 +399,25 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId mWith narrowabl
                     , SessionBase.snHere = hereBindings
                     , SessionBase.snRest = restBindings
                     , SessionBase.snWith = resolveWith ctx.ctxParams (Map.union refWith (Map.difference callWith refWith))
+                    , SessionBase.snMode = mode
+                    , SessionBase.snReport = helperRef.hrReport
                     }
-        case Ctx.ctxRunSubagent ctx of
-            Just hook -> do
+        case (mode, Ctx.ctxRunSubagent ctx) of
+            -- @todos/helper-call-modes.md@ §4.1: a detached call takes the
+            -- same hook as a returning one and does not run the waiter it
+            -- is handed, which is the only thing tying the child's life to
+            -- the call. No @subcall.*@ events: the child is announced by
+            -- @session.created@. Without a runner (@agents-exe run@) the
+            -- path is the front-end's spawn hook, in memory.
+            (CallDetached, Just hook) -> do
+                resolved <- hook parentSessionId (Base.slug agent) narrowing query
+                pure $ case resolved of
+                    Left err -> detachedError err
+                    Right (childSessionId, _waiter) -> detachedResult childSessionId
+            (CallDetached, Nothing) -> case Ctx.ctxSpawnSession ctx of
+                Nothing -> pure $ detachedError "detached helper sessions are not available in this context"
+                Just spawn -> either detachedError detachedResult <$> spawn (Base.slug agent) narrowing query
+            (_, Just hook) -> do
                 resolved <- hook parentSessionId (Base.slug agent) narrowing query
                 case resolved of
                     -- The hook could not resolve this helper as a session:
@@ -354,7 +435,15 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId mWith narrowabl
                         -- @send-to-tool-call@ can reach the helper.
                         traverse_ ($ childSessionId) (Ctx.ctxRecordChildSession ctx)
                         runSubAgentViaRunner (Ctx.ctxEmit ctx) parentSessionId depth childSessionId waiter
-            Nothing -> runSubAgentInTool ctx parentBaseConvId parentCallStack subcallBaseConvId subcallCallStack query hereBindings restBindings callWith
+            (_, Nothing) -> runSubAgentInTool ctx parentBaseConvId parentCallStack subcallBaseConvId subcallCallStack query hereBindings restBindings callWith
+
+    detachedResult :: SessionBase.SessionId -> CByteString.ByteString
+    detachedResult child = LByteString.toStrict $ Aeson.encode $ Helpers.detachedCallResult (Base.slug agent) child
+
+    detachedError :: Text -> CByteString.ByteString
+    detachedError err =
+        LByteString.toStrict . Aeson.encode $
+            Aeson.object ["mode" .= ("detached" :: Text), "error" .= err]
 
     runSubAgentViaRunner :: Maybe (OSEmission -> IO ()) -> SessionBase.SessionId -> Int -> SessionBase.SessionId -> IO (Either Text Text) -> IO CByteString.ByteString
     runSubAgentViaRunner mEmit parentSessionId depth childSessionId waiter = do
@@ -540,6 +629,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId mWith narrowabl
                         , SessionBase.miStatus = "running"
                         , SessionBase.miMailScope = fromMaybe SessionBase.MailScopeSubtree (Base.mailScope agent)
                         , SessionBase.miInterruptScope = fromMaybe SessionBase.MailScopeChildren (Base.interruptScope agent)
+                        , SessionBase.miRelation = Just RelationCall
                         }
                     mb
             _ -> pure (pure ())
