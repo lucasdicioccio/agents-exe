@@ -779,6 +779,7 @@ parseOneShotOptions =
                 )
             )
         <*> OneShotCmd.parsePromptScriptOptions
+        <*> Srv.sessionSandboxFlags
 
 parseEchoPromptOptions :: Parser EchoPromptCmd.EchoPromptOptions
 parseEchoPromptOptions =

@@ -732,6 +732,7 @@ runRoot root deps query check = withSystemTempDirectory "agents-run-tail" $ \dir
                 , feConvId = convId
                 , feSpawn = spawnEnv
                 , feFrame = frame
+                , feOnArchive = \_ _ -> pure ()
                 }
     agent <- build root >>= agentSetQuery (UserQuery query [])
     session0 <- Session [] <$> newSessionId <*> pure Nothing <*> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0 <*> pure Nothing

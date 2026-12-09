@@ -32,6 +32,8 @@ module System.Agents.Host (
     sessionSandboxSetup,
     nodeSandboxNeeds,
     SandboxNeeds (..),
+    checkSandboxNeeds,
+    openSandboxBackend,
 
     -- * Agents
     StoredAgents,
@@ -323,12 +325,10 @@ withHostStores cfg stores tracer action = do
         (Nothing, _) -> pure Nothing
         (Just _, Just _) -> throwIO $ SessionSandboxRefused "--session-sandbox and --isolate-tools cannot be used together: both claim bash tool calls"
         (Just setup, Nothing) -> do
-            hostId <- maybe (SandboxHostId . Text.strip . Text.pack . nodeName <$> getSystemID) (pure . SandboxHostId) setup.sssHostId
-            let sbBackend = setup.sssBackend hostId
-            support <- sbBackend.sbProbe
-            case support.bsAvailable of
-                Left why -> throwIO $ SessionSandboxRefused ("--session-sandbox " <> sbBackend.sbName <> ": " <> why)
-                Right () -> do
+            opened <- openSandboxBackend setup
+            case opened of
+                Left why -> throwIO $ SessionSandboxRefused why
+                Right sbBackend -> do
                     mgr <- newSandboxManager setup.sssConfig (singleHost sbBackend) stores.hsSandboxes
                     -- §9.2: per-session MCP servers list their tools from a probe instance
                     setMcpProbe (McpProbe (withProbeInstance mgr))
@@ -627,6 +627,19 @@ data SessionSandboxSetup = SessionSandboxSetup
     -- ^ @--session-sandbox-host-id@; the hostname when not given.
     , sssConfig :: SandboxConfig
     }
+
+{- | The backend of a setup on this host, under its host id (the hostname
+unless @--session-sandbox-host-id@ says otherwise), once its probe says it
+can run here.
+-}
+openSandboxBackend :: SessionSandboxSetup -> IO (Either Text SandboxBackend)
+openSandboxBackend setup = do
+    hostId <- maybe (SandboxHostId . Text.strip . Text.pack . nodeName <$> getSystemID) (pure . SandboxHostId) setup.sssHostId
+    let sbBackend = setup.sssBackend hostId
+    support <- sbBackend.sbProbe
+    pure $ case support.bsAvailable of
+        Left why -> Left ("--session-sandbox " <> sbBackend.sbName <> ": " <> why)
+        Right () -> Right sbBackend
 
 -- | Rootless podman, the only backend built (@--session-sandbox podman@).
 podmanSandboxSetup :: Maybe Text -> SandboxConfig -> SessionSandboxSetup

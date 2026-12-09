@@ -100,10 +100,12 @@ library agents-lib
                     , System.Agents.OS.Resources.Types
                     , System.Agents.OS.Security.FileScope
                     , System.Agents.SessionSandbox.Backend
+                    , System.Agents.SessionSandbox.Fake
                     , System.Agents.SessionSandbox.Hook
                     , System.Agents.SessionSandbox.Manager
                     , System.Agents.SessionSandbox.Mcp
                     , System.Agents.SessionSandbox.Podman
+                    , System.Agents.SessionSandbox.RunFile
                     , System.Agents.SessionSandbox.Spec
                     , System.Agents.SessionSandbox.Store
                     , System.Agents.Tools

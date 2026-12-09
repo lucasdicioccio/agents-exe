@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -9,9 +10,9 @@
 module SessionSandboxRunnerTests (tests) where
 
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO, writeTVar)
-import Control.Monad (forM_, void)
+import Control.Monad (forM, forM_, void)
 import qualified Data.Aeson as Aeson
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Maybe (isJust, isNothing)
@@ -42,6 +43,8 @@ import System.Agents.SessionSandbox.Podman (labelSession)
 import System.Agents.SessionSandbox.Spec
 import System.Agents.SessionSandbox.Store
 import System.Agents.SessionStore hiding (listSessions)
+import System.Agents.SessionSandbox.Fake
+import Database.SQLite.Simple (open)
 import Prod.Tracer (silent)
 
 tests :: TestTree
@@ -58,6 +61,12 @@ tests =
         , testCase "a sandbox of another host fails the run with sandbox_elsewhere" elsewhereTest
         , testCase "the sandbox capability: status, and a snapshot with a label" capabilityTest
         , testCase "reconciliation at start removes this host's orphans and leaves another host's alone" reconcileTest
+        , testGroup
+            "lineage (§7), with files, on SQLite"
+            [ testCase "a fork of an archive gets the files of the swap" archiveForkTest
+            , testCase "a fork of a prefix picks its snapshot by turn_count" prefixForkTest
+            , testCase "a fork child's writes do not reach the parent, nor the parent's the child" forkChildTest
+            ]
         ]
 
 -------------------------------------------------------------------------------
@@ -355,3 +364,143 @@ capabilityTest = do
             rs <- readIORef results
             length rs @?= 2
             assertBool (show rs) (any ("before the migration" `Text.isInfixOf`) (map Text.pack rs) && any ("running" `Text.isInfixOf`) (map Text.pack rs))
+
+-------------------------------------------------------------------------------
+-- Lineage, with the files of the in-memory fake
+-------------------------------------------------------------------------------
+
+-- | A host whose sandboxes are the in-memory fake's, their records on SQLite.
+withFakeHost :: [OSAgentNode] -> (OSAgentNode -> Completion) -> (FakeSandbox -> SandboxManager -> Host -> IO a) -> IO a
+withFakeHost nodes complete k = do
+    fs <- fakeSandbox (SandboxHostId "here") "default"
+    st <- mkSqliteSandboxStore =<< open ":memory:"
+    mgr <- newSandboxManager defaultSandboxConfig (singleHost fs.fsBackend) st
+    host <- testHost nodes complete
+    k fs mgr host{hostSandbox = Just mgr}
+
+-- | The instance a session's record names.
+instanceOf :: SandboxManager -> SessionId -> IO Text
+instanceOf mgr sid =
+    recordOf mgr sid >>= \case
+        Just r | Just i <- r.recInstance -> pure i.irName
+        other -> assertFailure ("no instance: " <> show (fmap (.recState) other))
+
+-- | Post a message (or resume a session whose last turn awaits an answer) and wait for the answer.
+runAgain :: SessionRunner -> SessionId -> Text -> IO ()
+runAgain runner sid txt = do
+    Just (sess, meta) <- getSession runner sid
+    let before = length (answers sess)
+    _ <-
+        expectRight
+            =<< if meta.smStatus == StatusReady
+                then resume runner sid UntilBlocked Map.empty
+                else postMessage runner sid (message txt) (Just UntilBlocked) Map.empty
+    waitUntil $ idleWith runner sid ((> before) . length . answers)
+
+turnsOf :: SessionRunner -> SessionId -> IO Int
+turnsOf runner sid = maybe 0 (length . (.turns) . fst) <$> getSession runner sid
+
+archiveForkTest :: Assertion
+archiveForkTest = do
+    lead <- testNode "{\"slug\": \"lead\", \"sessionSandbox\": {\"image\": \"img\"}}"
+    withFakeHost [lead] (\_ _ -> answer "ok") $ \fs mgr host ->
+        withSessionRunner host $ \runner -> do
+            meta <- expectRight =<< createSession runner "lead" (message "first") (Just UntilBlocked)
+            let sid = meta.smSessionId
+            waitUntil $ idleWith runner sid ((== 1) . length . answers)
+            inst <- instanceOf mgr sid
+            fakeWrite fs inst "/work/f" "at the swap" >>= (@?= True)
+            -- a compaction: the archive records a snapshot of the files at the swap
+            _ <- expectRight =<< continueSession runner sid (ContinueParams Nothing Nothing mempty True)
+            waitUntil $ idleWith runner sid (\s -> isJust s.continuedFrom)
+            Just archive <- (>>= (.continuedFrom) . fst) <$> getSession runner sid
+            -- the session goes on in the same instance, and changes the file
+            instanceOf mgr sid >>= (@?= inst)
+            fakeWrite fs inst "/work/f" "after the swap" >>= (@?= True)
+            -- forking the archive (the undo of the compaction) restores the files of the swap
+            forked <- expectRight =<< forkSession runner Nothing archive Nothing Nothing
+            let f = forked.smSessionId
+            stateOf mgr f >>= (@?= Just SbSnapshotted)
+            runAgain runner f "from the archive"
+            finst <- instanceOf mgr f
+            assertBool "an instance of its own" (finst /= inst)
+            fakeFileOf fs finst "/work/f" >>= (@?= Just "at the swap")
+            fakeFileOf fs inst "/work/f" >>= (@?= Just "after the swap")
+
+prefixForkTest :: Assertion
+prefixForkTest = do
+    lead <- testNode "{\"slug\": \"lead\", \"sessionSandbox\": {\"image\": \"img\"}}"
+    prompts <- newIORef []
+    withFakeHost [lead] (\_ c -> record prompts c >> answer "ok") $ \fs mgr host ->
+        withSessionRunner host $ \runner -> do
+            meta <- expectRight =<< createSession runner "lead" (message "run 1") (Just UntilBlocked)
+            let sid = meta.smSessionId
+            waitUntil $ idleWith runner sid ((== 1) . length . answers)
+            -- after each run, the files change and a snapshot records them with the turn count
+            counts <- forM [1 :: Int, 2, 3] $ \n -> do
+                when' (n > 1) (runAgain runner sid ("run " <> Text.pack (show n)))
+                inst <- instanceOf mgr sid
+                void (fakeWrite fs inst "/work/f" ("after run " <> Text.pack (show n)))
+                _ <- expectRight =<< snapshotSessionSandbox runner sid (Just ("run " <> Text.pack (show n)))
+                turnsOf runner sid
+            [t1, t2, t3] <- pure counts
+            -- a prefix that ends where a snapshot was taken gets exactly those files
+            exact <- expectRight =<< forkSession runner Nothing sid (Just (t3 - t2)) Nothing
+            turnsOf runner exact.smSessionId >>= (@?= t2)
+            runAgain runner exact.smSessionId "from turn t2"
+            (instanceOf mgr exact.smSessionId >>= \i -> fakeFileOf fs i "/work/f") >>= (@?= Just "after run 2")
+            -- a prefix between two snapshots gets the newest one at most that long, and is told
+            between <- expectRight =<< forkSession runner Nothing sid (Just (t3 - t2 + 1)) Nothing
+            turnsOf runner between.smSessionId >>= (@?= t2 - 1)
+            runAgain runner between.smSessionId "from before turn t2"
+            (instanceOf mgr between.smSessionId >>= \i -> fakeFileOf fs i "/work/f") >>= (@?= Just "after run 1")
+            seen <- readIORef prompts
+            let told = "snapshot taken after turn " <> Text.pack (show t1) <> ". Files are as they were."
+            assertBool (show seen) (any (told `Text.isInfixOf`) seen)
+            -- the source is untouched
+            (instanceOf mgr sid >>= \i -> fakeFileOf fs i "/work/f") >>= (@?= Just "after run 3")
+  where
+    when' c a = if c then a else pure ()
+
+forkChildTest :: Assertion
+forkChildTest = do
+    reviewer <- testNode "{\"slug\": \"reviewer\"}"
+    lead0 <- testNode "{\"slug\": \"lead\", \"sessionSandbox\": {\"image\": \"img\"}}"
+    let lead = lead0{osNodeChildren = [reviewer]}
+    fsRef <- newIORef Nothing
+    let -- write into the instances made from the image (the caller's) or from a snapshot (the child's)
+        writeWhere :: Bool -> Text -> IO ()
+        writeWhere fromSnapshot txt =
+            readIORef fsRef >>= mapM_ (\fs -> do
+                insts <- readTVarIO fs.fsInstances
+                forM_ [n | (n, b) <- Map.toList insts, isJust b.fbFrom == fromSnapshot] $ \n -> fakeWrite fs n "/work/f" txt)
+        complete :: OSAgentNode -> LlmCompletion -> IO (LlmResponse, [LlmToolCall])
+        complete node completion
+            | slugOf node == "reviewer" = do
+                -- the child sees the caller's files of the call, then changes them
+                writeWhere True "child"
+                answer "reviewed"
+            | not (null completion.completeToolResponses) = answer "done"
+            | otherwise = do
+                writeWhere False "parent"
+                calls [call "c1" "io_prompt_agent_reviewer" "{\"what\": \"look\"}"]
+    withFakeHost [lead] complete $ \fs mgr host -> do
+        writeIORef fsRef (Just fs)
+        wire host lead reviewer (helperRef (Just HelperFork) [CallReturn])
+        withSessionRunner host $ \runner -> do
+            meta <- expectRight =<< createSession runner "lead" (message "review it") (Just UntilBlocked)
+            let sid = meta.smSessionId
+            waitUntil $ idleWith runner sid ((== ["done"]) . take 1 . answers)
+            child <- childOf runner sid
+            pinst <- instanceOf mgr sid
+            cinst <- instanceOf mgr child
+            assertBool "two instances" (pinst /= cinst)
+            -- the child started from the caller's files, and its write stayed its own
+            Just cbox <- Map.lookup cinst <$> readTVarIO fs.fsInstances
+            snapFiles <- maybe Map.empty id . (\m -> cbox.fbFrom >>= (`Map.lookup` m)) <$> readTVarIO fs.fsSnapshots
+            Map.lookup "/work/f" snapFiles @?= Just "parent"
+            fakeFileOf fs cinst "/work/f" >>= (@?= Just "child")
+            fakeFileOf fs pinst "/work/f" >>= (@?= Just "parent")
+            -- and a later write of the parent does not reach the child
+            void (fakeWrite fs pinst "/work/g" "later")
+            fakeFileOf fs cinst "/work/g" >>= (@?= Nothing)

@@ -17,6 +17,11 @@ module Main (main) where
 import System.Agents.SessionSandbox.Backend (InstanceRef (..), SandboxHostId (..))
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SnapshotKind (..), defaultSandboxSpec)
 import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..))
+import System.Agents.SessionSandbox.Fake (FakeSandbox (..), fakeFileOf, fakeSandbox, fakeWrite)
+import System.Agents.SessionSandbox.Manager (defaultSandboxConfig)
+import System.Agents.Protocol (ContinueParams (..), runnerErrorCode)
+import Control.Concurrent.STM (readTVarIO)
+import qualified Data.Aeson.KeyMap as KeyMapA
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, tryPutMVar)
@@ -113,6 +118,8 @@ main = do
                         , testCase "stored agents: put, replace, list, delete" (agentStoreTest baseUrl)
                         , testCase "the mail store round-trips envelopes across mailboxes" (mailStoreTest baseUrl)
                         , testCase "session sandbox records and snapshot rows round-trip" (sandboxStoreTest baseUrl)
+                        , testCase "session sandboxes through the runner: run, idle stop, restart, fork of an archive, delete" (sandboxRunnerTest baseUrl)
+                        , testCase "session sandboxes: a server with another host id fails the run with sandbox_elsewhere" (sandboxElsewhereTest baseUrl)
                         , testCase "a run lease is held by one process, renewed, and free once expired or released" (leaseTest baseUrl)
                         , testCase "two processes append mail to one session without reusing a sequence number" (sharedMailTest baseUrl)
                         , testCase "two servers: the run is on one, the other queues mail for it and follows it" (twoServersTest baseUrl)
@@ -404,6 +411,97 @@ sandboxStoreTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url
     st.sstDelete sid
     st.sstSnapshots >>= (@?= [])
     st.sstGet sid >>= (@?= Nothing)
+
+-- | The agent of the sandbox tests: a sandbox stopped as soon as it is idle.
+sandboxAgentFile :: FilePath -> IO FilePath
+sandboxAgentFile dir = do
+    let path = dir </> "sandboxed.json"
+        contents = case agentConfig of
+            Aeson.Object o ->
+                Aeson.Object
+                    ( KeyMapA.insert "slug" (Aeson.String "pg-sandboxed") $
+                        KeyMapA.insert "sessionSandbox" (Aeson.object ["image" .= ("img" :: Text), "idle" .= Aeson.object ["afterSeconds" .= (0 :: Int), "then" .= ("stop" :: Text)]]) o
+                    )
+            other -> other
+    LByteString.writeFile path (Aeson.encode (Aeson.object ["tag" .= ("OpenAIAgentDescription" :: Text), "contents" .= contents]))
+    pure path
+
+-- | A host on these stores whose sandboxes are the in-memory fake's, on this host id.
+withSandboxServer :: HostStores -> FakeSandbox -> Text -> (SessionRunner -> IO a) -> IO a
+withSandboxServer stores fs hostId k = withSystemTempDirectory "agents-pg-sandbox" $ \dir -> do
+    agentFile <- sandboxAgentFile dir
+    writeFile (dir </> "keys.json") "{}"
+    let setup = SessionSandboxSetup (const fs.fsBackend) (Just hostId) defaultSandboxConfig
+        cfg = (defaultHostConfig [agentFile] (Just (dir </> "keys.json")) "unused.db"){hcCompletion = Just (const answer), hcSessionSandbox = Just setup}
+    withHostStores cfg stores silent $ \host -> withSessionRunner host k
+
+sandboxRunnerTest :: String -> Assertion
+sandboxRunnerTest baseUrl = withDatabase baseUrl $ \url -> do
+    fs <- fakeSandbox (SandboxHostId "here") "default"
+    withPostgresStores url $ \stores -> withSandboxServer stores fs "here" $ \runner -> do
+        let st = stores.hsSandboxes
+            answered sid n = waitUntil $ do
+                Just (sess, meta) <- getSession runner sid
+                (_, active) <- expectRight =<< awaitRun runner sid 0
+                pure (meta.smStatus == StatusIdle && not active && length [() | LlmTurn _ _ <- sess.turns] >= n)
+            instanceOf sid = st.sstGet sid >>= \case
+                Just r | Just i <- r.recInstance -> pure i.irName
+                other -> assertFailure ("no instance: " <> show (fmap (.recState) other))
+        meta <- expectRight =<< createSession runner "pg-sandboxed" (NewMessage "first" [] False) (Just UntilBlocked)
+        let sid = meta.smSessionId
+        answered sid 1
+        -- the record is on Postgres, its instance runs
+        fmap (.recState) <$> st.sstGet sid >>= (@?= Just SbRunning)
+        inst <- instanceOf sid
+        void (fakeWrite fs inst "/work/f" "first run")
+        -- idle: stopped, the instance and its files kept
+        waitUntil $ sandboxIdleTick runner >> ((== Just SbStopped) . fmap (.recState) <$> st.sstGet sid)
+        _ <- expectRight =<< postMessage runner sid (NewMessage "again" [] False) (Just UntilBlocked) Map.empty
+        answered sid 2
+        fmap (.recState) <$> st.sstGet sid >>= (@?= Just SbRunning)
+        instanceOf sid >>= (@?= inst)
+        fakeFileOf fs inst "/work/f" >>= (@?= Just "first run")
+        -- a compaction records the files of the swap on the archive
+        _ <- expectRight =<< continueSession runner sid (ContinueParams Nothing Nothing mempty True)
+        waitUntil $ maybe False (isJust . (.continuedFrom) . fst) <$> getSession runner sid
+        Just archive <- (>>= (.continuedFrom) . fst) <$> getSession runner sid
+        archiveRec <- st.sstGet archive
+        (fmap (.recState) archiveRec, isJust (archiveRec >>= (.recSnapshot))) @?= (Just SbSnapshotted, True)
+        void (fakeWrite fs inst "/work/f" "after the swap")
+        -- its fork gets those files
+        forked <- expectRight =<< forkSession runner Nothing archive Nothing Nothing
+        let f = forked.smSessionId
+        (sess, fmeta) <- maybe (assertFailure "no fork") pure =<< getSession runner f
+        let before = length [() | LlmTurn _ _ <- sess.turns]
+        _ <-
+            expectRight
+                =<< if fmeta.smStatus == StatusReady
+                    then resume runner f UntilBlocked Map.empty
+                    else postMessage runner f (NewMessage "from the archive" [] False) (Just UntilBlocked) Map.empty
+        answered f (before + 1)
+        finst <- instanceOf f
+        fakeFileOf fs finst "/work/f" >>= (@?= Just "first run")
+        -- delete: the fork's instance, and none of the snapshots the archive points at
+        plan <- expectRight =<< deleteSession runner f DeleteForReal
+        (plan.dpSandboxInstances, plan.dpSandboxSnapshots) @?= (1, 0)
+        Map.member finst <$> readTVarIO fs.fsInstances >>= (@?= False)
+        st.sstGet f >>= (@?= Nothing) . fmap (.recState)
+
+sandboxElsewhereTest :: String -> Assertion
+sandboxElsewhereTest baseUrl = withDatabase baseUrl $ \url -> do
+    here <- fakeSandbox (SandboxHostId "here") "default"
+    there <- fakeSandbox (SandboxHostId "there") "default"
+    withTwoProcesses url $ \a b -> do
+        sid <- withSandboxServer a here "here" $ \runner -> do
+            meta <- expectRight =<< createSession runner "pg-sandboxed" (NewMessage "first" [] False) (Just UntilBlocked)
+            waitUntil $ maybe False ((== StatusIdle) . (.smStatus) . snd) <$> getSession runner meta.smSessionId
+            pure meta.smSessionId
+        withSandboxServer b there "there" $ \runner -> do
+            r <- postMessage runner sid (NewMessage "from the other server" [] False) (Just UntilBlocked) Map.empty
+            either (Just . runnerErrorCode) (const Nothing) r @?= Just "sandbox_elsewhere"
+            -- and it touched nothing of the other host's
+            Map.size <$> readTVarIO there.fsInstances >>= (@?= 0)
+            Map.size <$> readTVarIO here.fsInstances >>= (@?= 1)
 
 mailStoreTest :: String -> Assertion
 mailStoreTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do
