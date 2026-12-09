@@ -31,6 +31,7 @@ module System.Agents.Host.Runner (
     shutdownSessionRunner,
     withSessionRunner,
     RunnerStats (..),
+    SandboxTotals (..),
     runnerStats,
 
     -- * Operations
@@ -118,6 +119,7 @@ import Data.Aeson ((.=))
 import Control.Applicative ((<|>))
 import Data.Dynamic (fromDynamic)
 import Data.Foldable (for_, toList)
+import Data.Traversable (for)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUIDv4
@@ -158,6 +160,7 @@ import System.Agents.Protocol (
     RunMode (..),
     RunnerError (..),
     RunnerStats (..),
+    SandboxTotals (..),
     SubscribeScope (..),
     ToolDescriptor (..),
     eventKind,
@@ -200,9 +203,9 @@ import System.Agents.ToolRegistration (ToolRegistration (..), registerDeclaredTo
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
 import System.Agents.Tools.ScriptService (globalProcessRegistry, handleStatus, isFinal, sessionHandles, stopSessionProcesses)
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
-import System.Agents.SessionSandbox.Backend (SandboxError (..), sandboxErrorText)
+import System.Agents.SessionSandbox.Backend (SandboxError (..), SandboxHosts (..), hostIdText, sandboxErrorText)
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SandboxMount (..), SandboxSpec (..), StartPolicy (..))
-import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxStore (..), SnapshotReason (..))
+import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..))
 import System.Agents.Tools.Params.Types (
     ParamName,
     ParamScope (..),
@@ -465,7 +468,26 @@ runnerStats :: SessionRunner -> IO RunnerStats
 runnerStats runner = do
     lives <- Map.elems <$> readTVarIO runner.srLive
     active <- filterM (fmap isJust . readTVarIO . (.lsRun)) lives
-    pure $ RunnerStats (length lives) (length active)
+    sandboxes <- for runner.srHost.hostSandbox $ \mgr -> do
+        -- @todos/session-sandbox.md@ §6.4: totals next to the limits in force
+        recs <- mgr.smStore.sstList
+        rows <- mgr.smStore.sstSnapshots
+        let here = mgr.smHosts.shLocal
+            cfg = mgr.smConfig
+            mine = [s | s <- rows, s.snapHost == here]
+        pure
+            SandboxTotals
+                { sbtHost = hostIdText here
+                , sbtRunning = length [() | (_, r) <- recs, isNothing r.recSharedFrom, r.recState == SbRunning, r.recHost == here]
+                , sbtMaxRunning = cfg.scMaxRunning
+                , sbtSnapshots = length mine
+                , sbtSnapshotBytes = sum [fromMaybe 0 s.snapSizeBytes | s <- mine]
+                , sbtDiskQuotaMb = cfg.scDiskQuotaMb
+                , sbtKeep = cfg.scKeep
+                , sbtSnapshotMaxAgeSeconds = cfg.scSnapshotMaxAge
+                , sbtIdleSeconds = cfg.scIdleSeconds
+                }
+    pure $ RunnerStats (length lives) (length active) sandboxes
 
 -------------------------------------------------------------------------------
 -- Live sessions

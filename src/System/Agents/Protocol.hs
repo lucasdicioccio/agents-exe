@@ -45,6 +45,7 @@ module System.Agents.Protocol (
 
     -- * Runner stats
     RunnerStats (..),
+    SandboxTotals (..),
 
     -- * Agent descriptors (G6, Phase 3a)
     AgentDescriptor (..),
@@ -658,15 +659,61 @@ instance Aeson.FromJSON SubscribeScope where
 data RunnerStats = RunnerStats
     { rsLiveSessions :: Int
     , rsActiveRuns :: Int
+    , rsSandboxes :: Maybe SandboxTotals
+    -- ^ With @--session-sandbox@: this host's sandboxes and the limits in force.
     }
     deriving (Show, Eq)
 
 instance Aeson.ToJSON RunnerStats where
-    toJSON s = Aeson.object ["live_sessions" .= s.rsLiveSessions, "active_runs" .= s.rsActiveRuns]
+    toJSON s = Aeson.object (["live_sessions" .= s.rsLiveSessions, "active_runs" .= s.rsActiveRuns] <> ["sandboxes" .= t | Just t <- [s.rsSandboxes]])
 
 instance Aeson.FromJSON RunnerStats where
     parseJSON = Aeson.withObject "RunnerStats" $ \o ->
-        RunnerStats <$> o .: "live_sessions" <*> o .: "active_runs"
+        RunnerStats <$> o .: "live_sessions" <*> o .: "active_runs" <*> o .:? "sandboxes"
+
+{- | The session sandboxes of this host (@todos/session-sandbox.md@ §6.4):
+what runs and what snapshots use, next to the operator's limits and
+defaults (an agent file may set its own @keep@, age limit and idle time).
+-}
+data SandboxTotals = SandboxTotals
+    { sbtHost :: Text
+    , sbtRunning :: Int
+    , sbtMaxRunning :: Int
+    , sbtSnapshots :: Int
+    , sbtSnapshotBytes :: Integer
+    , sbtDiskQuotaMb :: Maybe Int
+    , sbtKeep :: Int
+    , sbtSnapshotMaxAgeSeconds :: Maybe Int
+    , sbtIdleSeconds :: Int
+    }
+    deriving (Show, Eq)
+
+instance Aeson.ToJSON SandboxTotals where
+    toJSON t =
+        Aeson.object
+            [ "host" .= t.sbtHost
+            , "running" .= t.sbtRunning
+            , "max_running" .= t.sbtMaxRunning
+            , "snapshots" .= t.sbtSnapshots
+            , "snapshot_bytes" .= t.sbtSnapshotBytes
+            , "disk_quota_mb" .= t.sbtDiskQuotaMb
+            , "keep" .= t.sbtKeep
+            , "snapshot_max_age_seconds" .= t.sbtSnapshotMaxAgeSeconds
+            , "idle_seconds" .= t.sbtIdleSeconds
+            ]
+
+instance Aeson.FromJSON SandboxTotals where
+    parseJSON = Aeson.withObject "SandboxTotals" $ \o ->
+        SandboxTotals
+            <$> o .: "host"
+            <*> o .: "running"
+            <*> o .: "max_running"
+            <*> o .: "snapshots"
+            <*> o .: "snapshot_bytes"
+            <*> o .:? "disk_quota_mb"
+            <*> o .: "keep"
+            <*> o .:? "snapshot_max_age_seconds"
+            <*> o .: "idle_seconds"
 
 -------------------------------------------------------------------------------
 -- Agent descriptors (G6)

@@ -91,6 +91,7 @@ import System.Agents.SessionSandbox.Podman (labelBwrap, labelSession)
 import System.Agents.SessionSandbox.Spec
 import System.Agents.SessionSandbox.Store
 import System.Agents.Tools.ScriptRuntime (Launch (..))
+import System.Agents.Tools.ScriptService (finalizeSessionProcesses, globalProcessRegistry)
 
 -------------------------------------------------------------------------------
 -- Configuration
@@ -279,6 +280,7 @@ createRecord mgr sid spec bwrap = do
                 , recBwrap = bwrap
                 , recLastRunEnded = Nothing
                 , recLostSince = Nothing
+                , recStoppedProcesses = []
                 }
     mgr.smStore.sstPut sid r
     pure r
@@ -338,7 +340,7 @@ startLocked mgr b owner r = case (r.recState, r.recInstance) of
             then pure (Left (SandboxCapReached mgr.smConfig.scMaxRunning))
             else
                 b.sbStart inst >>= \case
-                    Right () -> running inst "stopped" (Just "[sandbox restarted from its stopped instance. Files are as they were. Processes were not kept: start them again if needed.]")
+                    Right () -> running inst "stopped" (Just ("[sandbox restarted from its stopped instance. Files are as they were. " <> processesLine r.recStoppedProcesses <> "]"))
                     Left _ -> do
                         -- The instance is gone: as lost.
                         fromScratch (Just "lost")
@@ -364,7 +366,7 @@ startLocked mgr b owner r = case (r.recState, r.recInstance) of
                 mgr.smStore.sstPut owner r{recState = SbStopped, recInstance = Just inst}
                 pure (Left e)
             Right () -> do
-                mgr.smStore.sstPut owner r{recState = SbRunning, recInstance = Just inst, recDetail = Nothing, recLostSince = notice <|> r.recLostSince}
+                mgr.smStore.sstPut owner r{recState = SbRunning, recInstance = Just inst, recDetail = Nothing, recLostSince = notice <|> r.recLostSince, recStoppedProcesses = []}
                 emitEv mgr owner "started" r.recHost ["backend" .= b.sbName, "from" .= (from :: Text)]
                 pure (Right inst)
 
@@ -391,20 +393,35 @@ startLocked mgr b owner r = case (r.recState, r.recInstance) of
                             Right () -> do
                                 let from = maybe "image" (.snapId) snap
                                     notice = case (why, snap) of
-                                        (Just _, Just s) -> Just (restoreLine s <> " The instance was lost: every file change since that snapshot is gone.]")
+                                        (Just _, Just s) -> Just (restoreLine r.recStoppedProcesses s <> " The instance was lost: every file change since that snapshot is gone.]")
                                         (Just _, Nothing) -> Just "[sandbox lost: a new instance was started from the image, with no snapshot to restore. Every file change made in the sandbox is gone.]"
-                                        (Nothing, Just s) -> Just (restoreLine s <> "]")
+                                        (Nothing, Just s) -> Just (restoreLine r.recStoppedProcesses s <> "]")
                                         (Nothing, Nothing) -> Nothing
                                 running inst from notice
     a <|> c = maybe c Just a
 
-restoreLine :: SnapshotRow -> Text
-restoreLine s =
+restoreLine :: [Text] -> SnapshotRow -> Text
+restoreLine procs s =
     "[sandbox restored from a "
         <> snapshotKindText s.snapKind
         <> " snapshot taken after turn "
         <> Text.pack (show s.snapTurnCount)
-        <> ". Files are as they were. Processes were not kept: service processes and MCP servers were stopped, and what they held in memory is gone. Start them again if needed."
+        <> ". Files are as they were. "
+        <> processesLine procs
+
+{- | What the restore line says of processes (§6.3): the service processes
+the stop took, by tool and handle, when there were some.
+-}
+processesLine :: [Text] -> Text
+processesLine = \case
+    [] -> "Processes were not kept: service processes and MCP servers were stopped, and what they held in memory is gone. Start them again if needed."
+    ps ->
+        "Processes were not kept: "
+            <> Text.pack (show (length ps))
+            <> (if length ps == 1 then " service process" else " service processes")
+            <> " stopped ("
+            <> Text.intercalate ", " ps
+            <> "), and MCP servers were restarted: what they held in memory is gone. Start them again if needed."
 
 {- | Check once per instance that bwrap can confine a tool inside it, when an
 agent of the session has such a tool (§9.1). Fail closed.
@@ -521,16 +538,20 @@ idleStep mgr sid reason turnCount = withSandboxLock mgr sid $ do
                     IdleKeep -> pure False
                     IdleStop -> do
                         stopServersIn mgr sid
+                        procs <- stopProcessesIn mgr sid "sandbox stopped"
                         res <- b.sbStop inst
                         case res of
                             Right () -> do
-                                mgr.smStore.sstPut sid r{recState = SbStopped, recLastRunEnded = Nothing}
+                                mgr.smStore.sstPut sid r{recState = SbStopped, recLastRunEnded = Nothing, recStoppedProcesses = r.recStoppedProcesses <> procs}
                                 emitEv mgr sid "stopped" r.recHost []
                                 clearFailures
                                 pure True
                             Left e -> failed r e "stop"
                     IdleSnapshot -> do
                         stopServersIn mgr sid
+                        -- §6.3: service handles become final before the snapshot,
+                        -- which a stopped process cannot change
+                        procs <- stopProcessesIn mgr sid "sandbox snapshotted"
                         snap <- takeSnapshot mgr b sid r inst reason Nothing (fromMaybe (-1) turnCount)
                         case snap of
                             Left e -> failed r e "snapshot"
@@ -538,7 +559,7 @@ idleStep mgr sid reason turnCount = withSandboxLock mgr sid $ do
                                 -- never remove what was not saved: the snapshot is recorded first
                                 _ <- b.sbRemove inst
                                 atomically $ modifyTVar' mgr.smBwrapChecked (Set.delete inst.irName)
-                                mgr.smStore.sstPut sid r{recState = SbSnapshotted, recInstance = Nothing, recSnapshot = Just row.snapId, recLastRunEnded = Nothing}
+                                mgr.smStore.sstPut sid r{recState = SbSnapshotted, recInstance = Nothing, recSnapshot = Just row.snapId, recLastRunEnded = Nothing, recStoppedProcesses = r.recStoppedProcesses <> procs}
                                 emitEv mgr sid "removed" r.recHost []
                                 clearFailures
                                 _ <- applyRetentionLocked mgr sid
@@ -552,6 +573,16 @@ idleStep mgr sid reason turnCount = withSandboxLock mgr sid $ do
         atomically $ modifyTVar' mgr.smIdleFailures (Map.alter (Just . maybe (1, now) (\(n, _) -> (n + 1, now))) sid)
         emitEv mgr sid "failed" r.recHost ["step" .= (step :: Text), "detail" .= sandboxErrorText e]
         pure False
+
+{- | Stop the service processes of every session using the owner's
+instance (§6.3), before the instance stops: their handles become final
+with @stopped: <reason>@. Returns them as @tool id@.
+-}
+stopProcessesIn :: SandboxManager -> SessionId -> Text -> IO [Text]
+stopProcessesIn mgr owner reason = do
+    recs <- mgr.smStore.sstList
+    stopped <- concat <$> mapM (finalizeSessionProcesses globalProcessRegistry reason) (owner : [s | (s, r) <- recs, r.recSharedFrom == Just owner])
+    pure [tool <> " " <> pid | (tool, pid) <- stopped]
 
 {- | Stop the per-session MCP servers of every session using the owner's
 instance (§9.2), before the instance stops.
@@ -597,7 +628,10 @@ stopNow mgr sid turns =
                     then do
                         -- keep means nothing happens at idle; an explicit stop still stops
                         _ <- withSandboxLock mgr owner $ case (r.recInstance, localBackend mgr) of
-                            (Just inst, Right b) -> stopServersIn mgr owner >> b.sbStop inst >>= either (const (pure ())) (\() -> mgr.smStore.sstPut owner r{recState = SbStopped} >> emitEv mgr owner "stopped" r.recHost [])
+                            (Just inst, Right b) -> do
+                                stopServersIn mgr owner
+                                procs <- stopProcessesIn mgr owner "sandbox stopped"
+                                b.sbStop inst >>= either (const (pure ())) (\() -> mgr.smStore.sstPut owner r{recState = SbStopped, recStoppedProcesses = r.recStoppedProcesses <> procs} >> emitEv mgr owner "stopped" r.recHost [])
                             _ -> pure ()
                         pure ()
                     else () <$ idleStep mgr owner ReasonIdle turns
@@ -715,7 +749,7 @@ forkRecord mgr src dst prefix turnCount reason =
                         , recDetail = Nothing
                         , recLostSince = noticeFor <$> chosen
                         }
-                noticeFor row = restoreLine row <> "]"
+                noticeFor row = restoreLine [] row <> "]"
                 note = case (prefix, chosen) of
                     (Just n, Just row) | row.snapTurnCount /= n -> Just ("[sandbox: this fork's files are from the snapshot taken after turn " <> Text.pack (show row.snapTurnCount) <> " of the source; later file changes are not in it.]")
                     (Just _, Nothing) -> Just "[sandbox: the source had no snapshot at or before this turn; this fork starts from the image.]"

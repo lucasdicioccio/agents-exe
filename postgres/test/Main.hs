@@ -391,7 +391,7 @@ sandboxStoreTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url
     sid <- newSessionId
     now <- getCurrentTime
     let st = stores.hsSandboxes
-        rec0 = SandboxRecord "podman" SbRunning Nothing (defaultSandboxSpec "debian:13") (Just (InstanceRef "podman" (SandboxHostId "h") "agents-x")) (SandboxHostId "h") Nothing Nothing True (Just now) Nothing
+        rec0 = SandboxRecord "podman" SbRunning Nothing (defaultSandboxSpec "debian:13") (Just (InstanceRef "podman" (SandboxHostId "h") "agents-x")) (SandboxHostId "h") Nothing Nothing True (Just now) Nothing ["web p_1"]
         row = SnapshotRow "snap_1" sid "podman" (SandboxHostId "h") "local" "h" SnapshotFilesystem "localhost/agents-exe/x:1" Nothing 4 ReasonIdle (Just "l") now (Just 42)
     st.sstPut sid rec0
     st.sstGet sid >>= (@?= Just rec0)

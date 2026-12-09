@@ -16,7 +16,7 @@ import Control.Monad (forM, forM_, replicateM_, void)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.Either (isLeft, isRight)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, isNothing)
 import qualified Data.Set as Set
@@ -25,7 +25,9 @@ import qualified Data.Text as Text
 import qualified Data.UUID.V4 as UUIDv4
 import System.Directory (findExecutable)
 import System.Exit (ExitCode (..))
-import System.Process (proc, readCreateProcessWithExitCode, readProcessWithExitCode)
+import Control.Concurrent (threadDelay)
+import System.Posix.Signals (sigKILL, sigTERM, signalProcessGroup)
+import System.Process (CreateProcess (..), StdStream (..), createProcess, getPid, proc, readCreateProcessWithExitCode, readProcessWithExitCode, waitForProcess)
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -59,6 +61,8 @@ import System.Agents.AgentTree.ToolLoader (loadMcpServers)
 import System.Agents.SessionSandbox.Mcp (McpProbe (..), runningSessionMcp, setMcpProbe)
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import qualified System.Agents.Tools.Base as ToolBase
+import qualified System.Agents.Tools.ScriptService as Svc
+import qualified Data.Aeson.KeyMap as KeyMap
 
 tests :: TestTree
 tests =
@@ -127,7 +131,7 @@ specTests =
 -------------------------------------------------------------------------------
 
 recordOn :: Text -> SandboxRecord
-recordOn h = SandboxRecord "fake" SbNone Nothing (defaultSandboxSpec "img") Nothing (SandboxHostId h) Nothing Nothing False Nothing Nothing
+recordOn h = SandboxRecord "fake" SbNone Nothing (defaultSandboxSpec "img") Nothing (SandboxHostId h) Nothing Nothing False Nothing Nothing []
 
 placementTests :: TestTree
 placementTests =
@@ -590,7 +594,10 @@ withPodman :: (SandboxManager -> SandboxBackend -> IO ()) -> IO ()
 withPodman = withPodmanImage testImage
 
 withPodmanImage :: Text -> (SandboxManager -> SandboxBackend -> IO ()) -> IO ()
-withPodmanImage image k = do
+withPodmanImage = withPodmanWith id
+
+withPodmanWith :: (PodmanConfig -> PodmanConfig) -> Text -> (SandboxManager -> SandboxBackend -> IO ()) -> IO ()
+withPodmanWith tweak image k = do
     exe <- findExecutable "podman"
     case exe of
         Nothing -> putStrLn "  (skipped: no podman on this machine)"
@@ -600,7 +607,7 @@ withPodmanImage image k = do
                 then putStrLn ("  (skipped: podman has no " <> Text.unpack image <> ")")
                 else do
                     store <- Text.pack . show <$> UUIDv4.nextRandom
-                    let b = podmanBackend (defaultPodmanConfig (SandboxHostId ("test-" <> store)) store)
+                    let b = podmanBackend (tweak (defaultPodmanConfig (SandboxHostId ("test-" <> store)) store))
                     st <- mkMemorySandboxStore
                     mgr <- newSandboxManager defaultSandboxConfig{scStoreId = store} (singleHost b) st
                     r <- try (k mgr b)
@@ -659,6 +666,14 @@ loadToolWith cfg path = Bash.loadScriptWith cfg nullTracer path >>= either (\e -
 
 nullTracer :: Tracer IO a
 nullTracer = Tracer (const (pure ()))
+
+-- | Poll a condition every 200 ms, for at most so many seconds.
+waitFor :: Int -> IO Bool -> Assertion
+waitFor seconds cond = go (seconds * 5)
+  where
+    go n = do
+        ok <- cond
+        if ok then pure () else if n <= 0 then assertFailure "timed out" else threadDelay 200000 >> go (n - 1)
 
 execIn :: SandboxManager -> SessionId -> [String] -> IO (ExitCode, String, String)
 execIn mgr sid argv =
@@ -821,6 +836,63 @@ podmanTests =
                 callAs s2 inSandbox >>= (@?= a2)
                 -- release the host server
                 readTVarIO release >>= sequence_
+        , testCase "a cancelled exec stops the process inside, and its children" $ withPodman $ \mgr _ -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
+            Right l <- sshExec (hookFor mgr (pure 0) sid) (ExecRequest ["sh", "-c", "sleep 300 & sleep 301"] [] Nothing Nothing True)
+            (_, _, _, ph) <- createProcess (proc l.launchCommand l.launchArgs){env = Just l.launchEnv, create_group = True, std_in = CreatePipe}
+            let inside = (\(_, o, _) -> o) <$> execIn mgr sid ["sh", "-c", "cat /proc/[0-9]*/cmdline | tr '\\0' ' '"]
+                sleeping = ("sleep 30" `isInfixOf`) <$> inside
+            waitFor 10 sleeping
+            -- as a tool runner cancels: the group, SIGTERM, then SIGKILL after its grace
+            Just pid <- getPid ph
+            signalProcessGroup sigTERM pid
+            threadDelay 100000
+            void (try (signalProcessGroup sigKILL pid) :: IO (Either SomeException ()))
+            void (waitForProcess ph)
+            waitFor 10 (not <$> sleeping)
+            (_, shm, _) <- execIn mgr sid ["ls", "/dev/shm"]
+            -- only the pid file of this very listing is left
+            length (filter ("agents-exec-" `isPrefixOf`) (lines shm)) @?= 1
+        , testCase "service processes stop with an idle snapshot: their handles are final, and the restore line names them" $ withPodman $ \mgr _ ->
+            withSystemTempDirectory "sandbox-svc" $ \dir -> do
+                let t = dir <> "/svc"
+                    json = "{\"protocol\": 2, \"slug\": \"svc\", \"description\": \"d\", \"args\": [], \"process\": {\"mode\": \"service\", \"ready\": {\"kind\": \"line\", \"match\": \"ready\"}, \"input\": {\"framing\": \"jsonl\", \"event\": {\"type\": \"object\"}}}}"
+                writeTool t (describeThen json "echo '{\"line\": \"ready\"}'\nwhile IFS= read -r l; do echo \"{\\\"echo\\\": $l}\"; done")
+                sid <- newSid
+                _ <- createRecord mgr sid (idleSpec IdleSnapshot){specImage = testImage, specMounts = [SandboxMount dir dir False]} False
+                ctx <- sandboxCtx mgr sid
+                d <- loadTool t
+                started <- Svc.startService Svc.defaultServiceOptions defaultToolRuntimeConfig Svc.globalProcessRegistry "bash_svc" d ctx (Aeson.object [])
+                pid <- case started of
+                    Right (Aeson.Object o) | Just (Aeson.String p) <- KeyMap.lookup "process" o -> pure p
+                    other -> assertFailure' ("start failed: " <> show other)
+                armIdle mgr sid
+                idleAll mgr >>= (@?= [sid])
+                Right st <- Svc.runProcessesCommand Svc.globalProcessRegistry ctx (Svc.ProcessesStatus pid)
+                let o = show st
+                assertBool o ("\"exited\"" `isInfixOf` o && "sandbox snapshotted" `isInfixOf` o)
+                Right _ <- ensureRunning mgr sid
+                Just line <- takeNotice mgr sid
+                assertBool (Text.unpack line) (("1 service process stopped (bash_svc " <> pid <> ")") `Text.isInfixOf` line)
+        , testCase "a long chain of snapshots is squashed into one layer" $ withPodmanWith (\c -> c{pcSquashAtLayers = 3}) testImage $ \mgr _ -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (idleSpec IdleSnapshot){specImage = testImage} False
+            let layers :: IO Int
+                layers = do
+                    Just r <- recordOf mgr sid
+                    Just st <- sandboxStatus mgr sid
+                    [row] <- pure [s | s <- st.stSnapshots, Just s.snapId == r.recSnapshot]
+                    (_, out, _) <- readProcessWithExitCode "podman" ["image", "inspect", "--format", "{{len .RootFS.Layers}}", Text.unpack row.snapRef] ""
+                    pure (read out)
+            forM_ ["one", "two", "three"] $ \w -> do
+                void (execIn mgr sid ["sh", "-c", "echo " <> w <> " >> /work/f"])
+                armIdle mgr sid
+                idleAll mgr >>= (@?= [sid])
+            -- debian is one layer: the first snapshot adds one, the second would make three and is squashed
+            layers >>= (@?= 2)
+            (_, out, _) <- execIn mgr sid ["cat", "/work/f"]
+            out @?= "one\ntwo\nthree\n"
         , testCase "reconciliation finds a stopped container" $ withPodman $ \mgr b -> do
             sid <- newSid
             _ <- createRecord mgr sid (defaultSandboxSpec testImage) False

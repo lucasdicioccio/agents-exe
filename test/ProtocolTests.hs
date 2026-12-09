@@ -100,7 +100,7 @@ tests =
         , testCase "Event: ToolCallProgressed" toolCallProgressedTest
         , testCase "Event: HookFailed" (eventRoundTrip (HookFailed "before hook returned invalid JSON"))
         , testCase "eventKind matches every kind string" eventKindTest
-        , testCase "RunnerStats" (roundTrip (RunnerStats 3 1))
+        , testCase "RunnerStats" (roundTrip (RunnerStats 3 1 Nothing)), testCase "RunnerStats with sandboxes" (roundTrip (RunnerStats 3 1 (Just (SandboxTotals "h" 2 8 5 1024 Nothing 3 (Just 60) 300))))
         , testCase "AgentParameter" $ do
             roundTrip (AgentParameter "tenant" (Just "which tenant") True ScopeSession True False True)
             roundTrip (AgentParameter "tenant" Nothing False ScopeProcess False True True)
@@ -337,7 +337,7 @@ replyRoundTripTest = do
         , RAgent agent
         , RDeletion (DeletionPlan [sid] 1 False 0 0)
         , RUnit
-        , RStats (RunnerStats 2 1)
+        , RStats (RunnerStats 2 1 Nothing)
         , RAwait meta True
         ]
     roundTrip (RSession session meta)

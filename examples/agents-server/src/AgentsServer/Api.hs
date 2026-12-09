@@ -457,7 +457,7 @@ authorize env (Caller (Just owner)) sid =
 healthz :: ServerEnv -> IO Response
 healthz env = do
     stats <- runnerStats env.envRunner
-    pure $ json status200 $ Aeson.object ["ok" .= True, "live_sessions" .= stats.rsLiveSessions, "active_runs" .= stats.rsActiveRuns]
+    pure $ json status200 $ Aeson.object (["ok" .= True, "live_sessions" .= stats.rsLiveSessions, "active_runs" .= stats.rsActiveRuns] <> ["sandboxes" .= t | Just t <- [stats.rsSandboxes]])
 
 {- | Every root agent, as an 'AgentDescriptor' (G6, @todos/os-as-standalone-server.md@
 Phase 3a): its description, model, system prompt, tools (name, description,

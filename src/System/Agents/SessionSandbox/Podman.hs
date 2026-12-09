@@ -8,8 +8,8 @@ rootless, as the operator's user.
 |---|---|
 | 'sbCreate' | @podman create --init --name N --label ... IMAGE sleep infinity@ |
 | 'sbStart', 'sbStop', 'sbRemove' | @podman start@, @podman stop -t 5@, @podman rm -f@ |
-| 'sbExec' | @podman exec -i --workdir W --env K=V ... N ARGV@ |
-| 'sbSnapshot' (filesystem) | @podman commit --pause@ to @localhost/agents-exe/...@ |
+| 'sbExec' | @podman exec -i --workdir W --env K=V ... N ARGV@, under 'execSupervisor' |
+| 'sbSnapshot' (filesystem) | @podman commit --pause@ to @localhost/agents-exe/...@, with @--squash@ past 'pcSquashAtLayers' |
 | 'sbDropSnapshot' | @podman rmi@ |
 
 Secrets never go into @podman create@: a commit records the container's
@@ -18,7 +18,11 @@ configuration, its environment included. Values reach a tool through
 
 Measured on the development machine (podman 5.7.0, rootless, overlay,
 crun): create 0.07 s, start 0.1 s, an exec 0.11 to 0.14 s, a commit of a
-small container 0.16 s. @bwrap@ cannot create its namespaces in a default
+small container 0.16 s. A signal to the @podman exec@ client is not
+forwarded to the process inside, which goes on running after the client
+dies; 'execSupervisor' makes a cancel reach it. Each commit of an instance
+started from a snapshot adds one layer to the chain; @commit --squash@
+flattens the whole image into one layer. @bwrap@ cannot create its namespaces in a default
 rootless container; it can once the container has @CAP_SYS_ADMIN@ and
 @CAP_NET_ADMIN@ (in the container's own user namespace), which
 'bwrapCreateOptions' adds for sessions that need it.
@@ -29,6 +33,8 @@ module System.Agents.SessionSandbox.Podman (
     podmanBackend,
     podmanCreateArgs,
     podmanExecArgs,
+    execSupervisor,
+    supervisedExec,
     bwrapCreateOptions,
     labelSession,
     labelStore,
@@ -58,11 +64,18 @@ data PodmanConfig = PodmanConfig
     , pcHost :: SandboxHostId
     , pcStoreId :: Text
     -- ^ Labels this host's instances, so reconciliation leaves others alone.
+    , pcSquashAtLayers :: Int
+    {- ^ A snapshot whose image would have this many layers or more is
+    committed with @--squash@, into one layer (§6.4). Rootless overlay on
+    podman 5.7 took a chain of 300 commits without complaint, so the default,
+    100, is a bound on the cost of a deep chain more than a guard against a
+    limit.
+    -}
     }
     deriving (Show, Eq)
 
 defaultPodmanConfig :: SandboxHostId -> Text -> PodmanConfig
-defaultPodmanConfig = PodmanConfig "podman"
+defaultPodmanConfig h store = PodmanConfig "podman" h store 100
 
 labelSession, labelStore, labelHost, labelBwrap :: Text
 labelSession = "agents-exe.session"
@@ -122,6 +135,60 @@ podmanExecArgs name req =
 shellQuote :: String -> String
 shellQuote s = "'" <> concatMap (\c -> if c == '\'' then "'\\''" else [c]) s <> "'"
 
+{- | Where 'supervisedExec' puts the command inside, in the @podman exec@ arguments.
+-}
+execMarker :: String
+execMarker = "@agents-exec@"
+
+{- | A host shell around @podman exec@ that makes a cancel reach the process
+inside (verified on podman 5.7: a @SIGTERM@ or @SIGKILL@ to the exec client
+ends the client only, and the process inside goes on running).
+
+Inside, the command runs under @sh@, which writes its pid, the leader of
+the exec's process group there, to @/dev/shm@ (a tmpfs: never in a
+snapshot) and removes it when the command ends. On the host, the shell runs
+the client in the background and waits; on @SIGTERM@, @SIGINT@ or @SIGHUP@
+it starts, in a session of its own (so the @SIGKILL@ a tool runner sends
+the group after its grace period does not stop it), one more @podman exec@
+that sends @SIGTERM@ to that process group inside, then @SIGKILL@ after 3
+seconds, and exits. Arguments: the podman executable, the instance, then the
+@podman exec@ arguments with 'execMarker' where the command goes.
+-}
+execSupervisor :: String
+execSupervisor =
+    unlines
+        [ "podman=$1; ctr=$2; shift 2"
+        , "f=/dev/shm/agents-exec-$$"
+        , "inner='echo $$ > '\"$f\"' 2>/dev/null; \"$@\"; rc=$?; rm -f '\"$f\"'; exit $rc'"
+        , "killer='p=$(cat '\"$f\"' 2>/dev/null) || exit 0; kill -s TERM -- \"-$p\" 2>/dev/null; i=0; while [ $i -lt 30 ] && kill -s 0 -- \"-$p\" 2>/dev/null; do sleep 0.1; i=$((i+1)); done; kill -s KILL -- \"-$p\" 2>/dev/null; rm -f '\"$f\""
+        , "for a do"
+        , "  shift"
+        , "  if [ \"$a\" = " <> execMarker <> " ]; then set -- \"$@\" sh -c \"$inner\" agents-exec; else set -- \"$@\" \"$a\"; fi"
+        , "done"
+        , "exec 3<&0"
+        , "\"$podman\" \"$@\" <&3 3<&- &"
+        , "child=$!"
+        , "exec 3<&-"
+        , "stop() {"
+        , "  trap '' TERM INT HUP"
+        , "  if command -v setsid >/dev/null 2>&1; then setsid \"$podman\" exec \"$ctr\" sh -c \"$killer\" </dev/null >/dev/null 2>&1 &"
+        , "  else \"$podman\" exec \"$ctr\" sh -c \"$killer\" </dev/null >/dev/null 2>&1 & fi"
+        , "  kill -s TERM \"$child\" 2>/dev/null"
+        , "  exit 143"
+        , "}"
+        , "trap stop TERM INT HUP"
+        , "wait \"$child\""
+        ]
+
+-- | The host command that runs a request inside an instance, under 'execSupervisor'.
+supervisedExec :: FilePath -> Text -> ExecRequest -> Launch
+supervisedExec podmanExe name req =
+    Launch
+        "sh"
+        (["-c", execSupervisor, "agents-exec-supervisor", podmanExe, Text.unpack name] <> podmanExecArgs name req{erArgv = execMarker : req.erArgv})
+        []
+        Nothing
+
 podmanBackend :: PodmanConfig -> SandboxBackend
 podmanBackend cfg =
     SandboxBackend
@@ -148,7 +215,10 @@ podmanBackend cfg =
             SnapshotMemory -> pure (Left (SandboxFailed "snapshot" "memory snapshots are not supported"))
             SnapshotFilesystem -> do
                 let image = "localhost/agents-exe/" <> Text.unpack snapName
-                r <- podman "snapshot" ["commit", "--pause", "-q", "--change", "LABEL " <> Text.unpack labelHost <> "=" <> Text.unpack (hostIdText cfg.pcHost), Text.unpack ref.irName, image]
+                depth <- layersOf ref
+                -- §6.4: a long chain is flattened into one layer
+                let squash = ["--squash" | maybe False (\n -> n + 1 >= cfg.pcSquashAtLayers) depth]
+                r <- podman "snapshot" (["commit", "--pause", "-q"] <> squash <> ["--change", "LABEL " <> Text.unpack labelHost <> "=" <> Text.unpack (hostIdText cfg.pcHost), Text.unpack ref.irName, image])
                 case r of
                     Left e -> pure (Left e)
                     Right _ -> do
@@ -164,7 +234,7 @@ podmanBackend cfg =
             pure $ case r of
                 Left _ -> []
                 Right out -> [SnapshotRef "podman" cfg.pcHost (Text.strip l) | l <- Text.lines (Text.pack out), "localhost/agents-exe/" `Text.isPrefixOf` Text.strip l]
-        , sbExec = \ref req -> Launch cfg.pcExecutable (podmanExecArgs ref.irName req) [] Nothing
+        , sbExec = \ref req -> supervisedExec cfg.pcExecutable ref.irName req
         }
   where
     podman :: Text -> [String] -> IO (Either SandboxError String)
@@ -174,6 +244,15 @@ podmanBackend cfg =
             Left (e :: IOException) -> Left (SandboxFailed step (Text.pack (show e)))
             Right (ExitSuccess, out, _) -> Right out
             Right (ExitFailure _, out, err) -> Left (SandboxFailed step (Text.strip (Text.pack (if null err then out else err))))
+
+    -- The layers of the image an instance was created from.
+    layersOf :: InstanceRef -> IO (Maybe Int)
+    layersOf ref =
+        podman "layers" ["inspect", "--type", "container", "--format", "{{.Image}}", Text.unpack ref.irName] >>= \case
+            Left _ -> pure Nothing
+            Right imageId ->
+                either (const Nothing) (readMaybe . Text.unpack . Text.strip . Text.pack)
+                    <$> podman "layers" ["image", "inspect", "--format", "{{len .RootFS.Layers}}", Text.unpack (Text.strip (Text.pack imageId))]
 
     probe :: IO BackendSupport
     probe = do

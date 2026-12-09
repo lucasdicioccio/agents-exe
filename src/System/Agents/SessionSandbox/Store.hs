@@ -106,6 +106,11 @@ data SandboxRecord = SandboxRecord
     {- ^ Set when a run will start on an instance that is not the one the
     previous run ended on; the next run tells the model (§6.3) and clears it.
     -}
+    , recStoppedProcesses :: [Text]
+    {- ^ The service processes (@tool id@) the last stop or snapshot took
+    with it, final with @stopped: sandbox ...@; named by the next restore
+    line (§6.3), then cleared.
+    -}
     }
     deriving (Show, Eq)
 
@@ -123,6 +128,7 @@ instance ToJSON SandboxRecord where
             , "bwrap" .= r.recBwrap
             , "lastRunEnded" .= r.recLastRunEnded
             , "notice" .= r.recLostSince
+            , "stoppedProcesses" .= r.recStoppedProcesses
             ]
 
 instance FromJSON SandboxRecord where
@@ -139,6 +145,7 @@ instance FromJSON SandboxRecord where
             <*> (maybe False id <$> o .:? "bwrap")
             <*> o .:? "lastRunEnded"
             <*> o .:? "notice"
+            <*> (maybe [] id <$> o .:? "stoppedProcesses")
 
 {- | The record as a client sees it: without the spec's mounts, which are
 host paths (§7).
