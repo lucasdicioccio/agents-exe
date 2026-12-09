@@ -914,10 +914,14 @@ a sandbox, ensure its instance runs, then wrap the command. It reads the
 record at each call, so a session whose record is written after its agent
 was built is covered.
 -}
-hookFor :: SandboxManager -> SessionId -> SessionSandboxHook
-hookFor mgr sid =
+hookFor :: SandboxManager -> IO Int -> SessionId -> SessionSandboxHook
+hookFor mgr turnCount sid =
     SessionSandboxHook
         { sshActive = isJust <$> ownerOf mgr sid
+        , sshStatus = fmap Aeson.toJSON <$> sandboxStatus mgr sid
+        , sshSnapshot = \label -> do
+            n <- turnCount
+            either (Left . sandboxErrorText) (Right . Aeson.toJSON) <$> snapshotNow mgr sid ReasonManual label n
         , sshWrap = \l -> withInstance (\hostEnv workdir ctxVars b inst -> insideLaunch b inst hostEnv workdir ctxVars l)
         , sshExec = \req -> withInstance (\_ workdir ctxVars b inst -> b.sbExec inst req{erEnv = ctxVars <> req.erEnv, erWorkdir = maybe (Just workdir) Just req.erWorkdir})
         }

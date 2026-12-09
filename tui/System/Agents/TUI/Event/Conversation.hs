@@ -59,6 +59,7 @@ module System.Agents.TUI.Event.Conversation (
     handleCancelAttachedConversation,
     handlePauseRunConversation,
     handleSessionContinued,
+    handleSandboxChanged,
     handleCompactConversation,
     handleContinueWithAgent,
     handleOpenArchive,
@@ -188,6 +189,7 @@ mkConversation meta mSess isSubcall parentId depth =
         , conversationSubcallDepth = depth
         , conversationDraft = emptyDraft :: Draft
         , conversationArchives = maybe [] (\s -> [a | Just a <- [s.continuedFrom]]) mSess
+        , conversationSandbox = Nothing
         , conversationPending = []
         }
   where
@@ -435,6 +437,7 @@ createSubcallConversationEntry tuiAgent convId parentId depth = do
                 , conversationSubcallDepth = depth
                 , conversationDraft = emptyDraft :: Draft
                 , conversationArchives = []
+                , conversationSandbox = Nothing
                 , conversationPending = []
                 }
     addConversationToCore conv
@@ -659,6 +662,20 @@ handlePauseRunConversation = do
 -------------------------------------------------------------------------------
 -- Tail calls and compaction (todos/helper-call-modes.md §7.3)
 -------------------------------------------------------------------------------
+
+{- | A @sandbox.*@ event (@todos/session-sandbox.md@ §10): the badge of the
+session's sandbox follows it.
+-}
+handleSandboxChanged :: ConversationId -> Maybe Text.Text -> EventM N TuiState ()
+handleSandboxChanged convId state = do
+    coreRef <- use tuiCore
+    liftIO $ atomically $ modifyTVar coreRef $ \c ->
+        c
+            { _coreConversations =
+                [ if conversationId conv == convId then conv{conversationSandbox = state} else conv
+                | conv <- c ^. coreConversations
+                ]
+            }
 
 {- | The session continues in a new frame (@session.continued@): remember its
 archives and say what happened. The turns are reloaded by the

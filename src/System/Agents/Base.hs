@@ -1183,6 +1183,9 @@ data SystemToolCapability
     | -- | Replace the session's conversation by a summary the model writes
       -- (@todos/helper-call-modes.md@ §6)
       SystemToolCompact
+    | -- | The session's sandbox: its status, or a snapshot with a label
+      -- (@todos/session-sandbox.md@ §10)
+      SystemToolSandbox
     deriving (Show, Ord, Eq, Generic)
 
 -- | Serialize SystemToolCapability as kebab-case strings.
@@ -1212,6 +1215,7 @@ instance ToJSON SystemToolCapability where
     toJSON SystemToolWatchSession = Aeson.String "watch-session"
     toJSON SystemToolUnwatchSession = Aeson.String "unwatch-session"
     toJSON SystemToolCompact = Aeson.String "compact"
+    toJSON SystemToolSandbox = Aeson.String "sandbox"
 
 -- | Parse SystemToolCapability from kebab-case strings.
 instance FromJSON SystemToolCapability where
@@ -1242,7 +1246,8 @@ instance FromJSON SystemToolCapability where
             "watch-session" -> return SystemToolWatchSession
             "unwatch-session" -> return SystemToolUnwatchSession
             "compact" -> return SystemToolCompact
-            other -> fail $ "Invalid SystemToolCapability: " ++ Text.unpack other ++ ". Expected one of: date, operating-system, env-vars, running-user, hostname, working-directory, process-info, uptime, attach-file, list-sessions, search-sessions, read-session, get-session-stats, list-directory, execute-command, get-tool-call-status, list-running-tool-calls, cancel-tool-call, wait, send-message, send-to-tool-call, spawn-session, watch-session, unwatch-session, compact."
+            "sandbox" -> return SystemToolSandbox
+            other -> fail $ "Invalid SystemToolCapability: " ++ Text.unpack other ++ ". Expected one of: date, operating-system, env-vars, running-user, hostname, working-directory, process-info, uptime, attach-file, list-sessions, search-sessions, read-session, get-session-stats, list-directory, execute-command, get-tool-call-status, list-running-tool-calls, cancel-tool-call, wait, send-message, send-to-tool-call, spawn-session, watch-session, unwatch-session, compact, sandbox."
 
 {- | Scope of accessible sessions for session introspection capabilities.
 

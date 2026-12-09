@@ -33,6 +33,8 @@ import qualified System.Agents.Base as Base
 import System.Agents.Host
 import System.Agents.Host.Runner
 import System.Agents.Protocol (ContinueParams (..), runnerErrorCode)
+import System.Agents.ToolRegistration (registerSystemTools)
+import qualified System.Agents.Tools.SystemToolbox as SystemTools
 import System.Agents.Session.Base hiding (SessionProgress (..))
 import System.Agents.SessionSandbox.Backend
 import System.Agents.SessionSandbox.Manager
@@ -54,6 +56,7 @@ tests =
         , testCase "delete removes the instance and the snapshots; a dry run counts them" deleteTest
         , testCase "fail closed: a refused create fails the run with sandbox_failed" failClosedTest
         , testCase "a sandbox of another host fails the run with sandbox_elsewhere" elsewhereTest
+        , testCase "the sandbox capability: status, and a snapshot with a label" capabilityTest
         , testCase "reconciliation at start removes this host's orphans and leaves another host's alone" reconcileTest
         ]
 
@@ -311,3 +314,44 @@ reconcileTest = do
         withSessionRunner host $ \runner -> do
             void (recoverOnStartup runner)
             Map.keys <$> readTVarIO fb.fbInstances >>= (@?= ["theirs"])
+
+capabilityTest :: Assertion
+capabilityTest = do
+    lead <- testNode ("{\"slug\": \"lead\", \"sessionSandbox\": {\"image\": \"img\"}}")
+    results <- newIORef []
+    let complete :: OSAgentNode -> LlmCompletion -> IO (LlmResponse, [LlmToolCall])
+        complete _ completion = case [r | (_, r) <- completion.completeToolResponses] of
+            [] ->
+                calls
+                    [ call "s1" "system_sys_system_info" "{\"capability\": \"sandbox\", \"sandbox_op\": \"snapshot\", \"label\": \"before the migration\"}"
+                    , call "s2" "system_sys_system_info" "{\"capability\": \"sandbox\"}"
+                    ]
+            rs -> modifyIORef' results (<> map show rs) >> answer "done"
+    box <-
+        either (fail . show) pure
+            =<< SystemTools.initializeToolbox
+                silent
+                Base.SystemToolboxDescription
+                    { Base.systemToolboxName = "sys"
+                    , Base.systemToolboxDescription = "system"
+                    , Base.systemToolboxCapabilities = [Base.SystemToolSandbox]
+                    , Base.systemToolboxEnvVarFilter = Nothing
+                    , Base.systemToolboxActivation = Nothing
+                    , Base.systemToolboxSessionIntrospectionScope = Nothing
+                    , Base.systemToolboxSessionIntrospectionMaxResults = Nothing
+                    , Base.systemToolboxSessionIntrospectionIncludeToolOutputs = Nothing
+                    , Base.systemToolboxFileSandbox = Nothing
+                    , Base.systemToolboxCommandFilter = Nothing
+                    }
+    tools <- either fail pure =<< registerSystemTools box
+    atomically $ writeTVar lead.osNodeTools tools
+    withSandboxHost [lead] complete $ \_ mgr host ->
+        withSessionRunner host $ \runner -> do
+            meta <- expectRight =<< createSession runner "lead" (message "migrate") (Just UntilBlocked)
+            let sid = meta.smSessionId
+            waitUntil $ idleWith runner sid ((== ["done"]) . take 1 . answers)
+            Just st <- sandboxStatus mgr sid
+            [(.snapLabel) r | r <- st.stSnapshots] @?= [Just "before the migration"]
+            rs <- readIORef results
+            length rs @?= 2
+            assertBool (show rs) (any ("before the migration" `Text.isInfixOf`) (map Text.pack rs) && any ("running" `Text.isInfixOf`) (map Text.pack rs))

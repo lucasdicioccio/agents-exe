@@ -132,6 +132,7 @@ import System.Agents.Tools.Context (ToolCall, ToolExecutionContext)
 import qualified System.Agents.Tools.Context as Context
 import qualified System.Agents.Tools.DeveloperToolbox as DeveloperTools
 import qualified System.Agents.Tools.ToolFs as ToolFs
+import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..))
 import System.Agents.Tools.IO (IOScript (..), IOScriptDescription (..))
 import qualified System.Agents.Tools.IO as IOTools
 import qualified System.Agents.Tools.LuaToolbox as LuaTools
@@ -1474,6 +1475,22 @@ buildSystemToolParams box =
                         <> "Your conversation is replaced by it, so call compact alone in its turn"
                 , propertyRequired = False
                 }
+        sandboxOpParam =
+            ParamProperty
+                { propertyKey = "sandbox_op"
+                , propertyType = EnumParamType ["status", "snapshot"]
+                , propertyDescription =
+                    "For sandbox: status (the state of your session's sandbox, its snapshots and limits) or snapshot "
+                        <> "(a restore point of its files before a risky step; forking the session at it is the undo)"
+                , propertyRequired = False
+                }
+        sandboxLabelParam =
+            ParamProperty
+                { propertyKey = "label"
+                , propertyType = StringParamType
+                , propertyDescription = "For sandbox snapshot: a short label for the restore point"
+                , propertyRequired = False
+                }
         compactAbandonParam =
             ParamProperty
                 { propertyKey = "abandon_calls"
@@ -1615,6 +1632,7 @@ buildSystemToolParams box =
                         else []
                    )
                 ++ (if hasCapability SystemToolCompact then [compactSummaryParam, compactAbandonParam] else [])
+                ++ (if hasCapability SystemToolSandbox then [sandboxOpParam, sandboxLabelParam] else [])
                 ++ ( if hasCapability SystemToolWatchSession
                         then [watchSessionSessionParam, watchSessionEventsParam, watchSessionToolParam, watchSessionTtlParam]
                         else []
@@ -1650,6 +1668,7 @@ capabilityToText SystemToolSpawnSession = "spawn-session"
 capabilityToText SystemToolWatchSession = "watch-session"
 capabilityToText SystemToolUnwatchSession = "unwatch-session"
 capabilityToText SystemToolCompact = "compact"
+capabilityToText SystemToolSandbox = "sandbox"
 
 {- | Register all tools from a System toolbox.
 
@@ -2471,6 +2490,8 @@ systemTool box =
                                                             then handleUnwatchSession ctx v
                                                           else if cap == "compact"
                                                             then handleCompact ctx v
+                                                          else if cap == "sandbox"
+                                                            then handleSandbox ctx v
                                                             else if cap == "list-sessions"
                                                                 then handleListSessions tracer ctx
                                                                 else do
@@ -2603,6 +2624,27 @@ systemTool box =
                     Right requestId ->
                         pure $ SystemToolResult call $ SystemTools.QueryResult "compact" (TailCall.compactResult requestId) 0
             _ -> pure $ SystemToolError call (SystemTools.SystemInfoError "compact needs a non-empty \"summary\"")
+
+    -- Handle the sandbox capability (todos/session-sandbox.md §10): the
+    -- session's sandbox status, or a snapshot with a label.
+    handleSandbox :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
+    handleSandbox ctx params = case ctx.ctxSessionSandbox of
+        Nothing -> pure $ SystemToolError call (SystemTools.SystemInfoError "this session has no sandbox")
+        Just hook -> case KeyMap.lookup "sandbox_op" params of
+            Just (Aeson.String "snapshot") -> do
+                let label = case KeyMap.lookup "label" params of
+                        Just (Aeson.String l) | not (Text.null (Text.strip l)) -> Just l
+                        _ -> Nothing
+                r <- hook.sshSnapshot label
+                case r of
+                    Left err -> pure $ SystemToolError call (SystemTools.SystemInfoError err)
+                    Right row -> pure $ SystemToolResult call $ SystemTools.QueryResult "sandbox" row 0
+            op
+                | op `elem` [Nothing, Just (Aeson.String "status")] ->
+                    hook.sshStatus >>= \mst -> case mst of
+                        Nothing -> pure $ SystemToolError call (SystemTools.SystemInfoError "this session has no sandbox")
+                        Just st -> pure $ SystemToolResult call $ SystemTools.QueryResult "sandbox" st 0
+                | otherwise -> pure $ SystemToolError call (SystemTools.SystemInfoError "sandbox_op is status or snapshot")
 
     -- Handle the unwatch-session capability (todos/session-mailbox.md, Phase 6)
     handleUnwatchSession :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())

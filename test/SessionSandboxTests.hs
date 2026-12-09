@@ -345,7 +345,7 @@ lifecycleTests =
             assertBool "the next run tries again" (isRight r2)
         , testCase "a hook fails closed and wraps the command" $ withManager defaultSandboxConfig $ \fb mgr -> do
             sid <- newSid
-            let hook = hookFor mgr sid
+            let hook = hookFor mgr (pure 0) sid
             sshActive hook >>= (@?= False)
             _ <- createRecord mgr sid (defaultSandboxSpec "img") False
             sshActive hook >>= (@?= True)
@@ -355,7 +355,7 @@ lifecycleTests =
             atomically $ writeTVar fb.fbFailCreate True
             sid2 <- newSid
             _ <- createRecord mgr sid2 (defaultSandboxSpec "img") False
-            r <- sshWrap (hookFor mgr sid2) (Launch "/tools/t" [] [] Nothing)
+            r <- sshWrap (hookFor mgr (pure 0) sid2) (Launch "/tools/t" [] [] Nothing)
             assertBool "refused" (isLeft r)
         , testCase "a share child uses its owner's instance" $ withManager defaultSandboxConfig $ \fb mgr -> do
             parent <- newSid
@@ -639,7 +639,7 @@ assertFailure' e = assertFailure e >> fail e
 sandboxCtx :: SandboxManager -> SessionId -> IO ToolExecutionContext
 sandboxCtx mgr sid = do
     let base = mkMinimalContext sid (ConversationId nil) (TurnId nil) (\_ _ -> fail "no portal")
-    pure base{ctxSessionSandbox = Just (hookFor mgr sid)}
+    pure base{ctxSessionSandbox = Just (hookFor mgr (pure 0) sid)}
 
 writeTool :: FilePath -> String -> IO ()
 writeTool path content = do
@@ -662,7 +662,7 @@ nullTracer = Tracer (const (pure ()))
 
 execIn :: SandboxManager -> SessionId -> [String] -> IO (ExitCode, String, String)
 execIn mgr sid argv =
-    sshExec (hookFor mgr sid) (ExecRequest argv [] Nothing Nothing False) >>= \case
+    sshExec (hookFor mgr (pure 0) sid) (ExecRequest argv [] Nothing Nothing False) >>= \case
         Left e -> assertFailure (Text.unpack e) >> pure (ExitFailure 1, "", "")
         Right l -> readCreateProcessWithExitCode (proc (launchCommand l) (launchArgs l)) ""
 
@@ -684,7 +684,7 @@ podmanTests =
         , testCase "secrets go through exec, never create; tool variables reach the process" $ withPodman $ \mgr _ -> do
             sid <- newSid
             _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
-            Right l <- sshWrap (hookFor mgr sid) (Launch "sh" ["-c", "echo $MY_SECRET $AGENT_SANDBOX"] [("MY_SECRET", "s3cr3t")] Nothing)
+            Right l <- sshWrap (hookFor mgr (pure 0) sid) (Launch "sh" ["-c", "echo $MY_SECRET $AGENT_SANDBOX"] [("MY_SECRET", "s3cr3t")] Nothing)
             (_, out, _) <- readCreateProcessWithExitCode (proc (launchCommand l) (launchArgs l)) ""
             out @?= "s3cr3t 1\n"
             Just r <- recordOf mgr sid
@@ -763,7 +763,7 @@ podmanTests =
         , testCase "the file interface and the developer toolbox work inside the instance" $ withPodman $ \mgr _ -> do
             sid <- newSid
             _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
-            let fs = sandboxFs (hookExecRunner (hookFor mgr sid))
+            let fs = sandboxFs (hookExecRunner (hookFor mgr (pure 0) sid))
             void (execIn mgr sid ["mkdir", "-p", "/work/laws"])
             toolFsLaws fs "/work/laws"
             void (execIn mgr sid ["rm", "-rf", "/work/laws"])

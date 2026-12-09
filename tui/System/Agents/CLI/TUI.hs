@@ -73,6 +73,9 @@ data TuiOptions = TuiOptions
     -- ^ @--token TOKEN@: bearer token for @--attach@.
     , tuiTokenFile :: Maybe FilePath
     -- ^ @--token-file FILE@: the same, read from a file (surrounding whitespace ignored).
+    , tuiSessionSandbox :: Maybe Host.SessionSandboxFlags
+    -- ^ @--session-sandbox podman@ and its options, for the embedded runner
+    -- (@todos/session-sandbox.md@ §3); not with @--attach@.
     }
     deriving (Show)
 
@@ -112,6 +115,8 @@ handleTUI tracer rc apiKeysFile opts agentFiles params = do
         Just target -> do
             when (isJust opts.tuiDatabasePath) $
                 die "--attach and --db cannot be used together: an attached TUI uses the server's database"
+            when (isJust opts.tuiSessionSandbox) $
+                die "--attach and --session-sandbox cannot be used together: the server owns the sandboxes"
             client <- attachRunnerClient "tui" target opts.tuiToken opts.tuiTokenFile
             TUI.runTUIWithUserConfig tuiTracer TUI.AttachedRunner client userConfig rawParams
         Nothing -> do
@@ -123,7 +128,7 @@ handleTUI tracer rc apiKeysFile opts agentFiles params = do
                 -- SQLite is the primary backend, with the legacy file store (old
                 -- `conv.<uuid>.json` history) composited in as a read-only
                 -- fallback by 'Host.withHost' itself.
-                hostCfg = ConfigLoader.hostConfigFromResolved rc agentFiles apiKeysFile dbPath
+                hostCfg = (ConfigLoader.hostConfigFromResolved rc agentFiles apiKeysFile dbPath){Host.hcSessionSandbox = Host.sessionSandboxSetup <$> opts.tuiSessionSandbox}
                 hostTracer = Prod.contramap HostTrace tracer
             Host.withHost hostCfg hostTracer $ \host ->
                 Runner.withSessionRunner host $ \runner -> do

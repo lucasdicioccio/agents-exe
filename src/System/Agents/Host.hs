@@ -28,6 +28,8 @@ module System.Agents.Host (
     -- * Session sandboxes
     SessionSandboxSetup (..),
     podmanSandboxSetup,
+    SessionSandboxFlags (..),
+    sessionSandboxSetup,
     nodeSandboxNeeds,
     SandboxNeeds (..),
 
@@ -81,7 +83,7 @@ import System.Agents.Session.Types (IsolationSpec, SessionId)
 import System.Agents.Session.WatchStore (WatchStore, mkSqliteWatchStore)
 import System.Agents.SessionStore (FileSessionStore (..), SessionBackend, backendCatalog, fileSessionBackend, mkCompositeSessionStore, mkSqliteSessionStore)
 import System.Agents.SessionSandbox.Backend (BackendSupport (..), SandboxBackend (..), SandboxHostId (..), singleHost)
-import System.Agents.SessionSandbox.Manager (SandboxConfig (..), SandboxManager (..), imageAllowed, newSandboxManager, withProbeInstance)
+import System.Agents.SessionSandbox.Manager (SandboxConfig (..), SandboxManager (..), defaultSandboxConfig, imageAllowed, newSandboxManager, withProbeInstance)
 import System.Agents.SessionSandbox.Mcp (McpProbe (..), setMcpProbe)
 import System.Agents.SessionSandbox.Podman (defaultPodmanConfig, podmanBackend)
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SandboxSpec (..), ToolRuns (..))
@@ -634,6 +636,34 @@ podmanSandboxSetup hostId cfg =
         , sssHostId = hostId
         , sssConfig = cfg
         }
+
+-- | @--session-sandbox@ and its options (@todos/session-sandbox.md@ §3).
+data SessionSandboxFlags = SessionSandboxFlags
+    { ssfBackend :: Text
+    , ssfImages :: [Text]
+    , ssfIdleSeconds :: Int
+    , ssfKeep :: Int
+    , ssfSnapshotMaxAge :: Maybe Int
+    , ssfMaxRunning :: Int
+    , ssfDiskQuotaMb :: Maybe Int
+    , ssfHostId :: Maybe Text
+    }
+    deriving (Show, Eq)
+
+
+-- | The host's setup for 'SessionSandboxFlags'.
+sessionSandboxSetup :: SessionSandboxFlags -> SessionSandboxSetup
+sessionSandboxSetup f =
+    podmanSandboxSetup
+        f.ssfHostId
+        defaultSandboxConfig
+            { scImages = f.ssfImages
+            , scIdleSeconds = f.ssfIdleSeconds
+            , scKeep = f.ssfKeep
+            , scSnapshotMaxAge = f.ssfSnapshotMaxAge
+            , scMaxRunning = f.ssfMaxRunning
+            , scDiskQuotaMb = f.ssfDiskQuotaMb
+            }
 
 -- | What a session of an agent tree needs inside its sandbox.
 data SandboxNeeds = SandboxNeeds

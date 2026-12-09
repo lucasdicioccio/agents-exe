@@ -17,6 +17,7 @@ module AgentsServer.Server (
     serverFlags,
     serverOptionsFromFlags,
     SessionSandboxFlags (..),
+    sessionSandboxFlags,
 ) where
 
 import Control.Concurrent.Async (concurrently_)
@@ -47,7 +48,6 @@ import qualified Data.ByteString.Char8 as Char8
 import System.Agents.Host
 import System.Agents.Host.Runner (recoverOnStartup, withSessionRunner)
 import System.Agents.Postgres (isPostgresUrl, withPostgresStores)
-import System.Agents.SessionSandbox.Manager (SandboxConfig (..), defaultSandboxConfig)
 import System.Agents.Session.Types (IsolationSpec (..))
 import System.Agents.Tools.Params.Types (ProcessParams, ProcessValue (..))
 import System.Agents.Tools.ScriptRuntime (ToolRuntimeConfig)
@@ -169,19 +169,6 @@ data ServerFlags = ServerFlags
     , sfSessionSandbox :: Maybe SessionSandboxFlags
     }
 
--- | @--session-sandbox@ and its options (@todos/session-sandbox.md@ §3).
-data SessionSandboxFlags = SessionSandboxFlags
-    { ssfBackend :: Text
-    , ssfImages :: [Text]
-    , ssfIdleSeconds :: Int
-    , ssfKeep :: Int
-    , ssfSnapshotMaxAge :: Maybe Int
-    , ssfMaxRunning :: Int
-    , ssfDiskQuotaMb :: Maybe Int
-    , ssfHostId :: Maybe Text
-    }
-    deriving (Show, Eq)
-
 sessionSandboxFlags :: Parser (Maybe SessionSandboxFlags)
 sessionSandboxFlags =
     build
@@ -199,20 +186,6 @@ sessionSandboxFlags =
     parseBackend raw = case raw of
         "podman" -> Right ("podman" :: Text)
         _ -> Left "the only session sandbox backend is podman"
-
--- | The host's setup for 'SessionSandboxFlags'.
-sessionSandboxSetup :: SessionSandboxFlags -> SessionSandboxSetup
-sessionSandboxSetup f =
-    podmanSandboxSetup
-        f.ssfHostId
-        defaultSandboxConfig
-            { scImages = f.ssfImages
-            , scIdleSeconds = f.ssfIdleSeconds
-            , scKeep = f.ssfKeep
-            , scSnapshotMaxAge = f.ssfSnapshotMaxAge
-            , scMaxRunning = f.ssfMaxRunning
-            , scDiskQuotaMb = f.ssfDiskQuotaMb
-            }
 
 -- | @db@'s default value is the caller's to choose (@agents-exe serve@
 -- defaults it next to the resolved sessions directory; @agents-server@

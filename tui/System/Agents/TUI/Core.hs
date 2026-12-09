@@ -356,7 +356,13 @@ bridgeRunnerEvents client chan sub = loop
                     Just (Aeson.String d) -> ": " <> d
                     _ -> ""
                 level = if kind == "failed" then StatusWarning else StatusInfo
-             in writeBChan chan (AppEvent_ShowStatus level ("Sandbox " <> kind <> detail))
+                state = case kind of
+                    "started" -> Just "running"
+                    "removed" -> Nothing
+                    other -> Just other
+             in do
+                    withConvId ev (\c -> AppEvent_SandboxState c state)
+                    writeBChan chan (AppEvent_ShowStatus level ("Sandbox " <> kind <> detail))
         Protocol.TextDelta _ -> pure ()
         Protocol.ToolCallStarted{} -> pure ()
         Protocol.ToolCallCompleted{} -> pure ()

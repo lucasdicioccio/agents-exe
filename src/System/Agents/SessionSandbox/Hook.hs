@@ -9,6 +9,7 @@ module System.Agents.SessionSandbox.Hook (
     insideRuntimeConfig,
 ) where
 
+import qualified Data.Aeson as Aeson
 import Data.Text (Text)
 
 import System.Agents.SessionSandbox.Backend (ExecRequest)
@@ -28,6 +29,10 @@ data SessionSandboxHook = SessionSandboxHook
     -}
     , sshExec :: ExecRequest -> IO (Either Text Launch)
     -- ^ The same, for a plain command (file operations, MCP servers).
+    , sshStatus :: IO (Maybe Aeson.Value)
+    -- ^ The @sandbox@ capability's @status@: the record, its snapshots and limits.
+    , sshSnapshot :: Maybe Text -> IO (Either Text Aeson.Value)
+    -- ^ The @sandbox@ capability's @snapshot@ (@reason: manual@), with a label.
     }
 
 {- | The tool runtime configuration for a tool that runs inside an instance

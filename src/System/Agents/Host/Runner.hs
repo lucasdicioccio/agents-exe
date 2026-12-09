@@ -896,7 +896,8 @@ newAgent runner live owner sessionTools relation node = do
     -- durable mailbox, hydrated from 'hostMail', so 'postMessage' can always
     -- accept mail (G2) and R1/R2 fold it into the session's turns.
     mailbox <- newDurableMailbox host.hostMail sid
-    let sandboxed a = a{ctxSessionSandbox = (`Sandbox.hookFor` sid) <$> host.hostSandbox}
+    let turnCount = maybe 0 (length . (.turns) . fst) <$> getSession runner sid
+        sandboxed a = a{ctxSessionSandbox = (\mgr -> Sandbox.hookFor mgr turnCount sid) <$> host.hostSandbox}
     pure $
         sandboxed $
         withEmit (emit runner sid . toEventBody) $

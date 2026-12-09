@@ -167,7 +167,9 @@ renderNestedConversationItem st hasFocus isSelected ancestorIsLasts isLast conv 
             (Just RelationArchive, _) -> " [archive]"
             (_, 0) -> ""
             (_, n) -> " [continued x" <> Text.pack (show n) <> "]"
-        fullText = baseText <> detachedSuffix <> continuedSuffix <> turnSuffix <> attachmentSuffix <> draftSuffix
+        -- The session's sandbox (todos/session-sandbox.md §10), as its events said.
+        sandboxSuffix = maybe "" (\s -> " [sandbox " <> s <> "]") (conversationSandbox conv)
+        fullText = baseText <> detachedSuffix <> continuedSuffix <> sandboxSuffix <> turnSuffix <> attachmentSuffix <> draftSuffix
         -- Determine the appropriate attribute
         attr =
             if isSelected && hasFocus

@@ -765,6 +765,7 @@ parseTuiOptions argArgs =
                     <> help "Read the --attach bearer token from FILE"
                 )
             )
+        <*> Srv.sessionSandboxFlags
 
 
 parseOneShotOptions :: Parser OneShotCmd.OneShotOptions

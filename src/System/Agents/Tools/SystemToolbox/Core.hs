@@ -277,6 +277,7 @@ capabilityFromName name = case name of
     "watch-session" -> Just SystemToolWatchSession
     "unwatch-session" -> Just SystemToolUnwatchSession
     "compact" -> Just SystemToolCompact
+    "sandbox" -> Just SystemToolSandbox
     _ -> Nothing
 
 -- | Get the name for a capability.
@@ -306,6 +307,7 @@ capabilityToName SystemToolSpawnSession = "spawn-session"
 capabilityToName SystemToolWatchSession = "watch-session"
 capabilityToName SystemToolUnwatchSession = "unwatch-session"
 capabilityToName SystemToolCompact = "compact"
+capabilityToName SystemToolSandbox = "sandbox"
 
 -- | Default timeout for system info gathering (5 seconds).
 defaultTimeoutSeconds :: Int
@@ -374,6 +376,7 @@ getCapabilityInfoInternal capability toolbox mSessionId mQuery mReadParams = do
             SystemToolWatchSession -> error "Use watchSession"
             SystemToolUnwatchSession -> error "Use unwatchSession"
             SystemToolCompact -> error "Use requestContinue"
+            SystemToolSandbox -> error "Use the session's sandbox hook"
         pure (name, value)
     case result of
         Left (e :: SomeException) -> pure $ Left $ Text.pack $ show e
