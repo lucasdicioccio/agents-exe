@@ -42,6 +42,10 @@ module System.Agents.OneShot (
     FrameEnv (..),
     runRootSession,
     agentSetQuery,
+
+    -- * The root session's sandbox (todos/session-sandbox.md §10)
+    runSandboxBefore,
+    runSandboxAfter,
 ) where
 
 import Control.Concurrent.Async (Async, async, cancel)

@@ -1607,7 +1607,25 @@ point before a risky step; forking the session is the undo.
 `--session-sandbox` and `--isolate-tools` are refused together. Retention:
 a snapshot a session, an archive or a fork points at is never dropped;
 beyond that, a session keeps its `keep` newest and drops those older than
-the age limit.
+the age limit. Each restore and snapshot adds a layer to the image chain;
+a snapshot whose image would reach 100 layers is committed with `podman
+commit --squash`, into one layer (a chain of 300 commits worked on
+rootless overlay with podman 5.7, so this bounds the cost of a deep chain
+rather than avoiding a hard limit). `GET /healthz` and the runner's stats
+report, under `sandboxes`, the instances running on this host, the
+snapshots and the bytes they use, and the limits in force (`max_running`,
+`disk_quota_mb`, and the defaults `keep`, `snapshot_max_age_seconds`,
+`idle_seconds`).
+
+**Processes.** A cancelled tool call (a timeout, a stop, a cancelled run)
+stops the process inside the instance and its children: `podman exec`
+does not forward a signal to the process it started, so each exec runs
+under a small host shell that, when signalled, kills the exec's process
+group inside. The image needs `/bin/sh`. `service` processes die when
+their instance stops or is snapshotted: their handles become final with
+`stopped: sandbox stopped` (or `sandbox snapshotted`), `processes list`
+says so, and the next restore line names them (`2 service processes
+stopped (bash_dev_server p_3f2a, ...)`).
 
 **Restarts.** A container does not die with the server. At start the
 server compares its records with the containers labelled with its host id:
@@ -1635,6 +1653,23 @@ archive holds. `agents-exe tui --session-sandbox podman` (and the same
 options) gives the TUI's embedded runner the backend. `agents-exe check
 --probe` reports whether podman is usable and each declared image is in the
 local store (exit 2 when not).
+
+**`agents-exe run`.** `agents-exe run --session-sandbox podman` (and the
+same options) gives the root session of a run its own instance; without
+the flag, an agent with a `sessionSandbox` fails to load, as under the
+server. Helpers run in-tool under `run` and share the root's instance
+(their reference's `sandbox` mode applies under the server only). With
+`--session-file`, the records of the session and of its archives, and
+their snapshot rows, are kept in the file under a `sandbox` key; at the
+end of the run, `idle.then` applies at once (a snapshot and the instance
+removed, by default; `stop` and `keep` stop it), and the next `run
+--session-file` on that file restores the instance, the restore line
+going with the run's prompt. Without `--session-file` nothing can resume the
+session, so its instance and snapshots are removed at the end of the run.
+The containers of a run carry the store label `agents-exe-run`, which a
+server's reconciliation never takes for its own. `agents-exe session-print`
+prints a file's sandbox state and snapshot chain, and those of its
+archives with `--with-archives`.
 
 ---
 

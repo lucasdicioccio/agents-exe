@@ -1,7 +1,9 @@
 # Spec: sessions that carry a sandbox (podman, later a VM) in lockstep
 
-Status: proposal, 2026-12-09, from an owner request in the project chat
-(projectz feature fbea7ad2). Nothing here is built. The code references were
+Status: built by the core delivery (projectz feature 6a5feef2,
+https://github.com/lucasdicioccio/agents-exe/pull/670); proposal of
+2026-12-09, from an owner request in the project chat (projectz feature
+fbea7ad2). The code references were
 checked against `main` at `06e9656`; functions are named rather than line
 numbers.
 
@@ -64,9 +66,31 @@ Measured on the development machine (podman 5.7.0, rootless, overlay,
   went idle, was snapshotted (100 MB image) and its container removed; the
   next message restored it, the model was told so in the message, and
   `jq` worked without being installed again.
-* Not measured yet: the layer limit of a long commit chain (squashing),
-  and whether `podman exec` forwards the cancel signal to the process
-  inside.
+* **Layer chains:** each commit of an instance started from a snapshot
+  adds one layer. A chain of 300 commits (301 layers) of
+  `debian:bookworm-slim` was created, committed and started without error
+  on rootless overlay, so no hard limit was reached; `podman commit
+  --squash` flattens the whole image into one layer. The backend squashes
+  a snapshot whose image would reach 100 layers (§6.4).
+* **Cancel:** `podman exec` does **not** forward a signal to the process
+  inside: a `SIGTERM` or `SIGKILL` to the client ends the client, and the
+  process goes on running in the container (with `-i`, its stdin gets
+  EOF). The process an exec starts leads its own session and process group
+  inside. The backend therefore runs each exec under a host shell that
+  records that process group's leader in `/dev/shm` inside and, when
+  signalled, kills the group from a second exec started in a session of
+  its own (so the tool runner's `SIGKILL` after its grace does not stop
+  it). Verified with a cancelled `sleep 300 & sleep 301`: both gone within
+  a second.
+* **`agents-exe run`** keeps the records of its root session and archives,
+  and their snapshot rows, in the session file under a `sandbox` key, and
+  its containers carry a store label of their own (`agents-exe-run`), so a
+  server's reconciliation leaves them alone. Two limits of this front-end,
+  for the owner to know: helpers run in-tool under `run` and share the
+  root's instance (a reference's `sandbox` mode applies under the server
+  only); and `run --session-file` on a finished session prints its last
+  answer without a new run (unchanged behaviour), so a restore is seen by
+  the model when the file holds an unfinished session.
 
 ## Goal
 

@@ -4,7 +4,7 @@
 
 ### New Features
 
-#### Session sandboxes (core delivery, in progress)
+#### Session sandboxes (core delivery)
 - An agent file's `sessionSandbox` gives each session its own podman container whose life follows the session's: started at the first run (or at creation, or at the first tool call), stopped or snapshotted (`podman commit`) when idle, restored on the next run, kept across a compaction or a tail call with a snapshot recorded on the archive, branched by a fork (at the head, of a prefix, of an archive), shared by helper sessions, removed on delete. `snapshot.kind: memory` is refused at load
 - Bash tools (v1, v2 `oneshot`, `stream`, `service`) run inside through `podman exec`, in the sandbox's workdir, with only the variables their call sets; `AGENT_SANDBOX` and `AGENT_SANDBOX_WORKDIR` are added. `runtime.sandbox` is enforced by bwrap inside the container (the image provides it; a missing bwrap fails the run); `--sandbox landlock` fails such an agent's load
 - Operator: `--session-sandbox podman`, `--session-sandbox-images`, `--session-sandbox-idle-seconds` (300), `--session-sandbox-keep` (3), `--session-sandbox-snapshot-max-age`, `--session-sandbox-max-running` (8), `--session-sandbox-disk-quota-mb`, `--session-sandbox-host-id` on `agents-server` and `agents-exe serve`. An agent with `sessionSandbox` fails to load without a backend; `--isolate-tools` is refused with it
@@ -14,6 +14,10 @@
 - The developer toolbox and the Lua `fs` module work on the instance's files (`ToolFs`: `hostFs`, `sandboxFs`); MCP servers run one per session inside the instance, their tool list probed at load; `"runs": "host"` on an MCP server or a bash tools entry keeps it on the host
 - Helper references take `"sandbox": share | fork | fresh | none`; a tail call or continue keeps the session's sandbox and logs `sandbox.declaration_ignored` when the new agent declares another
 - System Toolbox capability `sandbox` (`status`, `snapshot` with a `label`); `check --probe` checks podman and the declared images; `tui --session-sandbox`; sandbox badges in the TUI and the serve web UI, archive snapshots in its history view
+- `agents-exe run --session-sandbox podman`: the root session of a run gets its own instance, recorded with its archives' snapshots under the session file's `sandbox` key; `idle.then` applies at the end of the run and the next `run --session-file` restores it; without a session file the instance and snapshots are removed. An agent with `sessionSandbox` now fails to load under `run` without the flag. `session-print` prints the sandbox state and snapshot chain (the archives' with `--with-archives`)
+- A cancelled tool call stops the process inside the container and its children (`podman exec` does not forward signals; each exec runs under a host supervisor). Service processes stopped by an idle stop or snapshot become final with `stopped: sandbox ...` and are named by the restore line
+- A snapshot whose image would reach 100 layers is committed with `--squash`. `GET /healthz` and `RunnerStats.rsSandboxes` (`SandboxTotals`) report the running instances, snapshot use and the limits in force
+- Library: `System.Agents.SessionSandbox.Fake` (an in-memory backend with files, for tests), `System.Agents.SessionSandbox.RunFile`; `ScriptService.finalizeSessionProcesses`; `Host.openSandboxBackend`, `checkSandboxNeeds`; `OneShot.runSandboxBefore`/`runSandboxAfter`, `FrameEnv.feOnArchive`; `OneShotOptions.sessionSandbox`; `mainOneShotTextWithThinking` takes the run's `Maybe SandboxManager`
 - See `documentation/agents-server.md` (Session sandboxes) and `todos/session-sandbox.md`
 
 #### Helper call modes: the serve web UI

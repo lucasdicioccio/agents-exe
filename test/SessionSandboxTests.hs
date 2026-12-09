@@ -667,6 +667,14 @@ loadToolWith cfg path = Bash.loadScriptWith cfg nullTracer path >>= either (\e -
 nullTracer :: Tracer IO a
 nullTracer = Tracer (const (pure ()))
 
+breakOn :: String -> String -> (String, String)
+breakOn pat str = go [] str
+  where
+    go acc rest@(c : cs)
+        | pat `isPrefixOf` rest = (reverse acc, rest)
+        | otherwise = go (c : acc) cs
+    go acc [] = (reverse acc, [])
+
 -- | Poll a condition every 200 ms, for at most so many seconds.
 waitFor :: Int -> IO Bool -> Assertion
 waitFor seconds cond = go (seconds * 5)
@@ -875,6 +883,35 @@ podmanTests =
                 Right _ <- ensureRunning mgr sid
                 Just line <- takeNotice mgr sid
                 assertBool (Text.unpack line) (("1 service process stopped (bash_svc " <> pid <> ")") `Text.isInfixOf` line)
+        , testCase "a service process holds its sandbox up and survives into the next run" $ withPodman $ \mgr _ ->
+            withSystemTempDirectory "sandbox-svc" $ \dir -> do
+                let t = dir <> "/svc"
+                    json = "{\"protocol\": 2, \"slug\": \"svc\", \"description\": \"d\", \"args\": [], \"process\": {\"mode\": \"service\", \"ready\": {\"kind\": \"line\", \"match\": \"ready\"}, \"input\": {\"framing\": \"jsonl\", \"event\": {\"type\": \"object\"}}}}"
+                writeTool t (describeThen json "echo '{\"line\": \"ready\"}'\nwhile IFS= read -r l; do echo \"{\\\"echo\\\": $l, \\\"pid\\\": $$}\"; done")
+                sid <- newSid
+                _ <- createRecord mgr sid (idleSpec IdleSnapshot){specImage = testImage, specMounts = [SandboxMount dir dir False]} False
+                ctx <- sandboxCtx mgr sid
+                d <- loadTool t
+                -- run 1 starts it
+                started <- Svc.startService Svc.defaultServiceOptions defaultToolRuntimeConfig Svc.globalProcessRegistry "bash_svc" d ctx (Aeson.object [])
+                pid <- case started of
+                    Right (Aeson.Object o) | Just (Aeson.String p) <- KeyMap.lookup "process" o -> pure p
+                    other -> assertFailure' ("start failed: " <> show other)
+                let send = show <$> Svc.sendToService Svc.globalProcessRegistry "bash_svc" d ctx (Aeson.object ["process" Aeson..= pid, "event" Aeson..= Aeson.object ["n" Aeson..= (1 :: Int)]])
+                first <- send
+                -- the run ends; the idle step finds a live service (as the runner's does) and leaves the sandbox
+                armIdle mgr sid
+                let live = any (not . Svc.isFinal) <$> (mapM Svc.handleStatus =<< Svc.sessionHandles Svc.globalProcessRegistry sid)
+                idleTick mgr (\s _ -> live >>= \held -> pure (if held then Nothing else Just (length (show s)))) >>= (@?= [])
+                stateOf mgr sid >>= (@?= Just SbRunning)
+                -- run 2: the same process answers
+                second <- send
+                assertBool first ("\"echo\"" `isInfixOf` first)
+                let pidOf = takeWhile (/= ')') . drop (length marker) . snd . breakOn marker
+                    marker = "\"pid\",Number "
+                assertBool first (not (null (pidOf first)))
+                pidOf second @?= pidOf first
+                void (Svc.runProcessesCommand Svc.globalProcessRegistry ctx (Svc.ProcessesStop pid True))
         , testCase "a long chain of snapshots is squashed into one layer" $ withPodmanWith (\c -> c{pcSquashAtLayers = 3}) testImage $ \mgr _ -> do
             sid <- newSid
             _ <- createRecord mgr sid (idleSpec IdleSnapshot){specImage = testImage} False

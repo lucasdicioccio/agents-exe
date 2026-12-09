@@ -45,6 +45,9 @@ import System.Agents.SessionSandbox.Store
 import System.Agents.SessionStore hiding (listSessions)
 import System.Agents.SessionSandbox.Fake
 import Database.SQLite.Simple (open)
+import qualified System.Agents.OneShot as OneShot
+import System.Agents.SessionSandbox.RunFile
+import System.IO.Temp (withSystemTempDirectory)
 import Prod.Tracer (silent)
 
 tests :: TestTree
@@ -67,6 +70,7 @@ tests =
             , testCase "a fork of a prefix picks its snapshot by turn_count" prefixForkTest
             , testCase "a fork child's writes do not reach the parent, nor the parent's the child" forkChildTest
             ]
+        , testCase "agents-exe run: the session file carries the sandbox to the next run, which restores it" runFileTest
         ]
 
 -------------------------------------------------------------------------------
@@ -504,3 +508,39 @@ forkChildTest = do
             -- and a later write of the parent does not reach the child
             void (fakeWrite fs pinst "/work/g" "later")
             fakeFileOf fs cinst "/work/g" >>= (@?= Nothing)
+
+runFileTest :: Assertion
+runFileTest = withSystemTempDirectory "run-sandbox" $ \dir -> do
+    node <- testNode "{\"slug\": \"lead\", \"sessionSandbox\": {\"image\": \"img\"}}"
+    fs <- fakeSandbox (SandboxHostId "here") "agents-exe-run"
+    let path = dir <> "/session.json"
+        managerOn st = newSandboxManager defaultSandboxConfig{scStoreId = "agents-exe-run"} (singleHost fs.fsBackend) st
+    sid <- newSessionId
+    tid <- newTurnId
+    latest <- newIORef (Session [] sid Nothing tid (Just 1) Nothing 0 Nothing)
+    -- the first run: a record, an instance from the image, nothing to tell
+    mgr <- managerOn =<< mkMemorySandboxStore
+    OneShot.runSandboxBefore mgr sid node >>= (@?= Nothing)
+    inst <- instanceOf mgr sid
+    void (fakeWrite fs inst "/work/f" "kept")
+    -- at its end: idle.then (a snapshot, the instance removed), the records in the file
+    OneShot.runSandboxAfter mgr sid latest (Just path)
+    Map.null <$> readTVarIO fs.fsInstances >>= (@?= True)
+    fmap (.sessionId) <$> readSessionFromFile path >>= (@?= Just sid)
+    Right (Just section) <- readSandboxSection path
+    map fst section.ssRecords @?= [sid]
+    length section.ssSnapshots @?= 1
+    let printed = renderSandboxSection False sid section
+    assertBool (Text.unpack printed) ("(snapshotted)" `Text.isInfixOf` printed && any (\r -> r.snapId `Text.isInfixOf` printed) section.ssSnapshots)
+    -- the next run starts from the file alone: restored, and told so
+    st2 <- mkMemorySandboxStore
+    loadSandboxSection st2 section
+    mgr2 <- managerOn st2
+    Just line <- OneShot.runSandboxBefore mgr2 sid node
+    assertBool (Text.unpack line) ("[sandbox restored from a filesystem snapshot" `Text.isPrefixOf` line)
+    inst2 <- instanceOf mgr2 sid
+    fakeFileOf fs inst2 "/work/f" >>= (@?= Just "kept")
+    -- a run without a session file cannot be resumed: nothing is left behind
+    OneShot.runSandboxAfter mgr2 sid latest Nothing
+    Map.null <$> readTVarIO fs.fsInstances >>= (@?= True)
+    Map.null <$> readTVarIO fs.fsSnapshots >>= (@?= True)
