@@ -1,4 +1,4 @@
-<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Adding New Executable-Program Tools</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/docs-binary-tool.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="Executable-program tools (also called \&quot;bash tools\&quot;) are external programs that `agents-exe` can invoke as part of agent execution. These tools extend agent capabilities by performing side effects like reading files, installing packages, pro"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Adding New Executable-Program Tools"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Executable-program tools (also called \&quot;bash tools\&quot;) are external programs that `agents-exe` can invoke as part of agent execution. These tools extend agent capabilities by performing side effects like reading files, installing packages, pro"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Adding New Executable-Program Tools"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/docs-binary-tool.html"><meta property="og:description" content="Executable-program tools (also called \&quot;bash tools\&quot;) are external programs that `agents-exe` can invoke as part of agent execution. These tools extend agent capabilities by performing side effects like reading files, installing packages, pro"><meta name="article:published_time" content="2026-10-06T22:15:24Z"><meta name="article:modified_time" content="2026-10-06T22:15:24Z"><meta name="ks:article_json" content="/agents-exe/json/docs-binary-tool.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/docs-binary-tool.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-10-06T22:15:24Z","datePublished":"2026-10-06T22:15:24Z","description":"Executable-program tools (also called \\\"bash tools\\\") are external programs that `agents-exe` can invoke as part of agent execution. These tools extend agent capabilities by performing side effects like reading files, installing packages, pro","headline":"Adding New Executable-Program Tools","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/docs-binary-tool.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Guides and references</p><ul><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li><li><a href="/agents-exe/docs-ai-assistant-guidelines.html">AI Assistant Guidelines - Agents Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-binary-tool.html" class="doc-nav-current" aria-current="page">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-advanced-configuration.html">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-CHANGELOG-OS-MIGRATION.html">Changelog: OS Model Migration</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-MIGRATION-OS.html">OS Model Migration Guide</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-tools.html">Tool System</a></li><li><a href="/agents-exe/docs-agents-server.html">agents-server: agents over HTTP</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#adding-new-executable-program-tools">Adding New Executable-Program Tools</a></li><li class="doc-toc-level-3"><a href="#tool-protocol-overview">Tool Protocol Overview</a></li><li class="doc-toc-level-3"><a href="#json-description-format">JSON Description Format</a></li><li class="doc-toc-level-3"><a href="#empty-result-behavior">Empty Result Behavior</a></li><li class="doc-toc-level-3"><a href="#session-context-via-environment-variables">Session Context via Environment Variables</a></li><li class="doc-toc-level-3"><a href="#complete-example-tool">Complete Example Tool</a></li><li class="doc-toc-level-3"><a href="#tool-discovery">Tool Discovery</a></li><li class="doc-toc-level-3"><a href="#using-agents-exe-as-a-tool">Using agents-exe as a Tool</a></li><li class="doc-toc-level-3"><a href="#best-practices">Best Practices</a></li><li class="doc-toc-level-3"><a href="#debugging-tools">Debugging Tools</a></li><li class="doc-toc-level-3"><a href="#inspecting-tool-schemas">Inspecting Tool Schemas</a></li></ul></nav><article><header class="heading"><h1>Adding New Executable-Program Tools</h1><p>On <span>Tue, 06 Oct 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 552 words, 9 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/docs-sqq-flow.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">13/28</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/docs-README.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/binary-tool.md"><code>documentation/binary-tool.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Adding New Executable-Program Tools</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/docs-binary-tool.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="Executable-program tools (also called \&quot;bash tools\&quot;) are external programs that `agents-exe` can invoke as part of agent execution. These tools extend agent capabilities by performing side effects like reading files, installing packages, pro"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Adding New Executable-Program Tools"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Executable-program tools (also called \&quot;bash tools\&quot;) are external programs that `agents-exe` can invoke as part of agent execution. These tools extend agent capabilities by performing side effects like reading files, installing packages, pro"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Adding New Executable-Program Tools"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/docs-binary-tool.html"><meta property="og:description" content="Executable-program tools (also called \&quot;bash tools\&quot;) are external programs that `agents-exe` can invoke as part of agent execution. These tools extend agent capabilities by performing side effects like reading files, installing packages, pro"><meta name="article:published_time" content="2026-12-09T23:10:56Z"><meta name="article:modified_time" content="2026-12-09T23:10:56Z"><meta name="ks:article_json" content="/agents-exe/json/docs-binary-tool.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/docs-binary-tool.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-09T23:10:56Z","datePublished":"2026-12-09T23:10:56Z","description":"Executable-program tools (also called \\\"bash tools\\\") are external programs that `agents-exe` can invoke as part of agent execution. These tools extend agent capabilities by performing side effects like reading files, installing packages, pro","headline":"Adding New Executable-Program Tools","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/docs-binary-tool.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Guides and references</p><ul><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li><li><a href="/agents-exe/docs-ai-assistant-guidelines.html">AI Assistant Guidelines - Agents Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-binary-tool.html" class="doc-nav-current" aria-current="page">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-advanced-configuration.html">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-CHANGELOG-OS-MIGRATION.html">Changelog: OS Model Migration</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-MIGRATION-OS.html">OS Model Migration Guide</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-session-sandboxes.html">Session sandboxes</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-tools.html">Tool System</a></li><li><a href="/agents-exe/docs-agents-server.html">agents-server: agents over HTTP</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#adding-new-executable-program-tools">Adding New Executable-Program Tools</a></li><li class="doc-toc-level-3"><a href="#tool-protocol-overview">Tool Protocol Overview</a></li><li class="doc-toc-level-3"><a href="#json-description-format">JSON Description Format</a></li><li class="doc-toc-level-3"><a href="#subcommands">Subcommands</a></li><li class="doc-toc-level-3"><a href="#protocol-v2-framed-output">Protocol v2: framed output</a></li><li class="doc-toc-level-3"><a href="#empty-result-behavior">Empty Result Behavior</a></li><li class="doc-toc-level-3"><a href="#session-context-via-environment-variables">Session Context via Environment Variables</a></li><li class="doc-toc-level-3"><a href="#complete-example-tool">Complete Example Tool</a></li><li class="doc-toc-level-3"><a href="#tool-discovery">Tool Discovery</a></li><li class="doc-toc-level-3"><a href="#using-agents-exe-as-a-tool">Using agents-exe as a Tool</a></li><li class="doc-toc-level-3"><a href="#best-practices">Best Practices</a></li><li class="doc-toc-level-3"><a href="#debugging-tools">Debugging Tools</a></li><li class="doc-toc-level-3"><a href="#inspecting-tool-schemas">Inspecting Tool Schemas</a></li></ul></nav><article><header class="heading"><h1>Adding New Executable-Program Tools</h1><p>On <span>Wed, 09 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 2870 words, 22 code snippets, 1 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/docs-internal-tool-mapping.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">18/29</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/docs-AI-CONTEXT.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/binary-tool.md"><code>documentation/binary-tool.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
 <h2 id="adding-new-executable-program-tools">Adding New Executable-Program Tools</h2>
 <p>Executable-program tools (also called “bash tools”) are external programs that <code>agents-exe</code> can invoke as part of agent execution. These tools extend agent capabilities by performing side effects like reading files, installing packages, probing the network, or interacting with external APIs.</p>
 <h3 id="tool-protocol-overview">Tool Protocol Overview</h3>
@@ -31,6 +31,10 @@
 <tr><td><code>description</code></td><td>String</td><td>Yes</td><td>Human-readable description for the LLM</td></tr>
 <tr><td><code>args</code></td><td>Array</td><td>Yes</td><td>List of argument definitions</td></tr>
 <tr><td><code>empty-result</code></td><td>Object</td><td>No</td><td>Behavior when tool returns empty output</td></tr>
+<tr><td><code>commands</code></td><td>Array</td><td>No</td><td>Subcommands, each its own tool (see [Subcommands](#subcommands))</td></tr>
+<tr><td><code>protocol</code></td><td>Number</td><td>No</td><td><code>1</code> (default) or <code>2</code> (see [Protocol v2](#protocol-v2-framed-output))</td></tr>
+<tr><td><code>process</code></td><td>Object</td><td>No</td><td>Protocol 2 only: how output is cut into events (see [Protocol v2](#protocol-v2-framed-output))</td></tr>
+<tr><td><code>runtime</code></td><td>Object</td><td>No</td><td>Protocol 2 only: how the tool is run: user, sandbox, envdir, rundir, timeouts (see [Runtime](#protocol-v2-runtime))</td></tr>
 </table>
 <h4 id="argument-definition">Argument Definition</h4>
 <p>Each argument in the <code>args</code> array has the following fields:</p>
@@ -52,6 +56,402 @@
 <tr><td><code>dashdashequal</code></td><td>Added as <code>--name=value</code> (one arg)</td><td><code>script run --name=value</code></td></tr>
 <tr><td><code>stdin</code></td><td>Concatenated to stdin with blank separators</td><td><code>echo "value" \| script run</code></td></tr>
 </table>
+<h3 id="subcommands">Subcommands</h3>
+<p>A program that does several things through subcommands, each with its own
+arguments, lists them in <code>commands</code>. It is then exposed as one tool per
+subcommand, named <code>bash_&lt;slug&gt;_&lt;name&gt;</code>, whose arguments are the top-level
+<code>args</code> (shared by every subcommand) followed by the subcommand’s own:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;kv&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;description&quot;</span><span class="fu">:</span> <span class="st">&quot;a key-value store&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;args&quot;</span><span class="fu">:</span> <span class="ot">[</span> <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;store&quot;</span><span class="fu">,</span> <span class="dt">&quot;description&quot;</span><span class="fu">:</span> <span class="st">&quot;store name&quot;</span><span class="fu">,</span> <span class="dt">&quot;type&quot;</span><span class="fu">:</span> <span class="st">&quot;string&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>              <span class="dt">&quot;backing_type&quot;</span><span class="fu">:</span> <span class="st">&quot;string&quot;</span><span class="fu">,</span> <span class="dt">&quot;arity&quot;</span><span class="fu">:</span> <span class="st">&quot;single&quot;</span><span class="fu">,</span> <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;dashdashspace&quot;</span> <span class="fu">}</span> <span class="ot">]</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;commands&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;get&quot;</span><span class="fu">,</span> <span class="dt">&quot;description&quot;</span><span class="fu">:</span> <span class="st">&quot;reads a key&quot;</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;args&quot;</span><span class="fu">:</span> <span class="ot">[</span> <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;key&quot;</span><span class="fu">,</span> <span class="dt">&quot;description&quot;</span><span class="fu">:</span> <span class="st">&quot;the key&quot;</span><span class="fu">,</span> <span class="dt">&quot;type&quot;</span><span class="fu">:</span> <span class="st">&quot;string&quot;</span><span class="fu">,</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>                  <span class="dt">&quot;backing_type&quot;</span><span class="fu">:</span> <span class="st">&quot;string&quot;</span><span class="fu">,</span> <span class="dt">&quot;arity&quot;</span><span class="fu">:</span> <span class="st">&quot;single&quot;</span><span class="fu">,</span> <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;dashdashspace&quot;</span> <span class="fu">}</span> <span class="ot">]</span> <span class="fu">}</span><span class="ot">,</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;set&quot;</span><span class="fu">,</span> <span class="dt">&quot;description&quot;</span><span class="fu">:</span> <span class="st">&quot;writes a key&quot;</span><span class="fu">,</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;args&quot;</span><span class="fu">:</span> <span class="ot">[</span> <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;key&quot;</span><span class="fu">,</span> <span class="dt">&quot;description&quot;</span><span class="fu">:</span> <span class="st">&quot;the key&quot;</span><span class="fu">,</span> <span class="dt">&quot;type&quot;</span><span class="fu">:</span> <span class="st">&quot;string&quot;</span><span class="fu">,</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>                  <span class="dt">&quot;backing_type&quot;</span><span class="fu">:</span> <span class="st">&quot;string&quot;</span><span class="fu">,</span> <span class="dt">&quot;arity&quot;</span><span class="fu">:</span> <span class="st">&quot;single&quot;</span><span class="fu">,</span> <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;dashdashspace&quot;</span> <span class="fu">}</span><span class="ot">,</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>                <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;value&quot;</span><span class="fu">,</span> <span class="dt">&quot;description&quot;</span><span class="fu">:</span> <span class="st">&quot;the value&quot;</span><span class="fu">,</span> <span class="dt">&quot;type&quot;</span><span class="fu">:</span> <span class="st">&quot;string&quot;</span><span class="fu">,</span></span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>                  <span class="dt">&quot;backing_type&quot;</span><span class="fu">:</span> <span class="st">&quot;string&quot;</span><span class="fu">,</span> <span class="dt">&quot;arity&quot;</span><span class="fu">:</span> <span class="st">&quot;single&quot;</span><span class="fu">,</span> <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;positional&quot;</span> <span class="fu">}</span> <span class="ot">]</span><span class="fu">,</span></span>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;empty-result&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;AddMessage&quot;</span><span class="fu">,</span> <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="st">&quot;done&quot;</span> <span class="fu">}</span> <span class="fu">}</span></span>
+<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span></span>
+<span id="17"><a href="#17" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p><code>run</code> receives the subcommand name first, then the arguments:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="ex">$</span> ./kv run set <span class="at">--store</span> s1 <span class="at">--key</span> k v</span></code></pre></div></div><p>Each command has <code>name</code> (ASCII letters, digits, <code>_</code>, <code>-</code>; unique),
+<code>description</code>, and optionally <code>args</code>, <code>empty-result</code> and <code>output-media-type</code>
+(overriding the top-level ones). A subcommand may not redeclare a shared
+argument. A description that breaks these rules fails to load. Use
+<code>agents-exe check-tool-call --tool ./kv --command set</code> to validate a payload
+against one subcommand. The design notes are in
+<code>todos/bash-tools-subcommands.md</code>.</p>
+<h3 id="protocol-v2-framed-output">Protocol v2: framed output</h3>
+<p>A tool that adds <code>&quot;protocol&quot;: 2</code> to its <code>describe</code> output is a v2 tool. The
+full design is <code>todos/bash-tools-v2.md</code>; what is implemented today is its
+first slice: <code>oneshot</code> tools (run to completion, as v1) whose standard
+output is cut into <strong>events</strong> that the runtime validates and renders.</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;protocol&quot;</span><span class="fu">:</span> <span class="dv">2</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;scan&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;description&quot;</span><span class="fu">:</span> <span class="st">&quot;Scans files and reports findings&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;args&quot;</span><span class="fu">:</span> <span class="ot">[]</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;process&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;oneshot&quot;</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;output&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;framing&quot;</span><span class="fu">:</span> <span class="st">&quot;jsonl&quot;</span><span class="fu">,</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;event&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;type&quot;</span><span class="fu">:</span> <span class="st">&quot;object&quot;</span><span class="fu">,</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>                 <span class="dt">&quot;properties&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;file&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;type&quot;</span><span class="fu">:</span> <span class="st">&quot;string&quot;</span><span class="fu">},</span> <span class="dt">&quot;level&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;enum&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;info&quot;</span><span class="ot">,</span> <span class="st">&quot;error&quot;</span><span class="ot">]</span><span class="fu">}</span> <span class="fu">},</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>                 <span class="dt">&quot;required&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;file&quot;</span><span class="ot">]</span> <span class="fu">}</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>    <span class="fu">}</span></span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>  <span class="fu">}</span></span>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><table>
+<tr><th><code>process</code> field</th><th>Values</th><th>Meaning</th></tr>
+<tr><td><code>mode</code></td><td><code>oneshot</code> (default), <code>stream</code>, <code>service</code></td><td><code>stream</code>: see [Protocol v2: stream](#protocol-v2-stream); <code>service</code>: see [Protocol v2: service](#protocol-v2-service)</td></tr>
+<tr><td><code>output.framing</code></td><td><code>jsonl</code> (default), <code>lines</code>, <code>chunks</code></td><td>One JSON value per line, one text line per event, or the raw output</td></tr>
+<tr><td><code>output.event</code></td><td>a JSON Schema</td><td>The shape of one event under <code>jsonl</code></td></tr>
+<tr><td><code>ready</code></td><td><code>{"kind": "exit"}</code>; for a <code>stream</code> also <code>{"kind": "line", "match": REGEX}</code> and <code>{"kind": "immediate"}</code></td><td>When the tool counts as started; only <code>exit</code> applies to a <code>oneshot</code></td></tr>
+</table>
+<p>What the model receives as the tool result:</p>
+<ul>
+<li><code>jsonl</code>: a JSON array of the events, one per non-empty line. A line that
+is not JSON, or does not match <code>output.event</code>, is kept as
+<code>{&quot;invalid&quot;: {&quot;raw&quot;: &quot;&lt;the line&gt;&quot;, &quot;error&quot;: &quot;&lt;why&gt;&quot;}}</code>, never dropped.
+</li>
+<li><code>lines</code>: the non-empty lines, joined by newlines.
+</li>
+<li><code>chunks</code>: the output unchanged (the only framing allowed with
+<code>output-media-type</code>).
+</li>
+</ul>
+<p>An empty output still gets the <code>empty-result</code> message. While the tool runs,
+each event is also reported as progress, as it arrives:
+<code>{&quot;stream&quot;: &quot;stdout&quot;, &quot;event&quot;: &lt;event&gt;, &quot;events&quot;: &lt;count&gt;}</code>.</p>
+<p>The event schema supports a practical subset of JSON Schema: <code>type</code>
+(including <code>integer</code> and lists of types), <code>enum</code>, <code>const</code>, <code>properties</code>,
+<code>required</code>, <code>additionalProperties</code>, <code>items</code>, <code>minItems</code>/<code>maxItems</code>,
+<code>minLength</code>/<code>maxLength</code>, <code>minimum</code>/<code>maximum</code>, <code>allOf</code>, <code>anyOf</code>, <code>oneOf</code>,
+<code>not</code>, and boolean schemas. Other keywords are ignored.</p>
+<p>A v1 tool ignores every v2 field, so <code>process</code> without <code>&quot;protocol&quot;: 2</code>
+changes nothing. Declarations that only apply to a <code>service</code>
+(<code>process.input</code>, <code>process.digest</code>) make any other tool fail to load rather
+than be ignored. <code>commands</code> works in v2 too: every subcommand shares the
+<code>process</code> and <code>runtime</code> declarations.</p>
+<h4 id="protocol-v2-stream">Protocol v2: stream</h4>
+<p>A <code>stream</code> tool runs for as long as it has something to report: a log
+follower, a long build, a watcher that exits when its condition is met. Its
+standard output is cut into events with the same framing and validation as
+a <code>oneshot</code>, but the whole output is never kept:</p>
+<ul>
+<li>each event is reported as progress as it arrives
+(<code>{&quot;stream&quot;: &quot;stdout&quot;, &quot;event&quot;: &lt;event&gt;, &quot;events&quot;: &lt;count&gt;}</code>), which is
+what <code>get-tool-call-status</code> shows while the call runs;
+</li>
+<li>the call completes when the tool exits, and the result is its <strong>latest
+events</strong>: under <code>jsonl</code>, <code>{&quot;events&quot;: [...], &quot;elided&quot;: &lt;n&gt;}</code>; under <code>lines</code>
+the lines, and under <code>chunks</code> the chunks, preceded by
+<code>[&lt;n&gt; earlier lines elided]</code> when some were dropped. The agent’s
+<code>streamResultEvents</code> (default 200) says how many are kept;
+</li>
+<li>under <code>chunks</code> each read of standard output is an event;
+</li>
+<li>a tool that exits with a failure fails the call, and the error carries the
+tail of its standard error and the result so far;
+</li>
+<li>no events and an <code>empty-result</code> message: the message is the result.
+</li>
+</ul>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;protocol&quot;</span><span class="fu">:</span> <span class="dv">2</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;follow_build&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;description&quot;</span><span class="fu">:</span> <span class="st">&quot;Follows a build until it ends, reporting each step&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;args&quot;</span><span class="fu">:</span> <span class="ot">[]</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;process&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;stream&quot;</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;output&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;framing&quot;</span><span class="fu">:</span> <span class="st">&quot;jsonl&quot;</span><span class="fu">,</span> <span class="dt">&quot;event&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;type&quot;</span><span class="fu">:</span> <span class="st">&quot;object&quot;</span><span class="fu">,</span> <span class="dt">&quot;required&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;step&quot;</span><span class="ot">]</span> <span class="fu">}</span> <span class="fu">},</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;ready&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;line&quot;</span><span class="fu">,</span> <span class="dt">&quot;match&quot;</span><span class="fu">:</span> <span class="st">&quot;</span><span class="ch">\&quot;</span><span class="st">step</span><span class="ch">\&quot;</span><span class="st">: *</span><span class="ch">\&quot;</span><span class="st">started</span><span class="ch">\&quot;</span><span class="st">&quot;</span> <span class="fu">}</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>  <span class="fu">},</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;runtime&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;timeout&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;start&quot;</span><span class="fu">:</span> <span class="dv">30</span><span class="fu">,</span> <span class="dt">&quot;stop&quot;</span><span class="fu">:</span> <span class="dv">5</span> <span class="fu">}</span> <span class="fu">}</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p><code>runtime.timeout.start</code> bounds reaching <code>ready</code>, not the whole run: under
+<code>{&quot;kind&quot;: &quot;line&quot;}</code>, the first line of standard output matching the POSIX
+extended regular expression <code>match</code> (that line is still an event); under
+<code>{&quot;kind&quot;: &quot;exit&quot;}</code>, the whole run. A <code>stream</code> tool declaring
+<code>timeout.start</code> without one of those fails to load, as does a <code>line</code> ready
+under <code>chunks</code> framing and <code>output-media-type</code>. Once ready, the tool runs
+until it exits or the call is cancelled (<code>cancel-tool-call</code>, or the agent’s
+<code>asyncCallTimeoutSeconds</code>), then gets its <code>cancel</code> signal and, after
+<code>timeout.stop</code>, <code>SIGKILL</code>.</p>
+<p>A stream is best run as an asynchronous call, so the model gets the
+<code>running</code> placeholder, can follow the events with <code>get-tool-call-status</code>,
+and gets the result when the tool exits. The tool can ask for that itself
+with <code>process.background</code>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="st">&quot;process&quot;</span><span class="er">:</span> <span class="fu">{</span> <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;stream&quot;</span><span class="fu">,</span> <span class="dt">&quot;background&quot;</span><span class="fu">:</span> <span class="kw">true</span> <span class="fu">}</span></span></code></pre></div></div><p><code>true</code> runs each call as <code>RunAsync</code>, detached per the agent’s
+<code>asyncYieldStrategy</code>; <code>{&quot;attachSeconds&quot;: n}</code> runs it as <code>RunAsync</code> with
+that many seconds to finish before it is detached (<code>0</code> detaches at once);
+<code>false</code>, or no field, declares nothing. A <code>oneshot</code> tool may declare it
+too (a long build, say). It only takes effect under an asynchronous
+<code>executionMode</code>, like any <code>RunAsync</code>.</p>
+<p>The agent still decides. A call’s disposition is, first match wins:</p>
+<ol>
+<li>the agent’s <code>toolCallPolicyConfig.rules</code> entry naming the tool;
+</li>
+<li>the tool’s <code>process.background</code>;
+</li>
+<li>the agent’s <code>toolCallPolicyConfig.default</code> (without a
+<code>toolCallPolicyConfig</code>, the agent’s built-in default, <code>runSync</code>).
+</li>
+</ol>
+<p>So an agent overrides a tool’s declaration by naming the tool in a rule
+(e.g. <code>{&quot;tool&quot;: &quot;bash_follow_build&quot;, &quot;disposition&quot;: {&quot;tag&quot;: &quot;runSync&quot;}}</code>),
+while its <code>default</code> only covers tools that declare nothing. The
+<code>wrappers</code> decorate whichever disposition was picked. The declaration is
+read when the agent is built, with the tool list. Under a synchronous
+disposition the call simply waits for the exit, as any call does. Standard input gets the <code>stdin</code>-mode arguments and is
+closed, as for a <code>oneshot</code>: talking to a running tool is the <code>service</code> mode.</p>
+<h4 id="protocol-v2-service">Protocol v2: service</h4>
+<p>A <code>service</code> tool starts a process that outlives the call: a log watcher, a
+REPL, a small server. Starting it is an ordinary call with the declared
+<code>args</code>; it completes when the process is <strong>ready</strong>, and its result is a
+<strong>process handle</strong>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;process&quot;</span><span class="fu">:</span> <span class="st">&quot;p-1a2b3c4d&quot;</span><span class="fu">,</span> <span class="dt">&quot;tool&quot;</span><span class="fu">:</span> <span class="st">&quot;bash_log_watcher&quot;</span><span class="fu">,</span> <span class="dt">&quot;status&quot;</span><span class="fu">:</span> <span class="st">&quot;running&quot;</span><span class="fu">,</span> <span class="dt">&quot;since&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span><span class="fu">}</span></span></code></pre></div></div><p>Each start is a new process with its own handle; starting the same tool on
+two files gives two handles. A process belongs to the session that started
+it: other sessions neither see nor reach it.</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;protocol&quot;</span><span class="fu">:</span> <span class="dv">2</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;log_watcher&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;description&quot;</span><span class="fu">:</span> <span class="st">&quot;Follows a log file and reports matching lines. A service: send it {op: pattern|pause|resume}.&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;args&quot;</span><span class="fu">:</span> <span class="ot">[</span> <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;path&quot;</span><span class="fu">,</span> <span class="dt">&quot;type&quot;</span><span class="fu">:</span> <span class="st">&quot;string&quot;</span><span class="fu">,</span> <span class="dt">&quot;backing_type&quot;</span><span class="fu">:</span> <span class="st">&quot;string&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>              <span class="dt">&quot;arity&quot;</span><span class="fu">:</span> <span class="st">&quot;single&quot;</span><span class="fu">,</span> <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;dashdashspace&quot;</span><span class="fu">,</span> <span class="dt">&quot;description&quot;</span><span class="fu">:</span> <span class="st">&quot;the file to follow&quot;</span> <span class="fu">}</span> <span class="ot">]</span><span class="fu">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;process&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;service&quot;</span><span class="fu">,</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;output&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;framing&quot;</span><span class="fu">:</span> <span class="st">&quot;jsonl&quot;</span><span class="fu">,</span> <span class="dt">&quot;event&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;type&quot;</span><span class="fu">:</span> <span class="st">&quot;object&quot;</span><span class="fu">,</span> <span class="dt">&quot;required&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;line&quot;</span><span class="ot">]</span> <span class="fu">}</span> <span class="fu">},</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;input&quot;</span><span class="fu">:</span>  <span class="fu">{</span> <span class="dt">&quot;framing&quot;</span><span class="fu">:</span> <span class="st">&quot;jsonl&quot;</span><span class="fu">,</span> <span class="dt">&quot;event&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;type&quot;</span><span class="fu">:</span> <span class="st">&quot;object&quot;</span><span class="fu">,</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>                <span class="dt">&quot;properties&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;op&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;enum&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;pattern&quot;</span><span class="ot">,</span> <span class="st">&quot;pause&quot;</span><span class="ot">,</span> <span class="st">&quot;resume&quot;</span><span class="ot">]</span><span class="fu">},</span> <span class="dt">&quot;value&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;type&quot;</span><span class="fu">:</span> <span class="st">&quot;string&quot;</span><span class="fu">}</span> <span class="fu">},</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>                <span class="dt">&quot;required&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;op&quot;</span><span class="ot">]</span> <span class="fu">}</span> <span class="fu">},</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;ready&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;line&quot;</span><span class="fu">,</span> <span class="dt">&quot;match&quot;</span><span class="fu">:</span> <span class="st">&quot;watching&quot;</span> <span class="fu">},</span></span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;digest&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;per&quot;</span><span class="fu">:</span> <span class="st">&quot;round&quot;</span> <span class="fu">}</span></span>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a>  <span class="fu">},</span></span>
+<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;runtime&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;timeout&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;start&quot;</span><span class="fu">:</span> <span class="dv">10</span><span class="fu">,</span> <span class="dt">&quot;stop&quot;</span><span class="fu">:</span> <span class="dv">5</span><span class="fu">,</span> <span class="dt">&quot;idle&quot;</span><span class="fu">:</span> <span class="dv">3600</span> <span class="fu">},</span> <span class="dt">&quot;on_exit&quot;</span><span class="fu">:</span> <span class="st">&quot;report&quot;</span><span class="fu">,</span></span>
+<span id="17"><a href="#17" aria-hidden="true" tabindex="-1"></a>               <span class="dt">&quot;cancel&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;send&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;op&quot;</span><span class="fu">:</span> <span class="st">&quot;quit&quot;</span> <span class="fu">}</span> <span class="fu">}</span> <span class="fu">}</span></span>
+<span id="18"><a href="#18" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><ul>
+<li><code>ready</code>: <code>{&quot;kind&quot;: &quot;line&quot;, &quot;match&quot;: REGEX}</code> (that line is still an event)
+or <code>{&quot;kind&quot;: &quot;immediate&quot;}</code> (the default); <code>exit</code> does not apply.
+<code>runtime.timeout.start</code> bounds reaching a <code>line</code> ready (a service with
+<code>timeout.start</code> and no <code>line</code> ready fails to load). A process that exits,
+or times out, before it is ready fails the call, with the tail of its
+standard error, and leaves no handle.
+</li>
+<li><strong>Output</strong> is cut into events as for a <code>stream</code>, and kept in a bounded
+ring (the agent’s <code>streamResultEvents</code>, default 200) with the tail of
+standard error. Events reach the session as <strong>mail</strong> from
+<code>process:&lt;handle&gt;</code>, a JSON digest
+<code>{&quot;process&quot;, &quot;tool&quot;, &quot;events&quot;: [...], &quot;elided&quot;: n}</code>, folded as
+<code>process.digest</code> declares: <code>{&quot;per&quot;: &quot;events&quot;, &quot;n&quot;: N}</code> every N events,
+<code>{&quot;per&quot;: &quot;seconds&quot;, &quot;n&quot;: N}</code> every N seconds, <code>{&quot;per&quot;: &quot;round&quot;}</code> (the
+default) once the output has been quiet for a second. Mail wakes the
+session like any other mail from the system (<code>wakeOn</code> <code>tool</code>). Without a
+mail router (no mailbox in this front-end) the events are only in the
+ring.
+</li>
+<li><strong>Input</strong>: with <code>process.input</code>, standard input stays open (after the
+<code>stdin</code>-mode arguments) and the tool gets a typed companion,
+<code>&lt;tool&gt;_send</code> (<code>bash_log_watcher_send</code>), present from load. Its arguments
+are <code>process</code> (the handle) and <code>event</code>, whose schema is <code>input.event</code>
+verbatim. The event is checked against the schema and written as one JSON
+line (<code>jsonl</code>) or as the string (<code>lines</code>). The answer is the events the
+process produced within about two seconds (returned once it is quiet for
+0.3s; those events are not mailed again), or <code>{&quot;status&quot;: &quot;accepted&quot;}</code>.
+Without <code>process.input</code>, standard input is closed and there is no
+companion.
+</li>
+<li><strong><code>processes</code></strong>: an agent with at least one service tool also gets one
+shared tool, <code>processes</code>, whatever the number of families:
+</li>
+</ul>
+<table>
+<tr><th><code>command</code></th><th>Arguments</th><th>Answer</th></tr>
+<tr><td><code>list</code></td><td></td><td>every process of this session: handle, tool, status, <code>since</code>, <code>age_seconds</code></td></tr>
+<tr><td><code>status</code></td><td><code>process</code></td><td>the handle, <code>events</code>, <code>sent</code>, <code>restarts</code>, <code>last_events</code>, <code>last_stderr</code>, the accepted <code>input</code> schema, the declared <code>runtime</code></td></tr>
+<tr><td><code>tail</code></td><td><code>process</code>, <code>n</code> (default 20)</td><td>the latest <code>n</code> events, oldest first, and how many earlier ones are <code>elided</code></td></tr>
+<tr><td><code>stop</code></td><td><code>process</code>, <code>force</code></td><td>the declared <code>cancel</code> (a signal, or the <code>send</code> event written to stdin), <code>SIGKILL</code> after <code>timeout.stop</code> (default 2s); <code>force</code> kills at once. Answers the final handle</td></tr>
+</table>
+<ul>
+<li><strong>Status</strong>: <code>starting</code>, <code>running</code>, <code>stopping</code>, <code>exited</code> (with <code>code</code>,
+negative for a signal), <code>failed</code> (with <code>reason</code>), <code>restarting</code> (with
+<code>restarts</code>). A finished process stays listed until its session is deleted.
+</li>
+<li><strong><code>runtime.on_exit</code></strong>: <code>report</code> (default) and <code>fail</code>: the exit is final
+and mailed (<code>{&quot;process&quot;, &quot;exit&quot;, &quot;status&quot;: &quot;exited&quot;, &quot;code&quot;}</code>); <code>restart</code>:
+the process is started again with the same arguments after 1, 2, 4…
+seconds (at most 30), each restart mailed, at most 5 times, then
+<code>failed</code>. A process that exits before it was first ready is never
+restarted: its start fails.
+</li>
+<li><strong><code>runtime.timeout.idle</code></strong>: a process with no output event and no input
+event for that many seconds is stopped (its declared <code>cancel</code>), and the
+exit mail says <code>&quot;stopped&quot;: &quot;idle for ...s&quot;</code>.
+</li>
+<li>Deleting a session stops its processes with their declared <code>cancel</code>.
+Processes are not durable (D3): they are lost with agents-exe, and a
+handle from before a restart is answered as unknown.
+</li>
+</ul>
+<h4 id="protocol-v2-runtime">Protocol v2: runtime</h4>
+<p>A v2 tool may say how it wants to be run, in the spirit of a systemd unit or
+a daemontools service directory. The tool names <strong>what</strong> it needs; the
+operator names <strong>how</strong> it is enforced, with options of <code>agents-exe</code> (given
+before the subcommand). A tool that declares something the operator did not
+configure <strong>fails to load</strong>, naming the field: it never runs unconfined, or
+as the wrong user, by silence.</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;protocol&quot;</span><span class="fu">:</span> <span class="dv">2</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;report&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;description&quot;</span><span class="fu">:</span> <span class="st">&quot;Builds the daily report&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;args&quot;</span><span class="fu">:</span> <span class="ot">[]</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;runtime&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;run_as&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;user&quot;</span><span class="fu">:</span> <span class="st">&quot;reports&quot;</span><span class="fu">,</span> <span class="dt">&quot;group&quot;</span><span class="fu">:</span> <span class="st">&quot;reports&quot;</span> <span class="fu">},</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;sandbox&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;fs&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;read&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;/var/log&quot;</span><span class="ot">]</span><span class="fu">,</span> <span class="dt">&quot;write&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;state&quot;</span><span class="ot">]</span> <span class="fu">},</span> <span class="dt">&quot;net&quot;</span><span class="fu">:</span> <span class="st">&quot;none&quot;</span><span class="fu">,</span> <span class="dt">&quot;tmp&quot;</span><span class="fu">:</span> <span class="st">&quot;private&quot;</span> <span class="fu">},</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;envdir&quot;</span><span class="fu">:</span> <span class="st">&quot;report&quot;</span><span class="fu">,</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;environment&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;LC_ALL&quot;</span><span class="fu">:</span> <span class="st">&quot;C&quot;</span> <span class="fu">},</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;rundir&quot;</span><span class="fu">:</span> <span class="st">&quot;state&quot;</span><span class="fu">,</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;timeout&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;start&quot;</span><span class="fu">:</span> <span class="dv">60</span><span class="fu">,</span> <span class="dt">&quot;stop&quot;</span><span class="fu">:</span> <span class="dv">5</span> <span class="fu">},</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;cancel&quot;</span><span class="fu">:</span> <span class="st">&quot;SIGTERM&quot;</span></span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>  <span class="fu">}</span></span>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><table>
+<tr><th><code>runtime</code> field</th><th>Meaning</th><th>Operator option</th></tr>
+<tr><td><code>envdir</code></td><td>A directory name under the envdir root, read the daemontools way at every call: one file per variable, the file name is the name, the first line (trailing spaces and tabs removed) is the value; an empty file unsets the variable</td><td><code>--envdir-root DIR</code> (there is no implicit location)</td></tr>
+<tr><td><code>environment</code></td><td>Literal variables; they win over the envdir</td><td></td></tr>
+<tr><td><code>rundir</code></td><td>A directory relative to the tool's directory (no <code>..</code>), created if missing, made the working directory</td><td></td></tr>
+<tr><td><code>timeout.start</code></td><td>Seconds the call has to complete (for a <code>stream</code>: to reach <code>ready</code>); past it the tool is stopped and the call fails</td><td></td></tr>
+<tr><td><code>timeout.stop</code></td><td>Seconds between the cancel signal and <code>SIGKILL</code> (default 0.1)</td><td></td></tr>
+<tr><td><code>cancel</code></td><td>The signal sent first when the call is cancelled or times out: <code>"SIGTERM"</code> (default) or <code>"SIGINT"</code></td><td></td></tr>
+<tr><td><code>run_as</code></td><td><code>{"user", "group"}</code>: run the tool as this user (and group; by default the user's primary group)</td><td><code>--run-as-mechanism setpriv\|sudo\|runuser</code></td></tr>
+<tr><td><code>sandbox</code></td><td><code>{"fs": {"read": [...], "write": [...]}, "net": "host"\|"none", "tmp": "shared"\|"private"}</code>: what the tool may touch</td><td><code>--sandbox bwrap\|landlock\|auto</code></td></tr>
+</table>
+<p>The environment a tool sees, from lowest to highest precedence: the
+<code>agents-exe</code> environment, the session context variables, the envdir,
+<code>environment</code>, then the tool’s own <code>env</code>-mode arguments.</p>
+<p><strong>run_as.</strong> <code>setpriv</code> and <code>runuser</code> need <code>agents-exe</code> to run as root (or
+with <code>CAP_SETUID</code>/<code>CAP_SETGID</code>); <code>sudo</code> runs <code>sudo -n --preserve-env -u USER [-g GROUP]</code>, so the sudoers rule must allow it without a password and
+with <code>SETENV</code> (the envdir travels in the environment, never on the command
+line). The rundir is created by the <code>agents-exe</code> user: give the tool’s user
+access to it.</p>
+<p><strong>sandbox.</strong> Under <code>bwrap</code> (bubblewrap) the tool runs in a mount namespace
+where only the system’s executables and libraries (<code>/usr</code>, <code>/bin</code>, <code>/lib*</code>,
+<code>/etc</code>, read-only), <code>/proc</code>, <code>/dev</code>, <code>/tmp</code> (the host’s under <code>shared</code>, a
+fresh tmpfs under <code>private</code>), the tool’s own directory (read-only) and the
+declared paths exist. <code>fs.read</code> paths are mounted read-only and <code>fs.write</code>
+paths read-write; relative paths are relative to the tool’s directory, and a
+declared path that does not exist fails the call. <code>net: none</code> is a network
+namespace with no interface. The tool dies with <code>agents-exe</code>. bubblewrap
+needs unprivileged user namespaces, which some distributions restrict.</p>
+<p>Under <code>landlock</code> nothing is hidden: the tool sees the whole file system, but
+the kernel denies every access outside its rules. It may read and execute
+the same system paths, <code>/proc</code> and its own directory, read <code>fs.read</code>, and do
+anything under <code>fs.write</code> and (<code>tmp: shared</code>) <code>/tmp</code>; <code>/dev/null</code>,
+<code>/dev/zero</code> and <code>/dev/full</code> are writable and <code>/dev/random</code>, <code>/dev/urandom</code>
+readable. On kernels with Landlock ABI 6 or later it can only signal
+processes inside its own sandbox. Landlock needs no privilege and no
+namespaces, only a kernel that has it enabled (<code>landlock</code> in
+<code>/sys/kernel/security/lsm</code>); the rules are applied by <code>agents-exe</code> itself,
+which the tool is started through (<code>agents-exe __agents-exe-landlock-exec ... -- tool run ...</code>) and which execs the tool once the rules are in place.
+The rules hold for the tool’s children too, and set <code>no_new_privs</code>, so
+set-user-ID programs (such as <code>sudo</code>) do not gain privileges inside. It
+cannot honour everything bubblewrap does, and a tool asking for it fails to
+load under <code>--sandbox landlock</code>, naming the reason: <code>net: none</code> (Landlock
+only denies TCP bind and connect, UDP and unix sockets stay open),
+<code>tmp: private</code>, and a tool whose directory is under <code>/tmp</code> with
+<code>tmp: shared</code> (a path cannot be made read-only beneath one that is
+writable). A kernel without Landlock fails every sandboxed tool to load,
+saying why.</p>
+<p><code>--sandbox auto</code> picks, per tool, the strongest mechanism that honours every
+declared field: bubblewrap when it can build a sandbox on this host (probed
+once per process), else Landlock when the kernel has it and the tool asks
+for nothing Landlock cannot enforce; a tool that neither can honour fails to
+load, giving both reasons. <code>run_as</code> and <code>sandbox</code> compose: the sandbox is
+set up for the process that runs as the user (under <code>landlock</code>, that user
+must be able to execute the <code>agents-exe</code> binary).</p>
+<p><code>timeout.idle</code> and <code>on_exit</code> only apply to a <code>service</code>, and
+<code>cancel: {&quot;send&quot;: ...}</code> needs an open stdin (a <code>service</code> with
+<code>process.input</code>): on any other tool they fail to load (see
+<a href="#protocol-v2-service">Protocol v2: service</a>). An unknown field in
+<code>runtime</code> (a typo such as <code>run-as</code>) also fails to load.</p>
+<h4 id="protocol-v2-check">Protocol v2: check</h4>
+<p>A v2 tool may say <code>&quot;check&quot;: true</code> in <code>describe</code> and then answers
+<code>./tool check</code> with a cheap, <strong>read-only</strong> self-test: no writes, no login,
+no remote mutation, no long-lived process (a <code>service</code> is not started). It
+prints one JSON document and exits 0 when the tool is usable:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;ok&quot;</span><span class="fu">:</span> <span class="kw">false</span><span class="fu">,</span> <span class="dt">&quot;detail&quot;</span><span class="fu">:</span> <span class="st">&quot;jina reader answered 429&quot;</span><span class="fu">,</span> <span class="dt">&quot;fix&quot;</span><span class="fu">:</span> <span class="st">&quot;set JINA_API_KEY in the envdir&quot;</span> <span class="fu">}</span></span></code></pre></div></div><p><code>detail</code> and <code>fix</code> are for the operator; <code>fix</code> is a prescription. A
+subcommand tool is checked once (<code>./tool check</code>, no subcommand).</p>
+<p><code>agents-exe check --probe [--json]</code> loads the agent files as plain <code>check</code>
+does, then runs the <code>check</code> of every bash tool any agent of the tree loads,
+exactly as a call would run it (same <code>runtime</code>: envdir, <code>environment</code>,
+rundir, <code>run_as</code>, <code>sandbox</code>; bounded by <code>timeout.start</code>, else 30 seconds).
+Each tool is reported as:</p>
+<table>
+<tr><th>Status</th><th>Meaning</th></tr>
+<tr><td><code>ok</code></td><td><code>check</code> exited 0 and printed <code>"ok": true</code></td></tr>
+<tr><td><code>failed</code></td><td>anything else: a non-zero exit, <code>"ok": false</code>, no JSON document, a timeout or a launch error, with <code>detail</code> (and <code>fix</code> when the tool gave one)</td></tr>
+<tr><td><code>unverified</code></td><td>the tool declares no <code>check</code> (a v1 tool, or one that cannot be checked without side effects); never reported <code>ok</code></td></tr>
+<tr><td><code>skipped</code></td><td>the operator's <code>--sandbox</code> cannot enforce what the tool's <code>sandbox</code> declares; <code>check</code> was not run</td></tr>
+</table>
+<p>A tool with a <code>sandbox</code> also reports the configured <code>--sandbox</code> and the
+mechanism it resolved to (with <code>--sandbox auto</code>: <code>bwrap</code> or <code>landlock</code>).
+<code>--json</code> prints the report in the shape of <code>todos/bash-tools-v2.md</code> §1.5:
+a tool binary that is not a backend of a capability (next section) is a
+capability of its own, with one backend:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="ot">[</span> <span class="fu">{</span> <span class="dt">&quot;capability&quot;</span><span class="fu">:</span> <span class="st">&quot;web_read&quot;</span><span class="fu">,</span> <span class="dt">&quot;active&quot;</span><span class="fu">:</span> <span class="st">&quot;web_read&quot;</span><span class="fu">,</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;backends&quot;</span><span class="fu">:</span> <span class="ot">[</span> <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;web_read&quot;</span><span class="fu">,</span> <span class="dt">&quot;path&quot;</span><span class="fu">:</span> <span class="st">&quot;tools/web_read&quot;</span><span class="fu">,</span> <span class="dt">&quot;tools&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;web_read&quot;</span><span class="ot">]</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>                    <span class="dt">&quot;status&quot;</span><span class="fu">:</span> <span class="st">&quot;ok&quot;</span><span class="fu">,</span> <span class="dt">&quot;ms&quot;</span><span class="fu">:</span> <span class="dv">310</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>                    <span class="dt">&quot;sandbox&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;configured&quot;</span><span class="fu">:</span> <span class="st">&quot;auto&quot;</span><span class="fu">,</span> <span class="dt">&quot;mechanism&quot;</span><span class="fu">:</span> <span class="st">&quot;landlock&quot;</span> <span class="fu">}</span> <span class="fu">}</span> <span class="ot">]</span> <span class="fu">}</span> <span class="ot">]</span></span></code></pre></div></div><p>A capability’s active backend is its first <code>ok</code> one, else its first
+<code>unverified</code> one. Exit codes with <code>--probe</code>: 1 when an agent file does not
+load, 2 when every file loads but a tool, or a required capability, has no
+active backend (<code>failed</code> or <code>skipped</code>), 0 otherwise. Only bash tools are
+probed.</p>
+<h4 id="protocol-v2-capabilities-with-ordered-backends">Protocol v2: capabilities with ordered backends</h4>
+<p>The same capability can be served by several tool binaries. An agent
+declares it in <code>bashToolboxes</code>, preferred backend first:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;Capability&quot;</span><span class="fu">,</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;capability&quot;</span><span class="fu">:</span> <span class="st">&quot;web_read&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>                <span class="dt">&quot;backends&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;tools/web/read-jina&quot;</span><span class="ot">,</span> <span class="st">&quot;tools/web/read-curl&quot;</span><span class="ot">]</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>                <span class="dt">&quot;required&quot;</span><span class="fu">:</span> <span class="kw">true</span> <span class="fu">}</span> <span class="fu">}</span></span></code></pre></div></div><p>The model sees one tool, <code>bash_web_read</code>, with the description of the
+active backend. <code>activation</code> and <code>bindings</code> work as for a <code>SingleTool</code>
+(bindings name the tool <code>bash_web_read</code>). A backend is named by its file
+name (<code>read-jina</code>); relative paths are resolved from the working directory.</p>
+<ul>
+<li><strong>Same arguments.</strong> Every backend is a single-command tool (no
+<code>commands</code>), not a <code>service</code>, and declares the same <code>args</code>: names, types
+and arity. Argument descriptions and calling modes may differ. Anything
+else is a loading error.
+</li>
+<li><strong>The active backend</strong> is chosen when the agent loads: backends are
+probed in order (their <code>check</code>, as in <code>check --probe</code>) and probing stops
+at the first <code>ok</code> one, which is active; otherwise the first <code>unverified</code>
+one is. A backend that does not load here (missing binary, failing
+<code>describe</code>) is <code>failed</code>. The choice holds until the agent is loaded
+again. Plain tools are still never probed at load.
+</li>
+<li><strong>No active backend.</strong> A required capability (the default) fails the
+agent’s loading, with every probe in the error; one with
+<code>&quot;required&quot;: false</code> is left out of the agent’s tools.
+</li>
+<li><strong>The operator’s override.</strong> <code>agents-exe --backend web_read=read-curl</code>
+(repeatable) moves the named backend first. A name no backend has is
+ignored, so a stale override never hides a working backend.
+</li>
+<li><strong>Results name their backend.</strong> A text result starts with a
+<code>[backend read-curl]</code> line; an error is a <code>ScriptBackendError</code> naming the
+capability and the backend. A failed call is not retried on the next
+backend: the model sees the failure. A binary (media) result is left as
+it is.
+</li>
+</ul>
+<p><code>agents-exe check --probe</code> reports a capability with every backend probed,
+in the order they are tried, and the active one:</p>
+<pre><code>- capability web_read: active read-curl
+  - failed      read-jina  (4ms)  jina answered 429  fix: set JINA_API_KEY
+  - unverified  read-curl  the tool declares no check
+</code></pre>
+<p>and with <code>--json</code> the §1.5 shape, <code>{&quot;capability&quot;, &quot;active&quot;, &quot;backends&quot;}</code>.</p>
 <h3 id="empty-result-behavior">Empty Result Behavior</h3>
 <p>The optional <code>empty-result</code> field controls what happens when the tool produces no output:</p>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="er">//</span> <span class="er">Do</span> <span class="er">nothing</span> <span class="er">(default</span> <span class="er">behavior)</span></span>
@@ -68,8 +468,20 @@
 <tr><td><code>AGENT_TURN_ID</code></td><td>UUID of the current turn</td><td><code>7c8b9d20-beef-22e2-91c5-11d15fe541d9</code></td></tr>
 <tr><td><code>AGENT_AGENT_ID</code></td><td>UUID of the executing agent (if available)</td><td><code>a1b2c3d4-e5f6-7890-abcd-ef1234567890</code></td></tr>
 <tr><td><code>AGENT_SESSION_JSON</code></td><td>Full session serialized as JSON (when requested)</td><td><code>{...}</code></td></tr>
+<tr><td><code>AGENT_SANDBOX</code></td><td><code>1</code> when the tool runs inside its session's sandbox (a podman container, see <code>documentation/agents-server.md</code>, Session sandboxes)</td><td><code>1</code></td></tr>
+<tr><td><code>AGENT_SANDBOX_WORKDIR</code></td><td>The sandbox's working directory, where the tool runs</td><td><code>/work</code></td></tr>
 </table>
-<h4 id="use-cases-for-context">Use Cases for Context</h4>
+<p>Inside a session sandbox the tool runs through <code>podman exec</code> in the
+session’s container, at the same path (its directory is mounted
+read-only), and receives only the variables its call sets (the context
+variables above, its envdir, <code>environment</code> and <code>env</code>-mode arguments), not
+the server’s own environment. <code>runtime.sandbox</code> is enforced by bwrap inside
+the container, which the image has to provide. A cancel (a timeout, a
+stop, a cancelled run) reaches the process inside and its children, as on
+the host. A tool that must stay on the
+host (one that talks to the host’s services, say) is loaded from a bash
+tools entry with <code>&quot;runs&quot;: &quot;host&quot;</code>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;FileSystemDirectory&quot;</span><span class="fu">,</span> <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;Path&quot;</span><span class="fu">:</span> <span class="st">&quot;tools/host&quot;</span><span class="fu">,</span> <span class="dt">&quot;runs&quot;</span><span class="fu">:</span> <span class="st">&quot;host&quot;</span><span class="fu">}}</span></span></code></pre></div></div><h4 id="use-cases-for-context">Use Cases for Context</h4>
 <p>Tools can use session context for:</p>
 <ul>
 <li><strong>Audit logging</strong>: Include session IDs in external API calls for traceability

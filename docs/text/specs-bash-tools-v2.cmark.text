@@ -2,7 +2,9 @@ _Generated from [`todos/bash-tools-v2.md`](https://github.com/lucasdicioccio/age
 
 # Spec: bash tools v2, long-running tool processes
 
-Status: proposal, 2026-09-25, from issue &#35;539 and a robot-chat conversation the same day. Nothing implemented. The v1 protocol (`documentation/binary-tool.md`) stays valid unchanged: a tool that does not say otherwise is a v1 tool.
+Status: proposal, 2026-09-25, from issue &#35;539 and a robot-chat conversation the same day. The v1 protocol (`documentation/binary-tool.md`) stays valid unchanged: a tool that does not say otherwise is a v1 tool.
+
+Implemented: slice (1) of D2, `describe` v2 parsing and `oneshot` with framing and validation (`System.Agents.Tools.ScriptProcess`, documented in `documentation/binary-tool.md`, "Protocol v2"), slice (2), `runtime` for `oneshot` tools (`System.Agents.Tools.ScriptRuntime`, "Protocol v2: runtime" in the same document), slice (3), `stream` (§2.2, "Protocol v2: stream" there: a bounded ring of the latest events, the agent's `streamResultEvents`, `ready` line/exit bounded by `timeout.start`; a tool may ask for its calls to run in the background with `process.background`, which the agent's `toolCallPolicyConfig` rule for that tool overrides), slice (4), `service` (§2.3, §2.4, `System.Agents.Tools.ScriptService`, "Protocol v2: service" there: handles in a process-wide registry owned by the starting session, `process.input` and the typed `<tool>_send` companion, the shared `processes` tool with `list`/`status`/`tail`/`stop`, mail digests from `process:<id>`, `timeout.idle`, `on_exit` and `cancel` by `send`, stopped on session delete), and &#35;539's `commands` (`todos/bash-tools-subcommands.md`), and the `check` verb with `agents-exe check --probe [--json]` (§1.5, `System.Agents.Tools.ScriptCheck`, "Protocol v2: check" there: exit 2 when a tool's probe is `failed` or `skipped`; plain tools are probed on demand only, never at load), and capabilities with ordered backends and `--backend` (§1.5, `System.Agents.Tools.Capability`, "Protocol v2: capabilities with ordered backends" there: declared as a `Capability` entry of the agent's `bashToolboxes`; backends probed in order when the agent loads, stopping at the first `ok`; no automatic fallback on a failed call). Not yet: for `service`: `list` does not include a root agent's sub-sessions' processes, an agent configuration cannot yet omit a `_send` companion (D6), and `digest: round` is approximated by a one-second quiet period (the tool layer does not see the session's rounds). The Landlock sandbox mechanism is implemented (`System.Agents.Tools.Landlock`, agents-exe as its own launcher); `check --probe` reports what `auto` resolved to per tool. The event schema validator is a subset of JSON Schema, listed in the docs. The operator options (`--envdir-root`, `--run-as-mechanism`, `--sandbox`) are global to the `agents-exe` process.
 
 ## Goal
 
@@ -94,6 +96,8 @@ Every field is optional; an absent field keeps v1 behaviour (run as the agents-e
 ```
 
 ### 1.3 `commands` and `help`: several actions in one binary (from &#35;539)
+
+`commands` is implemented (in v1 too): see `todos/bash-tools-subcommands.md`. Tool names use `<slug>_<name>`, since `.` is not allowed in tool names.
 
 Out of scope of the process story but part of the same `describe` bump: `"commands": [ {"name", "description", "args"} ]` lets one binary expose several tools (`slug.name` each), and `help` (`./tool help [command]`) gives the runtime a longer text to disclose on demand rather than in every system prompt. A `setup` step (`./tool setup`) that provisions the tool's own dependencies is left for a later spec: it is an operator concern, not a runtime one.
 

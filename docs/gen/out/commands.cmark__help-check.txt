@@ -1,8 +1,15 @@
-Usage: agents-exe check [--tools MODE]
+Usage: agents-exe check [--tools MODE] [--show-config] [--probe] [--json]
 
   Validate agent configurations and optionally dump tool schemas
 
 Available options:
   --tools MODE             Tool display mode: none, list, agents-exe, openai
                            (default: none) (default: none)
+  --show-config            Print each agent file's JSON configuration; for a
+                           .tramaj template, the JSON it evaluates to
+  --probe                  Run every bash tool's check verb under its runtime
+                           and report ok/failed/unverified/skipped and the
+                           sandbox mechanism used; exits 2 when a tool has no
+                           active backend
+  --json                   With --probe, print the probe report as JSON
   -h,--help                Show this help text

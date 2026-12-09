@@ -1,0 +1,335 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Session sandboxes</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/docs-session-sandboxes.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="A session can carry a whole execution environment: a podman container that starts with the session, is snapshotted when the session goes idle, comes back when it resumes, and follows it through compactions, forks and helper calls. The agent"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Session sandboxes"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="A session can carry a whole execution environment: a podman container that starts with the session, is snapshotted when the session goes idle, comes back when it resumes, and follows it through compactions, forks and helper calls. The agent"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Session sandboxes"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/docs-session-sandboxes.html"><meta property="og:description" content="A session can carry a whole execution environment: a podman container that starts with the session, is snapshotted when the session goes idle, comes back when it resumes, and follows it through compactions, forks and helper calls. The agent"><meta name="article:published_time" content="2026-12-09T23:10:56Z"><meta name="article:modified_time" content="2026-12-09T23:10:56Z"><meta name="ks:article_json" content="/agents-exe/json/docs-session-sandboxes.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/docs-session-sandboxes.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-09T23:10:56Z","datePublished":"2026-12-09T23:10:56Z","description":"A session can carry a whole execution environment: a podman container that starts with the session, is snapshotted when the session goes idle, comes back when it resumes, and follows it through compactions, forks and helper calls. The agent","headline":"Session sandboxes","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/docs-session-sandboxes.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Guides and references</p><ul><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li><li><a href="/agents-exe/docs-ai-assistant-guidelines.html">AI Assistant Guidelines - Agents Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-binary-tool.html">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-advanced-configuration.html">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-CHANGELOG-OS-MIGRATION.html">Changelog: OS Model Migration</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-MIGRATION-OS.html">OS Model Migration Guide</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-session-sandboxes.html" class="doc-nav-current" aria-current="page">Session sandboxes</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-tools.html">Tool System</a></li><li><a href="/agents-exe/docs-agents-server.html">agents-server: agents over HTTP</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#session-sandboxes">Session sandboxes</a></li><li class="doc-toc-level-3"><a href="#a-first-sandboxed-agent">A first sandboxed agent</a></li><li class="doc-toc-level-3"><a href="#running-it">Running it</a></li><li class="doc-toc-level-3"><a href="#what-the-session-does-to-its-sandbox">What the session does to its sandbox</a></li><li class="doc-toc-level-3"><a href="#snapshots-and-lineage">Snapshots and lineage</a></li><li class="doc-toc-level-3"><a href="#helpers-share-fork-fresh-none">Helpers: share, fork, fresh, none</a></li><li class="doc-toc-level-3"><a href="#what-runs-inside-what-stays-on-the-host">What runs inside, what stays on the host</a></li><li class="doc-toc-level-3"><a href="#reference-the-sessionsandbox-key">Reference: the sessionSandbox key</a></li><li class="doc-toc-level-3"><a href="#reference-operator-options">Reference: operator options</a></li><li class="doc-toc-level-3"><a href="#reference-api-events-and-clients">Reference: API, events and clients</a></li><li class="doc-toc-level-3"><a href="#limits">Limits</a></li></ul></nav><article><header class="heading"><h1>Session sandboxes</h1><p>On <span>Wed, 09 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 1563 words, 7 code snippets, 14 links, 1images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/docs-ai-assistant-guidelines.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">22/29</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/docs-sqq-flow.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/session-sandboxes.md"><code>documentation/session-sandboxes.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<h2 id="session-sandboxes">Session sandboxes</h2>
+<p><img src="/agents-exe/gen/images/session-sandbox.dot.png" alt="The states of a session’s sandbox and the session steps that move it: an idle snapshot, a restore, a lost container." /></p>
+<p>A session can carry a whole execution environment: a podman container that
+starts with the session, is snapshotted when the session goes idle, comes
+back when it resumes, and follows it through compactions, forks and helper
+calls. The agent’s bash tools, file tools and MCP servers run inside it, not
+on the host. This page is the guide and the reference for agent authors and
+operators; the operator side is also in
+<a href="/agents-exe/docs-agents-server.html#session-sandboxes">agents-server.md</a>, and the design, with
+its decisions and what was measured, in
+<a href="/agents-exe/specs-session-sandbox.html"><code>todos/session-sandbox.md</code></a>.</p>
+<ul>
+<li><a href="#a-first-sandboxed-agent">A first sandboxed agent</a>
+</li>
+<li><a href="#running-it">Running it</a>
+</li>
+<li><a href="#what-the-session-does-to-its-sandbox">What the session does to its sandbox</a>
+</li>
+<li><a href="#snapshots-and-lineage">Snapshots and lineage</a>
+</li>
+<li><a href="#helpers-share-fork-fresh-none">Helpers: share, fork, fresh, none</a>
+</li>
+<li><a href="#what-runs-inside-what-stays-on-the-host">What runs inside, what stays on the host</a>
+</li>
+<li><a href="#reference-the-sessionsandbox-key">Reference: the <code>sessionSandbox</code> key</a>
+</li>
+<li><a href="#reference-operator-options">Reference: operator options</a>
+</li>
+<li><a href="#reference-api-events-and-clients">Reference: API, events and clients</a>
+</li>
+<li><a href="#limits">Limits</a>
+</li>
+</ul>
+<h3 id="a-first-sandboxed-agent">A first sandboxed agent</h3>
+<p>Two things are needed: the agent file says <strong>what</strong> environment each session
+gets (<code>sessionSandbox</code>), and the operator says <strong>how</strong> it is provided
+(<code>--session-sandbox podman</code>). An agent that declares a sandbox on a host
+where no backend is enabled fails to load: its tools never fall back to the
+host.</p>
+<p>This agent has its own Ubuntu 24.04 machine per conversation, with a root
+shell and outgoing network:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;OpenAIAgentDescription&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;workbench-ubuntu&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;flavor&quot;</span><span class="fu">:</span> <span class="st">&quot;OpenAIv1&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;modelUrl&quot;</span><span class="fu">:</span> <span class="st">&quot;http://localhost:8000/v1&quot;</span><span class="fu">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;apiKeyId&quot;</span><span class="fu">:</span> <span class="st">&quot;workbench-key&quot;</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;modelName&quot;</span><span class="fu">:</span> <span class="st">&quot;my-model&quot;</span><span class="fu">,</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;announce&quot;</span><span class="fu">:</span> <span class="st">&quot;An assistant with its own Ubuntu machine: root bash, network, apt-get.&quot;</span><span class="fu">,</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;systemPrompt&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>      <span class="st">&quot;You have your own Ubuntu 24.04 container. bash_bash runs scripts in it as root, in /work.&quot;</span><span class="ot">,</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>      <span class="st">&quot;It has outgoing network access: install what you need with apt-get, pip or curl.&quot;</span><span class="ot">,</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>      <span class="st">&quot;Files and installed packages persist for the whole conversation, idle periods included: the container is snapshotted when idle and restored when the conversation resumes, and you are told when that happens.&quot;</span><span class="ot">,</span></span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>      <span class="st">&quot;Running processes do not survive an idle period; restart any service you need after a restore.&quot;</span><span class="ot">,</span></span>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a>      <span class="st">&quot;Before a risky step, take a restore point with the system tool&#39;s sandbox snapshot.&quot;</span></span>
+<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>    <span class="ot">]</span><span class="fu">,</span></span>
+<span id="17"><a href="#17" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;builtinToolboxes&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="18"><a href="#18" aria-hidden="true" tabindex="-1"></a>      <span class="fu">{</span> <span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;SystemToolbox&quot;</span><span class="fu">,</span></span>
+<span id="19"><a href="#19" aria-hidden="true" tabindex="-1"></a>        <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;Name&quot;</span><span class="fu">:</span> <span class="st">&quot;system&quot;</span><span class="fu">,</span> <span class="dt">&quot;Description&quot;</span><span class="fu">:</span> <span class="st">&quot;Date, compaction, and your container&#39;s status and snapshots&quot;</span><span class="fu">,</span></span>
+<span id="20"><a href="#20" aria-hidden="true" tabindex="-1"></a>                      <span class="dt">&quot;Capabilities&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;date&quot;</span><span class="ot">,</span> <span class="st">&quot;compact&quot;</span><span class="ot">,</span> <span class="st">&quot;sandbox&quot;</span><span class="ot">]</span> <span class="fu">}</span> <span class="fu">}</span></span>
+<span id="21"><a href="#21" aria-hidden="true" tabindex="-1"></a>    <span class="ot">]</span><span class="fu">,</span></span>
+<span id="22"><a href="#22" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;bashToolboxes&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="23"><a href="#23" aria-hidden="true" tabindex="-1"></a>      <span class="fu">{</span> <span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;SingleTool&quot;</span><span class="fu">,</span> <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;Path&quot;</span><span class="fu">:</span> <span class="st">&quot;./ubuntu-tools/bash&quot;</span> <span class="fu">}</span> <span class="fu">}</span></span>
+<span id="24"><a href="#24" aria-hidden="true" tabindex="-1"></a>    <span class="ot">]</span><span class="fu">,</span></span>
+<span id="25"><a href="#25" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;sessionSandbox&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="26"><a href="#26" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;image&quot;</span><span class="fu">:</span> <span class="st">&quot;docker.io/library/ubuntu:24.04&quot;</span><span class="fu">,</span></span>
+<span id="27"><a href="#27" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;workdir&quot;</span><span class="fu">:</span> <span class="st">&quot;/work&quot;</span><span class="fu">,</span></span>
+<span id="28"><a href="#28" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;net&quot;</span><span class="fu">:</span> <span class="st">&quot;private&quot;</span><span class="fu">,</span></span>
+<span id="29"><a href="#29" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;resources&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;cpus&quot;</span><span class="fu">:</span> <span class="dv">4</span><span class="fu">,</span> <span class="dt">&quot;memoryMb&quot;</span><span class="fu">:</span> <span class="dv">8192</span> <span class="fu">},</span></span>
+<span id="30"><a href="#30" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;start&quot;</span><span class="fu">:</span> <span class="st">&quot;first-call&quot;</span><span class="fu">,</span></span>
+<span id="31"><a href="#31" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;idle&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;afterSeconds&quot;</span><span class="fu">:</span> <span class="dv">600</span><span class="fu">,</span> <span class="dt">&quot;then&quot;</span><span class="fu">:</span> <span class="st">&quot;snapshot&quot;</span> <span class="fu">},</span></span>
+<span id="32"><a href="#32" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;snapshot&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;filesystem&quot;</span><span class="fu">,</span> <span class="dt">&quot;keep&quot;</span><span class="fu">:</span> <span class="dv">3</span> <span class="fu">}</span></span>
+<span id="33"><a href="#33" aria-hidden="true" tabindex="-1"></a>    <span class="fu">}</span></span>
+<span id="34"><a href="#34" aria-hidden="true" tabindex="-1"></a>  <span class="fu">}</span></span>
+<span id="35"><a href="#35" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p>The tool is an ordinary <a href="/agents-exe/docs-binary-tool.html">executable tool</a>. It has no
+<code>runtime.sandbox</code> block: the container is the boundary, and inside it the
+script is root. <code>describe</code> and <code>check</code> run on the host when the agent loads;
+<code>run</code> runs inside the session’s container, through <code>podman exec</code>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="co">#!/bin/bash</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="co"># ubuntu-tools/bash: runs a bash script inside the session&#39;s container.</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a><span class="cf">case</span> <span class="st">&quot;</span><span class="va">$1</span><span class="st">&quot;</span> <span class="kw">in</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a><span class="ss">describe</span><span class="kw">)</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span> <span class="op">&lt;&lt;&#39;JSON&#39;</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a><span class="st">{ &quot;protocol&quot;: 2, &quot;slug&quot;: &quot;bash&quot;,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a><span class="st">  &quot;description&quot;: &quot;Runs a bash script as root in your own Ubuntu container and returns its output and exit code. Files and installed packages persist across calls and idle periods.&quot;,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a><span class="st">  &quot;args&quot;: [ { &quot;name&quot;: &quot;script&quot;, &quot;description&quot;: &quot;The bash script, passed on stdin.&quot;,</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a><span class="st">              &quot;type&quot;: &quot;string&quot;, &quot;backing_type&quot;: &quot;string&quot;, &quot;arity&quot;: &quot;single&quot;, &quot;mode&quot;: &quot;stdin&quot; } ],</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a><span class="st">  &quot;check&quot;: true,</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a><span class="st">  &quot;process&quot;: { &quot;mode&quot;: &quot;oneshot&quot;, &quot;output&quot;: { &quot;framing&quot;: &quot;chunks&quot; } },</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a><span class="st">  &quot;runtime&quot;: {</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a><span class="st">    &quot;environment&quot;: { &quot;HOME&quot;: &quot;/root&quot;, &quot;LC_ALL&quot;: &quot;C.UTF-8&quot;, &quot;DEBIAN_FRONTEND&quot;: &quot;noninteractive&quot; },</span></span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a><span class="st">    &quot;timeout&quot;: { &quot;start&quot;: 1800, &quot;stop&quot;: 5 } } }</span></span>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a><span class="op">JSON</span></span>
+<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>  <span class="cf">;;</span></span>
+<span id="17"><a href="#17" aria-hidden="true" tabindex="-1"></a><span class="ss">check</span><span class="kw">)</span> <span class="bu">echo</span> <span class="st">&#39;{&quot;ok&quot;: true}&#39;</span> <span class="cf">;;</span></span>
+<span id="18"><a href="#18" aria-hidden="true" tabindex="-1"></a><span class="ss">run</span><span class="kw">)</span></span>
+<span id="19"><a href="#19" aria-hidden="true" tabindex="-1"></a>  <span class="va">script</span><span class="op">=</span><span class="va">$(</span><span class="fu">mktemp</span><span class="va">)</span><span class="kw">;</span> <span class="fu">cat</span> <span class="op">&gt;</span> <span class="st">&quot;</span><span class="va">$script</span><span class="st">&quot;</span></span>
+<span id="20"><a href="#20" aria-hidden="true" tabindex="-1"></a>  <span class="bu">cd</span> <span class="st">&quot;</span><span class="va">${AGENT_SANDBOX_WORKDIR</span><span class="op">:-</span>/work<span class="va">}</span><span class="st">&quot;</span></span>
+<span id="21"><a href="#21" aria-hidden="true" tabindex="-1"></a>  <span class="fu">bash</span> <span class="st">&quot;</span><span class="va">$script</span><span class="st">&quot;</span> <span class="op">&lt;</span> /dev/null <span class="dv">2</span><span class="op">&gt;&amp;</span><span class="dv">1</span> <span class="kw">|</span> <span class="fu">head</span> <span class="at">-c</span> 131072</span>
+<span id="22"><a href="#22" aria-hidden="true" tabindex="-1"></a>  <span class="bu">printf</span> <span class="st">&#39;\n[exit code: %d]\n&#39;</span> <span class="st">&quot;</span><span class="va">${PIPESTATUS</span><span class="op">[</span><span class="dv">0</span><span class="op">]</span><span class="va">}</span><span class="st">&quot;</span></span>
+<span id="23"><a href="#23" aria-hidden="true" tabindex="-1"></a>  <span class="cf">;;</span></span>
+<span id="24"><a href="#24" aria-hidden="true" tabindex="-1"></a><span class="cf">esac</span></span></code></pre></div></div><p><code>AGENT_SANDBOX=1</code> and <code>AGENT_SANDBOX_WORKDIR</code> are set for every tool that
+runs in a session sandbox, so one script can behave differently inside and
+on the host.</p>
+<h3 id="running-it">Running it</h3>
+<p>Pull the image once, check the agent, and serve it:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="ex">podman</span> pull docker.io/library/ubuntu:24.04</span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="ex">agents-exe</span> <span class="at">--agent-file</span> ./workbench-ubuntu.json check <span class="at">--probe</span>   <span class="co"># is podman usable, is the image present</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a><span class="ex">agents-server</span> <span class="at">--agent-file</span> ./workbench-ubuntu.json <span class="at">--session-sandbox</span> podman <span class="dt">\</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="at">--session-sandbox-images</span> <span class="st">&#39;docker.io/library/*&#39;</span></span></code></pre></div></div><p>A conversation then goes like this:</p>
+<ol>
+<li>
+<p>The first message starts a run. With <code>start: first-call</code>, the container
+is created from the image at the first tool call; the model runs
+<code>apt-get update &amp;&amp; apt-get install -y jq</code>.</p>
+</li>
+<li>
+<p>The run ends, the session goes idle. Ten minutes later
+(<code>idle.afterSeconds: 600</code>) nothing holds the sandbox up, so it is
+snapshotted (<code>podman commit</code>) and the container removed. The session’s
+feed shows <code>sandbox.snapshotted</code>.</p>
+</li>
+<li>
+<p>The next message, an hour or a server restart later, starts a run. The
+container is created from the snapshot before the first step, and the
+message that starts the run is led by a generated line:</p>
+<pre><code>[sandbox restored from a filesystem snapshot taken after turn 4. Files are as they were. Processes were not kept.]
+</code></pre>
+</li>
+<li>
+<p><code>jq</code> is there; nothing is installed twice.</p>
+</li>
+</ol>
+<p>The same agent works with the other front ends, given the same options:
+<code>agents-exe tui --session-sandbox podman</code> gives the TUI’s embedded runner the
+backend, and <code>agents-exe run --session-sandbox podman</code> gives the root
+session of a one-shot run its own container (see <a href="#agents-exe-run">below</a>).</p>
+<h3 id="what-the-session-does-to-its-sandbox">What the session does to its sandbox</h3>
+<p>Each step of a session has one sandbox step, taken under the session’s lock:</p>
+<table>
+<tr><th>session step</th><th>sandbox step</th></tr>
+<tr><td>a session is created</td><td>the record is written (state <code>none</code>); with <code>start: create</code>, the container is created and started now</td></tr>
+<tr><td>a run starts</td><td>the container is made to run before the first step: created from the image, started if stopped, restored from the newest snapshot if snapshotted. With <code>start: first-call</code>, at the first tool call instead</td></tr>
+<tr><td>a run stops</td><td>the idle timer starts; the container stays up, so a quick follow-up costs nothing</td></tr>
+<tr><td>the idle timer fires</td><td><code>idle.then</code>: <code>snapshot</code> (commit, then remove), <code>stop</code> (stop, disk kept) or <code>keep</code></td></tr>
+<tr><td>compaction, tail call, client <code>continue</code></td><td>the container is carried over untouched; a snapshot taken at the swap is recorded on the archive</td></tr>
+<tr><td>fork</td><td>the fork starts from a snapshot of its source (see below)</td></tr>
+<tr><td>helper call</td><td>by the reference's <code>sandbox</code> mode, <code>share</code> by default</td></tr>
+<tr><td>delete</td><td>the container and every snapshot of each deleted session are removed</td></tr>
+<tr><td>server restart</td><td>records are reconciled with the containers labelled with this host's id</td></tr>
+</table>
+<p><strong>Idle</strong> means: no run on the session or on a session sharing its sandbox,
+no background tool call running in it, and no live <code>service</code> process
+started in it (unless <code>idle.ignoreServices</code> is true). A live dev server
+therefore holds the sandbox up until its own idle timeout stops it.</p>
+<p><strong>What the model is told.</strong> Whenever a run starts on another instance than
+the one the last run ended on (a restore, a lost container, a fork), one
+generated line says so, at the head of the message that starts the run or
+as mail from <code>sandbox</code> when the run has no new message. It says which turn
+the files are from, and names the <code>service</code> processes that did not survive:</p>
+<pre><code>[sandbox restored from a filesystem snapshot taken after turn 41.
+ Files are as they were. Processes were not kept: 2 service processes
+ stopped (dev-server p_3f2a, log-watch p_91c0). Start them again if needed.]
+</code></pre>
+<p>A model that set something up and finds it gone otherwise loops on it.</p>
+<h3 id="snapshots-and-lineage">Snapshots and lineage</h3>
+<p>A snapshot is a <code>podman commit</code> of the container to a local image. Only the
+<code>filesystem</code> kind exists: files come back, processes do not. Snapshots are
+rows of the store, each with the turn count of its session, its reason
+(<code>idle</code>, <code>continue</code>, <code>fork</code>, <code>helper-fork</code>, <code>shutdown</code>, <code>manual</code>), its
+parent snapshot and its size. That is what lets the lineage of a session
+cover its files and not only its turns:</p>
+<table>
+<tr><th>link</th><th>the files it gets</th></tr>
+<tr><td>a fork at the head</td><td>a snapshot of the source taken at the fork</td></tr>
+<tr><td>a fork of a prefix</td><td>the newest snapshot taken at or before that turn; the fork's first turn says which turn the files are from</td></tr>
+<tr><td>an archive (left behind by a compaction, a tail call or a <code>continue</code>)</td><td>the snapshot taken at the swap; forking the archive, the undo of a compaction, brings back the files of that moment too</td></tr>
+<tr><td>a <code>share</code> helper</td><td>none of its own: it uses its owner's</td></tr>
+<tr><td>a <code>fork</code> helper</td><td>a snapshot of the caller taken at the call</td></tr>
+</table>
+<p><code>idle.afterSeconds: 0</code> takes a snapshot at every run end: it costs one
+commit per run and makes every fork of a prefix exact.</p>
+<p>The model can take a restore point itself: the System Toolbox capability
+<code>sandbox</code> gives <code>status</code> (the record, the snapshots, the limits) and
+<code>snapshot</code> with a <code>label</code>. Forking the session at that point is the undo.</p>
+<p><strong>Retention.</strong> A snapshot that a session, an archive or a fork points at is
+never dropped, nor a session’s newest while it is the only copy of the
+files. Beyond that a session keeps its <code>snapshot.keep</code> newest and drops
+those older than <code>snapshot.maxAgeSeconds</code>. Each restore and snapshot adds a
+layer to the image; a snapshot whose image would reach 100 layers is
+committed with <code>--squash</code> into one.</p>
+<h3 id="helpers-share-fork-fresh-none">Helpers: share, fork, fresh, none</h3>
+<p>A helper reference in <code>extraAgents</code> takes a <code>sandbox</code> key:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;extraAgents&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;tester&quot;</span><span class="fu">,</span> <span class="dt">&quot;path&quot;</span><span class="fu">:</span> <span class="st">&quot;./tester.json&quot;</span><span class="fu">,</span> <span class="dt">&quot;call-modes&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;return&quot;</span><span class="ot">,</span> <span class="st">&quot;detached&quot;</span><span class="ot">]</span><span class="fu">,</span> <span class="dt">&quot;sandbox&quot;</span><span class="fu">:</span> <span class="st">&quot;fork&quot;</span> <span class="fu">}</span> <span class="ot">]</span> <span class="fu">}</span></span></code></pre></div></div><table>
+<tr><th>value</th><th>the helper's session</th><th>its files and the caller's</th></tr>
+<tr><td><code>share</code> (default)</td><td>uses the caller's container</td><td>the same files, at the same time</td></tr>
+<tr><td><code>fork</code></td><td>its own container, from a snapshot of the caller's taken at the call</td><td>a copy; nothing flows back by itself</td></tr>
+<tr><td><code>fresh</code></td><td>its own container, from its own <code>sessionSandbox</code> (or the caller's spec)</td><td>unrelated</td></tr>
+<tr><td><code>none</code></td><td>no sandbox; refused at load for a helper with bash tools or a <code>sessionSandbox</code> of its own, when the tree has any</td><td>n/a</td></tr>
+</table>
+<p><code>share</code> is the default because it is what a helper does on the host: “fix the
+failing test” is useless if the fix lands in a copy. A <code>detached</code> helper
+that shares runs alongside its caller in the same tree; one that should not
+step on its caller’s files says <code>fork</code>, and reports a patch or a path back.</p>
+<p>A tail call or a <code>continue</code> into another agent keeps the session’s sandbox;
+when that agent declares a different one, the server logs
+<code>sandbox.declaration_ignored</code>.</p>
+<h3 id="what-runs-inside-what-stays-on-the-host">What runs inside, what stays on the host</h3>
+<p>The rule: what runs a process or touches files for the model goes inside;
+what is the runtime itself, or a network call from it, stays on the host.</p>
+<table>
+<tr><th>tool</th><th>where</th></tr>
+<tr><td>bash tools, v1 and v2 (<code>oneshot</code>, <code>stream</code>, <code>service</code>), skill scripts</td><td>inside, through <code>podman exec</code>, in <code>workdir</code>; the tools' directories are mounted read-only at the same paths</td></tr>
+<tr><td>Developer Toolbox (read, write, patch, search, directory, the build command), the Lua <code>fs</code> module</td><td>on the container's files, one <code>podman exec</code> per operation</td></tr>
+<tr><td>MCP servers</td><td>inside, one per session, started at its first call (<code>"runs": "sandbox"</code>, the default); their tool list is read at load from a short-lived probe container of the same image</td></tr>
+<tr><td>System, SQLite, OpenAPI and PostgREST tools, helper calls</td><td>on the host</td></tr>
+</table>
+<p><code>&quot;runs&quot;: &quot;host&quot;</code> on a bash toolbox entry or an MCP server entry keeps it on
+the host (an MCP server then shared by every session, as without a
+sandbox), for a tool that has to talk to a host service.</p>
+<p><strong>Secrets stay out of snapshots.</strong> A commit records the container’s
+configuration, its environment included. So nothing secret is given at
+<code>podman create</code>: only the variables a tool’s call sets on top of the
+server’s environment (its envdir, <code>environment</code>, arguments, the session
+variables) are passed, through <code>podman exec --env</code>, for that exec only.</p>
+<p><strong><code>runtime.sandbox</code> inside.</strong> A tool that declares <code>runtime.sandbox</code> keeps
+its confinement: bwrap runs inside the container, around the tool, so what
+the host runs is <code>podman exec … bwrap … tool</code>. The image has to provide
+<code>bwrap</code>; the container then gets <code>CAP_SYS_ADMIN</code> and <code>CAP_NET_ADMIN</code> in its
+own user namespace (nothing on the host) so that bwrap can build its
+namespaces, and a missing <code>bwrap</code> fails the run. Paths in the tool’s
+<code>sandbox.fs</code> are paths inside the container. <code>--sandbox landlock</code> cannot
+confine a tool inside a container and fails such an agent’s load.</p>
+<p><strong>Processes.</strong> A cancelled tool call stops its process and children inside
+the container: <code>podman exec</code> does not forward signals, so each exec runs
+under a small host shell that kills the exec’s process group inside. The
+image needs <code>/bin/sh</code>. <code>service</code> processes die with a stop or a snapshot;
+their handles end with <code>stopped: sandbox stopped</code> (or <code>sandbox snapshotted</code>), and the next restore line names them.</p>
+<h3 id="reference-the-sessionsandbox-key">Reference: the <code>sessionSandbox</code> key</h3>
+<table>
+<tr><th>key</th><th>values</th><th>default</th></tr>
+<tr><td><code>image</code></td><td>the OCI image a new instance starts from</td><td>required</td></tr>
+<tr><td><code>workdir</code></td><td>where tools run (created if missing)</td><td><code>/work</code></td></tr>
+<tr><td><code>net</code></td><td><code>host</code>, <code>none</code>, <code>private</code> (podman's own network, outgoing only)</td><td><code>private</code></td></tr>
+<tr><td><code>resources</code></td><td><code>cpus</code>, <code>memoryMb</code></td><td>none</td></tr>
+<tr><td><code>mounts</code></td><td>host directories (relative to the agent file) as <code>{"host", "at", "mode"}</code>, read-only unless <code>"mode": "rw"</code>; a <code>rw</code> mount is outside every snapshot</td><td>none</td></tr>
+<tr><td><code>start</code></td><td><code>create</code> (with the session), <code>first-run</code>, <code>first-call</code></td><td><code>first-run</code></td></tr>
+<tr><td><code>idle.afterSeconds</code></td><td>seconds after a run stops before <code>idle.then</code></td><td>the operator's default, 300</td></tr>
+<tr><td><code>idle.then</code></td><td><code>snapshot</code>, <code>stop</code>, <code>keep</code></td><td><code>snapshot</code></td></tr>
+<tr><td><code>idle.ignoreServices</code></td><td>whether live <code>service</code> processes stop holding the sandbox up</td><td><code>false</code></td></tr>
+<tr><td><code>snapshot.kind</code></td><td><code>filesystem</code>; <code>memory</code> is not supported and fails to load</td><td><code>filesystem</code></td></tr>
+<tr><td><code>snapshot.keep</code></td><td>snapshots kept per session, on top of those something points at</td><td>the operator's default, 3</td></tr>
+<tr><td><code>snapshot.maxAgeSeconds</code></td><td>age after which a snapshot nothing points at is dropped</td><td>the operator's default, none</td></tr>
+</table>
+<p>The spec is copied into the session’s record when it is created: a changed
+<code>image</code> applies to new sessions only, while <code>idle</code> and the retention keys
+are read from the current agent file.</p>
+<h3 id="reference-operator-options">Reference: operator options</h3>
+<p><code>agents-server</code>, <code>agents-exe run</code> and <code>agents-exe tui</code> take the same options:</p>
+<table>
+<tr><th>option</th><th>what it sets</th><th>default</th></tr>
+<tr><td><code>--session-sandbox podman</code></td><td>enables the backend; without it an agent with <code>sessionSandbox</code> fails to load</td><td>off</td></tr>
+<tr><td><code>--session-sandbox-images PATTERN</code></td><td>glob an image must match (repeatable)</td><td>any</td></tr>
+<tr><td><code>--session-sandbox-idle-seconds N</code></td><td><code>idle.afterSeconds</code> for agents that do not say</td><td>300</td></tr>
+<tr><td><code>--session-sandbox-keep N</code></td><td><code>snapshot.keep</code> for agents that do not say</td><td>3</td></tr>
+<tr><td><code>--session-sandbox-snapshot-max-age S</code></td><td><code>snapshot.maxAgeSeconds</code> for agents that do not say</td><td>no limit</td></tr>
+<tr><td><code>--session-sandbox-max-running N</code></td><td>instances running at once on this host; a start beyond is refused</td><td>8</td></tr>
+<tr><td><code>--session-sandbox-disk-quota-mb N</code></td><td>disk used by all snapshots; a snapshot beyond fails and leaves the instance</td><td>reported, not limited</td></tr>
+<tr><td><code>--session-sandbox-host-id ID</code></td><td>this machine's sandbox host id, stable across restarts</td><td>the hostname</td></tr>
+</table>
+<p>The first four are defaults that an agent file overrides; the last three
+are limits of the host. <code>--session-sandbox</code> and <code>--isolate-tools</code> are
+refused together: both claim bash tool calls.</p>
+<p><strong>Failures fail closed.</strong> A run that cannot get its container fails with
+<code>503 sandbox_failed</code>, and its tools never run on the host instead; the next
+run tries again. A snapshot that fails at idle leaves the container as it is
+and is retried.</p>
+<p><strong>Restarts.</strong> A container does not die with the server. At start, a running
+container is adopted, a stopped one marked <code>stopped</code>, a missing one <code>lost</code>
+(the next run restores from the newest snapshot and tells the model), and a
+container no record knows is removed. Only containers labelled with this
+server’s host id are touched; a run taken over by a server with another
+host id fails with <code>409 sandbox_elsewhere</code>.</p>
+<h4 id="agents-exe-run"><code>agents-exe run</code></h4>
+<p><code>agents-exe run --session-sandbox podman</code> gives the root session of a run
+its own container. Helpers run in-tool under <code>run</code> and share it. With
+<code>--session-file</code>, the sandbox records and snapshot rows are kept in the
+session file under a <code>sandbox</code> key; at the end of the run <code>idle.then</code>
+applies at once, and the next <code>run --session-file</code> on that file restores
+the container, the restore line going with the prompt:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="ex">agents-exe</span> <span class="at">--agent-file</span> ./workbench-ubuntu.json run <span class="at">--session-sandbox</span> podman <span class="dt">\</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="at">--session-file</span> ./ubuntu.session.json <span class="at">-p</span> <span class="st">&quot;Install jq and print its version.&quot;</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a><span class="ex">agents-exe</span> <span class="at">--agent-file</span> ./workbench-ubuntu.json run <span class="at">--session-sandbox</span> podman <span class="dt">\</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="at">--session-file</span> ./ubuntu.session.json <span class="at">-p</span> <span class="st">&quot;Is jq still there?&quot;</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a><span class="ex">agents-exe</span> session-print ./ubuntu.session.json <span class="at">--with-archives</span>   <span class="co"># the sandbox state and snapshot chain</span></span></code></pre></div></div><p>Without <code>--session-file</code> nothing can resume the session, so its container
+and snapshots are removed at the end of the run.</p>
+<h3 id="reference-api-events-and-clients">Reference: API, events and clients</h3>
+<table>
+<tr><th>route</th><th>what it does</th></tr>
+<tr><td><code>GET /v1/sessions/:id/sandbox</code></td><td>the record (without host paths), its snapshots, the disk they use and the limits; <code>404 no_sandbox</code> when the session has none</td></tr>
+<tr><td><code>POST /v1/sessions/:id/sandbox/stop</code></td><td>applies the idle step now</td></tr>
+<tr><td><code>POST /v1/sessions/:id/sandbox/snapshot</code> <code>{"label"?}</code></td><td>takes a snapshot (<code>reason: manual</code>)</td></tr>
+</table>
+<p>Events on the session’s feed, each with <code>host</code>: <code>sandbox.started</code> (<code>from</code>:
+<code>image</code>, <code>stopped</code> or a snapshot id), <code>sandbox.snapshotted</code> (<code>snapshot</code>,
+<code>kind</code>, <code>reason</code>, <code>size_bytes</code>, <code>seconds</code>), <code>sandbox.stopped</code>,
+<code>sandbox.removed</code>, <code>sandbox.failed</code> (<code>step</code>, <code>detail</code>). <code>GET /healthz</code>
+reports under <code>sandboxes</code> the instances running, the snapshots, their bytes
+and the limits in force. A delete’s plan counts <code>sandbox_instances</code> and
+<code>sandbox_snapshots</code>.</p>
+<p>The TUI shows the events in its status bar and a <code>[sandbox running]</code>
+(stopped, snapshotted, failed) badge on the conversation; the serve web UI
+shows the state in the header and, in the history view, the snapshot each
+archive holds.</p>
+<h3 id="limits">Limits</h3>
+<ul>
+<li>One backend, podman (rootless works). A VM backend fits the same
+interface and is not built.
+</li>
+<li><code>filesystem</code> snapshots only: processes are not kept across an idle
+snapshot. <code>memory</code> snapshots (CRIU) are not built.
+</li>
+<li>One host: a session’s sandbox and its snapshots live on the machine that
+made them. The host id is recorded everywhere so that several hosts can
+be added later, but a server never runs or restores another host’s
+sandbox.
+</li>
+<li>Snapshots hold whatever the tools wrote, so treat them like the
+conversation: they stay on the host and are deleted with the session.
+</li>
+</ul>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/agents-exe/docs-sessions.html">Session Management</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

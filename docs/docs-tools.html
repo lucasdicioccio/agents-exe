@@ -1,4 +1,4 @@
-<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Tool System</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/docs-tools.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌──"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Tool System"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌──"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Tool System"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/docs-tools.html"><meta property="og:description" content="The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌──"><meta name="article:published_time" content="2026-10-06T22:15:24Z"><meta name="article:modified_time" content="2026-10-06T22:15:24Z"><meta name="ks:article_json" content="/agents-exe/json/docs-tools.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/docs-tools.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-10-06T22:15:24Z","datePublished":"2026-10-06T22:15:24Z","description":"The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌──","headline":"Tool System","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/docs-tools.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Guides and references</p><ul><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li><li><a href="/agents-exe/docs-ai-assistant-guidelines.html">AI Assistant Guidelines - Agents Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-binary-tool.html">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-advanced-configuration.html">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-CHANGELOG-OS-MIGRATION.html">Changelog: OS Model Migration</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-MIGRATION-OS.html">OS Model Migration Guide</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-tools.html" class="doc-nav-current" aria-current="page">Tool System</a></li><li><a href="/agents-exe/docs-agents-server.html">agents-server: agents over HTTP</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#tool-system">Tool System</a></li><li class="doc-toc-level-3"><a href="#overview">Overview</a></li><li class="doc-toc-level-3"><a href="#tool-types">Tool Types</a></li><li class="doc-toc-level-3"><a href="#media-types-and-multi-modal-support">Media Types and Multi-Modal Support</a></li><li class="doc-toc-level-3"><a href="#tool-registration">Tool Registration</a></li><li class="doc-toc-level-3"><a href="#bash-tools">Bash Tools</a></li><li class="doc-toc-level-3"><a href="#mcp-tools">MCP Tools</a></li><li class="doc-toc-level-3"><a href="#openapi-tools">OpenAPI Tools</a></li><li class="doc-toc-level-3"><a href="#postgrest-tools">PostgREST Tools</a></li><li class="doc-toc-level-3"><a href="#sqlite-tools">SQLite Tools</a></li><li class="doc-toc-level-3"><a href="#file-sandbox-system">File Sandbox System</a></li><li class="doc-toc-level-3"><a href="#system-toolbox-builtin">System Toolbox (Builtin)</a></li><li class="doc-toc-level-3"><a href="#developer-toolbox">Developer Toolbox</a></li><li class="doc-toc-level-3"><a href="#lua-tools">Lua Tools</a></li><li class="doc-toc-level-3"><a href="#skills-system">Skills System</a></li><li class="doc-toc-level-3"><a href="#tool-validation-systemagentstoolsvalidation">Tool Validation (System.Agents.Tools.Validation)</a></li><li class="doc-toc-level-3"><a href="#tool-portal-systemagentstoolportal">Tool Portal (System.Agents.ToolPortal)</a></li><li class="doc-toc-level-3"><a href="#io-tools">IO Tools</a></li><li class="doc-toc-level-3"><a href="#tool-execution-context">Tool Execution Context</a></li><li class="doc-toc-level-3"><a href="#tool-result-types">Tool Result Types</a></li><li class="doc-toc-level-3"><a href="#tool-schema">Tool Schema</a></li><li class="doc-toc-level-3"><a href="#naming-conventions">Naming Conventions</a></li><li class="doc-toc-level-3"><a href="#combining-tool-sources">Combining Tool Sources</a></li><li class="doc-toc-level-3"><a href="#error-handling-1">Error Handling</a></li><li class="doc-toc-level-3"><a href="#best-practices">Best Practices</a></li><li class="doc-toc-level-3"><a href="#example-complete-tool-configuration">Example: Complete Tool Configuration</a></li><li class="doc-toc-level-3"><a href="#related-modules">Related Modules</a></li></ul></nav><article><header class="heading"><h1>Tool System</h1><p>On <span>Tue, 06 Oct 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 3045 words, 108 code snippets, 7 links, 1images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/docs-sqq-dag.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">6/28</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/docs-MIGRATION-OS.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/tools.md"><code>documentation/tools.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Tool System</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/docs-tools.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌────────"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Tool System"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌────────"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Tool System"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/docs-tools.html"><meta property="og:description" content="The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌────────"><meta name="article:published_time" content="2026-12-09T23:10:56Z"><meta name="article:modified_time" content="2026-12-09T23:10:56Z"><meta name="ks:article_json" content="/agents-exe/json/docs-tools.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/docs-tools.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-09T23:10:56Z","datePublished":"2026-12-09T23:10:56Z","description":"The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌────────","headline":"Tool System","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/docs-tools.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Guides and references</p><ul><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li><li><a href="/agents-exe/docs-ai-assistant-guidelines.html">AI Assistant Guidelines - Agents Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-binary-tool.html">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-advanced-configuration.html">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-CHANGELOG-OS-MIGRATION.html">Changelog: OS Model Migration</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-MIGRATION-OS.html">OS Model Migration Guide</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-session-sandboxes.html">Session sandboxes</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-tools.html" class="doc-nav-current" aria-current="page">Tool System</a></li><li><a href="/agents-exe/docs-agents-server.html">agents-server: agents over HTTP</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#tool-system">Tool System</a></li><li class="doc-toc-level-3"><a href="#overview">Overview</a></li><li class="doc-toc-level-3"><a href="#tool-types">Tool Types</a></li><li class="doc-toc-level-3"><a href="#media-types-and-multi-modal-support">Media Types and Multi-Modal Support</a></li><li class="doc-toc-level-3"><a href="#tool-registration">Tool Registration</a></li><li class="doc-toc-level-3"><a href="#bash-tools">Bash Tools</a></li><li class="doc-toc-level-3"><a href="#mcp-tools">MCP Tools</a></li><li class="doc-toc-level-3"><a href="#openapi-tools">OpenAPI Tools</a></li><li class="doc-toc-level-3"><a href="#postgrest-tools">PostgREST Tools</a></li><li class="doc-toc-level-3"><a href="#sqlite-tools">SQLite Tools</a></li><li class="doc-toc-level-3"><a href="#file-sandbox-system">File Sandbox System</a></li><li class="doc-toc-level-3"><a href="#system-toolbox-builtin">System Toolbox (Builtin)</a></li><li class="doc-toc-level-3"><a href="#developer-toolbox">Developer Toolbox</a></li><li class="doc-toc-level-3"><a href="#lua-tools">Lua Tools</a></li><li class="doc-toc-level-3"><a href="#skills-system">Skills System</a></li><li class="doc-toc-level-3"><a href="#tool-validation-systemagentstoolsvalidation">Tool Validation (System.Agents.Tools.Validation)</a></li><li class="doc-toc-level-3"><a href="#tool-portal-systemagentstoolportal">Tool Portal (System.Agents.ToolPortal)</a></li><li class="doc-toc-level-3"><a href="#io-tools">IO Tools</a></li><li class="doc-toc-level-3"><a href="#tool-execution-context">Tool Execution Context</a></li><li class="doc-toc-level-3"><a href="#tool-result-types">Tool Result Types</a></li><li class="doc-toc-level-3"><a href="#tool-schema">Tool Schema</a></li><li class="doc-toc-level-3"><a href="#naming-conventions">Naming Conventions</a></li><li class="doc-toc-level-3"><a href="#combining-tool-sources">Combining Tool Sources</a></li><li class="doc-toc-level-3"><a href="#error-handling-1">Error Handling</a></li><li class="doc-toc-level-3"><a href="#best-practices">Best Practices</a></li><li class="doc-toc-level-3"><a href="#example-complete-tool-configuration">Example: Complete Tool Configuration</a></li><li class="doc-toc-level-3"><a href="#related-modules">Related Modules</a></li></ul></nav><article><header class="heading"><h1>Tool System</h1><p>On <span>Wed, 09 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 4502 words, 117 code snippets, 7 links, 1images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/docs-sqq-dag.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">3/29</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/docs-async-tool-calls.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/tools.md"><code>documentation/tools.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
 <h2 id="tool-system">Tool System</h2>
 <p><img src="/agents-exe/gen/images/agent-tree.dot.png" alt="What an agent can call: helper agents, executable tools, MCP servers and OpenAPI operations all reach the model as functions." /></p>
 <p>The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API.</p>
@@ -38,6 +38,7 @@
 <tr><td><strong>IO Tools</strong></td><td>Haskell functions</td><td>In-process operations</td></tr>
 <tr><td><strong>Lua Tools</strong></td><td>Lua scripts</td><td>Embedded scripting</td></tr>
 <tr><td><strong>Skills</strong></td><td>Progressive disclosure</td><td>Procedural knowledge</td></tr>
+<tr><td><strong>Declared Tools</strong></td><td>Schema only, no implementation</td><td>Tools a client of agents-server runs (calls are always deferred, see <code>agents-server.md</code>)</td></tr>
 </table>
 <h3 id="media-types-and-multi-modal-support">Media Types and Multi-Modal Support</h3>
 <p>The framework supports media attachments and multi-modal responses for LLM interactions.</p>
@@ -352,22 +353,160 @@ see <a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, Bindings
 <span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>      <span class="fu">}</span></span>
 <span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>    <span class="fu">}</span></span>
 <span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span></span>
-<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><h4 id="tool-interface">Tool Interface</h4>
-<p>Each SQLite toolbox exposes a single <code>sqlite_{name}_query</code> tool:</p>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p><code>Versioning</code> chooses how the database is accessed:</p>
+<table>
+<tr><th>Tag</th><th>Fields</th><th>Behaviour</th></tr>
+<tr><td><code>SqliteReadOnly</code></td><td><code>path</code></td><td>One connection to <code>path</code>; only reads (<code>SELECT</code>, <code>WITH</code>) are allowed</td></tr>
+<tr><td><code>SqliteReadWrite</code></td><td><code>path</code></td><td>One connection to <code>path</code>; every statement is allowed and writes go straight to the file</td></tr>
+<tr><td><code>SqliteVersioned</code></td><td><code>shared</code>, <code>basePath</code>, <code>storageRoot</code>, <code>retention</code></td><td>Every write goes to a new snapshot, never to <code>basePath</code>; see below</td></tr>
+</table>
+<h4 id="tool-interface">Tool Interface</h4>
+<p>Each SQLite toolbox exposes a <code>sqlite_{name}_query</code> tool:</p>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
 <span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;sql&quot;</span><span class="fu">:</span> <span class="st">&quot;SELECT * FROM users WHERE active = 1 LIMIT 10&quot;</span></span>
 <span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p><strong>Parameters:</strong></p>
 <ul>
 <li><code>sql</code> (string, required): SQL query to execute
 </li>
+<li><code>restore_from</code> (object, versioned toolboxes only): a <code>versionHandle</code>; the
+query runs on that snapshot instead of the current head
+</li>
 </ul>
+<p>It answers <code>{&quot;columns&quot;: [...], &quot;rows&quot;: [[...]], &quot;rowCount&quot;: N, &quot;executionTime&quot;: ...}</code>; on a versioned toolbox a write also returns the
+<code>versionHandle</code> of the snapshot it made.</p>
+<h4 id="versioned-toolboxes">Versioned toolboxes</h4>
+<p>A <code>SqliteVersioned</code> toolbox never modifies its database in place. Each write
+(any statement other than <code>SELECT</code> or <code>WITH</code>) copies the database it starts
+from into a new snapshot file, runs on that copy, and returns a handle naming
+it. Reads run on the current database and make no snapshot. The original
+database, <code>basePath</code>, changes only when a snapshot is promoted.</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;SqliteToolbox&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;Name&quot;</span><span class="fu">:</span> <span class="st">&quot;memory&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;Description&quot;</span><span class="fu">:</span> <span class="st">&quot;a set of memories&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;Versioning&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;SqliteVersioned&quot;</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;shared&quot;</span><span class="fu">:</span> <span class="st">&quot;conversation&quot;</span><span class="fu">,</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;basePath&quot;</span><span class="fu">:</span> <span class="st">&quot;/path/to/memories.sqlite&quot;</span><span class="fu">,</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;storageRoot&quot;</span><span class="fu">:</span> <span class="st">&quot;/path/to/snapshots&quot;</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>    <span class="fu">}</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>  <span class="fu">}</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><ul>
+<li><code>shared</code> (required): the sharing scope, below
+</li>
+<li><code>basePath</code> (required): the original database; created empty if missing
+</li>
+<li><code>storageRoot</code> (optional): where snapshots are stored, below
+</li>
+<li><code>retention</code> (optional): which snapshots to keep, below
+</li>
+</ul>
+<p>The toolbox exposes three tools: <code>sqlite_{name}_query</code>,
+<code>sqlite_{name}_promote</code> and <code>sqlite_{name}_versions</code>.</p>
+<h5 id="sharing-scopes">Sharing scopes</h5>
+<p>The toolbox keeps a <em>head</em>, the latest snapshot written, per sharing scope.
+A query without <code>restore_from</code> runs on the head of the caller’s scope, or on
+<code>basePath</code> when that scope has written nothing yet; a write moves the head to
+its new snapshot.</p>
+<table>
+<tr><th><code>shared</code></th><th>One head per</th><th>A write is seen by</th></tr>
+<tr><td><code>global</code></td><td>toolbox</td><td>every later call, in any conversation</td></tr>
+<tr><td><code>conversation</code></td><td>session</td><td>later calls of the same session; a new session starts from <code>basePath</code></td></tr>
+<tr><td><code>turn</code></td><td>turn</td><td>later calls of the same turn; a new turn starts from <code>basePath</code></td></tr>
+<tr><td><code>tool-call</code></td><td>(none)</td><td>no later call: every call starts from <code>basePath</code>, so writes are chained with <code>restore_from</code></td></tr>
+</table>
+<p>Heads are kept in memory: after a restart every scope starts again from
+<code>basePath</code>, and earlier snapshots are reached through their handles (the
+versions tool lists them).</p>
+<h5 id="storage-location">Storage location</h5>
+<p>Snapshots are stored under the storage root as
+<code>{session}/{turn}/snap-{N}/{name}.sqlite</code>, where <code>N</code> counts the toolbox’s
+writes since it started. The storage root is <code>storageRoot</code> when set, else
+<code>$XDG_DATA_HOME/agents/sqlite-versions</code>, else
+<code>~/.local/share/agents/sqlite-versions</code>, else
+<code>/tmp/agents-sqlite-versions</code>. Two toolboxes with the same name and storage
+root share their snapshots.</p>
+<h5 id="version-handles-and-restore_from">Version handles and <code>restore_from</code></h5>
+<p>A write answers with a <code>versionHandle</code>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;session_id&quot;</span><span class="fu">:</span> <span class="st">&quot;550e8400_e29b_41d4_a716_446655440001&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;turn_id&quot;</span><span class="fu">:</span> <span class="st">&quot;550e8400_e29b_41d4_a716_446655440003&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;tool_call_index&quot;</span><span class="fu">:</span> <span class="dv">0</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;toolbox_name&quot;</span><span class="fu">:</span> <span class="st">&quot;memory&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;timestamp&quot;</span><span class="fu">:</span> <span class="st">&quot;2026-10-15T09:00:00Z&quot;</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p>Passing it back as <code>restore_from</code> runs the query on that snapshot:</p>
+<ul>
+<li>a read sees the snapshot as it was written; later writes never change it,
+and the head stays where it was
+</li>
+<li>a write copies the snapshot into a new one and makes that the head of the
+caller’s scope, so the scope continues from the restored state (a branch);
+the restored snapshot itself is unchanged
+</li>
+<li>a handle that does not resolve (another toolbox’s, malformed, or a
+snapshot that was deleted) is an error, never a fallback to another
+database
+</li>
+</ul>
+<h5 id="promoting-a-snapshot">Promoting a snapshot</h5>
+<p><code>sqlite_{name}_promote</code> copies a snapshot over <code>basePath</code>, making it the
+baseline that new scopes start from:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;restore_from&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;session_id&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span><span class="fu">,</span> <span class="dt">&quot;turn_id&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span><span class="fu">,</span> <span class="dt">&quot;tool_call_index&quot;</span><span class="fu">:</span> <span class="dv">0</span><span class="fu">,</span> <span class="dt">&quot;toolbox_name&quot;</span><span class="fu">:</span> <span class="st">&quot;memory&quot;</span><span class="fu">}}</span></span></code></pre></div></div><p>Without <code>restore_from</code> it promotes the head of the caller’s scope (or
+<code>basePath</code> itself, when the scope has not written yet). It answers
+<code>{&quot;promoted_from&quot;: &quot;...&quot;, &quot;promoted_to&quot;: &quot;...&quot;}</code>. Heads already set are not
+moved: the promoting scope goes on from its own head, and sessions or turns
+that start afterwards read the promoted database. A promoted base outlives a
+restart. Read-only and read-write toolboxes have no promote.</p>
+<h5 id="listing-versions">Listing versions</h5>
+<p><code>sqlite_{name}_versions</code> lists the stored snapshots, most recent first, so a
+handle can be found without having kept the result of the write that made it:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;all_sessions&quot;</span><span class="fu">:</span> <span class="kw">false</span><span class="fu">,</span> <span class="dt">&quot;limit&quot;</span><span class="fu">:</span> <span class="dv">20</span><span class="fu">}</span></span></code></pre></div></div><ul>
+<li><code>all_sessions</code> (boolean, default <code>false</code>): list the snapshots of every
+session, not only the calling one
+</li>
+<li><code>limit</code> (number, default 20): how many to return
+</li>
+</ul>
+<p>It answers <code>{&quot;versions&quot;: [{&quot;versionHandle&quot;: {...}, &quot;is_head&quot;: true}, ...], &quot;total&quot;: N}</code>. Pass a <code>versionHandle</code> as <code>restore_from</code> to the query or promote
+tool. The list is read from the snapshot directory, so snapshots written
+before a restart are listed too; <code>is_head</code> marks the current head of the
+caller’s sharing scope, which is kept in memory and so is never set right
+after a restart. The <code>timestamp</code> of a listed handle is the snapshot file’s
+modification time.</p>
+<h5 id="snapshot-retention">Snapshot retention</h5>
+<p>Every write to a <code>SqliteVersioned</code> toolbox copies the whole database into a
+new snapshot, and by default none is ever deleted. An optional <code>retention</code>
+object in the versioning config bounds them:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="st">&quot;Versioning&quot;</span><span class="er">:</span> <span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;SqliteVersioned&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;shared&quot;</span><span class="fu">:</span> <span class="st">&quot;conversation&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;basePath&quot;</span><span class="fu">:</span> <span class="st">&quot;/path/to/memories.sqlite&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;retention&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;maxSnapshots&quot;</span><span class="fu">:</span> <span class="dv">100</span><span class="fu">,</span> <span class="dt">&quot;maxAgeDays&quot;</span><span class="fu">:</span> <span class="dv">30</span><span class="fu">}</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><ul>
+<li><code>maxSnapshots</code> (integer, at least 1): keep at most this many snapshots of
+the toolbox, the most recent ones, counted across all sessions under the
+storage root
+</li>
+<li><code>maxAgeDays</code> (number, positive): delete snapshots whose file is older than
+this
+</li>
+</ul>
+<p>Both are optional; without <code>retention</code> (or with an empty object) every
+snapshot is kept. The policy is applied after each write. The snapshot just
+written and the current head of every sharing scope are never deleted, so
+the count can exceed <code>maxSnapshots</code> by the number of live heads. A deleted
+snapshot’s <code>versionHandle</code> no longer resolves, and the base database is never
+touched.</p>
 <p><strong>Security:</strong></p>
 <ul>
-<li>Read-only queries are encouraged
+<li>A <code>SqliteReadOnly</code> toolbox refuses every statement but <code>SELECT</code> and <code>WITH</code>
 </li>
-<li>Write operations are allowed but logged
+<li>A <code>SqliteVersioned</code> toolbox only writes to snapshots; <code>basePath</code> changes
+only through the promote tool
 </li>
-<li>No DDL by default (configurable)
+<li>Statements are classified by their first word, so this is a guard against
+mistakes, not a sandbox: an agent that can write can run any SQL
 </li>
 </ul>
 <h3 id="file-sandbox-system">File Sandbox System</h3>
@@ -857,6 +996,7 @@ When <code>CommandFilter</code> is configured, every command is first passed to 
 <tr><td><code>read-file-range</code></td><td>Reads specific line ranges from a file (supports session reads and metadata-only)</td></tr>
 <tr><td><code>write-file-range</code></td><td>Replaces line ranges with multi-turn session support</td></tr>
 <tr><td><code>patch-file</code></td><td>Applies a unified diff patch to a file with rich error context</td></tr>
+<tr><td><code>search-files</code></td><td>Finds the lines matching a pattern in a file or directory tree, with their line numbers (capped)</td></tr>
 </table>
 <h4 id="configuration-3">Configuration</h4>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
@@ -867,16 +1007,19 @@ When <code>CommandFilter</code> is configured, every command is first passed to 
 <span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>        <span class="dt">&quot;Name&quot;</span><span class="fu">:</span> <span class="st">&quot;dev&quot;</span><span class="fu">,</span></span>
 <span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>        <span class="dt">&quot;Description&quot;</span><span class="fu">:</span> <span class="st">&quot;Development utilities&quot;</span><span class="fu">,</span></span>
 <span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>        <span class="dt">&quot;Capabilities&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;show-spec&quot;</span><span class="ot">,</span> <span class="st">&quot;validate-agent&quot;</span><span class="ot">,</span> <span class="st">&quot;create-agent&quot;</span><span class="ot">,</span> <span class="st">&quot;create-tool&quot;</span><span class="ot">,</span> <span class="st">&quot;read-file-range&quot;</span><span class="ot">,</span> <span class="st">&quot;write-file-range&quot;</span><span class="ot">,</span> <span class="st">&quot;patch-file&quot;</span><span class="ot">]</span><span class="fu">,</span></span>
-<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>        <span class="dt">&quot;FileSandbox&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
-<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>          <span class="dt">&quot;fsbPredicate&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;DirectoryRecursive&quot;</span><span class="fu">,</span> <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="st">&quot;./src&quot;</span><span class="fu">},</span></span>
-<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>          <span class="dt">&quot;fsbMaxFileSize&quot;</span><span class="fu">:</span> <span class="kw">null</span><span class="fu">,</span></span>
-<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>          <span class="dt">&quot;fsbName&quot;</span><span class="fu">:</span> <span class="st">&quot;developer-sandbox&quot;</span></span>
-<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>        <span class="fu">}</span></span>
-<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>      <span class="fu">}</span></span>
-<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a>    <span class="fu">}</span></span>
-<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span></span>
-<span id="17"><a href="#17" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><h4 id="file-sandbox-for-developer-tools">File Sandbox for Developer Tools</h4>
-<p>The <code>read-file-range</code>, <code>write-file-range</code>, and <code>patch-file</code> capabilities require a file sandbox to be configured. These capabilities operate on file content and need explicit permission to access the filesystem.</p>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>        <span class="dt">&quot;WholeReadMaxLines&quot;</span><span class="fu">:</span> <span class="dv">400</span><span class="fu">,</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>        <span class="dt">&quot;WholeReadMaxBytes&quot;</span><span class="fu">:</span> <span class="dv">32768</span><span class="fu">,</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>        <span class="dt">&quot;FileSandbox&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>          <span class="dt">&quot;fsbPredicate&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;DirectoryRecursive&quot;</span><span class="fu">,</span> <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="st">&quot;./src&quot;</span><span class="fu">},</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>          <span class="dt">&quot;fsbMaxFileSize&quot;</span><span class="fu">:</span> <span class="kw">null</span><span class="fu">,</span></span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>          <span class="dt">&quot;fsbName&quot;</span><span class="fu">:</span> <span class="st">&quot;developer-sandbox&quot;</span></span>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a>        <span class="fu">}</span></span>
+<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>      <span class="fu">}</span></span>
+<span id="17"><a href="#17" aria-hidden="true" tabindex="-1"></a>    <span class="fu">}</span></span>
+<span id="18"><a href="#18" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span></span>
+<span id="19"><a href="#19" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p><code>WholeReadMaxLines</code> and <code>WholeReadMaxBytes</code> are optional: they cap a whole-file <code>read-file-range</code> (see below). They default to 400 lines and 32768 bytes; <code>0</code> turns a limit off.</p>
+<h4 id="file-sandbox-for-developer-tools">File Sandbox for Developer Tools</h4>
+<p>The <code>read-file-range</code>, <code>write-file-range</code>, <code>patch-file</code> and <code>search-files</code> capabilities require a file sandbox to be configured. These capabilities operate on file content and need explicit permission to access the filesystem.</p>
 <p><strong>Example: Allow editing source files only:</strong></p>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
 <span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;FileSandbox&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
@@ -892,13 +1035,14 @@ When <code>CommandFilter</code> is configured, every command is first passed to 
 <span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>  <span class="fu">}</span></span>
 <span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p><strong>Security Note:</strong> The write capabilities (<code>write-file-range</code>, <code>patch-file</code>) validate write access against the sandbox. For new files, the parent directory must be within the sandbox. For existing files, the file itself must be within the sandbox.</p>
 <h4 id="tool-interface-1">Tool Interface</h4>
-<p>The developer toolbox exposes a single tool named <code>developer_{name}_developer_tools</code> with:</p>
+<p>The developer toolbox exposes a single tool named <code>developer_{name}</code> (e.g. <code>developer_fs</code> for <code>&quot;Name&quot;: &quot;fs&quot;</code>). A name that is already <code>developer</code> or starts with <code>developer_</code> is used as is, so the tool name never repeats <code>developer</code>. Before 0.2.0.0 the tool was named <code>developer_{name}_developer_tools</code>. Pick a short name that says what the toolbox is for, such as <code>fs</code>, rather than <code>developer</code>. The tool takes:</p>
 <ul>
 <li><strong>Parameter</strong>: <code>capability</code> (string) - Which operation to perform
 </li>
 <li><strong>Additional parameters</strong> vary by capability
 </li>
 </ul>
+<p>The schema is built from the enabled capabilities only: a parameter is declared only when an enabled capability uses it, and no description (of a parameter or of the tool) names a capability that is not enabled, so a model is never invited to call one. A call to a known capability that is not enabled answers <code>CapabilityNotEnabledError</code> before its arguments are looked at; an unknown capability name answers a <code>ValidationError</code> listing the enabled ones.</p>
 <h5 id="show-spec">show-spec</h5>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
 <span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;capability&quot;</span><span class="fu">:</span> <span class="st">&quot;show-spec&quot;</span><span class="fu">,</span></span>
@@ -917,7 +1061,7 @@ When <code>CommandFilter</code> is configured, every command is first passed to 
 <span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><table>
 <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
 <tr><td><code>path</code></td><td>string</td><td>Yes</td><td>Path to the file to read</td></tr>
-<tr><td><code>ranges</code></td><td>string</td><td>No</td><td>Line ranges (e.g., <code>"1-10"</code>, <code>"5"</code>, <code>"head"</code>, <code>"tail"</code>, <code>"1-5,20-30"</code>). Omit to read entire file.</td></tr>
+<tr><td><code>ranges</code></td><td>string</td><td>No</td><td>Line ranges (e.g., <code>"1-10"</code>, <code>"5"</code>, <code>"head"</code>, <code>"tail"</code>, <code>"1-5,20-30"</code>). Omit (or <code>"whole"</code>) to read the entire file, up to the whole-file cap.</td></tr>
 <tr><td><code>session_id</code></td><td>string</td><td>No</td><td>Read from an in-progress write-file-range session's staged buffer</td></tr>
 <tr><td><code>metadata_only</code></td><td>boolean</td><td>No</td><td>Return only metadata (path, line counts, snapshot ref) without content</td></tr>
 </table>
@@ -954,13 +1098,58 @@ When <code>CommandFilter</code> is configured, every command is first passed to 
 <span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;snapshotRef&quot;</span><span class="fu">:</span> <span class="st">&quot;a1b2c3d4...&quot;</span><span class="fu">,</span></span>
 <span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;metadataOnly&quot;</span><span class="fu">:</span> <span class="kw">true</span></span>
 <span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p>The content includes line numbers prepended with a tab separator in the format <code>{line_num}\t{line_content}</code>.</p>
+<p><strong>Whole-file cap:</strong>
+When <code>ranges</code> is omitted, empty or <code>&quot;whole&quot;</code>, the read returns at most the toolbox’s <code>WholeReadMaxLines</code> (default 400) lines and <code>WholeReadMaxBytes</code> (default 32768) bytes of content, counting each line’s UTF-8 bytes plus its newline. A file past the cap comes back with its first lines, <code>&quot;truncated&quot;: true</code> and a <code>hint</code> naming the range to read next:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;path&quot;</span><span class="fu">:</span> <span class="st">&quot;./src/Big.hs&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;linesRead&quot;</span><span class="fu">:</span> <span class="dv">400</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;totalLineCount&quot;</span><span class="fu">:</span> <span class="dv">2134</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;rangesParsed&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;whole&quot;</span><span class="ot">]</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;truncated&quot;</span><span class="fu">:</span> <span class="kw">true</span><span class="fu">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;hint&quot;</span><span class="fu">:</span> <span class="st">&quot;file has 2134 lines; showing lines 1-400 (whole-file reads are capped at 400 lines / 32768 bytes). Pass ranges=&#39;401-800&#39; to read more, or a narrower range around what you need; explicit ranges are not capped.&quot;</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p>Explicit ranges (<code>&quot;401-800&quot;</code>, <code>&quot;1-2134&quot;</code>) are never capped, so a model pages through a large file with them. <code>metadata_only</code> reads are not affected. The <code>ranges</code> parameter’s schema text states the cap in effect for the toolbox. <code>truncated</code> is <code>false</code> and <code>hint</code> is <code>null</code> on every other read.</p>
 <p><strong>Reading from Staged Sessions:</strong>
 When <code>session_id</code> is provided, the read is served from the session’s in-memory buffer rather than disk. This allows inspecting pending edits before committing:</p>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
 <span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;capability&quot;</span><span class="fu">:</span> <span class="st">&quot;read-file-range&quot;</span><span class="fu">,</span></span>
 <span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;path&quot;</span><span class="fu">:</span> <span class="st">&quot;./src/File.hs&quot;</span><span class="fu">,</span></span>
 <span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;session_id&quot;</span><span class="fu">:</span> <span class="st">&quot;sess-abc&quot;</span></span>
-<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><h5 id="write-file-range">write-file-range</h5>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><h5 id="search-files">search-files</h5>
+<p>Finds the lines that match a pattern in one file, or in every file under a directory, so the model can locate a symbol and then read or edit a range around it instead of paging through a capped whole-file read.</p>
+<p><strong>Parameters:</strong></p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;capability&quot;</span><span class="fu">:</span> <span class="st">&quot;search-files&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;path&quot;</span><span class="fu">:</span> <span class="st">&quot;/path/to/file-or-directory&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;pattern&quot;</span><span class="fu">:</span> <span class="st">&quot;hasCapability&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;regex&quot;</span><span class="fu">:</span> <span class="kw">false</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;ignore_case&quot;</span><span class="fu">:</span> <span class="kw">false</span><span class="fu">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;max_results&quot;</span><span class="fu">:</span> <span class="dv">50</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;name_patterns&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;*.hs&quot;</span><span class="ot">]</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><table>
+<tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+<tr><td><code>path</code></td><td>string</td><td>Yes</td><td>File or directory to search</td></tr>
+<tr><td><code>pattern</code></td><td>string</td><td>Yes</td><td>Text to look for, as a literal substring</td></tr>
+<tr><td><code>regex</code></td><td>bool</td><td>No</td><td>Treat <code>pattern</code> as a POSIX extended regex (default: false)</td></tr>
+<tr><td><code>ignore_case</code></td><td>bool</td><td>No</td><td>Match regardless of case (default: false)</td></tr>
+<tr><td><code>max_results</code></td><td>number</td><td>No</td><td>Matches returned at most (default: 50, clamped to 1..200)</td></tr>
+<tr><td><code>name_patterns</code></td><td>array</td><td>No</td><td>For a directory: glob patterns on file names</td></tr>
+</table>
+<p><strong>Response:</strong></p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;path&quot;</span><span class="fu">:</span> <span class="st">&quot;/path/to/src&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;pattern&quot;</span><span class="fu">:</span> <span class="st">&quot;hasCapability&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;matches&quot;</span><span class="fu">:</span> <span class="st">&quot;/path/to/src/A.hs:2</span><span class="ch">\t</span><span class="st">foo = hasCapability x</span><span class="ch">\n</span><span class="st">&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;matchCount&quot;</span><span class="fu">:</span> <span class="dv">1</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;totalMatches&quot;</span><span class="fu">:</span> <span class="dv">1</span><span class="fu">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;filesSearched&quot;</span><span class="fu">:</span> <span class="dv">12</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;filesWithMatches&quot;</span><span class="fu">:</span> <span class="dv">1</span><span class="fu">,</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;filesSkipped&quot;</span><span class="fu">:</span> <span class="dv">0</span><span class="fu">,</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;truncated&quot;</span><span class="fu">:</span> <span class="kw">false</span><span class="fu">,</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;hint&quot;</span><span class="fu">:</span> <span class="kw">null</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p>Each match is one line: <code>N&lt;TAB&gt;text</code> for a file search (the same format as <code>read-file-range</code>), <code>path:N&lt;TAB&gt;text</code> for a directory search. Lines longer than 240 characters are cut. The matches are capped at <code>max_results</code> and 16 KB; past the cap <code>truncated</code> is true and <code>hint</code> says how to narrow the search. When nothing matches, <code>hint</code> says what was searched.</p>
+<p>The path and every file read are checked against the toolbox’s file sandbox. A directory search skips hidden entries, binary files (a NUL byte in the first 8 KB), files over 16 MB and files the sandbox refuses (counted in <code>filesSkipped</code>), and reads at most 5000 files.</p>
+<p>When <code>search-files</code> is enabled, the hint of a capped whole-file <code>read-file-range</code> also points to it.</p>
+<h5 id="write-file-range">write-file-range</h5>
 <p>Replaces specific lines in a file with new content. Supports <strong>multi-turn edit sessions</strong> for complex multi-step edits.</p>
 <p><strong>Parameters:</strong></p>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
@@ -975,7 +1164,7 @@ When <code>session_id</code> is provided, the read is served from the session’
 <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
 <tr><td><code>path</code></td><td>string</td><td>Yes</td><td>Path to the file to modify</td></tr>
 <tr><td><code>ranges</code></td><td>string</td><td>Yes</td><td>Range specs: <code>N</code> replace line N, <code>N-M</code> replace lines N-M, <code>N+</code> insert after line N, <code>head</code> prepend, <code>tail</code> append, <code>whole</code> overwrite file</td></tr>
-<tr><td><code>contentBlocks</code></td><td>array[string]</td><td>Yes</td><td>Array of content blocks, one per range. Use empty strings to delete lines.</td></tr>
+<tr><td><code>contentBlocks</code></td><td>array[string]</td><td>Yes</td><td>Array of content blocks, one per range. Use empty strings to delete lines. A bare string, a non-string element, or a missing <code>contentBlocks</code> (outside a session continuation) is refused rather than blanking the range.</td></tr>
 <tr><td><code>session_id</code></td><td>string</td><td>No</td><td>Continue an existing edit session</td></tr>
 <tr><td><code>expected_snapshot_ref</code></td><td>string</td><td>No</td><td>Optimistic locking: only proceed if file matches this snapshot</td></tr>
 <tr><td><code>commit</code></td><td>boolean</td><td>No</td><td>If true, write to disk and close session. If false, stage changes.</td></tr>
@@ -1085,9 +1274,9 @@ Follows standard unified diff format:</p>
 <ul>
 <li>File headers (<code>---</code> and <code>+++</code> lines) are ignored
 </li>
-<li>Hunk headers start with <code>@@</code> (e.g., <code>@@ -10,5 +11,6 @@</code>)
+<li>Hunk headers start with <code>@@</code> (e.g., <code>@@ -10,5 +11,6 @@</code>); the old start is the 1-based line of the hunk’s first context or removed line; a hunk that does not match there is applied at the nearest place where its context and removed lines match exactly
 </li>
-<li>Context lines have no prefix
+<li>Context lines start with a single space, then the file’s text unchanged. Copy them from lines you actually read: a context line guessed from just outside the range read is the usual cause of a mismatch
 </li>
 <li>Removed lines start with <code>-</code>
 </li>
@@ -1098,7 +1287,9 @@ Follows standard unified diff format:</p>
 <ul>
 <li><strong>Atomic application:</strong> All hunks are validated before any changes are applied
 </li>
-<li><strong>Context validation:</strong> Each hunk’s context lines must match exactly
+<li><strong>Context validation:</strong> Each hunk’s context lines must match exactly, with one exception (fuzz, below)
+</li>
+<li><strong>Fuzz:</strong> a hunk that matches nowhere, even with the offset search, is searched for again ignoring its first context line, then its last, then both. Ignored lines are left in the file as they are; removed lines and the context between changes must still match, and fuzz is not used when it would leave a hunk with no more checked lines than ignored ones. The result’s <code>hunkFuzz</code> gives the number of ignored lines per hunk, next to <code>hunkOffsets</code>
 </li>
 <li><strong>Overlap detection:</strong> Hunks that would overlap are rejected
 </li>
@@ -1343,10 +1534,52 @@ When a context mismatch occurs, the error includes both expected and actual line
 <tr><td><code>MaxMemoryMB</code></td><td>integer</td><td>Maximum Lua heap memory in megabytes</td></tr>
 <tr><td><code>MaxExecutionTimeSeconds</code></td><td>integer</td><td>Maximum script execution time in seconds</td></tr>
 <tr><td><code>AllowedTools</code></td><td>[string]</td><td>Whitelist of tool names Lua scripts can call via the portal</td></tr>
-<tr><td><code>AllowedHosts</code></td><td>[string]</td><td>Whitelist of network hosts accessible to Lua HTTP module</td></tr>
+<tr><td><code>AllowedHosts</code></td><td>[string]</td><td>Whitelist of network hosts accessible to Lua HTTP module (allowlist mode); must be empty or absent in denylist mode; defaults to <code>[]</code></td></tr>
+<tr><td><code>HttpMode</code></td><td>string?</td><td><code>"allowlist"</code> (default) or <code>"denylist"</code>; see [HTTP access](#http-access-allowlist-or-denylist)</td></tr>
+<tr><td><code>DeniedHosts</code></td><td>[string]?</td><td>Hosts the HTTP module never reaches, in either mode; wins over <code>AllowedHosts</code></td></tr>
 <tr><td><code>FileSandbox</code></td><td>object?</td><td>File sandbox configuration for Lua <code>fs</code> module; inline or <code>{"ref": name}</code></td></tr>
 </table>
-<h4 id="file-sandbox-for-lua">File Sandbox for Lua</h4>
+<h4 id="http-access-allowlist-or-denylist">HTTP access: allowlist or denylist</h4>
+<p><code>HttpMode</code> chooses how the Lua <code>http</code> module filters hosts. It is optional,
+so existing configs keep their behaviour:</p>
+<ul>
+<li><code>&quot;allowlist&quot;</code> (default): only <code>AllowedHosts</code> are reachable; an empty list
+means no network access.
+</li>
+<li><code>&quot;denylist&quot;</code>: every host is reachable except <code>DeniedHosts</code>. <code>AllowedHosts</code>
+must be empty or left out; a non-empty one fails to parse instead of being
+silently ignored.
+</li>
+</ul>
+<p><code>DeniedHosts</code> applies in both modes and always wins over <code>AllowedHosts</code>.</p>
+<p>Matching rules, the same for both lists: an entry is an exact host (no
+scheme, port, path, prefix or wildcard), compared ignoring case and a
+trailing dot, so <code>169.254.169.254</code> refuses every port of that address and
+<code>metadata.google.internal</code> does not refuse <code>x.metadata.google.internal</code>.
+An IPv6 entry is written with or without brackets.</p>
+<p>An IP-literal entry in <code>DeniedHosts</code> also refuses any host that resolves to
+that address (a DNS name pointing at it, or another spelling such as
+<code>2852039166</code> for <code>169.254.169.254</code>, or an IPv4-mapped IPv6 address): when the
+list has IP literals the host is resolved before the request, and a host that
+cannot be resolved is refused.</p>
+<p>Redirects are followed up to 10 hops, and each hop’s target goes through the
+same check, in both modes. A redirect to a refused host ends the call with
+<code>nil, &quot;Redirect to &lt;url&gt; refused: ...&quot;</code>.</p>
+<p>A denylist is a convenience, not a network sandbox: it cannot see a host whose
+DNS answer changes between the check and the connection. Use a firewall rule
+when the address must be unreachable.</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;LuaToolbox&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;Name&quot;</span><span class="fu">:</span> <span class="st">&quot;lua&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;Description&quot;</span><span class="fu">:</span> <span class="st">&quot;Lua with open web access, minus instance metadata&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;MaxMemoryMB&quot;</span><span class="fu">:</span> <span class="dv">256</span><span class="fu">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;MaxExecutionTimeSeconds&quot;</span><span class="fu">:</span> <span class="dv">300</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;AllowedTools&quot;</span><span class="fu">:</span> <span class="ot">[]</span><span class="fu">,</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;HttpMode&quot;</span><span class="fu">:</span> <span class="st">&quot;denylist&quot;</span><span class="fu">,</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;DeniedHosts&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;169.254.169.254&quot;</span><span class="ot">,</span> <span class="st">&quot;fd00:ec2::254&quot;</span><span class="ot">,</span> <span class="st">&quot;metadata.google.internal&quot;</span><span class="ot">]</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>  <span class="fu">}</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><h4 id="file-sandbox-for-lua">File Sandbox for Lua</h4>
 <p>The Lua <code>fs</code> module uses the unified file sandbox system. When <code>FileSandbox</code> is configured, all filesystem operations (<code>fs.read</code>, <code>fs.write</code>, <code>fs.list</code>, etc.) are validated against the sandbox.</p>
 <p><strong>Migration from <code>allowedPaths</code>:</strong></p>
 <p>The legacy <code>allowedPaths</code> field no longer exists and is ignored if present.
@@ -1376,7 +1609,7 @@ Use <code>FileSandbox</code> instead:</p>
 </li>
 <li><strong>Path sandboxing</strong>: Filesystem access restricted to <code>FileSandbox</code> configuration
 </li>
-<li><strong>Host whitelisting</strong>: HTTP requests limited to <code>allowedHosts</code>
+<li><strong>Host filtering</strong>: HTTP requests limited to <code>AllowedHosts</code>, or with <code>&quot;HttpMode&quot;: &quot;denylist&quot;</code> to every host except <code>DeniedHosts</code>; redirects are re-checked
 </li>
 <li><strong>Tool whitelist</strong>: Only tools in <code>allowedTools</code> can be called through the portal
 </li>
@@ -1874,7 +2107,7 @@ Simply use the module name directly (e.g., <code>json.encode()</code>, <code>tex
 <tr><td>PostgREST</td><td><code>postgrest_{toolbox}_{method}_{table}</code></td><td><code>postgrest_mydb_get_users</code></td></tr>
 <tr><td>SQLite</td><td><code>sqlite_{toolbox}_query</code></td><td><code>sqlite_analytics_query</code></td></tr>
 <tr><td>System</td><td><code>system_{toolbox}_system_info</code></td><td><code>system_system_system_info</code></td></tr>
-<tr><td>Developer</td><td><code>developer_{toolbox}_developer_tools</code></td><td><code>developer_dev_developer_tools</code></td></tr>
+<tr><td>Developer</td><td><code>developer_{toolbox}</code></td><td><code>developer_fs</code></td></tr>
 <tr><td>Lua</td><td><code>lua_{toolbox}_execute</code></td><td><code>lua_utils_execute</code></td></tr>
 <tr><td>IO</td><td><code>io_{slug}</code></td><td><code>io_calculator</code></td></tr>
 <tr><td>IO (Agent)</td><td><code>io_prompt_agent_{slug}</code></td><td><code>io_prompt_agent_helper</code></td></tr>
@@ -2002,7 +2235,7 @@ Simply use the module name directly (e.g., <code>json.encode()</code>, <code>tex
 </li>
 <li><strong>Recursive agents</strong>: When using LRM pattern, set appropriate maxDepth to prevent infinite recursion
 </li>
-<li><strong>Lua security</strong>: Always specify allowedTools, allowedPaths, and allowedHosts - empty means no access
+<li><strong>Lua security</strong>: Always specify AllowedTools, FileSandbox, and AllowedHosts - empty means no access (a denylist <code>HttpMode</code> opens the network to everything but <code>DeniedHosts</code>)
 </li>
 <li><strong>Media output</strong>: Declare <code>output-media-type</code> for tools that produce binary content
 </li>

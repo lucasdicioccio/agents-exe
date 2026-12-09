@@ -40,6 +40,8 @@ The map below shows how the documents and the modules they describe relate, to h
 
 - [**Session management**](/docs-sessions.html ): turns, storage, and resuming.
 
+- [**Session sandboxes**](/docs-session-sandboxes.html ): a podman container per session, snapshotted when idle, restored on resume, and carried through compactions, forks and helpers. The design is told in [an article](/session-sandboxes-design.html ).
+
 - [**Asynchronous tool calls**](/docs-async-tool-calls.html ): deferred and background calls, and how a run yields on them.
 
 - [**Durable workflows how-to**](/docs-durable-workflows-howto.html ): the patterns for long-running, resumable work.

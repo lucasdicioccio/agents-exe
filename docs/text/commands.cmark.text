@@ -66,6 +66,7 @@ Runs a single prompt through an agent and outputs the result.
 <tr><td><code>--sep4 SEP</code></td><td><code>-s</code></td><td>Add a short separator (4 repetitions)</td></tr>
 <tr><td><code>--sep40 SEP</code></td><td><code>-S</code></td><td>Add a long separator (40 repetitions)</td></tr>
 <tr><td><code>--session-file FILE</code></td><td></td><td>Resume from or save to a session file</td></tr>
+<tr><td><code>--session-sandbox podman</code></td><td></td><td>Give the run's session the podman container its agent declares in <code>sessionSandbox</code> (see [Session Sandboxes](/docs-session-sandboxes.html))</td></tr>
 </table>
 ```
 

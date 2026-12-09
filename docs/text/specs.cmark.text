@@ -4,9 +4,13 @@ The `todos/` directory holds the design documents behind the larger features (du
 
 - [**Asynchronous / Interruptible Tool Calls**](/specs-async-tool-calls.html ), _Status:_ implemented (`7850f2e`), all phases; see
 
-- [**Async Tool Calls Implementation Progress**](/specs-async-tool-calls-progress.html ), _Status:_ all phases done (`7850f2e`); tracing for async calls was left out.
+- [**Async Tool Calls Implementation Progress**](/specs-async-tool-calls-progress.html ), _Status:_ all phases done (`7850f2e`). Tracing for async calls, left out at
+
+- [**Spec: bash tools with subcommands**](/specs-bash-tools-subcommands.html ), _Status:_ implemented, 2026-11-22 (projectz feature `d2726aa5`). Extends the v1
 
 - [**Spec: bash tools v2, long-running tool processes**](/specs-bash-tools-v2.html ), _Status:_ proposal, 2026-09-25, from issue #539 and a robot-chat conversation
+
+- [**Spec: optional buckette integration (a fleet of agents under one budget)**](/specs-buckette-integration.html ), _Status:_ proposal, 2026-11-23, asked for by the owner in the project chat;
 
 - [**Plan: Durable execution from the CLI**](/specs-durable-workflows-cli-start-plan.html ), _Status:_ implemented. `agents-exe session start` and `session step` exist next
 
@@ -14,13 +18,19 @@ The `todos/` directory holds the design documents behind the larger features (du
 
 - [**Durable Workflows — Implementation Progress**](/specs-durable-workflows.progress.html ), _Status:_ Phases 1 to 8 and the how-to addendum complete (2026-09-08). A log:
 
+- [**Spec: helper call modes (return, detached, tail call) and compaction**](/specs-helper-call-modes.html ), _Status:_ Delivery 1 (detached helpers, mode (b)) and Delivery 2 (tail calls
+
 - [**Spec: the OS as a standalone server (TUI and web UI as clients)**](/specs-os-as-standalone-server.html ), _Status:_ implemented. Phases 0 to 5 landed on 2026-09-23 and 2026-09-24
 
 - [**Spec: a salmon-driven preview deployment of agents-server**](/specs-salmon-preview-deployment.html ), _Status:_ proposal, 2026-10-03. Nothing implemented. A design pass with a
 
 - [**Spec: the session mailbox (agent-to-agent mail, suspended tool calls, interrupts, tool-call wrappers)**](/specs-session-mailbox.html ), _Status:_ implemented. Phases 0 to 6 landed on 2026-09-22 in PR #570
 
+- [**Spec: sessions that carry a sandbox (podman, later a VM) in lockstep**](/specs-session-sandbox.html ), _Status:_ built by the core delivery (projectz feature 6a5feef2,
+
 - [**Spec: partial application of tool arguments**](/specs-tool-partial-application.html ), _Status:_ implemented. Phases 1-7 and §8.4 (`derive_agent`) done as of 2026-09-21
+
+- [**Spec: tramaj in the serve UI, and a tool that teaches the served agent tramaj**](/specs-tramaj-serve-ui.html ), _Status:_ proposal, 2026-11-23, asked for by the owner in the project chat.
 
 - [**Spec: embedding agents-exe in a web server**](/specs-web-server-embedding.html ), _Status:_ implemented. Phases 1 to 13 and database agents with tools and
 

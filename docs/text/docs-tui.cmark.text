@@ -233,6 +233,21 @@ When agents call other agents as tools (via `prompt_agent_<slug>`), the subcall 
 
 ### Visual Hierarchy
 
+A helper called with the `detached` call mode (see [Detached helpers](/docs-agents-server.html#detached-helpers )) is a conversation of its own under its parent, tagged `[detached]` in the list. It stays after the parent's turn ends, and you can open it and type into it like any other conversation. Its reports show in the parent's conversation as `[helper "<agent>" (session ...) stopped: <status>]` followed by its answer, and mail sent with `interrupt` is marked `, interrupt` in its `[mail ...]` header.
+
+A session that was tail-called or compacted (see [Tail calls and compaction](/docs-agents-server.html#tail-calls-and-compaction )) keeps its conversation: its turns are reloaded, the status line names the agent it had and the one it has now, the first message of the new frame starts with `[continued from session ...]`, and the list shows `[continued xN]`. Three keys:
+
+```html
+<table>
+<tr><th>Key</th><th>Action</th></tr>
+<tr><td><code>Alt+k</code> (<code>compact-session</code>)</td><td>Compact the focused session: its conversation is replaced by a summary</td></tr>
+<tr><td><code>Alt+a</code> (<code>continue-with-agent</code>)</td><td>Continue the focused session, in place, with the agent selected in the agent list, from the message in the editor</td></tr>
+<tr><td><code>Alt+h</code> (<code>open-archive</code>)</td><td>Open the session's newest archive as a conversation below it, tagged <code>[archive]</code>; press it again there for the one before</td></tr>
+</table>
+```
+
+An archive is read-only: sending it a message is refused. Fork it to go on from that point.
+
 Subcall conversations are displayed with tree-branch styling to show parent-child relationships:
 
 ```

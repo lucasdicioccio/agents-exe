@@ -1,0 +1,996 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Spec: helper call modes (return, detached, tail call) and compaction</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/specs-helper-call-modes.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: Delivery 1 (detached helpers, mode (b)) and Delivery 2 (tail calls"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Spec: helper call modes (return, detached, tail call) and compaction"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: Delivery 1 (detached helpers, mode (b)) and Delivery 2 (tail calls"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Spec: helper call modes (return, detached, tail call) and compaction"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/specs-helper-call-modes.html"><meta property="og:description" content="Status: Delivery 1 (detached helpers, mode (b)) and Delivery 2 (tail calls"><meta name="article:published_time" content="2026-12-09T23:10:56Z"><meta name="article:modified_time" content="2026-12-09T23:10:56Z"><meta name="ks:article_json" content="/agents-exe/json/specs-helper-call-modes.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/specs-helper-call-modes.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-09T23:10:56Z","datePublished":"2026-12-09T23:10:56Z","description":"Status: Delivery 1 (detached helpers, mode (b)) and Delivery 2 (tail calls","headline":"Spec: helper call modes (return, detached, tail call) and compaction","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/specs-helper-call-modes.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="search-box" data-base-path="/agents-exe"><script type="text/javascript" src="/agents-exe/js/search-box.js" async></script></div></nav><div class="main"><article><header class="heading"><h1>Spec: helper call modes (return, detached, tail call) and compaction</h1><p>On <span>Wed, 09 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 6593 words, 5 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/specs-bash-tools-subcommands.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">11/18</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/specs-durable-workflows.progress.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/helper-call-modes.md"><code>todos/helper-call-modes.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<h2 id="spec-helper-call-modes-return-detached-tail-call-and-compaction">Spec: helper call modes (return, detached, tail call) and compaction</h2>
+<p>Status: Delivery 1 (detached helpers, mode (b)) and Delivery 2 (tail calls
+and compaction, mode (c)) are built: see §10 for what they do differently
+from the text below. Delivery 3 (the serve web UI) is not built.
+The proposal is from 2026-12-07, from an owner request in the project chat
+(projectz feature 5a16253f). The code references were checked against <code>main</code>
+at <code>ac9d00f</code>; functions are named rather than line numbers.</p>
+<p>Reviewed by the owner on 2026-12-07 (project chat, PR #665): the questions of
+§9 are decided. All recommendations were accepted except two: interrupts go
+both ways between a parent and its detached child (question 5), and the
+build is regrouped into three deliveries instead of nine phases (§8,
+question 18). The build starts with Delivery 1.</p>
+<h3 id="goal">Goal</h3>
+<p>A call to a helper agent (<code>prompt_agent_&lt;slug&gt;</code>) has one behaviour today: the
+helper runs, its final answer is the tool result, done. The owner asked for
+the call to be <em>decorated</em> with one of three modes:</p>
+<ul>
+<li><strong>(a) <code>return</code></strong>: as today. The helper runs to its final answer, which is
+the tool result.
+</li>
+<li><strong>(b) <code>detached</code></strong>: the helper lives in a full session of its own, next to
+the parent’s. The call returns at once. Both sides get tools to talk to
+each other over the session mailbox (the interrupt/mail mechanism of
+<code>todos/session-mailbox.md</code>), so there is a second discussion track running
+in parallel with the parent’s own.
+</li>
+<li><strong>(c) <code>tail</code></strong>: a tail call. The call ends the current agent’s loop and the
+session continues with the called agent, in a fresh context: the caller’s
+conversation is cleared, the way tail-call optimisation replaces a stack
+frame instead of pushing one. This is also the base for <strong>compaction</strong>: a
+tail call of an agent into itself, carrying a summary.
+</li>
+</ul>
+<p>Most of (b) exists in pieces (<code>spawn-session</code>, the mailbox, <code>wakeOn</code>); the
+work is closing the gaps listed below and giving it one front door. (c) is
+new, and small once it is stated as “same session, new frame”.</p>
+<h3 id="1-todays-behaviour">1. Today’s behaviour</h3>
+<h4 id="11-helper-calls-mode-a">1.1 Helper calls (mode (a))</h4>
+<p><code>System.Agents.AgentTree.OneShotTool.turnAgentRuntimeIntoIOTool</code> registers
+<code>prompt_agent_&lt;slug&gt;</code> with the arguments <code>what</code>, <code>bindings</code>, <code>with</code>, <code>as</code>.
+It resolves the call’s narrowing into a <code>SubagentNarrowing</code> and then:</p>
+<ul>
+<li>when the calling agent was built by the runner (<code>ctxRunSubagent</code> is set:
+agents-server, the TUI), calls the hook. <code>Host.Runner.serverRunSubagent</code>
+creates a real child session (<code>createSessionForNodeWith</code>, <code>smParent</code> set to
+the immediate caller, run mode <code>UntilBlocked</code>) and returns
+<code>(childSessionId, waiter)</code>. The tool emits <code>subcall.started</code>, runs the
+waiter (<code>waitForChild</code>: polls <code>awaitRun</code>, returns the last <code>LlmTurn</code>’s text,
+and calls <code>cancelRun</code> on the child if the wait is itself interrupted), then
+emits <code>subcall.completed</code> or <code>subcall.failed</code>;
+</li>
+<li>otherwise (<code>agents-exe run</code>, the <code>session</code> CLI, tests) runs the helper
+in-tool (<code>runSubAgentInTool</code>).
+</li>
+</ul>
+<p>Under an async disposition (<code>toolCallPolicyConfig</code>, <code>RunAsync</code>) the same call
+is a background tool call: the placeholder reports the child session id
+(<code>ctxRecordChildSession</code>, <code>tcChildSessionId</code>), <code>send-to-tool-call</code> mails the
+child, and the answer arrives as <code>ToolCallFinished</code> mail. It is still
+call/return: one answer, and the child’s run is over when it is given.</p>
+<h4 id="12-spawn-session">1.2 <code>spawn-session</code></h4>
+<p>The System Toolbox capability <code>spawn-session</code>
+(<code>SystemToolbox.Mail.spawnSession</code> -&gt; <code>ctxSpawnSession</code>) starts a helper as a
+session that outlives the call and returns its id:</p>
+<ul>
+<li>server and TUI: <code>Host.Runner.serverSpawnSession</code> -&gt; <code>spawnSession</code> -&gt;
+<code>createSessionAsWithParent</code>, durable, <code>smParent</code> set, <code>UntilBlocked</code>;
+</li>
+<li><code>run</code>: <code>OneShot.oneShotSpawnSession</code>, a thread with an in-memory mailbox,
+resolved among the caller’s direct helpers only, cancelled with the root
+(<code>cancelSpawnedSessions</code>).
+</li>
+</ul>
+<h4 id="13-mail">1.3 Mail</h4>
+<p><code>Session.Mailbox</code>: <code>Mailbox</code> (<code>mbSend</code>, <code>mbUnread</code>, cursor in the session),
+<code>MailRouter</code>, <code>MailboxInfo</code> (<code>miParent</code>, <code>miMailScope</code>, <code>miInterruptScope</code>).
+<code>send-message</code> (<code>SystemToolbox.Mail.sendMessageToSession</code>) checks the
+sender’s scope (<code>isWithinScope</code>), computes hops (<code>replyHops</code>, from
+<code>in_reply_to</code> only) and posts an <code>AgentMessage</code>. The stepper reads mail at
+the receive points R1 to R4 (<code>Session.Step.receiveMailForTurn</code>); <code>Interrupt</code>
+priority detaches attached calls (R3a) or, with <code>interruptCompletions</code>,
+cancels a completion (R4). <code>Control</code> mail (<code>Pause</code>, <code>Resume</code>, <code>CancelCalls</code>,
+<code>CancelAllAttached</code>, <code>StopRun</code>) is handled by <code>Session.Step.applyControlMail</code>,
+shared by <code>Host.Runner.runLoop</code> and <code>Session.Loop</code>. HTTP:
+<code>POST /v1/sessions/:id/mail</code> (<code>Host.Runner.sendMail</code>).</p>
+<h4 id="14-fork-the-closest-thing-to-c">1.4 Fork, the closest thing to (c)</h4>
+<p><code>Host.Runner.forkSessionWithParams</code> copies a session (or a prefix) into a new
+session id with <code>forkedFromSessionId</code>, optionally rebinding it to another
+agent (“continue with another agent” in <code>documentation/agents-server.md</code>). It
+keeps the turns, starts no run, and leaves the source untouched. There is no
+compaction anywhere in the code.</p>
+<h4 id="15-lifetime">1.5 Lifetime</h4>
+<p><code>Host.Runner.deleteSession</code> deletes a session with its whole subtree, and is
+refused (<code>RunInProgress</code>) while a run is active on any session of the tree or
+on an ancestor. <code>cancelRun</code> stops one session’s run and does not touch its
+children; only <code>waitForChild</code> cancels a child, when the parent’s call is
+interrupted. <code>SessionMeta</code> (<code>SessionStore.hs</code>) is stored in columns
+(<code>smAgent</code>, <code>smParent</code>, <code>smOwner</code>, <code>smStatus</code>, …), on SQLite and Postgres;
+the session body is JSON. The store keeps the latest version only
+(<code>sbCompareAndStore</code>).</p>
+<h4 id="16-clients">1.6 Clients</h4>
+<p>The TUI is a runner client: <code>TUI.Event.Conversation.handleSessionCreated</code>
+adds a conversation for any <code>session.created</code> whose parent it shows, so a
+spawned child already appears. The serve web UI
+(<code>examples/agents-server/src/AgentsServer/UI.hs</code>) has no notion of lineage.</p>
+<h4 id="17-gaps-this-design-closes">1.7 Gaps this design closes</h4>
+<table>
+<tr><th></th><th>Gap</th><th>Where</th></tr>
+<tr><td>G1</td><td>Agent mail does not start a run on an idle session on the server. <code>serverMailRouter</code> hands out the mailbox and <code>mbSend</code> only queues; <code>sendMail</code> wakes a <em>paused</em> session with <code>resumeOnAnyMail</code>, nothing else. The scheduling rule of <code>session-mailbox.md</code> §5 ("unread mail, no run, a status that accepts mail: runnable") holds in <code>run</code> (a loop parked at R2) but not on the server, where a run ends when the LLM is done (D11). A parent that finished its turn never hears its child.</td><td><code>Host.Runner.sendMail</code>, <code>serverMailRouter</code></td></tr>
+<tr><td>G2</td><td><code>senderWakeKind</code> maps every <code>FromSession</code> to <code>peer</code>, which the default <code>wakeOn</code> excludes. Parent and child mail are never classified as such.</td><td><code>Session.Types.senderWakeKind</code></td></tr>
+<tr><td>G3</td><td>The default <code>mailScope</code> is <code>subtree</code> (self and descendants), so a child may not mail its parent unless its agent sets <code>mailScope: all</code>.</td><td><code>SystemToolbox.Mail.isWithinScope</code></td></tr>
+<tr><td>G4</td><td>A spawned child is not told who its parent is: its first message is a plain user message.</td><td><code>Host.Runner.spawnSession</code></td></tr>
+<tr><td>G5</td><td>Nothing tells the parent that a spawned child's run stopped, or what it answered.</td><td><code>runLoop</code></td></tr>
+<tr><td>G6</td><td><code>spawn-session</code> ignores narrowing (<code>bindings</code>, <code>with</code>, <code>as</code>); only <code>serverRunSubagent</code> applies it. In <code>run</code> it also resolves direct helpers only.</td><td><code>serverSpawnSession</code>, <code>oneShotSpawnSession</code></td></tr>
+<tr><td>G7</td><td>A narrowed child is pinned in memory (<code>lsNarrowed</code>); after a restart it "runs un-narrowed" (comment on <code>serverRunSubagent</code>). Tolerable for a short call, not for a session meant to live.</td><td><code>Host.Runner</code></td></tr>
+<tr><td>G8</td><td>Nothing marks a child as call/return or detached, so no rule (reporting, cancellation, display) can depend on it.</td><td><code>SessionMeta</code></td></tr>
+<tr><td>G9</td><td>No way to replace a session's context in place.</td><td>(new)</td></tr>
+</table>
+<h3 id="2-the-decoration">2. The decoration</h3>
+<p>Two places, with different jobs: the <strong>agent file says what is allowed</strong>, the
+<strong>call picks</strong>.</p>
+<p><strong>Allowed modes, on the reference.</strong> <code>Base.ExtraAgentRef</code> gains <code>call-modes</code>
+(kebab-case like <code>with</code> and <code>narrowable</code>), a non-empty list among <code>return</code>,
+<code>detached</code>, <code>tail</code>. The first entry is the default mode.</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;extraAgents&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;reviewer&quot;</span><span class="fu">,</span> <span class="dt">&quot;path&quot;</span><span class="fu">:</span> <span class="st">&quot;reviewer.json&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;call-modes&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;return&quot;</span><span class="ot">,</span> <span class="st">&quot;detached&quot;</span><span class="ot">]</span> <span class="fu">}</span><span class="ot">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;writer&quot;</span><span class="fu">,</span> <span class="dt">&quot;path&quot;</span><span class="fu">:</span> <span class="st">&quot;writer.json&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;call-modes&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;tail&quot;</span><span class="ot">]</span> <span class="fu">}</span> <span class="ot">]</span> <span class="fu">}</span></span></code></pre></div></div><p>Helpers found through <code>toolDirectory</code> have no reference object, so the agent
+itself gets <code>helperCallModes</code> (same list), the default for every helper that
+does not say otherwise. Absent everywhere: <code>[&quot;return&quot;]</code>.</p>
+<p><strong>The mode of one call.</strong> When a helper allows more than one mode,
+<code>prompt_agent_&lt;slug&gt;</code> gains an optional <code>mode</code> argument (an enum of the
+allowed ones; absent means the default). When it allows exactly one, the tool
+schema has no <code>mode</code> argument: an existing agent file produces exactly the
+tool schema it produces today, and a helper declared <code>[&quot;tail&quot;]</code> can only be
+tail-called. The tool description says in one sentence what each allowed
+mode does.</p>
+<p>The mode is <em>not</em> a <code>toolCallPolicyConfig</code> disposition. A disposition says
+how the runtime runs a call that still returns (<code>RunSync</code>, <code>RunAsync</code>,
+<code>RunIsolated</code>, <code>Defer</code>); a mode says what the call <em>means</em>. They compose:
+<code>return</code> under <code>RunAsync</code> is today’s background helper call, unchanged.</p>
+<table>
+<tr><th></th><th>result of the call</th><th>the helper's session</th><th>talks by</th></tr>
+<tr><td><code>return</code>, sync</td><td>the final answer</td><td>ends with the answer</td><td>nothing</td></tr>
+<tr><td><code>return</code>, <code>RunAsync</code></td><td>placeholder, then <code>ToolCallFinished</code> mail</td><td>ends with the answer</td><td><code>send-to-tool-call</code> while it runs</td></tr>
+<tr><td><code>detached</code></td><td>the child's session id, at once</td><td>lives until stopped or deleted</td><td>mail both ways, any number of rounds</td></tr>
+<tr><td><code>tail</code></td><td>none: the caller's context is gone</td><td><em>is</em> the caller's session, continued</td><td>n/a</td></tr>
+</table>
+<h3 id="3-mode-a-return">3. Mode (a), <code>return</code></h3>
+<p>Unchanged, in every front-end: same hook, same waiter, same events, same
+in-tool fallback. Its child sessions are recorded with relation <code>call</code> (§7.1).</p>
+<h3 id="4-mode-b-detached">4. Mode (b), <code>detached</code></h3>
+<h4 id="41-the-call">4.1 The call</h4>
+<p><code>prompt_agent_&lt;slug&gt; {&quot;what&quot;: ..., &quot;mode&quot;: &quot;detached&quot;, ...}</code> resolves
+narrowing exactly as mode (a) and calls the same <code>ctxRunSubagent</code> hook. The
+hook already returns <code>(childSessionId, waiter)</code>, and the waiter is the only
+thing that ties the child’s life to the call: mode (b) <strong>does not run the
+waiter</strong>. The tool returns at once:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;detached&quot;</span><span class="fu">,</span> <span class="dt">&quot;session_id&quot;</span><span class="fu">:</span> <span class="st">&quot;9c1e...&quot;</span><span class="fu">,</span> <span class="dt">&quot;agent&quot;</span><span class="fu">:</span> <span class="st">&quot;reviewer&quot;</span><span class="fu">,</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;status&quot;</span><span class="fu">:</span> <span class="st">&quot;running&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;note&quot;</span><span class="fu">:</span> <span class="st">&quot;This helper runs alongside you. Its answers arrive as mail. Write to it with helpers {</span><span class="ch">\&quot;</span><span class="st">op</span><span class="ch">\&quot;</span><span class="st">: </span><span class="ch">\&quot;</span><span class="st">send</span><span class="ch">\&quot;</span><span class="st">}.&quot;</span> <span class="fu">}</span></span></code></pre></div></div><p>No <code>subcall.*</code> events (they are a started/completed pair around a return);
+the child is announced by <code>session.created</code>, as today. The runner creates
+it with relation <code>detached</code> (§7.1).</p>
+<p><code>spawn-session</code> stays as a capability and is re-implemented on this path, so
+it gains narrowing and everything below (closes G6). In <code>run</code>, where there is
+no runner hook, the path is <code>ctxSpawnSession</code>, extended to take the
+<code>SubagentNarrowing</code> and to resolve helpers at any depth.</p>
+<h4 id="42-the-childs-first-turn">4.2 The child’s first turn</h4>
+<p>The child’s first user message is <code>what</code>, preceded by a fixed header (closes
+G4):</p>
+<pre><code>[detached helper session 9c1e... of session 41aa... (agent &quot;lead&quot;).
+ Your final answers are sent to that session as mail. To write to it before
+ you are done, or to ask it a question, use message_parent. It may write to
+ you, and interrupt you, at any time.]
+</code></pre>
+<h4 id="43-the-tools-each-side-gets">4.3 The tools each side gets</h4>
+<p>Following the <code>processes</code> precedent of <code>todos/bash-tools-v2.md</code> (one shared
+tool, so helpers never multiply a session’s tools), the mode brings its own
+two tools. They are injected by the runtime, not listed in the agent file:</p>
+<ul>
+<li><strong>The child</strong> (any session with relation <code>detached</code>) gets
+<code>message_parent {&quot;text&quot;, &quot;expects_reply&quot;?, &quot;interrupt&quot;?}</code>. No address to
+get wrong. It is allowed whatever the child’s <code>mailScope</code> and
+<code>interruptScope</code> say (closes G3): a detached child may always write to its
+direct parent, and may interrupt it, for instance to ask a question it
+cannot go on without.
+</li>
+<li><strong>The parent</strong> (any agent with at least one helper allowing <code>detached</code>, or
+with <code>spawn-session</code>) gets <code>helpers</code>:
+</li>
+</ul>
+<table>
+<tr><th><code>op</code></th><th>arguments</th><th>result</th></tr>
+<tr><td><code>list</code></td><td></td><td>its detached children: session id, agent, status, last activity, unread reports</td></tr>
+<tr><td><code>send</code></td><td><code>session</code>, <code>text</code>, <code>expects_reply</code>?, <code>interrupt</code>?</td><td>a receipt and the child's status, as <code>send-message</code></td></tr>
+<tr><td><code>status</code></td><td><code>session</code></td><td>status, turn count, the last answer's first lines</td></tr>
+<tr><td><code>stop</code></td><td><code>session</code></td><td>cancels the child's run (<code>cancelRun</code>); the session stays</td></tr>
+</table>
+<p><code>interrupt</code> follows the existing <code>interruptScope</code> (default <code>children</code>, so a
+parent may interrupt its detached child).</p>
+<p><strong>Interrupts go both ways</strong> (decided by the owner). A parent and its
+detached child may each send the other <code>Interrupt</code> mail; what it does to the
+recipient is the right-hand column of §4.4, the same in both directions. The
+upward permission belongs to the pair, not to a scope: it holds only between
+a detached child and its direct parent, and only through <code>message_parent</code>.
+<code>interruptScope</code> keeps governing <code>send-message</code>, so a child still cannot
+interrupt a grandparent or a sibling. Two things keep it from being abused:
+an interrupt is mail, so it counts in the hop limit below and in the
+mailbox bound; and a parent interrupted while it waits on attached tool
+calls loses nothing, since those calls are detached and keep running (R3a).
+The tool description tells the child to keep <code>interrupt</code> for what blocks
+it.</p>
+<p>Both are thin wrappers over <code>sendMessageToSession</code>, <code>mrList</code> and <code>cancelRun</code>
+with the address and the permission fixed. <code>send-message</code>, <code>wait</code> and
+<code>watch-session</code> keep working for agents that list them. <code>wait {&quot;for&quot;: &quot;mail&quot;}</code> is how a parent blocks for a helper’s answer inside one run; an
+agent with <code>helpers</code> gets <code>wait</code> too.</p>
+<p>Hops: <code>helpers send</code> and <code>message_parent</code> set the envelope’s hops to one more
+than the highest hop count among the mail folded into the sender’s current
+run (0 after a user message), not only when <code>in_reply_to</code> is given. With
+<code>maxMailHops</code> (16) this bounds a parent and a child that keep thanking each
+other.</p>
+<h4 id="44-how-mail-reaches-the-other-side">4.4 How mail reaches the other side</h4>
+<p>The envelope is always accepted and durable first; what differs is when the
+recipient’s model sees it. This table applies to both directions.</p>
+<table>
+<tr><th>the recipient is...</th><th><code>Normal</code> mail</th><th><code>Interrupt</code> mail</th></tr>
+<tr><td>running, in an LLM completion</td><td>folded into the next user turn (R1)</td><td>the same, or the completion is cancelled and re-asked when the agent sets <code>interruptCompletions</code> (R4)</td></tr>
+<tr><td>running, waiting on attached tool calls</td><td>at the next R1, after the calls</td><td>the calls are detached and the LLM is asked at once (R3a)</td></tr>
+<tr><td>running, inside <code>wait</code></td><td><code>wait</code> returns <code>woken_by: mail</code></td><td>the same</td></tr>
+<tr><td>idle or ready, no run</td><td><strong>new: a run is started (<code>UntilBlocked</code>) when the sender's kind is in the recipient's <code>wakeOn</code></strong>; otherwise queued until something else starts a run</td><td>as <code>Normal</code></td></tr>
+<tr><td>paused</td><td>as today: woken only with <code>resumeOnAnyMail</code> and a matching <code>wakeOn</code></td><td>as <code>Normal</code></td></tr>
+<tr><td>waiting on deferred calls (<code>waiting_external</code>)</td><td>queued; folded in when the calls complete</td><td>as <code>Normal</code></td></tr>
+<tr><td>failed</td><td>queued, never woken; the sender's receipt reports <code>failed</code></td><td>as <code>Normal</code></td></tr>
+<tr><td>not in memory (evicted, or after a restart)</td><td>loaded on demand by <code>serverMailRouter</code>, then as idle</td><td>as <code>Normal</code></td></tr>
+<tr><td>run held by another process (Postgres)</td><td>durable row, picked up by <code>mbSync</code>, as today</td><td>as today</td></tr>
+</table>
+<p>Two fixes make the idle row true:</p>
+<ul>
+<li><strong>Classification (closes G2).</strong> <code>senderWakeKind</code> gets the lineage: mail
+<code>FromSession s</code> is <code>parent</code> when <code>s</code> is the recipient’s <code>smParent</code>, <code>child</code>
+when the recipient is <code>s</code>’s <code>smParent</code>, <code>peer</code> otherwise. The default
+<code>wakeOn</code> (<code>user</code>, <code>tool</code>, <code>parent</code>, <code>child</code>) then does the right thing with
+no configuration.
+</li>
+<li><strong>Waking (closes G1).</strong> Accepting <code>AgentMessage</code> or a helper report (§4.5)
+for a session with no active run, on the server, starts a run under the
+rule above. One accepted envelope starts at most one run; a run folds in
+everything unread, so a burst of mail costs one completion. This is the
+scheduling rule <code>session-mailbox.md</code> §5 already states; it was built for
+<code>run</code> (a loop parked at R2) and for paused sessions only.
+</li>
+</ul>
+<p>In the TUI and <code>run</code> nothing changes: a session’s loop is parked at R2 and
+wakes by itself.</p>
+<h4 id="45-reporting-back">4.5 Reporting back</h4>
+<p>Each time a <code>detached</code> session’s run stops, the runner mails its parent
+(closes G5). A new <code>MailBody</code>, <code>HelperReport SessionId SessionStatus (Maybe Text)</code>, carries the child’s status and, when the run ended on a final answer,
+that answer (the last <code>LlmTurn</code>’s text, cut at 16 KiB with a line saying how
+to read the rest). It renders like other mail:</p>
+<pre><code>[helper &quot;reviewer&quot; (session 9c1e...) stopped: idle]
+The migration drops an index that report_daily depends on. Details: ...
+</code></pre>
+<p>So any existing agent can be used detached without knowing about mail: its
+final answer of each run <em>is</em> its message to the parent, and the parent’s
+<code>helpers send</code> is its next user message. <code>message_parent</code> is only for
+writing before the run ends. A run that stops <code>paused</code> or
+<code>waiting_external</code> is not reported (<code>helpers list</code> shows it); a failed run is
+reported with its detail. The report counts as <code>child</code> mail for <code>wakeOn</code>. A
+parent whose mailbox is full does not get the report (traced); the answer
+stays in the child’s session.</p>
+<p>A reference can turn this off with <code>&quot;report&quot;: &quot;none&quot;</code> (default <code>&quot;final&quot;</code>).</p>
+<h4 id="46-lifetime-and-cancellation">4.6 Lifetime and cancellation</h4>
+<table>
+<tr><th>event</th><th>a <code>call</code> child (mode (a))</th><th>a <code>detached</code> child</th></tr>
+<tr><td>the parent's call is interrupted or times out</td><td>cancelled (<code>waitForChild</code>), as today</td><td>n/a: there is no call</td></tr>
+<tr><td>the parent's run ends normally</td><td>n/a</td><td>keeps running; its report wakes the parent</td></tr>
+<tr><td>the parent's run is cancelled (<code>cancelRun</code>, the user stops it)</td><td>cancelled through the call</td><td><strong>keeps running</strong> on the server and TUI; stopped with <code>helpers stop</code>, by the user, or by deleting</td></tr>
+<tr><td>the parent is deleted</td><td>deleted with the subtree</td><td>deleted with the subtree; <code>deleteSession</code> gains <code>cancel_running</code>: when set, runs of <code>detached</code> descendants are cancelled first instead of refusing the delete</td></tr>
+<tr><td>a detached child is deleted while its parent runs</td><td>n/a</td><td>allowed: the ancestor check of <code>deleteSession</code> exists because call children are written by the parent's calls, which is not true of a detached subtree</td></tr>
+<tr><td>the process exits (<code>agents-exe run</code>)</td><td>dies with it</td><td>dies with it (<code>cancelSpawnedSessions</code>), as D11 says: a root that wants answers calls <code>wait</code></td></tr>
+<tr><td>the server restarts</td><td>recovered as today</td><td>recovered as today (<code>recoverOnStartup</code>); see narrowing below</td></tr>
+<tr><td>the child is idle for a long time</td><td>n/a</td><td>its live state is evicted after <code>--live-session-ttl</code> and reloaded on the next mail</td></tr>
+</table>
+<p>Limits: at most <code>maxDetachedHelpers</code> live (not deleted) detached children per
+parent session (default 8); the call fails with a clear error beyond that. A
+detached child may itself start detached children; depth is bounded by the
+existing call-stack depth.</p>
+<p><strong>Narrowing across restarts (G7).</strong> A detached child is long-lived, so
+“resumes un-narrowed” becomes a widening that can sit unnoticed. For a
+<code>detached</code> session the runner persists the non-secret part of the narrowing
+with the session (resolved <code>with</code> values and bindings whose values are not
+secret) and records that a secret part existed. After a restart or an
+eviction it rebuilds the agent with the persisted part; when a secret part
+is missing, the session <strong>does not run</strong>: it fails with <code>narrowing_lost</code>
+and the parent gets a <code>HelperReport</code> saying so. Fail closed, never wider.</p>
+<h3 id="5-mode-c-tail">5. Mode (c), <code>tail</code></h3>
+<h4 id="51-semantics-the-same-session-a-new-frame">5.1 Semantics: the same session, a new frame</h4>
+<p>A tail call replaces a frame and keeps the return address. For a session
+the return address is its <strong>id</strong>: whoever waits on it (a client’s
+<code>awaitRun</code>, a parent’s <code>waitForChild</code>, the user in the TUI), whoever mails it
+(its detached helpers, watchers), its owner, its seal and token, its secret
+parameters held in memory. So the session id stays, and what changes is
+what is inside:</p>
+<ol>
+<li>the turns so far are moved to an <strong>archive session</strong> (§5.4);
+</li>
+<li>the session’s turns are reset to one user turn, built from the call;
+</li>
+<li>the session is rebound to the called agent (<code>smAgent</code>, tools, system
+prompt), with the call’s narrowing;
+</li>
+<li>the same run keeps going: no <code>run.stopped</code>, no <code>run.started</code>.
+</li>
+</ol>
+<p>The called agent’s final answer is then the session’s answer, to whoever
+was waiting. If the session was itself a mode (a) child, its caller receives
+the tail-called agent’s answer as the tool result, which is exactly what a
+tail call is. A later user message goes to the called agent: the session
+does not go back to the original one (that would be mode (a)).</p>
+<h4 id="52-mechanism">5.2 Mechanism</h4>
+<p><code>prompt_agent_&lt;slug&gt; {&quot;what&quot;: ..., &quot;mode&quot;: &quot;tail&quot;}</code>:</p>
+<ol>
+<li>checks the restrictions (§5.5); on a failure the call returns an error
+and nothing else happens;
+</li>
+<li>posts <code>Control (ContinueAs req)</code> to the session’s own mailbox, where <code>req</code>
+is the serialisable part of the request: target slug (or <code>self</code>), the
+prompt, a reason (<code>tail-call</code>, <code>compaction</code>, <code>api</code>), and a reference to
+the call’s narrowing, which stays in memory on the live session (it holds
+a node and possibly secret values);
+</li>
+<li>returns <code>{&quot;mode&quot;: &quot;tail&quot;, &quot;continued_as&quot;: &quot;&lt;slug&gt;&quot;}</code>, recorded as the
+call’s result so that the archived conversation ends well-formed.
+</li>
+</ol>
+<p><code>applyControlMail</code> already runs at the top of every loop iteration, in both
+loop drivers, under the session lock. On <code>ContinueAs</code> the driver performs
+the swap (<code>Host.Runner.continueSession</code>, new):</p>
+<ol>
+<li>write the archive, under an id derived from the session id and the
+control envelope’s id, so writing it twice is harmless;
+</li>
+<li>store the session with the new single turn, the new agent, and the mail
+cursor moved past the control envelope, in one <code>sbCompareAndStore</code>;
+</li>
+<li>rebuild the live agent for the called node (<code>newAgent</code>, narrowing
+applied, pinned as <code>lsNarrowed</code>), keeping the mailbox; shut down the old
+async engine;
+</li>
+<li>emit <code>session.continued</code> (§7.2) and go on stepping.
+</li>
+</ol>
+<p>A crash between 1 and 2 leaves the control mail unread and the session
+unchanged: the swap is redone on recovery. If the narrowing reference
+cannot be resolved by then (the process restarted), the swap is not done:
+the call’s result becomes an error (“tail call lost after a restart, call
+again”) and the run continues in the old frame.</p>
+<p>To check in the build: the step that executes the call must return to the
+driver before the next completion. <code>runStepMSync</code> and <code>runStepMAsync</code> have an
+inner loop; if a step can go on to a completion after its tool calls, it
+needs the early return an interrupt already gets at R3a.</p>
+<h4 id="53-what-is-carried-over">5.3 What is carried over</h4>
+<table>
+<tr><th></th><th>carried?</th></tr>
+<tr><td>the conversation (turns)</td><td><strong>no</strong>: archived, readable with <code>read-session</code></td></tr>
+<tr><td>the call's <code>what</code></td><td>yes: it is the new first user message. It is the only thing the caller's model chooses to pass, like the arguments of a call</td></tr>
+<tr><td>a header</td><td>yes, generated: <code>[continued from session &lt;archive&gt; (agent "lead", 42 turns). The earlier conversation is not in your context. Live helper sessions: 9c1e... (reviewer, running).]</code></td></tr>
+<tr><td>session id, owner, parent link, seal, session token</td><td>yes: same session</td></tr>
+<tr><td>unread mail and the mail cursor</td><td>yes: same mailbox; mail in flight reaches the new frame</td></tr>
+<tr><td>detached helpers</td><td>yes: they keep their parent; their reports reach the new frame, and the header lists them</td></tr>
+<tr><td>service processes (<code>bash-tools-v2</code>)</td><td>yes: owned by the session id. The called agent manages them only if it has <code>processes</code></td></tr>
+<tr><td>session parameters</td><td>values whose names the called agent declares, secret ones included (they never left the live session); the call's <code>with</code> on top. The rest is dropped</td></tr>
+<tr><td>the session's own declared tools (<code>smTools</code>)</td><td>yes, as a fork does; a name clash with the called agent's tools refuses the tail call</td></tr>
+<tr><td>narrowings saved with <code>derive_agent</code></td><td>only when the target is <code>self</code></td></tr>
+<tr><td>execution mode</td><td>yes</td></tr>
+<tr><td>running background tool calls</td><td>no: see §5.5</td></tr>
+</table>
+<p>There is no automatic summary in a plain tail call. Summarising is what
+compaction adds (§6).</p>
+<h4 id="54-the-archive">5.4 The archive</h4>
+<p>An ordinary stored session: the old turns, the old agent, relation
+<code>archive</code>, <code>smParent</code> set to the live session (so it is found by a parent
+query and deleted with it), and <code>forkedFromSessionId</code> pointing at the live
+session. The live session’s body gains <code>continuedFrom</code>, the newest archive’s
+id (an optional JSON field, so no migration); archives chain the same way,
+which gives the whole history in order.</p>
+<p>An archive is read-only: the runner refuses messages, mail, resumes and tail
+calls on it (<code>409 archived</code>). To go back to an earlier state, <strong>fork the
+archive</strong>: <code>forkSession</code> works on it as on any session and gives a normal,
+runnable one. That is the undo for a tail call and for a compaction.</p>
+<p>Archives are hidden from default listings (§7.1).</p>
+<h4 id="55-restrictions">5.5 Restrictions</h4>
+<ul>
+<li>The tail call must be the only tool call of its LLM turn. Otherwise it
+returns an error and the other calls run normally.
+</li>
+<li>The session must have no running background tool call. Otherwise the call
+returns an error naming them, unless it passes <code>&quot;abandon_calls&quot;: true</code>, in
+which case they are cancelled: a result arriving in a context that never
+made the call helps nobody.
+</li>
+<li>The target is a helper whose reference allows <code>tail</code>, or <code>self</code> through
+compaction (§6). After the swap, the session’s helpers are the called
+agent’s own.
+</li>
+<li>A sealed session can be tail-called by its own agent (the call is the
+agent’s, not a client’s); the HTTP route below follows the seal rules.
+</li>
+</ul>
+<h4 id="56-the-same-operation-for-clients">5.6 The same operation for clients</h4>
+<p><code>POST /v1/sessions/:id/continue {&quot;agent&quot;?, &quot;prompt&quot;, &quot;params&quot;?}</code> (a
+<code>ContinueSession</code> command in <code>Protocol</code>): on an idle session, the swap is
+done at once and a run started; on a running one, the control mail is
+posted and applied at the next step boundary. This is “continue with
+another agent” in place, where forking at the head with a new agent does it
+in a copy. Fork stays for branching.</p>
+<h3 id="6-compaction-built-on-c">6. Compaction, built on (c)</h3>
+<p>Compaction is a tail call of an agent into itself whose prompt is a summary.
+Because it is (c), it keeps the session id, the mail, the helpers and the
+parameters, and the full history stays in an archive that can be forked.</p>
+<p>Three triggers:</p>
+<ol>
+<li>
+<p><strong>By the model.</strong> A System Toolbox capability <code>compact</code>:
+<code>{&quot;summary&quot;: &quot;...&quot;}</code>. The model writes what it needs to keep; the runtime
+does <code>ContinueAs self</code> with it. Subject to §5.5.</p>
+</li>
+<li>
+<p><strong>By the runner, on a threshold.</strong> An agent option:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;compaction&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;trigger&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;contextBytes&quot;</span><span class="fu">:</span> <span class="dv">400000</span> <span class="fu">},</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>                  <span class="dt">&quot;summarizer&quot;</span><span class="fu">:</span> <span class="st">&quot;self&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>                  <span class="dt">&quot;instructions&quot;</span><span class="fu">:</span> <span class="st">&quot;Keep decisions, open tasks, file paths.&quot;</span> <span class="fu">}</span> <span class="fu">}</span></span></code></pre></div></div><p>At a step boundary where the next thing would be an LLM completion and no
+tool call is running, when the session is over the threshold
+(<code>sessionTotalBytes</code>, from the <code>StepByteUsage</code> each turn already
+carries), the runner:</p>
+<ol>
+<li>obtains a summary: <code>&quot;summarizer&quot;: &quot;&lt;helper slug&gt;&quot;</code> is a mode (a) call
+of that helper with the rendered conversation; <code>&quot;self&quot;</code> is one
+completion of the current agent over its own turns plus the
+instructions, with no tools;
+</li>
+<li>does <code>ContinueAs self</code>, reason <code>compaction</code>. The new first turn is the
+header, the summary, and whatever was still unanswered at the head:
+the last user message verbatim, or the pending tool results as the
+summariser rendered them.
+</li>
+</ol>
+<p>A summary that fails or comes back empty cancels the compaction: the run
+goes on uncompacted, an event says so, and the next attempt waits until
+the session has grown by a tenth again.</p>
+</li>
+<li>
+<p><strong>By the user.</strong> <code>POST /v1/sessions/:id/continue {&quot;compact&quot;: true}</code>, a
+key in the TUI, a button in the web UI: the same as 2, on demand.</p>
+</li>
+</ol>
+<p>A token threshold (from provider usage) can join <code>contextBytes</code> later; bytes
+come first because they are already measured.</p>
+<h3 id="7-events-listing-clients">7. Events, listing, clients</h3>
+<h4 id="71-sessionmetarelation">7.1 <code>SessionMeta.relation</code></h4>
+<p>A new stored column, <code>relation</code>, on SQLite and Postgres (closes G8): <code>call</code>,
+<code>detached</code>, <code>archive</code>, or null for a root session and for rows that predate
+it (a null with a parent reads as <code>call</code>). It appears in the session JSON
+(<code>&quot;relation&quot;: &quot;detached&quot;</code>). <code>SessionQuery</code> gains a relation filter;
+<code>GET /v1/sessions</code> and <code>list-sessions</code> leave archives out unless
+<code>include_archived</code> is set.</p>
+<h4 id="72-events">7.2 Events</h4>
+<ul>
+<li><code>session.created</code> carries the meta, so the relation with it. Enough for
+mode (b).
+</li>
+<li><code>subcall.started</code>, <code>subcall.completed</code>, <code>subcall.failed</code>: mode (a) only,
+unchanged.
+</li>
+<li>New <code>session.continued</code>: <code>{session_id, archive, from_agent, to_agent, reason}</code>, on the session’s feed and the owner-wide one. Followed by the
+usual <code>session.updated</code> with the new head turn.
+</li>
+<li>Helper reports and <code>message_parent</code> mail are in the turns (<code>userMail</code>), as
+all mail is.
+</li>
+</ul>
+<h4 id="73-tui">7.3 TUI</h4>
+<ul>
+<li>A detached child already gets a conversation (<code>handleSessionCreated</code>). It
+is tagged <code>detached</code>, stays in the list after the parent’s turn ends, and
+the user can open it and type into it (that is <code>user</code> mail to the child).
+</li>
+<li>Archives get no conversation. A conversation that has some shows
+<code>continued xN</code> in its header, with a key to open an archive read-only.
+</li>
+<li>On <code>session.continued</code> the conversation’s turns are reloaded and a
+separator line names the previous and the new agent.
+</li>
+<li>Keys: “continue with agent…”, “compact” (§5.6, §6).
+</li>
+</ul>
+<h4 id="74-serve-web-ui">7.4 Serve web UI</h4>
+<p>Minimal, and a delivery of its own (§8): children indented under their parent in the
+sidebar with a <code>detached</code> badge, a “history (N)” link listing a session’s
+archives, a separator on <code>session.continued</code>, a “compact” button.</p>
+<h4 id="75-session-print">7.5 <code>session-print</code></h4>
+<p>Prints the <code>continuedFrom</code> link; <code>--with-archives</code> prints the chain, oldest
+first.</p>
+<h4 id="76-front-ends">7.6 Front-ends</h4>
+<table>
+<tr><th></th><th>(a) <code>return</code></th><th>(b) <code>detached</code></th><th>(c) <code>tail</code></th></tr>
+<tr><td>agents-server, TUI (runner)</td><td>as today</td><td>all of §4, durable</td><td>all of §5</td></tr>
+<tr><td><code>agents-exe run</code>, MCP server</td><td>as today, in-tool</td><td>in memory, dies with the root, reports in memory</td><td>root session: <code>Session.Loop</code> handles <code>ContinueAs</code>; an in-tool nested helper: refused with a clear error (not planned, §8)</td></tr>
+</table>
+<h3 id="8-what-stays-unchanged-and-the-build-plan">8. What stays unchanged, and the build plan</h3>
+<p>Unchanged: agent files without the new keys behave and look exactly as today
+(same tool schemas, same events); mode (a) in every front-end; the mailbox,
+its bounds, scopes and hops; <code>send-message</code>, <code>wait</code>, <code>watch-session</code>,
+<code>send-to-tool-call</code>; <code>toolCallPolicyConfig</code>; fork; <code>subcall.*</code> events;
+<code>SessionStatus</code> (no new status: <code>archive</code> is a relation).</p>
+<h4 id="build-plan-three-deliveries">Build plan: three deliveries</h4>
+<p>The owner asked for few, substantial deliveries rather than many small
+increments. Each delivery below is one PR, a feature that is usable on its
+own when it merges, with its documentation
+(<code>documentation/agents-server.md</code>, <code>documentation/async-tool-calls.md</code>,
+<code>documentation/OS-API.md</code>, CHANGELOG) and its tests in the same PR.</p>
+<p><strong>Delivery 1: detached helpers, end to end (mode (b)).</strong> Closes G1 to G8.</p>
+<p>Ships:</p>
+<ul>
+<li>the mail fixes everything else stands on: lineage-aware <code>senderWakeKind</code>,
+and on the server a run started when agent mail reaches an idle session,
+under <code>wakeOn</code> (§4.4);
+</li>
+<li>the decoration: <code>call-modes</code>, <code>helperCallModes</code>, the <code>mode</code> argument (§2);
+</li>
+<li><code>detached</code> on the runner hook without the waiter, the result JSON, the
+child’s header, <code>maxDetachedHelpers</code> (§4.1, §4.2);
+</li>
+<li>the <code>relation</code> column on SQLite and Postgres, in the session JSON and as a
+listing filter (§7.1);
+</li>
+<li><code>message_parent</code> and <code>helpers</code>, interrupts both ways, hops from the mail
+folded into the run (§4.3);
+</li>
+<li><code>HelperReport</code> at run end and the <code>report</code> key (§4.5);
+</li>
+<li>lifetime: <code>cancel_running</code> on delete, deleting a detached child under a
+running parent, narrowing persisted and failing closed, for call children
+too (§4.6);
+</li>
+<li><code>spawn-session</code> moved onto the same path;
+</li>
+<li>the TUI (the <code>detached</code> tag, reports and interrupts rendered) and
+<code>session-print</code>;
+</li>
+<li><code>agents-exe run</code>: the same mode in memory, with narrowing and helpers at
+any depth.
+</li>
+</ul>
+<p>Tested by:</p>
+<ul>
+<li>unit tests: <code>senderWakeKind</code> over lineages; the scope and interrupt
+permission of <code>message_parent</code> (parent yes; grandparent and sibling no);
+hops; the <code>call-modes</code> parser and the tool schema (unchanged when the list
+is <code>[&quot;return&quot;]</code>); <code>HelperReport</code> rendering and its JSON round trip;
+</li>
+<li>runner tests with a scripted LLM, on SQLite and on Postgres where the
+suite has it: a parent calls a helper detached and ends its turn, the
+child’s report wakes the idle parent, the parent answers with <code>helpers send</code>, the child wakes; an interrupt in each direction against a recipient
+that is in a completion, on attached calls, in <code>wait</code>, and idle; a parent’s
+<code>cancelRun</code> leaves the child running; delete with and without
+<code>cancel_running</code>; the limit; a restart in the middle (recovery, narrowing
+restored, <code>narrowing_lost</code> when a secret part is gone); both migrations on
+a database from before;
+</li>
+<li>one end-to-end run against the local test agent (<code>localdev-agents/</code>): two
+real agents holding a short detached exchange through agents-server, and
+the same through <code>agents-exe run</code>.
+</li>
+</ul>
+<p><strong>Delivery 2: tail calls and compaction (mode (c)).</strong> Closes G9.</p>
+<p>Ships:</p>
+<ul>
+<li><code>ContinueAs</code> control mail, <code>Host.Runner.continueSession</code>, archives
+(relation <code>archive</code>, <code>continuedFrom</code>), <code>session.continued</code>, the
+restrictions (§5.1 to §5.5);
+</li>
+<li><code>mode: &quot;tail&quot;</code> on <code>prompt_agent_&lt;slug&gt;</code>;
+</li>
+<li><code>POST /v1/sessions/:id/continue</code>, the <code>ContinueSession</code> command, archives
+left out of default listings (§5.6, §7.1);
+</li>
+<li>compaction with its three triggers: the <code>compact</code> capability, the
+<code>compaction</code> agent option with a summariser, the user’s request (§6);
+</li>
+<li>the TUI: turns reloaded with a separator on <code>session.continued</code>,
+<code>continued xN</code> and the read-only archive view, the “continue with
+agent…” and “compact” keys; <code>session-print --with-archives</code>;
+</li>
+<li><code>agents-exe run</code>: tail calls and compaction of the root session
+(<code>Session.Loop</code>). A tail call from a helper that runs in-tool stays
+refused with a clear error; it is not planned, since such a helper runs as
+a real session wherever the runner is.
+</li>
+</ul>
+<p>Tested by:</p>
+<ul>
+<li>unit tests: the parameter carry-over rule, the header, the restriction
+checks, the archive id being stable, the threshold arithmetic;
+</li>
+<li>runner tests with a scripted LLM: a tail call into another agent (the
+session id is unchanged, an <code>awaitRun</code> started before the call gets the
+called agent’s answer, the archive holds the old turns and refuses a
+message); a mode (a) child that tail-calls and still returns to its
+caller; mail and a detached helper’s report arriving across the swap; a
+crash between the archive write and the session write, then recovery; a
+tail call refused with a background call running, and accepted with
+<code>abandon_calls</code>; a fork of an archive running normally; compaction by
+each trigger, a failing summariser leaving the run untouched, the last
+user message kept verbatim;
+</li>
+<li>one end-to-end run against the local test agent: a long session compacted
+by the threshold, which then still answers a question about its early
+turns from the summary.
+</li>
+</ul>
+<p><strong>Delivery 3: the serve web UI.</strong> The one part that stands alone: other
+code (<code>AgentsServer/UI.hs</code>), other tests, and nothing above waits for it.</p>
+<p>Ships: children under their parent in the sidebar with a <code>detached</code> badge,
+a “history (N)” link to a session’s archives, a separator on
+<code>session.continued</code>, “compact” and “continue with agent” buttons (§7.4).</p>
+<p>Tested by: whatever the page script is tested with today, plus a manual
+pass in a browser over a session with a detached helper and a compacted
+one.</p>
+<p>Delivery 2 needs from Delivery 1 only the <code>relation</code> column and the <code>mode</code>
+argument, so it builds on top of it rather than beside it. Delivery 3 comes
+after both.</p>
+<h3 id="9-questions-for-the-owner-as-decided">9. Questions for the owner, as decided</h3>
+<p>Decided by the owner on 2026-12-07. Each answer is the one this spec
+recommended, except 5 and 18.</p>
+<ol>
+<li><strong>Where does the decoration live?</strong> Decided: both. The reference (or
+<code>helperCallModes</code>) lists the allowed modes, the call’s <code>mode</code> argument
+picks one, the first listed is the default, and the default list is
+<code>[&quot;return&quot;]</code> so existing agents and their tool schemas do not change.
+</li>
+<li><strong>Mode names.</strong> Decided: <code>return</code>, <code>detached</code>, <code>tail</code>.
+</li>
+<li><strong>Are the tools of mode (b) injected, or must the agent file list
+capabilities?</strong> Decided: injected (<code>message_parent</code> for the child,
+<code>helpers</code> and <code>wait</code> for the parent), because the mode is unusable
+without them and the addresses are fixed. <code>send-message</code> stays for
+everything else.
+</li>
+<li><strong>Does a detached child’s final answer go to the parent by itself?</strong>
+Decided: yes, a <code>HelperReport</code> at each run end, so any agent works
+detached without knowing about mail; <code>&quot;report&quot;: &quot;none&quot;</code> turns it off.
+</li>
+<li><strong>May a child interrupt its parent?</strong> Decided: yes, both ways (the
+recommendation was no). A detached child may interrupt its direct parent
+through <code>message_parent</code>, for instance to ask it a question, which fits
+with question 4; the parent may interrupt its child. See §4.3.
+</li>
+<li><strong>Does child mail start a run on an idle parent by default?</strong>
+Decided: yes, it is what <code>wakeOn</code>’s default (<code>child</code> included)
+already says; it costs a completion per burst of mail, and an agent can
+remove <code>child</code> from <code>wakeOn</code>.
+</li>
+<li><strong>The parent’s run is cancelled: what of its detached children?</strong>
+Decided: they keep running on the server and the TUI (they are
+sessions of their own; <code>helpers stop</code>, the user, or deletion stops them).
+In <code>run</code> they die with the process, as today.
+</li>
+<li><strong>Deleting a parent whose detached children are running.</strong> Decided:
+keep refusing by default, add <code>cancel_running</code> to cancel them first; the
+TUI and the web UI ask and then pass it.
+</li>
+<li><strong>A narrowed detached child after a restart.</strong> Decided: persist the
+non-secret narrowing; when a secret part is lost, the child fails with
+<code>narrowing_lost</code> instead of running wider. Call children, which run
+un-narrowed in that case today, fail closed too, in Delivery 1.
+</li>
+<li><strong>Limits.</strong> Decided: 8 live detached children per parent
+(<code>maxDetachedHelpers</code>), no time limit, budgets left to
+<code>todos/buckette-integration.md</code>.
+</li>
+<li><strong>Mode (c): same session id, or a new linked session?</strong> Decided: the
+same id, with the old turns moved to an archive. Everything that points
+at a session (waiters, mail, helpers, owner, token, secrets) keeps
+working, and a tail-called mode (a) child still returns to its caller.
+The alternative (end the session, start a linked one) makes every
+client follow a redirect.
+</li>
+<li><strong>Mode (c): what is carried over?</strong> Decided: only the call’s <code>what</code>
+and a generated header pointing at the archive; parameters by name;
+nothing summarised automatically. Summaries belong to compaction.
+</li>
+<li><strong>Mode (c) with background calls running.</strong> Decided: refuse, unless
+the call passes <code>abandon_calls</code>, which cancels them.
+</li>
+<li><strong>The archive.</strong> Decided: a read-only child session (relation
+<code>archive</code>), hidden from default listings, deleted with its session, no
+retention rule of its own; forking it is the undo.
+</li>
+<li><strong>Does the session ever go back to the original agent after a tail
+call?</strong> Decided: no. Later user messages go to the called agent;
+going back is <code>POST .../continue</code> with the first agent, or a fork of the
+archive.
+</li>
+<li><strong>Compaction trigger and summariser.</strong> Decided: bytes first
+(<code>contextBytes</code>, already measured), tokens later; <code>summarizer</code> is <code>self</code>
+by default or a helper’s slug; the last unanswered user message is kept
+verbatim; a failed summary cancels the compaction.
+</li>
+<li><strong><code>spawn-session</code>.</strong> Decided: keep the capability, implemented on
+the mode (b) path, so it gains narrowing, the header and reports.
+</li>
+<li><strong>Build order.</strong> Decided: three deliveries instead of nine phases (the
+owner asked for few, substantial increments): detached helpers end to
+end, then tail calls with compaction, then the web UI. See §8.
+</li>
+</ol>
+<h3 id="10-as-built">10. As built</h3>
+<h4 id="delivery-1">Delivery 1</h4>
+<p>Built as §8 says (projectz feature 8fe2aa75), documented in
+<code>documentation/agents-server.md</code> (Detached helpers). Where the build differs
+from the text above, or had to decide something the text left open:</p>
+<ol>
+<li><strong>Tool names.</strong> The two tools are <code>io_helpers</code> and <code>io_message_parent</code> in
+a tool list, since every built-in tool carries the <code>io_</code> prefix
+(<code>io_prompt_agent_&lt;slug&gt;</code> does). The header and the call’s note use those
+names.
+</li>
+<li><strong><code>wait</code> is an operation of <code>helpers</code>.</strong> §4.3 says an agent with <code>helpers</code>
+gets <code>wait</code> too. System Toolbox capabilities are not tools of their own
+(they are values of one <code>system_info</code> tool’s <code>capability</code> argument), so
+one cannot be injected alone: <code>helpers {&quot;op&quot;: &quot;wait&quot;, &quot;timeout_seconds&quot;?}</code>
+does the same thing (<code>wait {&quot;for&quot;: &quot;mail&quot;}</code>).
+</li>
+<li><strong><code>tail</code></strong> is accepted in <code>call-modes</code> and refused when called, with a
+message naming Delivery 2.
+</li>
+<li><strong>Reports carry hops too.</strong> §4.3 gives the hop rule for <code>helpers send</code> and
+<code>message_parent</code> only. A report is the helper’s answer to its parent’s
+mail, so without hops on it a parent answering every report would never
+meet the limit. <code>runMailHops</code> applies to all three.
+</li>
+<li><strong>Which mail wakes an idle session.</strong> Mail from another session
+(<code>AgentMessage</code> sent <code>FromSession</code>) and <code>HelperReport</code>. <code>AgentMessage</code>
+posted by a user over <code>POST /v1/sessions/:id/mail</code>, and the mail a
+service process posts, keep the rule they had (a paused session only).
+</li>
+<li><strong>Mail that arrives as a run ends.</strong> A run that stops <code>idle</code> looks at its
+mailbox once more after releasing the session, and starts again when
+waking mail is unread: mail accepted after the run’s last receive point
+would otherwise wait for the next message.
+</li>
+<li><strong><code>cancel_running</code></strong> is the delete mode <code>DeleteCancellingRuns</code> in the
+protocol (<code>?cancel_running=true</code> over HTTP). It cancels every run below
+the session, not only those of detached helpers (a detached helper’s own
+call children run with it), and it does not report those stops to the
+session being deleted.
+</li>
+<li><strong>A session a client creates under a parent</strong> (<code>POST /v1/sessions</code> with
+<code>parent</code>, <code>Runner.spawnSession</code>) is recorded <code>detached</code>, with <code>report: none</code> and no header: it is a session of its own, and nothing asked for
+its answers.
+</li>
+<li><strong>Storage.</strong> Two columns, <code>relation</code> and <code>helper_call</code> (JSON: the
+non-secret bindings and <code>with</code> values, whether a secret part existed, the
+report mode), in one migration per database. A session whose narrowing
+has a secret part stays in memory as before (it is not evicted); one
+without is evicted and rebuilt from <code>helper_call</code>.
+</li>
+<li><strong>A helper session’s agent is found through its parent.</strong> The runner
+used to look a session’s agent up by slug among the host’s root agents,
+so a message, a resume or a wake on a child whose agent is only a helper
+failed once its live state was gone. It is now resolved in the parent
+session’s agent tree first.
+</li>
+<li><strong><code>helpers list</code></strong> gives session id, agent, status and unread reports;
+last activity is left to <code>helpers status</code> (status, turn count, start of
+the last answer).
+</li>
+<li><strong><code>agents-exe run</code>.</strong> After each run the helper’s thread waits for mail
+and runs again on it; <code>helpers stop</code> ends the thread for good, since
+there is no stored session to start again.
+</li>
+<li><strong>Depth.</strong> §4.6 says the depth of detached helpers starting detached
+helpers is bounded by the call-stack depth. Under the runner every
+session’s agent is the root of its own call stack, so that bound does
+not apply (it does not apply to returning calls either). Only
+<code>maxDetachedHelpers</code> per session bounds the tree today. Left open.
+</li>
+<li><strong>TUI.</strong> The TUI has no delete action, so nothing there asks about
+<code>cancel_running</code>. The web UI is Delivery 3.
+</li>
+<li><strong>Tests.</strong> The interrupt tests cover a recipient inside <code>wait</code> and an
+idle one, in both directions, and the permission (parent yes,
+grandparent and sibling no). A recipient in a completion or on attached
+calls is covered by the mailbox’s own R3a and R4 tests: the mail is
+ordinary <code>Interrupt</code> mail once it is accepted.
+</li>
+</ol>
+<h4 id="delivery-2">Delivery 2</h4>
+<p>Built as §8 says (projectz feature 3f488af5), documented in
+<code>documentation/agents-server.md</code> (Tail calls and compaction). Where the
+build differs from the text above, or had to decide something the text left
+open:</p>
+<ol>
+<li><strong>The step returns to the driver (the check §5.2 asked for).</strong> It does.
+<code>runStepMSync</code> and <code>runStepMAsync</code> each do one thing per call: a user turn
+(the tool calls run, the turn is added, the step returns) or one
+completion. Their inner <code>go</code> loops only to ask a completion again after an
+<code>Interrupt</code> cancelled it (R4). So the step that executes a tail call is
+back in <code>runLoop</code> (or <code>Session.Loop</code>) before any completion, and no early
+return was needed.
+</li>
+<li><strong>The request carries an id, not the envelope’s.</strong> §5.2 derives the
+archive’s id from the control envelope’s id. <code>ContinueRequest</code> has its own
+<code>crId</code> (the tool gets it back and records it in its result), and the
+archive’s id is a UUIDv5 of the session id and that id. Same property:
+writing the archive twice is harmless.
+</li>
+<li><strong>Unread mail goes into the new first turn.</strong> §5.2 moves the cursor “past
+the control envelope”. A request can sit behind other unread mail, and a
+new frame’s first step is a completion, not a receive point, so the swap
+reads everything unread and folds it into the first user turn: what a
+person, another session or a watch sent is rendered after the prompt, and
+what belonged to the old frame’s tool calls is read past. The mail that
+was read at the same receive point as the tail call’s own result (no model
+saw it) is carried the same way.
+</li>
+<li><strong><code>ContinueAs</code> requests are remembered per run.</strong> <code>applyControlMail</code>
+leaves the cursor where it is when the unread batch mixes control and
+other mail, so a request could be seen twice. Both drivers keep the ids
+they acted on.
+</li>
+<li><strong>A tail call lost after a restart.</strong> Only a call whose narrowing has a
+part (bindings, <code>with</code>) is lost with the process (<code>crLive</code>): its recorded
+result is replaced by an error and the run goes on in the old frame, as
+§5.2 says. A call with no narrowing, a <code>compact</code> and a client’s request
+are redone on recovery (the helper is found again by its slug).
+</li>
+<li><strong>A client’s continue is always control mail.</strong> §5.6 says an idle session
+is swapped at once. It gets the control mail and a run, whose first act
+is the swap: one code path, and the same result. A client’s request (and
+the runner’s own compaction) is refused while tool calls run in the
+background, with a <code>compaction.skipped</code> event; there is no <code>abandon_calls</code>
+on the route.
+</li>
+<li><strong>A compaction on request also runs.</strong> After any swap the session’s head
+is a user turn, which is not a state a message can be posted to, so the
+run goes on to a completion: for a compaction with nothing left to answer
+the first message ends with “Go on from this summary. If nothing is left
+to do, say so in one line.”, and the model’s one-line answer leaves the
+session idle.
+</li>
+<li><strong>The summariser reads the conversation as text.</strong> §6 says <code>&quot;self&quot;</code> is a
+completion “over its own turns”. It is one completion with the agent’s
+system prompt, no tools, and one user message: the instructions and the
+conversation rendered as text (tool results cut at 4000 characters). A
+helper summariser gets the same message. Sending the turns themselves
+with an empty tool list is refused by some providers, and a helper needs
+the text anyway. The pending tool results at the head are in that text,
+which is how “as the summariser rendered them” is met.
+</li>
+<li><strong>The threshold.</strong> <code>sessionTotalBytes</code> counts the system prompt and the
+tools once per user turn, so it grows faster than the context. A session
+of one turn is never compacted (a first message over the threshold would
+loop). After a failure the floor is the size it failed at plus a tenth; a
+successful swap clears it.
+</li>
+<li><strong>Compaction keeps the agent as it is.</strong> A session that continues with
+the agent it has is not rebuilt: its narrowing, its secret parameters and
+its async engine stay. Only a change of agent rebuilds (<code>newAgent</code>, the
+old mailbox kept, the old engine shut down).
+</li>
+<li><strong>Finding the called agent again.</strong> After a tail call a session’s
+<code>smAgent</code> is a helper of the agent it had, which neither its parent nor
+the host may know. <code>agentNodeFor</code> now also looks in the tree of the agent
+the session’s archive records (and an archive is resolved through the
+lineage of its live session). Without it a tail-called session could not
+run again after a restart or an eviction.
+</li>
+<li><strong>A fork of an archive</strong> takes the parent of the live session, not the
+session itself, and no relation: it stands where the session stood.
+</li>
+<li><strong>Listing.</strong> <code>SessionQuery</code> gains <code>sqHideArchives</code>, off in
+<code>allSessionsQuery</code> (the runtime uses it to find everything below a
+session, archives included) and on in what <code>GET /v1/sessions</code> and the
+TUI’s History list ask, unless <code>include_archived</code> is set. A query that
+asks for <code>relation=archive</code> gets them either way. No <code>session.created</code>
+is emitted for an archive: <code>session.continued</code> names it.
+</li>
+<li><strong>Errors.</strong> <code>409 archived</code> (<code>SessionArchived</code>) and <code>422 continue_refused</code> (<code>ContinueRefused</code>, e.g. no prompt); an unknown agent
+is <code>404 unknown_agent</code>. A second event, <code>compaction.skipped</code>, says a
+compaction or a continue was asked and not done.
+</li>
+<li><strong>Sealed sessions.</strong> A tail call is the agent’s own, so the seal does
+not apply. The route is not among the few a session token may call.
+</li>
+<li><strong>Parameters.</strong> The session’s values are kept when the called agent
+declares their names, and the call’s <code>with</code> is laid over the built agent
+(as for any helper call), not written into the session’s values. The
+message-scope values a run was started with are not carried into the new
+agent.
+</li>
+<li><strong>TUI.</strong> The separator is the status line (<code>──── tail call: @lead → @writer ────</code>) and the <code>[continued from session ...]</code> line that starts
+the new frame’s first message; the conversation view has no line of its
+own between turns. <code>[continued xN]</code> counts the archives the TUI saw on
+<code>session.continued</code>; a session opened from History knows its newest
+archive only. “continue with agent…” takes the agent selected in the
+agent list and the editor’s content, with no dialog.
+</li>
+<li><strong><code>agents-exe run</code>.</strong> <code>runUntilBlockedWith</code> takes a <code>FrameSwitch</code>; the
+root’s archives are stored with the session store (<code>conv.&lt;id&gt;.json</code>),
+which is where <code>session-print --with-archives</code> looks. The compaction
+triggers there are the model and the threshold. The MCP server and the
+<code>session</code> CLI do not install the hook: a tail call there is refused with
+the same clear error as an in-tool helper’s.
+</li>
+<li><strong>Tests.</strong> As §8 lists, with a scripted LLM on SQLite
+(<code>test/TailCallTests.hs</code>), the route in <code>agents-server-tests</code>, the
+listing rule on Postgres. The crash is staged from its outcome (the
+archive written, the request unread, the session marked running) and
+then recovered by a fresh runner. The end-to-end run against the local
+test agent used the user’s trigger and a client’s continue: the threshold
+and a model’s tail call need keys in an agent file, and the local agent
+file may not be copied; both are covered by the scripted tests.
+</li>
+</ol>
+<h4 id="delivery-3">Delivery 3</h4>
+<p>Built as §8 says (projectz feature d6d61a2d), in <code>AgentsServer/UI.hs</code>, with
+no change to the API. Documented in <code>documentation/agents-server.md</code>
+(Finding your way around). Where the build differs from the text above, or
+had to decide something the text left open:</p>
+<ol>
+<li><strong>Children are fetched through their parent.</strong> An authenticated caller’s
+<code>GET /v1/sessions</code> has only the sessions it owns, and a helper’s session
+has no owner. So after the plain listing the page asks
+<code>GET /v1/sessions?parent=&lt;id&gt;</code> for each session not already known as a
+child, then for what that found, three levels down: one request per
+top-level entry at each re-listing (at most 50, the listing’s limit).
+Deeper helpers are not shown under their parent. A lineage query in one
+request would be an API change, left out of this delivery. An update for
+a session the list does not show re-lists once, not at each of its turns.
+</li>
+<li><strong>Which children.</strong> All of them, <code>call</code> children too (they were already
+in an unauthenticated listing), newest first under their parent; only
+<code>detached</code> ones carry a badge. Archives never appear in the sidebar.
+</li>
+<li><strong>The separator is not only an event.</strong> §7.4 says “a separator on
+<code>session.continued</code>”. A session with <code>continuedFrom</code> always shows the
+line at the top of its conversation, with a link to the earlier turns,
+so it is there after a reload. The reason and the two agents (<code>api: @lead → @writer</code>) are on it only when the page saw the event, since the
+session JSON does not record them.
+</li>
+<li><strong>Archives are a view, not a conversation.</strong> “history (N)” replaces the
+conversation by the list, and an archive by its turns with a banner; the
+message box and the two buttons are hidden meanwhile, and the live
+session’s events do not redraw over it. An archive’s own line leads to
+the archive before it. <em>Fork from here</em> is on the archive (§5.4’s undo);
+the page had no fork action before.
+</li>
+<li><strong>“Continue with agent” has no dialog of its own.</strong> As in the TUI (item
+17 of Delivery 2): the agent is the one chosen in the sidebar’s list, so
+one of the server’s agents and not a helper of the session’s agent, and
+the prompt is the message box’s text. The parameter inputs filled in for
+that agent are sent as <code>params</code>. It asks for a confirmation; “compact”
+does not (nothing is lost either way, but a continue changes who
+answers).
+</li>
+<li><strong><code>compaction.skipped</code></strong> is shown as a line in the conversation and kept
+across redraws until the next message or the next <code>session.continued</code>.
+</li>
+<li><strong>No delete, so no <code>cancel_running</code> question.</strong> §9 decision 8 has the web
+UI ask before deleting a parent whose detached helpers run. The page has
+no delete action (as the TUI, item 14 of Delivery 1), so nothing asks.
+</li>
+<li><strong>Tests.</strong> The page script is tested as it was: <code>uiPageTest</code> looks for
+what the page must contain, now with the lineage, archive, compact,
+continue and event handlers, and checks that the script’s brackets
+balance. The browser pass was driven, not only manual: headless Firefox
+over WebDriver BiDi against a mock of the API that lists as an
+authenticated server does (roots only, children by <code>parent</code>), over a
+session with a detached helper (and a helper of that helper) and a
+compacted one, at 1200 and 390 pixels wide. The scripts are not in the
+repository (they need a browser and node); the PR lists what they
+checked.
+</li>
+</ol>
+<h3 id="related-docs">Related docs</h3>
+<p><code>todos/session-mailbox.md</code> (mail, receive points, <code>wakeOn</code>, scopes, D10 to
+D12), <code>todos/os-as-standalone-server.md</code> (sub-agents as sessions, the runner
+protocol), <code>todos/async-tool-calls.md</code>, <code>todos/tool-partial-application.md</code>
+(narrowing, fork with parameters), <code>todos/bash-tools-v2.md</code> (the <code>processes</code>
+tool, processes owned by a session), <code>todos/buckette-integration.md</code>
+(sub-agent budgets), <code>documentation/agents-server.md</code>.</p>
+</section></div><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>
