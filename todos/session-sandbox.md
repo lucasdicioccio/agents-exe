@@ -912,9 +912,10 @@ Tested by:
   of them where a session installs a package, idles past the timer, and
   uses it after the restore.
 
-If the work is too large for one PR, the implementer may open two in the
-order above. It stays one delivery: one feature, one brief, and the
-reminder below fires once, at the end.
+The core delivery lands as a single PR; stacked commits inside it are
+allowed. The owner decided this to avoid past mistakes with too granular
+work. It is one delivery: one feature, one brief, and the reminder below
+fires once, at the end.
 
 **Future work, not planned.** Nothing below is filed or scheduled. Each
 would be specified when the owner asks for it. The core delivery keeps
@@ -945,7 +946,7 @@ implemented, to ping the Discord thread
 <https://discord.com/channels/274539255248977920/1405951198548332676/1580251550843150347>.
 The core delivery's feature carries that sentence in its brief. Its
 implementer opens a developer escalation to the owner when the delivery's
-PR merges (the last one, if it took two), with `projectz escalate`, the
+PR merges, with `projectz escalate`, the
 reason "session sandboxes are implemented: ping the Discord thread" and
 the link above. It is the last step of the core delivery. It is a
 reminder, so it blocks no other feature: its target is the delivery
