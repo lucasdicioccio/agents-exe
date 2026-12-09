@@ -12,7 +12,7 @@
 
 =base:topic.json
 {"topics":["docs"]
-,"keywords":["documentation", "guide", "reference", "architecture", "tools", "server", "tui"]
+,"keywords":["documentation", "guide", "reference", "architecture", "tools", "server", "tui", "sandbox"]
 }
 
 =base:social.json
@@ -73,6 +73,10 @@ to help you choose where to start.
 
 - [**Session management**](/docs-sessions.html): turns, storage, and
   resuming.
+- [**Session sandboxes**](/docs-session-sandboxes.html): a podman
+  container per session, snapshotted when idle, restored on resume, and
+  carried through compactions, forks and helpers. The design is told in
+  [an article](/session-sandboxes-design.html).
 - [**Asynchronous tool calls**](/docs-async-tool-calls.html): deferred and
   background calls, and how a run yields on them.
 - [**Durable workflows how-to**](/docs-durable-workflows-howto.html): the

@@ -1504,7 +1504,8 @@ read before the first agent file is loaded, so load-time checks see them.
 An agent can ask for each of its sessions to carry a whole execution
 environment: a podman container whose life follows the session's
 (`todos/session-sandbox.md`). The agent file says what it needs; the
-operator says how it is provided.
+operator says how it is provided. [session-sandboxes.md](session-sandboxes.md)
+is the guide, with a worked example; this section is the server's side.
 
 ```json
 { "sessionSandbox": {
