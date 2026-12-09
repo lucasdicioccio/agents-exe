@@ -160,6 +160,23 @@ with the line naming the reason and the two agents (`compaction: @lead →
 @lead`), and the history count goes up; a `compaction.skipped` is shown with
 its reason.
 
+**Tool calls.** Each tool call the agent makes is a collapsed `<details>`
+under its reply: the summary names the tool and says how the call went (the
+size of its result, `running`, `deferred`, `failed`, or `error`); opened, it
+shows the call's arguments and its whole result, JSON indented, in a box that
+scrolls rather than cuts. An error is marked in red: a call in state `Failed`,
+a result that is only `{"error": ...}` (how the server reports a tool that
+failed, such as a bash script exiting non-zero), or an MCP result with
+`isError`. Media in a result is named with its type and size, not shown. The
+page takes all of this from the session (`GET /v1/sessions/:id`): a call is
+in an `LlmTurn`'s `llmToolCalls`, and its result in the next turn, in the
+`[call, response]` pairs of a `UserTurn`'s `userToolResponses`, or in the
+`trackedToolCalls` of a `PartialUserTurn` while some calls are still out
+(matched by the call's `id`). So the same view is drawn live, after a reload,
+and for an archive. While the session runs, each turn redraws the
+conversation; the calls you opened stay open and, if you had scrolled up, the
+page keeps your place.
+
 **Attachments.** *Attach* adds files to the next message, up to 20 MB in
 total (the body limit is 32 MiB and base64 adds a third). They are sent as
 the `media` field described under

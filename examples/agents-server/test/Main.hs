@@ -1469,6 +1469,15 @@ uiPageTest = do
               "es.addEventListener('session.continued'"
             , "es.addEventListener('compaction.skipped'"
             , "feed.addEventListener('session.continued', relistSoon)"
+            , -- tool calls: a <details> each, closed by default and kept open
+              -- across redraws, with arguments and results from the next turn
+              "document.createElement('details')"
+            , "d.open = openCalls.has(k)"
+            , "c.userToolResponses"
+            , "c.trackedToolCalls"
+            , "callPart('arguments'"
+            , "o.state === 'Failed'"
+            , "details.call pre{margin:0;padding:8px;max-height:24em;overflow:auto;"
             ]
         -- The script's statements are balanced: a cheap guard against a
         -- literal cut short in the Haskell source.
