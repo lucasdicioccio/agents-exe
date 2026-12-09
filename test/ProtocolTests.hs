@@ -57,7 +57,7 @@ tests =
         , testCase "DeleteMode: DeleteForReal" (roundTrip DeleteForReal)
         , testCase "DeletionPlan" $ do
             sid <- newSessionId
-            roundTrip (DeletionPlan [sid] 2 True)
+            roundTrip (DeletionPlan [sid] 2 True 0 0)
         , testCase "SubscribeScope: OneSession" $ do
             sid <- newSessionId
             roundTrip (OneSession sid)
@@ -335,7 +335,7 @@ replyRoundTripTest = do
         , RReceipt receipt
         , RAgents [agent]
         , RAgent agent
-        , RDeletion (DeletionPlan [sid] 1 False)
+        , RDeletion (DeletionPlan [sid] 1 False 0 0)
         , RUnit
         , RStats (RunnerStats 2 1)
         , RAwait meta True

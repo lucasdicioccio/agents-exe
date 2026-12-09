@@ -28,6 +28,8 @@ module System.Agents.Tools.ScriptService (
     globalProcessRegistry,
     newProcessRegistry,
     handleId,
+    sessionHandles,
+    isFinal,
     handleStatus,
     handleToJSON,
 

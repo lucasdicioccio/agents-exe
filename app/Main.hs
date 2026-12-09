@@ -256,9 +256,9 @@ orchestratorAgent =
         , fileSandboxes = Nothing
         , extraAgents =
             Just
-                [ ExtraAgentRef "openai-assistant" "openai-assistant.json" Nothing Nothing Nothing Nothing
-                , ExtraAgentRef "mistral-assistant" "mistral-assistant.json" Nothing Nothing Nothing Nothing
-                , ExtraAgentRef "ollama-assistant" "ollama-assistant.json" Nothing Nothing Nothing Nothing
+                [ ExtraAgentRef "openai-assistant" "openai-assistant.json" Nothing Nothing Nothing Nothing Nothing
+                , ExtraAgentRef "mistral-assistant" "mistral-assistant.json" Nothing Nothing Nothing Nothing Nothing
+                , ExtraAgentRef "ollama-assistant" "ollama-assistant.json" Nothing Nothing Nothing Nothing Nothing
                 ]
         , skillSources = Nothing
         , autoEnableSkills = Nothing

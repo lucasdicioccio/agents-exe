@@ -433,6 +433,12 @@ data RunnerError
       SessionArchived SessionId
     | -- | A @continue@ request that cannot be done, with the reason.
       ContinueRefused Text
+    | {- | The session's sandbox (@todos/session-sandbox.md@ §8) could not be
+      started or restored (@sandbox_failed@), or lives on another host
+      (@sandbox_elsewhere@): the code and the message. Fail closed: the run
+      does not happen on the host instead.
+      -}
+      SandboxUnavailable Text Text
     | {- | A 'RunnerClient' helper ('System.Agents.Host.Client') got a
       'Reply' of the wrong shape for the 'Command' it sent -- a bug in the
       dispatch table ('inProcessClient'\/a future @httpClient@), not
@@ -470,6 +476,7 @@ runnerErrorCode = \case
     NarrowingLost _ -> "narrowing_lost"
     SessionArchived _ -> "archived"
     ContinueRefused _ -> "continue_refused"
+    SandboxUnavailable code _ -> code
     UnexpectedReply -> "unexpected_reply"
     TransportError _ -> "transport_error"
 
@@ -496,6 +503,7 @@ runnerErrorMessage = \case
     SessionArchived sid ->
         "session " <> showId sid <> " is an archive (the turns a tail call or a compaction replaced): it is read-only, fork it to continue from it"
     ContinueRefused why -> why
+    SandboxUnavailable _ msg -> msg
     UnexpectedReply -> "the runner answered with a reply of the wrong shape for this command"
     TransportError msg -> msg
   where
@@ -546,6 +554,8 @@ runnerErrorFromKnownCode code msg = case code of
     "narrowing_lost" -> Just (NarrowingLost placeholderSessionId)
     "archived" -> Just (SessionArchived placeholderSessionId)
     "continue_refused" -> Just (ContinueRefused msg)
+    "sandbox_failed" -> Just (SandboxUnavailable code msg)
+    "sandbox_elsewhere" -> Just (SandboxUnavailable code msg)
     "unexpected_reply" -> Just UnexpectedReply
     "transport_error" -> Just (TransportError msg)
     _ -> Nothing
@@ -584,6 +594,10 @@ data DeletionPlan = DeletionPlan
     , dpContinuations :: Int
     -- ^ Continuation rows removed, or that would be.
     , dpDryRun :: Bool
+    , dpSandboxInstances :: Int
+    -- ^ Session sandbox instances removed, or that would be.
+    , dpSandboxSnapshots :: Int
+    -- ^ Session sandbox snapshots dropped, or that would be.
     }
     deriving (Show, Eq)
 
@@ -593,6 +607,8 @@ instance Aeson.ToJSON DeletionPlan where
             [ "sessions" .= p.dpSessions
             , "continuations" .= p.dpContinuations
             , "dry_run" .= p.dpDryRun
+            , "sandbox_instances" .= p.dpSandboxInstances
+            , "sandbox_snapshots" .= p.dpSandboxSnapshots
             ]
 
 instance Aeson.FromJSON DeletionPlan where
@@ -601,6 +617,8 @@ instance Aeson.FromJSON DeletionPlan where
             <$> o .: "sessions"
             <*> o .: "continuations"
             <*> o .: "dry_run"
+            <*> (fromMaybe 0 <$> o .:? "sandbox_instances")
+            <*> (fromMaybe 0 <$> o .:? "sandbox_snapshots")
 
 -------------------------------------------------------------------------------
 -- Subscriptions

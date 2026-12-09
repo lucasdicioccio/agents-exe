@@ -15,7 +15,11 @@ import System.Agents.SessionSandbox.Backend (ExecRequest)
 import System.Agents.Tools.ScriptRuntime (Launch, SandboxMechanism (..), ToolRuntimeConfig (..))
 
 data SessionSandboxHook = SessionSandboxHook
-    { sshWrap :: Launch -> IO (Either Text Launch)
+    { sshActive :: IO Bool
+    {- ^ Whether the session has a sandbox now. A session without one runs
+    its tools on the host, exactly as before.
+    -}
+    , sshWrap :: Launch -> IO (Either Text Launch)
     {- ^ Make sure the instance runs, then give the host command that runs
     this launch inside it: its command and arguments, the variables it sets
     on top of the host's environment, and its working directory (the
@@ -24,7 +28,6 @@ data SessionSandboxHook = SessionSandboxHook
     -}
     , sshExec :: ExecRequest -> IO (Either Text Launch)
     -- ^ The same, for a plain command (file operations, MCP servers).
-    , sshWorkdir :: FilePath
     }
 
 {- | The tool runtime configuration for a tool that runs inside an instance

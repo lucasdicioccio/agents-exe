@@ -769,7 +769,11 @@ sandbox that cannot run the tool is the call's error.
 inSessionSandbox :: Maybe ToolExecutionContext -> FilePath -> Launch -> IO (Either RunScriptError Launch)
 inSessionSandbox mCtx path launch = case mCtx >>= ctxSessionSandbox of
     Nothing -> pure (Right launch)
-    Just hook -> either (Left . ScriptRuntimeError path . Text.unpack) Right <$> hook.sshWrap launch
+    Just hook -> do
+        active <- hook.sshActive
+        if not active
+            then pure (Right launch)
+            else either (Left . ScriptRuntimeError path . Text.unpack) Right <$> hook.sshWrap launch
 
 {- | 'prepareLaunch', then 'inSessionSandbox'. Inside a sandbox,
 @runtime.sandbox@ is enforced by bwrap in the instance, and Landlock is
@@ -785,9 +789,8 @@ prepareSandboxedLaunch ::
     [(String, String)] ->
     IO (Either RunScriptError Launch)
 prepareSandboxedLaunch cfg0 mCtx path rt args baseEnv argEnv = do
-    let cfgE = case mCtx >>= ctxSessionSandbox of
-            Nothing -> Right cfg0
-            Just _ -> insideRuntimeConfig cfg0
+    active <- maybe (pure False) (.sshActive) (mCtx >>= ctxSessionSandbox)
+    let cfgE = if active then insideRuntimeConfig cfg0 else Right cfg0
     case cfgE of
         Left problem -> pure (Left (ScriptRuntimeError path (Text.unpack problem)))
         Right cfg -> do

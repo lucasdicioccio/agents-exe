@@ -359,7 +359,7 @@ runnerTest baseUrl = withDatabase baseUrl $ \url -> withSystemTempDirectory "age
                 again <- completeCall runner token (TextResponse "43") True Map.empty
                 again @?= Left (TokenAlreadyCompleted token)
                 plan <- expectRight =<< deleteSession runner sid DeleteForReal
-                plan @?= DeletionPlan [sid] 1 False
+                plan @?= DeletionPlan [sid] 1 False 0 0
                 stores.hsContinuations.csCountSession sid >>= (@?= 0)
                 getSession runner sid >>= \case
                     Nothing -> pure ()

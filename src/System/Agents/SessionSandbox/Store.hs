@@ -209,6 +209,7 @@ instance ToJSON SnapshotRow where
             , "store" .= s.snapStore
             , "location" .= s.snapLocation
             , "kind" .= s.snapKind
+            , "ref" .= s.snapRef
             , "parent" .= s.snapParent
             , "turn_count" .= s.snapTurnCount
             , "reason" .= s.snapReason
@@ -216,6 +217,24 @@ instance ToJSON SnapshotRow where
             , "created_at" .= s.snapCreatedAt
             , "size_bytes" .= s.snapSizeBytes
             ]
+
+instance FromJSON SnapshotRow where
+    parseJSON = Aeson.withObject "SnapshotRow" $ \o ->
+        SnapshotRow
+            <$> o .: "id"
+            <*> o .: "session_id"
+            <*> o .: "backend"
+            <*> o .: "host"
+            <*> o .: "store"
+            <*> o .: "location"
+            <*> o .: "kind"
+            <*> o .: "ref"
+            <*> o .:? "parent"
+            <*> o .: "turn_count"
+            <*> o .: "reason"
+            <*> o .:? "label"
+            <*> o .: "created_at"
+            <*> o .:? "size_bytes"
 
 -- | Durable storage of records and snapshot rows.
 data SandboxStore = SandboxStore

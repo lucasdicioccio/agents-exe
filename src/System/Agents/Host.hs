@@ -246,6 +246,8 @@ data HostTrace
       HostRunnerTrace !Text !SessionId
     | -- | A stored agent that was not loaded, and why.
       HostStoredAgentSkipped !Text !Text
+    | -- | Session sandboxes reconciled at start (@todos/session-sandbox.md@ §8).
+      HostSandboxReconciled !Text
     deriving (Show)
 
 data HostError

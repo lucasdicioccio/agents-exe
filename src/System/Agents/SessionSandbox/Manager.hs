@@ -466,12 +466,13 @@ armIdle mgr sid =
                 Nothing -> pure ()
 
 {- | Apply @idle.then@ to every running sandbox of this host whose timer
-expired (§5.1). The callback says whether a session still holds a
-sandbox up: a run of the owner or of a session sharing it, a background
-call, a live service process. Returns the sessions acted on.
+expired (§5.1). The callback says whether a sandbox is idle: 'Nothing'
+while something holds it up (a run of the owner or of a session sharing
+it, a background call, a live service process), else the owner's turn
+count, recorded with the snapshot. Returns the sessions acted on.
 -}
-idleTick :: SandboxManager -> (SessionId -> SandboxRecord -> IO Bool) -> IO [SessionId]
-idleTick mgr busy = do
+idleTick :: SandboxManager -> (SessionId -> SandboxRecord -> IO (Maybe Int)) -> IO [SessionId]
+idleTick mgr idleTurns = do
     now <- getCurrentTime
     recs <- mgr.smStore.sstList
     failures <- readTVarIO mgr.smIdleFailures
@@ -487,12 +488,11 @@ idleTick mgr busy = do
             , diffUTCTime now ended >= fromIntegral lim.slIdleSeconds
             , backoffOver now (Map.lookup sid failures)
             ]
-    acted <- forM due $ \(sid, r) -> do
-        held <- busy sid r
-        if held
-            then pure Nothing
-            else do
-                res <- idleStep mgr sid ReasonIdle Nothing
+    acted <- forM due $ \(sid, r) ->
+        idleTurns sid r >>= \case
+            Nothing -> pure Nothing
+            Just turns -> do
+                res <- idleStep mgr sid ReasonIdle (Just turns)
                 pure (if res then Just sid else Nothing)
     pure (catMaybes acted)
   where
@@ -682,9 +682,20 @@ forkRecord mgr src dst prefix turnCount reason =
             mgr.smStore.sstPut dst r
             pure (Just (r, note))
   where
+    -- The source's own snapshots and the chain its newest one comes from
+    -- (an archive's snapshot was taken by the session it archives).
     newestAtMost owner limit = do
-        rows <- filter (\s -> s.snapSession == owner && maybe True (\n -> s.snapTurnCount <= n) limit) <$> mgr.smStore.sstSnapshots
-        pure $ case sortOn (Down . (.snapCreatedAt)) rows of
+        rows <- mgr.smStore.sstSnapshots
+        orec <- mgr.smStore.sstGet owner
+        let byId = Map.fromList [(s.snapId, s) | s <- rows]
+            chain = go (8192 :: Int) (orec >>= (.recSnapshot))
+              where
+                go n (Just i) | n > 0, Just s <- Map.lookup i byId = s : go (n - 1) s.snapParent
+                go _ _ = []
+            candidates = [s | s <- rows, s.snapSession == owner] <> chain
+            fits :: SnapshotRow -> Bool
+            fits s = maybe True (\n -> s.snapTurnCount <= n) limit
+        pure $ case sortOn (Down . (.snapCreatedAt)) (filter fits candidates) of
             (s : _) -> Just s
             [] -> Nothing
 
@@ -861,35 +872,33 @@ reconcile mgr = case localBackend mgr of
 -- Tools
 -------------------------------------------------------------------------------
 
-{- | The hook a tool call of this session gets (§9): ensure the instance
-runs, then wrap the command. 'Nothing' when the session has no sandbox.
+{- | The hook the tool calls of this session get (§9): when the session has
+a sandbox, ensure its instance runs, then wrap the command. It reads the
+record at each call, so a session whose record is written after its agent
+was built is covered.
 -}
-hookFor :: SandboxManager -> SessionId -> IO (Maybe SessionSandboxHook)
+hookFor :: SandboxManager -> SessionId -> SessionSandboxHook
 hookFor mgr sid =
-    ownerOf mgr sid >>= \case
-        Nothing -> pure Nothing
-        Just (_, r) -> do
-            hostEnv <- getEnvironment
-            let workdir = r.recSpec.specWorkdir
-                ctxVars = [("AGENT_SANDBOX", "1"), ("AGENT_SANDBOX_WORKDIR", workdir)]
-                withInstance :: (SandboxBackend -> InstanceRef -> Launch) -> IO (Either Text Launch)
-                withInstance k =
-                    ensureRunning mgr sid >>= \case
-                        Left e -> pure (Left (sandboxErrorText e))
-                        Right inst -> case mgr.smHosts.shBackend inst.irHost of
-                            Nothing -> pure (Left (sandboxErrorText (SandboxElsewhere inst.irHost)))
-                            Just b -> pure (Right (k b inst))
-            pure $
-                Just
-                    SessionSandboxHook
-                        { sshWrap = \l -> fmap (withHostEnv hostEnv) <$> withInstance (\b inst -> insideLaunch b inst hostEnv workdir ctxVars l)
-                        , sshExec = \req -> fmap (withHostEnv hostEnv) <$> withInstance (\b inst -> b.sbExec inst req{erEnv = ctxVars <> req.erEnv, erWorkdir = req.erWorkdir <|> Just workdir})
-                        , sshWorkdir = workdir
-                        }
+    SessionSandboxHook
+        { sshActive = isJust <$> ownerOf mgr sid
+        , sshWrap = \l -> withInstance (\hostEnv workdir ctxVars b inst -> insideLaunch b inst hostEnv workdir ctxVars l)
+        , sshExec = \req -> withInstance (\_ workdir ctxVars b inst -> b.sbExec inst req{erEnv = ctxVars <> req.erEnv, erWorkdir = maybe (Just workdir) Just req.erWorkdir})
+        }
   where
-    a <|> b = maybe b Just a
-    -- the backend's own command runs with the host's environment
-    withHostEnv hostEnv l = l{launchEnv = hostEnv}
+    withInstance :: ([(String, String)] -> FilePath -> [(String, String)] -> SandboxBackend -> InstanceRef -> Launch) -> IO (Either Text Launch)
+    withInstance k =
+        ownerOf mgr sid >>= \case
+            Nothing -> pure (Left "this session has no sandbox")
+            Just (_, r) -> do
+                hostEnv <- getEnvironment
+                let workdir = r.recSpec.specWorkdir
+                    ctxVars = [("AGENT_SANDBOX", "1"), ("AGENT_SANDBOX_WORKDIR", workdir)]
+                ensureRunning mgr sid >>= \case
+                    Left e -> pure (Left (sandboxErrorText e))
+                    Right inst -> case mgr.smHosts.shBackend inst.irHost of
+                        Nothing -> pure (Left (sandboxErrorText (SandboxElsewhere inst.irHost)))
+                        -- the backend's own command runs with the host's environment
+                        Just b -> pure (Right (k hostEnv workdir ctxVars b inst){launchEnv = hostEnv})
 
 {- | A host 'Launch' as one that runs inside an instance. Only the
 variables the launch sets on top of the host's environment are passed (the

@@ -30,6 +30,7 @@ module System.Agents.Postgres (
     mkPostgresContinuationStore,
     mkPostgresMailStore,
     mkPostgresWatchStore,
+    mkPostgresSandboxStore,
     mkPostgresAgentStore,
     isPostgresUrl,
 
@@ -94,6 +95,9 @@ import System.Agents.Session.Async (ContinuationStore (..), ContinuationToken (.
 import System.Agents.Session.Base (Envelope (..), Session, SessionId (..), SessionRelation (..), SessionStatus (..), UserToolResponse, messageIdText, parseSessionRelation, parseSessionStatus, sessionRelationText, sessionStatusOf, sessionStatusText)
 import System.Agents.Session.Mailbox (MailStore (..))
 import System.Agents.Session.WatchStore (PersistedWatch (..), WatchStore (..), decodeWatchRequest, encodeWatchRequest)
+import System.Agents.SessionSandbox.Backend (hostIdText)
+import System.Agents.SessionSandbox.Spec (snapshotKindText)
+import System.Agents.SessionSandbox.Store (SandboxStore (..), SnapshotRow (..), decodeRecord, encodeRecord)
 import System.Agents.SessionStore (
     hidesArchives,
     SessionBackend (..),
@@ -130,8 +134,9 @@ withPostgresStores url action =
         mail <- mkPostgresMailStoreAs me pool
         watches <- mkPostgresWatchStore pool
         agents <- mkPostgresAgentStore pool
+        sandboxes <- mkPostgresSandboxStore pool
         withPgListener url me $ \listener ->
-            action (HostStores sessions continuations mail watches (Just agents) (mkPostgresCoordination me pool listener))
+            action (HostStores sessions continuations mail watches (Just agents) (mkPostgresCoordination me pool listener) sandboxes)
 
 -- | A pool of at most the given number of connections, idle ones closed after a minute.
 openPostgresPool :: ByteString -> Int -> IO (Pool Connection)
@@ -656,6 +661,67 @@ loadAllWatches conn = do
         value <- decodeJson bodyJson :: Maybe Aeson.Value
         req <- either (const Nothing) Just (parseEither decodeWatchRequest value)
         pure $ PersistedWatch watchId (SessionId watcherUuid) req deadline
+
+-------------------------------------------------------------------------------
+-- Session sandboxes (@todos/session-sandbox.md@ §7)
+-------------------------------------------------------------------------------
+
+sandboxMigrations :: [PgMigration]
+sandboxMigrations =
+    [ PgMigration 1 $
+        statements
+            [ "CREATE TABLE IF NOT EXISTS session_sandboxes (\
+              \ session_id TEXT PRIMARY KEY,\
+              \ record TEXT NOT NULL,\
+              \ updated_at TIMESTAMPTZ NOT NULL DEFAULT now())"
+            , "CREATE TABLE IF NOT EXISTS sandbox_snapshots (\
+              \ id TEXT PRIMARY KEY,\
+              \ session_id TEXT NOT NULL,\
+              \ host TEXT NOT NULL,\
+              \ store TEXT NOT NULL,\
+              \ location TEXT NOT NULL,\
+              \ kind TEXT NOT NULL,\
+              \ created_at TIMESTAMPTZ NOT NULL,\
+              \ json TEXT NOT NULL)"
+            , "CREATE INDEX IF NOT EXISTS idx_sandbox_snapshots_session ON sandbox_snapshots(session_id)"
+            ]
+    ]
+
+-- | Session sandbox records and snapshot rows on the pool, after migrating their tables.
+mkPostgresSandboxStore :: Pool Connection -> IO SandboxStore
+mkPostgresSandboxStore pool = do
+    runPostgresMigrations pool "session_sandboxes" sandboxMigrations
+    let with = withResource pool
+    pure
+        SandboxStore
+            { sstGet = \sid -> with $ \c -> do
+                rows <- query c "SELECT record FROM session_sandboxes WHERE session_id = ?" (Only (sessionIdText sid))
+                pure $ case rows of
+                    (Only t : _) -> decodeRecord t
+                    [] -> Nothing
+            , sstPut = \sid r -> with $ \c ->
+                void $
+                    execute
+                        c
+                        "INSERT INTO session_sandboxes (session_id, record, updated_at) VALUES (?, ?, now())\
+                        \ ON CONFLICT (session_id) DO UPDATE SET record = excluded.record, updated_at = excluded.updated_at"
+                        (sessionIdText sid, encodeRecord r)
+            , sstDelete = \sid -> with $ \c -> void $ execute c "DELETE FROM session_sandboxes WHERE session_id = ?" (Only (sessionIdText sid))
+            , sstList = with $ \c -> do
+                rows <- query_ c "SELECT session_id, record FROM session_sandboxes" :: IO [(Text, Text)]
+                pure [(SessionId u, r) | (t, j) <- rows, Just u <- [UUID.fromText t], Just r <- [decodeRecord j]]
+            , sstPutSnapshot = \row -> with $ \c ->
+                void $
+                    execute
+                        c
+                        "INSERT INTO sandbox_snapshots (id, session_id, host, store, location, kind, created_at, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)\
+                        \ ON CONFLICT (id) DO UPDATE SET json = excluded.json"
+                        (row.snapId, sessionIdText row.snapSession, hostIdText row.snapHost, row.snapStore, row.snapLocation, snapshotKindText row.snapKind, row.snapCreatedAt, encodeJson row)
+            , sstSnapshots = with $ \c -> do
+                rows <- query_ c "SELECT json FROM sandbox_snapshots ORDER BY created_at" :: IO [Only Text]
+                pure (mapMaybe (decodeJson . fromOnly) rows)
+            , sstDeleteSnapshot = \i -> with $ \c -> void $ execute c "DELETE FROM sandbox_snapshots WHERE id = ?" (Only i)
+            }
 
 -------------------------------------------------------------------------------
 -- Agents
