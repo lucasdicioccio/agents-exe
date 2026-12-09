@@ -726,8 +726,9 @@ archiveSnapshot mgr sid archive turnCount =
 applyRetention :: SandboxManager -> SessionId -> IO Int
 applyRetention mgr sid = withSandboxLock mgr sid (applyRetentionLocked mgr sid)
 
-{- | The three rules: a snapshot something points at (a record, an archive,
-a fork, a snapshot's parent) is never dropped; the newest of a session is
+{- | The three rules: a snapshot something points at (a record: a session,
+an archive, a fork) is never dropped (a backend that keeps a snapshot's
+layers for the ones made from it refuses the drop, and the row stays); the newest of a session is
 kept while it is @snapshotted@ (a record points at it); beyond that, a
 snapshot is dropped when it is beyond @keep@ or older than the age limit.
 -}
@@ -741,7 +742,7 @@ applyRetentionLocked mgr sid = do
             rows <- mgr.smStore.sstSnapshots
             recs <- mgr.smStore.sstList
             let lim = sandboxLimits mgr.smConfig r.recSpec
-                pointed = Set.fromList (mapMaybe ((.recSnapshot) . snd) recs <> mapMaybe (.snapParent) rows)
+                pointed = Set.fromList (mapMaybe ((.recSnapshot) . snd) recs)
                 mine = sortOn (Down . (.snapCreatedAt)) [s | s <- rows, s.snapSession == sid]
                 beyondKeep = map snd (filter ((>= lim.slKeep) . fst) (zip [0 :: Int ..] mine))
                 tooOld = [s | Just age <- [lim.slMaxAgeSeconds], s <- drop 1 mine, diffUTCTime now s.snapCreatedAt > fromIntegral age]

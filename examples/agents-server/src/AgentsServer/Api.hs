@@ -152,6 +152,8 @@ fromRunnerError e = ApiError (statusFor (runnerErrorCode e)) (runnerErrorCode e)
         "narrowing_lost" -> status409
         "archived" -> status409
         "continue_refused" -> status422
+        "sandbox_failed" -> status503
+        "sandbox_elsewhere" -> status409
         _ -> status500
 
 {- | On an existing session a missing required parameter is a conflict with
@@ -266,6 +268,9 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
     ("PUT", ["v1", "sessions", sid, "params"]) -> withSession sid (paramsPutH env req)
     ("POST", ["v1", "sessions", sid, "fork"]) -> withSession sid (forkH env req caller)
     ("POST", ["v1", "sessions", sid, "continue"]) -> withSession sid (continueH env req)
+    ("GET", ["v1", "sessions", sid, "sandbox"]) -> withSession sid (sandboxGetH env)
+    ("POST", ["v1", "sessions", sid, "sandbox", "stop"]) -> withSession sid (sandboxStopH env)
+    ("POST", ["v1", "sessions", sid, "sandbox", "snapshot"]) -> withSession sid (sandboxSnapshotH env req)
     ("GET", ["v1", "sessions", sid, "events"]) -> withSession sid (eventsH env req)
     ("GET", ["v1", "events"]) -> allEventsH env req caller
     ("POST", ["v1", "continuations", token]) -> continuationH env req caller token
@@ -287,7 +292,8 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
         ["v1", "agents", _] -> True
         ["v1", "sessions"] -> True
         ["v1", "sessions", _] -> True
-        ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "events", "params", "token"]
+        ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "events", "params", "token", "sandbox"]
+        ["v1", "sessions", _, "sandbox", action] -> action `elem` ["stop", "snapshot"]
         ["v1", "events"] -> True
         ["v1", "continuations", _] -> True
         ["mcp"] -> True
@@ -678,6 +684,27 @@ continueH env req sid = do
     request <- parseBody body $ \o ->
         ContinueParams <$> o .:? "agent" <*> o .:? "prompt" <*> paramsField o <*> (fromMaybe False <$> o .:? "compact")
     json status200 <$> orThrow (continueSession env.envRunner sid request)
+
+{- | @GET /v1/sessions/:id/sandbox@ (@todos/session-sandbox.md@ §10): the
+session's sandbox record (without host paths), its snapshots, disk use and
+the retention and limits in force. 404 @no_sandbox@ when it has none.
+-}
+sandboxGetH :: ServerEnv -> SessionId -> IO Response
+sandboxGetH env sid =
+    orThrow (sessionSandboxStatus env.envRunner sid) >>= \case
+        Nothing -> throwIO $ ApiError status404 "no_sandbox" "this session has no sandbox"
+        Just v -> pure (json status200 v)
+
+-- | @POST /v1/sessions/:id/sandbox/stop@: the idle step now. Answers as the GET.
+sandboxStopH :: ServerEnv -> SessionId -> IO Response
+sandboxStopH env sid = json status200 <$> orThrow (stopSessionSandbox env.envRunner sid)
+
+-- | @POST /v1/sessions/:id/sandbox/snapshot@ @{label?}@: a snapshot now (@reason: manual@).
+sandboxSnapshotH :: ServerEnv -> Request -> SessionId -> IO Response
+sandboxSnapshotH env req sid = do
+    body <- jsonBodyOrEmpty req
+    label <- parseBody body (.:? "label")
+    json status201 <$> orThrow (snapshotSessionSandbox env.envRunner sid label)
 
 {- | Fork a session (G6): @{at_turn?, agent?, params?}@. @params@ are new
 values overlaid on the source's non-secret ones (§5.2), validated like any

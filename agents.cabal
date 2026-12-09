@@ -643,6 +643,7 @@ test-suite agents-tests
                     , ProtocolTests
                     , RunnerTests
                     , HelperCallModesTests
+                    , SessionSandboxTests
                     , TailCallTests
                     , RunnerCoordinationTests
                     , HostClientTests

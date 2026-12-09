@@ -1,0 +1,522 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+
+{- | Session sandboxes (@todos/session-sandbox.md@): the agent-file parser,
+placement, the operator's defaults against the agent file's values, and the
+lifecycle of §5 and §8 against a fake backend; then the podman backend
+itself, skipped where podman or the test image is missing.
+-}
+module SessionSandboxTests (tests, fakeBackend, FakeBackend (..)) where
+
+import Control.Concurrent.STM
+import Control.Exception (SomeException, try)
+import Control.Monad (forM, forM_, replicateM_, void)
+import qualified Data.Aeson as Aeson
+import qualified Data.ByteString.Lazy.Char8 as LBS8
+import Data.Either (isLeft, isRight)
+import Data.List (isInfixOf)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust, isNothing)
+import qualified Data.Set as Set
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.UUID.V4 as UUIDv4
+import System.Directory (findExecutable)
+import System.Exit (ExitCode (..))
+import System.Process (proc, readCreateProcessWithExitCode, readProcessWithExitCode)
+import Test.Tasty
+import Test.Tasty.HUnit
+
+import System.Agents.Session.Types (SessionId (..))
+import System.Agents.SessionSandbox.Backend
+import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..), insideRuntimeConfig)
+import System.Agents.SessionSandbox.Manager
+import System.Agents.SessionSandbox.Podman
+import System.Agents.SessionSandbox.Spec
+import System.Agents.SessionSandbox.Store
+import System.Agents.Tools.ScriptRuntime (Launch (..), SandboxMechanism (..), defaultToolRuntimeConfig, ToolRuntimeConfig (..))
+
+tests :: TestTree
+tests =
+    testGroup
+        "Session sandboxes"
+        [ specTests
+        , placementTests
+        , limitsTests
+        , lifecycleTests
+        , podmanTests
+        ]
+
+-------------------------------------------------------------------------------
+-- The spec parser
+-------------------------------------------------------------------------------
+
+parseSpec :: String -> Either String SandboxSpec
+parseSpec = Aeson.eitherDecode . LBS8.pack
+
+specTests :: TestTree
+specTests =
+    testGroup
+        "sessionSandbox in the agent file"
+        [ testCase "an image alone gets every default" $
+            parseSpec "{\"image\": \"docker.io/library/debian:13\"}" @?= Right (defaultSandboxSpec "docker.io/library/debian:13")
+        , testCase "the full example of §3 parses" $ do
+            let r = parseSpec "{\"image\":\"debian:13\",\"workdir\":\"/w\",\"net\":\"host\",\"resources\":{\"cpus\":2,\"memoryMb\":4096},\"mounts\":[{\"host\":\"./seed\",\"at\":\"/seed\",\"mode\":\"ro\"}],\"start\":\"first-call\",\"idle\":{\"afterSeconds\":10,\"then\":\"stop\",\"ignoreServices\":true},\"snapshot\":{\"kind\":\"filesystem\",\"keep\":0,\"maxAgeSeconds\":60}}"
+            case r of
+                Left e -> assertFailure e
+                Right s -> do
+                    s.specWorkdir @?= "/w"
+                    s.specNet @?= NetHost
+                    s.specStart @?= StartFirstCall
+                    s.specIdleAfterSeconds @?= Just 10
+                    s.specIdleThen @?= Just IdleStop
+                    s.specIdleIgnoreServices @?= True
+                    s.specSnapshotKeep @?= Just 0
+                    s.specMounts @?= [SandboxMount "./seed" "/seed" False]
+        , testCase "snapshot.kind memory is refused, naming the key" $
+            case parseSpec "{\"image\":\"x\",\"snapshot\":{\"kind\":\"memory\"}}" of
+                Left e -> assertBool e ("sessionSandbox.snapshot.kind" `isInfixOf` e)
+                Right _ -> assertFailure "memory accepted"
+        , testCase "an empty image, a relative workdir, an unknown net are refused" $ do
+            assertBool "empty image" (isLeft (parseSpec "{\"image\":\"\"}"))
+            assertBool "relative workdir" (isLeft (parseSpec "{\"image\":\"x\",\"workdir\":\"work\"}"))
+            assertBool "net" (isLeft (parseSpec "{\"image\":\"x\",\"net\":\"bridge\"}"))
+            assertBool "relative mount target" (isLeft (parseSpec "{\"image\":\"x\",\"mounts\":[{\"host\":\"a\",\"at\":\"b\"}]}"))
+        , testCase "relative mounts resolve against the agent file" $
+            (resolveMountPaths "/agents/a.json" (defaultSandboxSpec "x"){specMounts = [SandboxMount "./seed" "/seed" False]}).specMounts
+                @?= [SandboxMount "/agents/./seed" "/seed" False]
+        , testCase "Landlock is refused inside an instance, auto means bwrap" $ do
+            assertBool "landlock" (isLeft (insideRuntimeConfig defaultToolRuntimeConfig{sandboxMechanism = Just SandboxLandlock}))
+            ((.sandboxMechanism) <$> insideRuntimeConfig defaultToolRuntimeConfig{sandboxMechanism = Just SandboxAuto}) @?= Right (Just SandboxBwrap)
+        ]
+
+-------------------------------------------------------------------------------
+-- Placement and limits
+-------------------------------------------------------------------------------
+
+recordOn :: Text -> SandboxRecord
+recordOn h = SandboxRecord "fake" SbNone Nothing (defaultSandboxSpec "img") Nothing (SandboxHostId h) Nothing Nothing False Nothing Nothing
+
+placementTests :: TestTree
+placementTests =
+    testGroup
+        "sandboxPlacement (§4.1)"
+        [ testCase "a record of this host is here, of another elsewhere" $ do
+            fb <- fakeBackend "a"
+            let hosts = singleHost fb.fbBackend
+            sandboxPlacement hosts (recordOn "a") @?= Here
+            sandboxPlacement hosts (recordOn "b") @?= Elsewhere (SandboxHostId "b")
+        , testCase "localSnapshots fetches on its own host only" $ do
+            let ref = SnapshotRef "fake" (SandboxHostId "a") "s"
+            Right loc <- ssPut localSnapshots ref
+            r1 <- ssFetch localSnapshots loc ref (SandboxHostId "a")
+            r1 @?= Right ref
+            r2 <- ssFetch localSnapshots loc ref (SandboxHostId "b")
+            r2 @?= Left (SandboxElsewhere (SandboxHostId "a"))
+        ]
+
+limitsTests :: TestTree
+limitsTests =
+    testGroup
+        "retention and limits are configuration (§3, §6.4)"
+        [ testCase "operator defaults apply when the agent file says nothing" $ do
+            let l = sandboxLimits defaultSandboxConfig (defaultSandboxSpec "x")
+            (l.slIdleSeconds, l.slIdleThen, l.slKeep, l.slMaxAgeSeconds, l.slMaxRunning) @?= (300, IdleSnapshot, 3, Nothing, 8)
+        , testCase "the agent file wins over defaults, not over limits" $ do
+            let cfg = defaultSandboxConfig{scIdleSeconds = 60, scKeep = 5, scSnapshotMaxAge = Just 100, scMaxRunning = 2}
+                spec = (defaultSandboxSpec "x"){specIdleAfterSeconds = Just 7, specSnapshotKeep = Just 1, specSnapshotMaxAgeSeconds = Just 9}
+                l = sandboxLimits cfg spec
+            (l.slIdleSeconds, l.slKeep, l.slMaxAgeSeconds, l.slMaxRunning) @?= (7, 1, Just 9, 2)
+        , testCase "images are bounded by --session-sandbox-images" $ do
+            let cfg = defaultSandboxConfig{scImages = ["docker.io/library/*"]}
+            imageAllowed cfg "docker.io/library/debian:13" @?= True
+            imageAllowed cfg "quay.io/evil:1" @?= False
+            imageAllowed defaultSandboxConfig "anything" @?= True
+        ]
+
+-------------------------------------------------------------------------------
+-- A fake backend
+-------------------------------------------------------------------------------
+
+data FakeInstance = FakeInstance
+    { fiRunning :: Bool
+    , fiFrom :: Maybe Text
+    , fiLabels :: [(Text, Text)]
+    }
+    deriving (Show, Eq)
+
+data FakeBackend = FakeBackend
+    { fbBackend :: SandboxBackend
+    , fbInstances :: TVar (Map.Map Text FakeInstance)
+    , fbSnapshots :: TVar (Set.Set Text)
+    , fbFailCreate :: TVar Bool
+    , fbFailSnapshot :: TVar Bool
+    }
+
+fakeBackend :: Text -> IO FakeBackend
+fakeBackend host = do
+    insts <- newTVarIO Map.empty
+    snaps <- newTVarIO Set.empty
+    failCreate <- newTVarIO False
+    failSnap <- newTVarIO False
+    let h = SandboxHostId host
+        ref = InstanceRef "fake" h
+        b =
+            SandboxBackend
+                { sbName = "fake"
+                , sbHost = h
+                , sbProbe = pure (BackendSupport (Right ()) [SnapshotFilesystem] (Just True) [])
+                , sbCreate = \name _ labels from -> atomically $ do
+                    failing <- readTVar failCreate
+                    if failing
+                        then pure (Left (SandboxFailed "create" "refused by the fake"))
+                        else do
+                            modifyTVar' insts (Map.insert name (FakeInstance False ((.snName) <$> from) (("agents-exe.host", host) : labels)))
+                            pure (Right (ref name))
+                , sbStart = \r -> atomically $ do
+                    m <- readTVar insts
+                    case Map.lookup r.irName m of
+                        Nothing -> pure (Left (SandboxFailed "start" "no such instance"))
+                        Just i -> Right () <$ writeTVar insts (Map.insert r.irName i{fiRunning = True} m)
+                , sbStop = \r -> atomically $ Right () <$ modifyTVar' insts (Map.adjust (\i -> i{fiRunning = False}) r.irName)
+                , sbRemove = \r -> atomically $ Right () <$ modifyTVar' insts (Map.delete r.irName)
+                , sbStatus = \r -> do
+                    m <- readTVarIO insts
+                    pure $ case Map.lookup r.irName m of
+                        Nothing -> InstanceUnknown
+                        Just i -> if i.fiRunning then InstanceRunning else InstanceStopped
+                , sbList = do
+                    m <- readTVarIO insts
+                    pure [(ref n, InstanceLabels (lookup labelSession i.fiLabels) (Just "default") (lookup "agents-exe.host" i.fiLabels)) | (n, i) <- Map.toList m]
+                , sbSnapshot = \_ _ name -> atomically $ do
+                    failing <- readTVar failSnap
+                    if failing
+                        then pure (Left (SandboxFailed "snapshot" "refused by the fake"))
+                        else do
+                            modifyTVar' snaps (Set.insert name)
+                            pure (Right (SnapshotRef "fake" h name, Just 1000))
+                , sbDropSnapshot = \r -> atomically $ Right () <$ modifyTVar' snaps (Set.delete r.snName)
+                , sbListSnapshots = map (SnapshotRef "fake" h) . Set.toList <$> readTVarIO snaps
+                , sbExec = \r req -> Launch "fake-exec" (Text.unpack r.irName : req.erArgv) [] req.erWorkdir
+                }
+    pure (FakeBackend b insts snaps failCreate failSnap)
+
+newSid :: IO SessionId
+newSid = SessionId <$> UUIDv4.nextRandom
+
+withManager :: SandboxConfig -> (FakeBackend -> SandboxManager -> IO a) -> IO a
+withManager cfg k = do
+    fb <- fakeBackend "here"
+    st <- mkMemorySandboxStore
+    mgr <- newSandboxManager cfg (singleHost fb.fbBackend) st
+    k fb mgr
+
+stateOf :: SandboxManager -> SessionId -> IO (Maybe SandboxState)
+stateOf mgr sid = fmap (.recState) <$> recordOf mgr sid
+
+-- | A spec that snapshots at once when idle, or stops.
+idleSpec :: IdleThen -> SandboxSpec
+idleSpec t = (defaultSandboxSpec "img"){specIdleAfterSeconds = Just 0, specIdleThen = Just t}
+
+idleAll :: SandboxManager -> IO [SessionId]
+idleAll mgr = idleTick mgr (\_ _ -> pure (Just 3))
+
+-------------------------------------------------------------------------------
+-- The lifecycle against the fake (§5, §6, §8)
+-------------------------------------------------------------------------------
+
+lifecycleTests :: TestTree
+lifecycleTests =
+    testGroup
+        "the lifecycle with a fake backend"
+        [ testCase "create writes none; a run starts it from the image" $ withManager defaultSandboxConfig $ \fb mgr -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec "img") False
+            stateOf mgr sid >>= (@?= Just SbNone)
+            r <- ensureRunning mgr sid
+            assertBool "started" (isRight r)
+            stateOf mgr sid >>= (@?= Just SbRunning)
+            Map.size <$> readTVarIO fb.fbInstances >>= (@?= 1)
+            -- a second call reuses it
+            r2 <- ensureRunning mgr sid
+            r2 @?= r
+        , testCase "the cap of 8 refuses a ninth start" $ withManager defaultSandboxConfig $ \_ mgr -> do
+            sids <- forM [1 .. 9 :: Int] $ \_ -> do
+                sid <- newSid
+                _ <- createRecord mgr sid (defaultSandboxSpec "img") False
+                pure sid
+            results <- mapM (ensureRunning mgr) sids
+            length (filter isRight results) @?= 8
+            last results @?= Left (SandboxCapReached 8)
+        , testCase "the cap is configuration" $ withManager defaultSandboxConfig{scMaxRunning = 1} $ \_ mgr -> do
+            a <- newSid
+            b <- newSid
+            mapM_ (\s -> createRecord mgr s (defaultSandboxSpec "img") False) [a, b]
+            void (ensureRunning mgr a)
+            ensureRunning mgr b >>= (@?= Left (SandboxCapReached 1))
+        , testCase "idle stop keeps the instance; the next run starts it and tells the model" $ withManager defaultSandboxConfig $ \fb mgr -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (idleSpec IdleStop) False
+            Right inst <- ensureRunning mgr sid
+            armIdle mgr sid
+            idleAll mgr >>= (@?= [sid])
+            stateOf mgr sid >>= (@?= Just SbStopped)
+            (fmap (.fiRunning) . Map.lookup inst.irName <$> readTVarIO fb.fbInstances) >>= (@?= Just False)
+            Right inst' <- ensureRunning mgr sid
+            inst' @?= inst
+            notice <- takeNotice mgr sid
+            assertBool "restart line" (maybe False ("Processes were not kept" `Text.isInfixOf`) notice)
+            takeNotice mgr sid >>= (@?= Nothing)
+        , testCase "idle keep does nothing; a busy sandbox is left alone" $ withManager defaultSandboxConfig $ \_ mgr -> do
+            a <- newSid
+            b <- newSid
+            _ <- createRecord mgr a (idleSpec IdleKeep) False
+            _ <- createRecord mgr b (idleSpec IdleStop) False
+            mapM_ (ensureRunning mgr) [a, b]
+            mapM_ (armIdle mgr) [a, b]
+            idleTick mgr (\_ _ -> pure Nothing) >>= (@?= [])
+            idleAll mgr >>= (@?= [b])
+            stateOf mgr a >>= (@?= Just SbRunning)
+        , testCase "idle snapshot removes the instance; a run restores from the snapshot" $ withManager defaultSandboxConfig $ \fb mgr -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (idleSpec IdleSnapshot) False
+            void (ensureRunning mgr sid)
+            armIdle mgr sid
+            idleAll mgr >>= (@?= [sid])
+            Just r <- recordOf mgr sid
+            r.recState @?= SbSnapshotted
+            assertBool "no instance" (isNothing r.recInstance)
+            Map.size <$> readTVarIO fb.fbInstances >>= (@?= 0)
+            Right inst <- ensureRunning mgr sid
+            Just fi <- Map.lookup inst.irName <$> readTVarIO fb.fbInstances
+            assertBool "created from the snapshot" (isJust fi.fiFrom)
+            notice <- takeNotice mgr sid
+            assertBool "restore line" (maybe False ("restored from a filesystem snapshot taken after turn 3" `Text.isInfixOf`) notice)
+        , testCase "a failed snapshot leaves the instance as it is" $ withManager defaultSandboxConfig $ \fb mgr -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (idleSpec IdleSnapshot) False
+            void (ensureRunning mgr sid)
+            armIdle mgr sid
+            atomically $ writeTVar fb.fbFailSnapshot True
+            idleAll mgr >>= (@?= [])
+            stateOf mgr sid >>= (@?= Just SbRunning)
+            Map.size <$> readTVarIO fb.fbInstances >>= (@?= 1)
+        , testCase "fail closed: a refused create fails the start and is stored" $ withManager defaultSandboxConfig $ \fb mgr -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec "img") False
+            atomically $ writeTVar fb.fbFailCreate True
+            r <- ensureRunning mgr sid
+            assertBool "refused" (isLeft r)
+            stateOf mgr sid >>= (@?= Just SbFailed)
+            atomically $ writeTVar fb.fbFailCreate False
+            r2 <- ensureRunning mgr sid
+            assertBool "the next run tries again" (isRight r2)
+        , testCase "a hook fails closed and wraps the command" $ withManager defaultSandboxConfig $ \fb mgr -> do
+            sid <- newSid
+            let hook = hookFor mgr sid
+            sshActive hook >>= (@?= False)
+            _ <- createRecord mgr sid (defaultSandboxSpec "img") False
+            sshActive hook >>= (@?= True)
+            Right l <- sshWrap hook (Launch "/tools/t" ["run"] [("SECRET_TOKEN", "x")] Nothing)
+            launchCommand l @?= "fake-exec"
+            assertBool "argv inside" (["/tools/t", "run"] `isSuffixOfList` launchArgs l)
+            atomically $ writeTVar fb.fbFailCreate True
+            sid2 <- newSid
+            _ <- createRecord mgr sid2 (defaultSandboxSpec "img") False
+            r <- sshWrap (hookFor mgr sid2) (Launch "/tools/t" [] [] Nothing)
+            assertBool "refused" (isLeft r)
+        , testCase "a share child uses its owner's instance" $ withManager defaultSandboxConfig $ \fb mgr -> do
+            parent <- newSid
+            child <- newSid
+            _ <- createRecord mgr parent (defaultSandboxSpec "img") False
+            Just _ <- createSharedRecord mgr child parent
+            Right a <- ensureRunning mgr parent
+            Right b <- ensureRunning mgr child
+            a @?= b
+            Map.size <$> readTVarIO fb.fbInstances >>= (@?= 1)
+            -- deleting the child drops nothing
+            deleteSandboxes mgr False [child] >>= (@?= (0, 0))
+            Map.size <$> readTVarIO fb.fbInstances >>= (@?= 1)
+        , testCase "delete removes the instance and the snapshots; a dry run counts them" $ withManager defaultSandboxConfig $ \fb mgr -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec "img") False
+            void (ensureRunning mgr sid)
+            void (snapshotNow mgr sid ReasonManual (Just "before") 2)
+            deleteSandboxes mgr True [sid] >>= (@?= (1, 1))
+            deleteSandboxes mgr False [sid] >>= (@?= (1, 1))
+            Map.size <$> readTVarIO fb.fbInstances >>= (@?= 0)
+            Set.size <$> readTVarIO fb.fbSnapshots >>= (@?= 0)
+            recordOf mgr sid >>= (@?= Nothing)
+        , testCase "a continue records a snapshot on the archive; the instance stays" $ withManager defaultSandboxConfig $ \_ mgr -> do
+            sid <- newSid
+            archive <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec "img") False
+            Right inst <- ensureRunning mgr sid
+            archiveSnapshot mgr sid archive 5
+            Just a <- recordOf mgr archive
+            a.recState @?= SbSnapshotted
+            assertBool "archive has a snapshot" (isJust a.recSnapshot)
+            Just r <- recordOf mgr sid
+            r.recInstance @?= Just inst
+            -- forking the archive restores the files of the swap
+            forked <- newSid
+            Just (fr, _) <- forkRecord mgr archive forked Nothing 5 ReasonFork
+            fr.recSnapshot @?= a.recSnapshot
+        , testCase "a prefix fork picks the newest snapshot at or before it" $ withManager defaultSandboxConfig $ \_ mgr -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec "img") False
+            void (ensureRunning mgr sid)
+            Right s2 <- snapshotNow mgr sid ReasonManual Nothing 2
+            Right _s6 <- snapshotNow mgr sid ReasonManual Nothing 6
+            forked <- newSid
+            Just (fr, note) <- forkRecord mgr sid forked (Just 4) 8 ReasonFork
+            fr.recSnapshot @?= Just s2.snapId
+            fr.recState @?= SbSnapshotted
+            assertBool "says which turn" (maybe False ("after turn 2" `Text.isInfixOf`) note)
+            -- the fork's own instance comes from that snapshot
+            Right finst <- ensureRunning mgr forked
+            Just (_, r) <- ownerOf mgr sid
+            assertBool "its own instance" (Just finst /= r.recInstance)
+        , testCase "retention never drops what something points at" $ withManager defaultSandboxConfig $ \fb mgr -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec "img"){specSnapshotKeep = Just 0} False
+            void (ensureRunning mgr sid)
+            snaps <- forM [1 .. 4 :: Int] $ \n -> do
+                Right s <- snapshotNow mgr sid ReasonManual Nothing n
+                pure s
+            -- a fork elsewhere points at the second
+            other <- newSid
+            Just (_, _) <- forkRecord mgr sid other (Just 2) 4 ReasonFork
+            _ <- applyRetention mgr sid
+            left <- readTVarIO fb.fbSnapshots
+            Just r <- recordOf mgr sid
+            -- the newest (the record's), the forked one, and the parents of kept ones stay
+            let kept = Set.fromList [s.snapRef | s <- snaps, Just s.snapId == r.recSnapshot || s.snapTurnCount == 2]
+            assertBool "pointed snapshots kept" (kept `Set.isSubsetOf` left)
+        , testCase "the disk quota fails a snapshot and leaves the instance" $ withManager defaultSandboxConfig{scDiskQuotaMb = Just 0} $ \fb mgr -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (idleSpec IdleSnapshot) False
+            void (ensureRunning mgr sid)
+            snapshotNow mgr sid ReasonManual Nothing 1 >>= (@?= Left (SandboxQuotaReached 0)) . fmap (const ())
+            Map.size <$> readTVarIO fb.fbInstances >>= (@?= 1)
+        , testCase "reconciliation: adopted, stopped, lost, orphans removed, another host left alone" $ withManager defaultSandboxConfig $ \fb mgr -> do
+            [a, b, c] <- replicateM3 newSid
+            mapM_ (\s -> createRecord mgr s (defaultSandboxSpec "img") False) [a, b, c]
+            mapM_ (ensureRunning mgr) [a, b, c]
+            Just rb <- recordOf mgr b
+            Just rc <- recordOf mgr c
+            forM_ rb.recInstance $ \i -> fb.fbBackend.sbStop i
+            forM_ rc.recInstance $ \i -> fb.fbBackend.sbRemove i
+            -- an orphan of this host, and an instance of another host
+            atomically $
+                modifyTVar' fb.fbInstances $
+                    Map.insert "orphan" (FakeInstance True Nothing [("agents-exe.host", "here")])
+                        . Map.insert "theirs" (FakeInstance True Nothing [("agents-exe.host", "elsewhere")])
+            rep <- reconcile mgr
+            rep.rrAdopted @?= [a]
+            rep.rrStopped @?= [b]
+            rep.rrLost @?= [c]
+            rep.rrRemovedInstances @?= ["orphan"]
+            Map.member "theirs" <$> readTVarIO fb.fbInstances >>= (@?= True)
+            -- the lost one starts again from the image and says so
+            void (ensureRunning mgr c)
+            notice <- takeNotice mgr c
+            assertBool "lost line" (maybe False ("sandbox lost" `Text.isInfixOf`) notice)
+        , testCase "a record of another host fails with sandbox_elsewhere" $ withManager defaultSandboxConfig $ \_ mgr -> do
+            sid <- newSid
+            mgr.smStore.sstPut sid (recordOn "elsewhere")
+            ensureRunning mgr sid >>= (@?= Left (SandboxElsewhere (SandboxHostId "elsewhere")))
+            sandboxErrorText (SandboxElsewhere (SandboxHostId "elsewhere")) @?= "sandbox_elsewhere: this session's sandbox lives on host elsewhere"
+        ]
+  where
+    replicateM3 f = sequence [f, f, f]
+    isSuffixOfList suffix xs = reverse suffix == take (length suffix) (reverse xs)
+
+-------------------------------------------------------------------------------
+-- Real podman
+-------------------------------------------------------------------------------
+
+-- | A small image the development machine has; the test is skipped without it.
+testImage :: Text
+testImage = "docker.io/library/debian:bookworm-slim"
+
+withPodman :: (SandboxManager -> SandboxBackend -> IO ()) -> IO ()
+withPodman k = do
+    exe <- findExecutable "podman"
+    case exe of
+        Nothing -> putStrLn "  (skipped: no podman on this machine)"
+        Just _ -> do
+            (code, _, _) <- readProcessWithExitCode "podman" ["image", "exists", Text.unpack testImage] ""
+            if code /= ExitSuccess
+                then putStrLn ("  (skipped: podman has no " <> Text.unpack testImage <> ")")
+                else do
+                    store <- Text.pack . show <$> UUIDv4.nextRandom
+                    let b = podmanBackend (defaultPodmanConfig (SandboxHostId ("test-" <> store)) store)
+                    st <- mkMemorySandboxStore
+                    mgr <- newSandboxManager defaultSandboxConfig{scStoreId = store} (singleHost b) st
+                    r <- try (k mgr b)
+                    -- clean up whatever the test left
+                    recs <- st.sstList
+                    void (deleteSandboxes mgr False (map fst recs))
+                    either (\(e :: SomeException) -> assertFailure (show e)) pure r
+
+execIn :: SandboxManager -> SessionId -> [String] -> IO (ExitCode, String, String)
+execIn mgr sid argv =
+    sshExec (hookFor mgr sid) (ExecRequest argv [] Nothing Nothing False) >>= \case
+        Left e -> assertFailure (Text.unpack e) >> pure (ExitFailure 1, "", "")
+        Right l -> readCreateProcessWithExitCode (proc (launchCommand l) (launchArgs l)) ""
+
+podmanTests :: TestTree
+podmanTests =
+    testGroup
+        "against real podman (skipped where podman is missing)"
+        [ testCase "a file written in one run is read after a stop and a start" $ withPodman $ \mgr _ -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (idleSpec IdleStop){specImage = testImage} False
+            (c1, _, e1) <- execIn mgr sid ["sh", "-c", "echo hello > state.txt && pwd"]
+            c1 @?= ExitSuccess
+            assertBool e1 True
+            armIdle mgr sid
+            void (idleAll mgr)
+            stateOf mgr sid >>= (@?= Just SbStopped)
+            (c2, out, _) <- execIn mgr sid ["cat", "/work/state.txt"]
+            (c2, out) @?= (ExitSuccess, "hello\n")
+        , testCase "secrets go through exec, never create; tool variables reach the process" $ withPodman $ \mgr _ -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
+            Right l <- sshWrap (hookFor mgr sid) (Launch "sh" ["-c", "echo $MY_SECRET $AGENT_SANDBOX"] [("MY_SECRET", "s3cr3t")] Nothing)
+            (_, out, _) <- readCreateProcessWithExitCode (proc (launchCommand l) (launchArgs l)) ""
+            out @?= "s3cr3t 1\n"
+            Just r <- recordOf mgr sid
+            forM_ r.recInstance $ \i -> do
+                (_, cfg, _) <- readProcessWithExitCode "podman" ["inspect", "--format", "{{.Config.Env}}", Text.unpack i.irName] ""
+                assertBool "not in the container's configuration" (not ("s3cr3t" `isInfixOf` cfg))
+        , testCase "snapshot, remove, restore, and three forks from one snapshot" $ withPodman $ \mgr _ -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (idleSpec IdleSnapshot){specImage = testImage} False
+            void (execIn mgr sid ["sh", "-c", "echo kept > /work/f"])
+            armIdle mgr sid
+            idleAll mgr >>= (@?= [sid])
+            stateOf mgr sid >>= (@?= Just SbSnapshotted)
+            (_, out, _) <- execIn mgr sid ["cat", "/work/f"]
+            out @?= "kept\n"
+            forks <- forM [1 .. 3 :: Int] $ \n -> do
+                f <- newSid
+                Just _ <- forkRecord mgr sid f Nothing 3 ReasonFork
+                void (execIn mgr f ["sh", "-c", "echo fork" <> show n <> " >> /work/f"])
+                pure f
+            outs <- forM forks $ \f -> (\(_, o, _) -> o) <$> execIn mgr f ["cat", "/work/f"]
+            outs @?= ["kept\nfork1\n", "kept\nfork2\n", "kept\nfork3\n"]
+            -- a fork's writes do not reach the source
+            (_, src, _) <- execIn mgr sid ["cat", "/work/f"]
+            src @?= "kept\n"
+        , testCase "reconciliation finds a stopped container" $ withPodman $ \mgr b -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
+            Right inst <- ensureRunning mgr sid
+            void (b.sbStop inst)
+            rep <- reconcile mgr
+            rep.rrStopped @?= [sid]
+        ]

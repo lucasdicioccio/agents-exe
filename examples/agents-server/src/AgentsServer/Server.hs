@@ -16,6 +16,7 @@ module AgentsServer.Server (
     ServerFlags (..),
     serverFlags,
     serverOptionsFromFlags,
+    SessionSandboxFlags (..),
 ) where
 
 import Control.Concurrent.Async (concurrently_)
@@ -46,6 +47,7 @@ import qualified Data.ByteString.Char8 as Char8
 import System.Agents.Host
 import System.Agents.Host.Runner (recoverOnStartup, withSessionRunner)
 import System.Agents.Postgres (isPostgresUrl, withPostgresStores)
+import System.Agents.SessionSandbox.Manager (SandboxConfig (..), defaultSandboxConfig)
 import System.Agents.Session.Types (IsolationSpec (..))
 import System.Agents.Tools.Params.Types (ProcessParams, ProcessValue (..))
 import System.Agents.Tools.ScriptRuntime (ToolRuntimeConfig)
@@ -92,6 +94,11 @@ data ServerOptions = ServerOptions
     , soIsolateTools :: Maybe IsolationSpec
     {- ^ @--isolate-tools docker:IMAGE|process:PATH@: run bash and MCP tool
     calls outside the server process ('Host.hcToolIsolation').
+    -}
+    , soSessionSandbox :: Maybe SessionSandboxFlags
+    {- ^ @--session-sandbox podman@ and its options (@todos/session-sandbox.md@
+    §3): each session of an agent with a @sessionSandbox@ carries a podman
+    container ('Host.hcSessionSandbox').
     -}
     , soLegacySessionDirs :: [FilePath]
     {- ^ Read-only fallback locations for old @conv.<uuid>.json@ session
@@ -159,7 +166,53 @@ data ServerFlags = ServerFlags
     , sfSocket :: Maybe FilePath
     , sfOwnerApiKeys :: [(Text, FilePath)]
     , sfIsolateTools :: Maybe IsolationSpec
+    , sfSessionSandbox :: Maybe SessionSandboxFlags
     }
+
+-- | @--session-sandbox@ and its options (@todos/session-sandbox.md@ §3).
+data SessionSandboxFlags = SessionSandboxFlags
+    { ssfBackend :: Text
+    , ssfImages :: [Text]
+    , ssfIdleSeconds :: Int
+    , ssfKeep :: Int
+    , ssfSnapshotMaxAge :: Maybe Int
+    , ssfMaxRunning :: Int
+    , ssfDiskQuotaMb :: Maybe Int
+    , ssfHostId :: Maybe Text
+    }
+    deriving (Show, Eq)
+
+sessionSandboxFlags :: Parser (Maybe SessionSandboxFlags)
+sessionSandboxFlags =
+    build
+        <$> optional (option (eitherReader parseBackend) (long "session-sandbox" <> metavar "podman" <> help "Give each session of an agent that declares sessionSandbox its own podman container, which follows the session: started at its first run, stopped or snapshotted when idle, restored on resume, branched by a fork, removed on delete. Off by default; an agent that declares sessionSandbox then fails to load"))
+        <*> many (Text.pack <$> strOption (long "session-sandbox-images" <> metavar "PATTERN" <> help "An image an agent file may name must match one of these glob patterns; repeat for several (default: any)"))
+        <*> option auto (long "session-sandbox-idle-seconds" <> metavar "N" <> value 300 <> showDefault <> help "Idle time after a run stops before a sandbox is snapshotted or stopped, for agents that do not say")
+        <*> option auto (long "session-sandbox-keep" <> metavar "N" <> value 3 <> showDefault <> help "Snapshots kept per session, beyond those something points at, for agents that do not say")
+        <*> optional (option auto (long "session-sandbox-snapshot-max-age" <> metavar "SECONDS" <> help "Age after which a snapshot nothing points at is dropped (the newest excepted), for agents that do not say (default: no limit)"))
+        <*> option auto (long "session-sandbox-max-running" <> metavar "N" <> value 8 <> showDefault <> help "Session sandboxes running at once on this host; a start beyond it is refused")
+        <*> optional (option auto (long "session-sandbox-disk-quota-mb" <> metavar "N" <> help "Disk used by all snapshots on this host; a snapshot beyond it fails (default: reported, not limited)"))
+        <*> optional (Text.pack <$> strOption (long "session-sandbox-host-id" <> metavar "ID" <> help "This machine's sandbox host id, stable across restarts (default: the hostname)"))
+  where
+    build backend images idle keep maxAge maxRunning quota hostId =
+        (\b -> SessionSandboxFlags b images idle keep maxAge maxRunning quota hostId) <$> backend
+    parseBackend raw = case raw of
+        "podman" -> Right ("podman" :: Text)
+        _ -> Left "the only session sandbox backend is podman"
+
+-- | The host's setup for 'SessionSandboxFlags'.
+sessionSandboxSetup :: SessionSandboxFlags -> SessionSandboxSetup
+sessionSandboxSetup f =
+    podmanSandboxSetup
+        f.ssfHostId
+        defaultSandboxConfig
+            { scImages = f.ssfImages
+            , scIdleSeconds = f.ssfIdleSeconds
+            , scKeep = f.ssfKeep
+            , scSnapshotMaxAge = f.ssfSnapshotMaxAge
+            , scMaxRunning = f.ssfMaxRunning
+            , scDiskQuotaMb = f.ssfDiskQuotaMb
+            }
 
 -- | @db@'s default value is the caller's to choose (@agents-exe serve@
 -- defaults it next to the resolved sessions directory; @agents-server@
@@ -182,6 +235,7 @@ serverFlags defaultDb =
         <*> optional (strOption (long "socket" <> metavar "PATH" <> help "Also listen on this Unix domain socket (in addition to --bind/--port); a stale file there is removed at start, the socket is created 0600. The socket is the local trust boundary: requests over it carry no Origin and need no bearer token beyond --auth-tokens"))
         <*> many (option (eitherReader parseOwnerApiKeys) (long "owner-api-keys" <> metavar "OWNER=FILE" <> help "This owner's sessions call the LLM with the keys in FILE (same format as --api-keys) instead of the shared ones; repeat for several owners (needs --auth-tokens)"))
         <*> optional (option (eitherReader parseIsolateTools) (long "isolate-tools" <> metavar "docker:IMAGE|process:PATH" <> help "Run bash and MCP tool calls outside the server: each call is handed, as a JSON envelope on stdin, to `docker run --rm -i IMAGE` or to the worker executable at PATH. Off by default"))
+        <*> sessionSandboxFlags
 
 -- | @OWNER=FILE@, split at the first @=@.
 parseOwnerApiKeys :: String -> Either String (Text, FilePath)
@@ -215,6 +269,7 @@ serverOptionsFromFlags agentFiles apiKeysFile flags params =
         , soSocket = flags.sfSocket
         , soOwnerApiKeys = flags.sfOwnerApiKeys
         , soIsolateTools = flags.sfIsolateTools
+        , soSessionSandbox = flags.sfSessionSandbox
         , soLegacySessionDirs = []
         , soProcessParams = params
         , soTemplateLibraries = standardLibraries
@@ -284,6 +339,7 @@ runServer opts logger = do
                 , hcLegacySessionDirs = opts.soLegacySessionDirs
                 , hcOwnerApiKeysFiles = opts.soOwnerApiKeys
                 , hcToolIsolation = opts.soIsolateTools
+                , hcSessionSandbox = sessionSandboxSetup <$> opts.soSessionSandbox
                 }
         tracer = hostTraceLogger logger
         withStores k

@@ -108,6 +108,7 @@ import qualified ProtocolTests
 import qualified RunnerCoordinationTests
 import qualified RunnerTests
 import qualified HelperCallModesTests
+import qualified SessionSandboxTests
 import qualified TailCallTests
 import qualified OwnerIsolationTests
 import qualified System.Environment as Env
@@ -206,6 +207,7 @@ tests =
         , ProtocolTests.tests
         , RunnerTests.tests
         , HelperCallModesTests.tests
+        , SessionSandboxTests.tests
         , TailCallTests.tests
         , OwnerIsolationTests.tests
         , RunnerCoordinationTests.tests

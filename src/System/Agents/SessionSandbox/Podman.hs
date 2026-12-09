@@ -85,7 +85,8 @@ podmanCreateArgs cfg name spec extraLabels fromSnapshot =
     mconcat
         [ ["create", "--init", "--name", Text.unpack name]
         , concat [["--label", Text.unpack k <> "=" <> Text.unpack v] | (k, v) <- labels]
-        , ["--workdir", spec.specWorkdir]
+        -- no --workdir: podman refuses to start when it is missing from the
+        -- image; the command creates it, and each exec names it
         , case spec.specNet of
             NetHost -> ["--network", "host"]
             NetNone -> ["--network", "none"]
