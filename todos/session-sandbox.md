@@ -5,8 +5,12 @@ Status: proposal, 2026-12-09, from an owner request in the project chat
 checked against `main` at `06e9656`; functions are named rather than line
 numbers.
 
-Not reviewed by the owner yet. Every choice below is a recommendation; §11
-lists the ones the owner has to settle, the three asked in the chat first.
+The owner answered the 14 open questions of the first version on
+2026-12-09. §11 records the decisions. Ten recommendations were accepted
+as written; four were changed (bwrap inside the container, interfaces
+ready for several hosts, configurable retention and limits, MCP servers
+switchable between the host and the session), and the body below is
+written to the decisions, not to the first recommendations.
 
 What was not checked: no podman command was run for this spec. The
 development machine has podman 5.7.0 (rootless, overlay, `crun`) and a
@@ -28,8 +32,8 @@ follows the session's:
 * resuming the session restores it;
 * a compaction or a tail call keeps it, a fork branches it, a delete drops
   it;
-* the session's tools (bash scripts, file tools, build commands) run inside
-  it, not on the host;
+* the session's tools (bash scripts, file tools, build commands, MCP
+  servers) run inside it, not on the host;
 * the snapshot is recorded with the session, so the lineage (archives,
   forks, helpers) covers the environment and not only the conversation.
 
@@ -57,8 +61,9 @@ Every tool runs in the agents-exe process or as its child, on the host:
   `FileSandbox` predicate (`developerToolboxFileSandbox`).
 * **Lua tools** run in-process; their `fs` module follows a
   `FileSandboxConfig`.
-* **MCP servers** are started by the host when it loads an agent, to list
-  their tools.
+* **MCP servers** are started by the host when it loads an agent, once
+  per agent tree (`McpSimpleBinaryConfiguration`), to list their tools.
+  Every session of that agent talks to the same server process.
 * **System, SQLite, OpenAPI, PostgREST, declared tools, helper calls** are
   the runtime itself or network calls from it.
 
@@ -103,23 +108,28 @@ There is no hook at any of these for anything outside the store.
 | S3 | The lifecycle steps of §1.3 cannot start, stop or copy anything outside the store. |
 | S4 | A fork, an archive and a helper session copy or share a conversation, never the files it produced. Forking an archive "undoes" a compaction but not what the tools did since. |
 | S5 | What survives a restart is the conversation; a service process, a build directory in `/tmp`, an installed package do not, and nothing tells the model. |
+| S6 | An MCP server is one host process for all the sessions of an agent: it cannot see a session's files, and what one session makes it do is visible to the others. |
 
 ## 2. The model
 
-Four words, used the same way everywhere below.
+Five words, used the same way everywhere below.
 
 * A **sandbox spec** says what environment a session gets: a backend, a
   base image, limits, mounts. It comes from the agent file (§3).
-* An **instance** is one live environment of one backend: a podman
-  container, later a VM. It has a state and is owned by exactly one
-  session.
+* A **sandbox host** is one machine on which a backend runs, with a
+  stable id. Only one exists in what this spec builds: the machine the
+  server runs on. It is a word of the model all the same, because the
+  owner asked for the interfaces to be ready for several (§4.1).
+* An **instance** is one live environment of one backend on one host: a
+  podman container, later a VM. It has a state and is owned by exactly
+  one session.
 * A **snapshot** is an immutable copy of an instance at one moment, from
-  which any number of instances can be started. It has a kind:
+  which any number of instances can be started. It has a kind,
   `filesystem` (the disk) or `memory` (the disk and the running
-  processes).
+  processes), and a location: the host that holds it.
 * A session's **sandbox record** ties them together: the spec it was
-  created with, its instance if it has one, its newest snapshot, and
-  whether it owns the sandbox or uses another session's.
+  created with, the host, its instance if it has one, its newest
+  snapshot, and whether it owns the sandbox or uses another session's.
 
 The sandbox has its own state, next to the session's status and not inside
 it. As for archives in `helper-call-modes.md`, `SessionStatus` gets no new
@@ -163,9 +173,11 @@ the **operator says how it is provided**.
 | `resources` | limits the backend enforces | none |
 | `mounts` | host directories, relative to the agent file, read-only unless `rw`. A `rw` mount is outside every snapshot, and the spec says so in `check` | none |
 | `start` | `create` (with the session), `first-run`, `first-call` (the first tool call that needs it) | `first-run` |
-| `idle.afterSeconds`, `idle.then` | how long after a run stops, and what then: `snapshot` (snapshot, remove the instance), `stop` (stop, keep the instance), `keep` | 300, `snapshot` |
+| `idle.afterSeconds`, `idle.then` | how long after a run stops, and what then: `snapshot` (snapshot, remove the instance), `stop` (stop, keep the instance), `keep` | the operator's default (300), `snapshot` |
+| `idle.ignoreServices` | whether live `service` processes stop counting for idleness (§5.1) | false |
 | `snapshot.kind` | `filesystem`, `memory` | `filesystem` |
-| `snapshot.keep` | snapshots kept per session, on top of those an archive or a fork points at | 3 |
+| `snapshot.keep` | snapshots kept per session, on top of those an archive or a fork points at | the operator's default (3) |
+| `snapshot.maxAgeSeconds` | age after which a snapshot nothing points at is dropped, the newest one excepted | the operator's default (none) |
 
 **The operator** enables a backend on the host: `--session-sandbox podman`
 on `agents-server` and the TUI (`HostConfig`, next to
@@ -175,19 +187,39 @@ bound which images an agent file may name. An agent that declares
 `LoadingError` naming the key: it never runs on the host by silence. This
 is the rule `runtime.sandbox` and `run_as` already follow.
 `agents-exe check --probe` reports the backend, what it can do here
-(snapshot kinds, rootless or not), and for each agent the image and whether
-it is present.
+(snapshot kinds, rootless or not), and for each agent the image, whether
+it is present, and whether it has what the agent's tools need inside
+(`bwrap`, the executables of per-session MCP servers, §9).
 
-The name: the key is `sessionSandbox` and not `sandbox` because of §1.2.
-The owner may prefer `environment` (§11, question 9).
+**Retention and limits are configuration** (decision 12). The defaults
+are the ones first recommended, and each can be changed:
+
+| operator flag | what it sets | default |
+|---|---|---|
+| `--session-sandbox-idle-seconds N` | `idle.afterSeconds` for agents that do not say | 300 |
+| `--session-sandbox-keep N` | `snapshot.keep` for agents that do not say | 3 |
+| `--session-sandbox-snapshot-max-age SECONDS` | `snapshot.maxAgeSeconds` for agents that do not say | none: no time limit |
+| `--session-sandbox-max-running N` | instances running at once on this host; a start beyond it is refused (§8) | none: no cap |
+| `--session-sandbox-disk-quota-mb N` | disk used by all snapshots on this host; a snapshot beyond it fails as in §8 | none: disk use is reported, not limited |
+| `--session-sandbox-host-id ID` | this machine's sandbox host id (§4.1) | the hostname |
+
+The first three are defaults: a value in the agent file wins, as
+`snapshot.keep` does in the example above. The next two are limits of the
+host, which an agent file cannot raise. The same values can be given in
+the server's configuration file where it has one; the flags are the
+reference. Budgets (who may spend how much) stay with
+`todos/buckette-integration.md`.
+
+The name: the key is `sessionSandbox` and the flag `--session-sandbox`,
+not `sandbox`, because of §1.2 (decision 9).
 
 `--session-sandbox` and `--isolate-tools` on the same host are refused at
 start in the first delivery: both claim bash tool calls.
 
 ## 4. The backend: an interface, podman first
 
-Recommendation for the owner's first question: **write the interface now,
-ship podman only**. The interface is small, and writing the lifecycle
+Decision 1: **write the interface now, ship podman only** until
+Delivery 4. The interface is small, and writing the lifecycle
 against podman directly would put container words (image, commit, exec)
 into `Host.Runner`, where a VM backend would later have to be threaded
 through every step of §5.
@@ -195,6 +227,8 @@ through every step of §5.
 ```haskell
 data SandboxBackend = SandboxBackend
     { sbName :: Text
+    , sbHost :: SandboxHostId
+    -- ^ The host this value drives (§4.1). Always the local one for now.
     , sbProbe :: IO BackendSupport
     -- ^ Snapshot kinds, limits, and why not when something is missing.
     , sbCreate :: InstanceName -> SandboxSpec -> Maybe SnapshotRef -> IO (Either SandboxError InstanceRef)
@@ -217,14 +251,14 @@ data SandboxBackend = SandboxBackend
 already produces: every code path that starts a tool process today takes a
 `Launch` or a `CreateProcess`, so the sandbox is one more wrapper around
 the command, like `bwrap` and run-as. Nothing above the interface knows
-what an image is; `SnapshotRef` and `InstanceRef` are opaque text with the
-backend's name.
+what an image is; `SnapshotRef` and `InstanceRef` carry the backend's
+name, the host's id and a text only the backend reads.
 
 **Podman** (rootless, the operator's user), to verify in Delivery 1:
 
 | interface | podman |
 |---|---|
-| `sbCreate` | `podman create --name agents-<session> --label agents-exe.session=<id> --label agents-exe.store=<store id> ... IMAGE sleep infinity`, with `--init`, the mounts, the limits and the network |
+| `sbCreate` | `podman create --name agents-<session> --label agents-exe.session=<id> --label agents-exe.store=<store id> --label agents-exe.host=<host id> ... IMAGE sleep infinity`, with `--init`, the mounts, the limits and the network, and what `bwrap` needs inside when a tool asks for it (§9.1) |
 | `sbStart`, `sbStop`, `sbRemove` | `podman start`, `podman stop`, `podman rm -f` |
 | `sbExec` | `podman exec -i --workdir W --env K=V ... agents-<session> ARGV` |
 | `sbSnapshot`, `filesystem` | `podman commit --pause` to a local image `localhost/agents-exe/<session>:<n>` |
@@ -238,11 +272,59 @@ configuration, its environment included. Values reach a tool through
 
 **A VM backend** (Delivery 4, §10) fills the same record: create from a
 base disk image, start, a guest agent or SSH for `sbExec`, a disk snapshot
-(qcow2 overlay) for `filesystem`, the hypervisor's save for `memory`. Which
-hypervisor is the owner's choice (question 2). One route keeps almost all
-of the podman backend: `podman --runtime krun` runs each container in a
-micro-VM, which gives VM isolation with the same commands, but no memory
-snapshot.
+(qcow2 overlay) for `filesystem`, the hypervisor's save for `memory`. No
+hypervisor is chosen yet (decision 2); it depends on what the VM is for.
+One route keeps almost all of the podman backend: `podman --runtime krun`
+runs each container in a micro-VM, which gives VM isolation with the same
+commands, but no memory snapshot.
+
+### 4.1 Ready for several hosts
+
+Decision 8: sessions whose sandboxes live on several machines stay **out
+of scope**, and the interfaces are shaped for them now, so that adding
+them later changes implementations and not types, stored rows or the
+lifecycle. Four things are prepared. Each has exactly one implementation
+in the deliveries of §10.
+
+* **A host id everywhere a sandbox is named.** `SandboxHostId` is set by
+  `--session-sandbox-host-id` (default: the hostname) and must stay the
+  same across restarts. It is in the backend value (`sbHost`), in
+  `InstanceRef` and `SnapshotRef`, in the instance's labels, in the
+  session's record and in each `sandbox_snapshots` row (§7), and in the
+  `sandbox.*` events (§10). Nothing reads "the local machine" implicitly.
+* **Backends are looked up by host.** The runner holds
+  `SandboxHosts { shLocal :: SandboxHostId, shBackend :: SandboxHostId ->
+  Maybe SandboxBackend }` and not one backend. Today the map has one
+  entry. A backend that drives another machine (podman over its remote
+  socket, a hypervisor API) would be a second entry, and `sbExec` already
+  returns a host command, which is what such a backend needs to return.
+* **Where a run may happen is one function.** `sandboxPlacement ::
+  SandboxHosts -> SandboxRecord -> Placement`, with `Placement = Here |
+  Elsewhere SandboxHostId | Movable SnapshotRef`. `startRun` and
+  `takeOverExpired` ask it and nothing else compares host names. The
+  first implementation answers `Here` or `Elsewhere` only (§8).
+* **Snapshots have a location, and moving one has a signature.**
+
+  ```haskell
+  data SnapshotStore = SnapshotStore
+      { ssName :: Text
+      , ssPut :: SnapshotRef -> IO (Either SandboxError SnapshotLocation)
+      -- ^ Make a host's snapshot reachable from other hosts.
+      , ssFetch :: SnapshotLocation -> SandboxHostId -> IO (Either SandboxError SnapshotRef)
+      -- ^ Bring it to a host, as a snapshot that host can start from.
+      , ssDrop :: SnapshotLocation -> IO (Either SandboxError ())
+      }
+  ```
+
+  Only `localSnapshots` is built: its location is the host that took the
+  snapshot, `ssPut` does nothing, `ssFetch` succeeds on that host and
+  fails with `sandbox_elsewhere` on any other. A registry store (`podman
+  push` and `pull` of the committed images) would be a second value.
+
+What stays undecided, and is not prepared: who may read a snapshot once it
+leaves its host, which host a new session's sandbox goes to, and moving a
+running instance. A `memory` snapshot is tied to its host's kernel and
+processor and is never `Movable`.
 
 ## 5. Each session step and its sandbox step
 
@@ -252,19 +334,19 @@ existing function, under the session lock that function already holds.
 | session step | sandbox step | where |
 |---|---|---|
 | create a session whose agent has a spec | write the record (`none`). With `start: create`, create and start now | `createSessionForNodeAt` |
-| a run starts | `ensureRunning` before the first step: `none` creates and starts from the image; `stopped` starts; `snapshotted` creates from the newest snapshot and starts; `lost` and `failed` as §8. With `start: first-call` this happens at the first tool call instead | `startRun`, or the tool layer |
+| a run starts | ask `sandboxPlacement` (§4.1); when `Here`, `ensureRunning` before the first step: `none` creates and starts from the image; `stopped` starts; `snapshotted` creates from the newest snapshot and starts; `lost` and `failed` as §8. With `start: first-call` this happens at the first tool call instead | `startRun`, or the tool layer |
 | a run stops (`idle`, `paused`, `waiting_external`, `failed`) | arm the idle timer; nothing else. The instance stays up, so a quick follow-up message costs nothing | `afterRunStopped` |
-| the idle timer fires (no run started since, §5.1) | `idle.then`: `snapshot` takes a snapshot, records it, removes the instance (`snapshotted`); `stop` stops it (`stopped`); `keep` does nothing | a reaper next to `evictIdle` |
+| the idle timer fires (no run started since, §5.1) | `idle.then`: `snapshot` takes a snapshot, records it, removes the instance (`snapshotted`); `stop` stops it (`stopped`); `keep` does nothing. Per-session MCP servers are stopped with the instance (§9.2) | a reaper next to `evictIdle` |
 | the live state is evicted (`--live-session-ttl`) | nothing: the record is in the store, not in the live state. The two timers are independent | `evictIdle` |
 | compaction (`ContinueAs self`) | the instance is **carried over** untouched: same session id, same sandbox. A snapshot is taken at the swap and recorded on the archive (§7) | `continueLocked` |
-| tail call to another agent, client continue | the same: carried over, snapshot on the archive. The session owns the sandbox, as it owns its service processes (`helper-call-modes.md` §5.3). The called agent's own `sessionSandbox` is not applied (§11, question 6) | `continueLocked` |
+| tail call to another agent, client continue | the same: carried over, snapshot on the archive. The session owns the sandbox, as it owns its service processes (`helper-call-modes.md` §5.3). The called agent's own `sessionSandbox` is not applied, and a trace says so (decision 6). Its per-session MCP servers are started in the session's instance (§9.2) | `continueLocked` |
 | fork at the head | snapshot the source now (if it has an instance; else use its newest snapshot); the fork's record starts `snapshotted` from it, with its own future instance | `forkSessionWithParams` |
 | fork of a prefix, fork of an archive | the fork starts from the snapshot recorded at or before that turn (§7); a note in its first turn says which, and that later file changes are not in it | the same |
 | helper call, `return` | the child **shares** the caller's sandbox (§5.2) | `serverRunSubagent` |
 | helper call, `detached` | by the reference's `sandbox` key: `share` (default), `fork`, `fresh`, `none` (§5.2) | the same |
 | pause, `waiting_external` | as any run stop: the timer decides | |
 | cancel a run | exec'd processes of that run are killed as today (the process group of the host-side `podman exec`); the instance stays | `cancelRunWith` |
-| delete | remove the instance and every snapshot of each deleted session; `DeletionPlan` gains their counts, so a dry run shows them | `deleteSession` |
+| delete | stop the session's MCP servers, remove the instance and every snapshot of each deleted session; `DeletionPlan` gains their counts, so a dry run shows them | `deleteSession` |
 | server shutdown | each running instance is treated as idle with `afterSeconds: 0`, within a bound; what is left is found again at start | `shutdownSessionRunner` |
 | server start | reconcile records with `sbList` (§8) | `recoverOnStartup` |
 
@@ -278,19 +360,24 @@ A sandbox is idle when, for `idle.afterSeconds`:
 * no `service` process started in it is alive, **or** the agent file says
   they do not count (`idle.ignoreServices`, default false).
 
+A per-session MCP server (§9.2) never counts: it is started by the
+runtime, not by the model, and comes back by itself at its next call.
+
 The third line matters with `filesystem` snapshots, which do not keep
 processes: a session that started a dev server and went quiet would
 otherwise lose it after five minutes. With the default, a live service
 holds the sandbox up until the service's own `timeout.idle` stops it.
 
-`afterSeconds: 0` snapshots at every run end. It costs a commit per run and
+The delay is `idle.afterSeconds`, or the operator's
+`--session-sandbox-idle-seconds` when the agent file does not say (300
+when neither does). `afterSeconds: 0` snapshots at every run end. It costs a commit per run and
 gives every turn boundary its own snapshot, which makes forks of a prefix
 exact (§7).
 
 ### 5.2 Helpers: share, fork or fresh
 
-The owner's third question. A reference in `extraAgents` gains `sandbox`,
-next to `call-modes`:
+Decision 4. A reference in `extraAgents` gains `sandbox`, next to
+`call-modes`:
 
 | value | the child's sandbox | its files and the parent's |
 |---|---|---|
@@ -299,8 +386,8 @@ next to `call-modes`:
 | `fresh` | a new instance from the child agent's own `sessionSandbox` | unrelated |
 | `none` | no sandbox; allowed only when the child's agent has no tool that needs one | n/a |
 
-Recommendation: **`share` is the default in every mode**, and `fork` and
-`fresh` are opt-in.
+**`share` is the default in every mode**, and `fork` and `fresh` are
+opt-in.
 
 * It is what happens today: a helper works in the same directories as its
   caller, and callers rely on it ("fix the failing test" is useless if the
@@ -331,8 +418,8 @@ the same listening ports and open connections, are not a useful start.
 
 ### 6.1 Kinds
 
-The owner's second question. Recommendation: **`filesystem` first, as the
-default; `memory` later, as an opt-in that falls back.**
+Decision 3: **`filesystem` first, as the default; `memory` later, as an
+opt-in that falls back** (Delivery 3).
 
 | | `filesystem` (`podman commit`) | `memory` (CRIU, `podman container checkpoint`) |
 |---|---|---|
@@ -359,8 +446,7 @@ pipes held by agents-exe, and a checkpoint either refuses or cuts them. So
 with `memory`, `service` processes are started detached inside the
 instance by a small supervisor (their output read from files in the
 instance), which is the main work of Delivery 3. A `memory` snapshot is
-never used for a fork (§5.2) or after a `lost` instance on another
-machine.
+never used for a fork (§5.2) and never moved to another host (§4.1).
 
 ### 6.3 What the model is told
 
@@ -377,23 +463,43 @@ way `[continued from session ...]` is added:
 
 Service handles that died with a snapshot become final with
 `stopped: sandbox snapshotted`, so `processes list` agrees with the line.
+Per-session MCP servers are restarted by the runtime at their next call,
+so the model has nothing to do; when one was running at the snapshot the
+line adds "MCP servers were restarted: what they held in memory is gone".
 For a `lost` instance (§8) the line says what was lost: every file change
 since that snapshot.
 
 ### 6.4 Retention
 
-Each session keeps its `snapshot.keep` newest snapshots, plus every
-snapshot an archive, a fork or a `fork` child still points at. A snapshot
-is dropped when nothing points at it. Committed images share layers, so a
-chain costs its differences only; a long chain is squashed when it reaches
-a backend limit (overlay has one, to verify). The server reports disk used
-by snapshots per session (`GET /v1/sessions/:id/sandbox`) and in total
-(`runnerStats`).
+Decision 12: the defaults below are kept, and every one of them is
+configuration (§3 has the keys and flags).
+
+| | default | changed by |
+|---|---|---|
+| snapshots kept per session | the 3 newest, plus every one an archive, a fork or a `fork` child still points at | `snapshot.keep`, `--session-sandbox-keep` |
+| age limit | none | `snapshot.maxAgeSeconds`, `--session-sandbox-snapshot-max-age` |
+| running instances on the host | no cap | `--session-sandbox-max-running` |
+| disk used by snapshots | reported, not limited | `--session-sandbox-disk-quota-mb` |
+
+Whatever the settings, three rules hold: a snapshot something points at
+is never dropped; a session's newest snapshot is never dropped while its
+state is `snapshotted` (it is the only copy of the files); a snapshot is
+dropped as soon as nothing points at it and it is beyond `keep` or the
+age limit. `keep: 0` is therefore valid and means "the newest only while
+it is needed". With a disk quota set, a snapshot that would pass it first
+drops what the rules allow, then fails as a snapshot failure (§8): the
+instance is left as it is.
+
+Committed images share layers, so a chain costs its differences only; a
+long chain is squashed when it reaches a backend limit (overlay has one,
+to verify). The server reports disk used by snapshots per session
+(`GET /v1/sessions/:id/sandbox`) and in total (`runnerStats`), next to
+the limits in force.
 
 Snapshots are as sensitive as the session's conversation, and more: they
-hold whatever the tools wrote, credentials included. They are local to the
-host, deleted with the session, and never pushed anywhere by default (§11,
-question 8).
+hold whatever the tools wrote, credentials included. They stay on the
+host that took them, are deleted with the session, and are never pushed
+anywhere: the only snapshot store built is the local one (§4.1).
 
 ## 7. Where the refs live: lineage covers the environment
 
@@ -409,13 +515,18 @@ Two stored things, on SQLite and Postgres, in one migration per database.
   "snapshot": "snap_7d1e", "sharedFrom": null }
 ```
 
+`host` is the sandbox host id of §4.1, never a name looked up at read
+time.
+
 The spec is copied into the record at creation, so a session keeps the
 environment it was created with when the agent file changes (a changed
-`image` applies to new sessions; `idle` and `keep` are read from the
-current agent file).
+`image` applies to new sessions; `idle`, `keep` and `maxAgeSeconds` are
+read from the current agent file and the operator's current defaults).
 
 **A table `sandbox_snapshots`**: `id`, `session_id` (the owner at the time),
-`backend`, `kind`, `ref` (the backend's opaque name), `parent` (the
+`backend`, `host` (the host that took it), `store` and `location` (which
+`SnapshotStore` holds it and where; `local` and the host id for every row
+these deliveries write, §4.1), `kind`, `ref` (the backend's opaque name), `parent` (the
 snapshot the instance had been started from), `turn_count` (how many turns
 the session had), `reason` (`idle`, `continue`, `fork`, `helper-fork`,
 `shutdown`, `manual`), `created_at`, `size_bytes`.
@@ -447,9 +558,10 @@ host. A start or a restore that fails makes the run fail with
 
 **A snapshot that fails** at idle leaves the instance as it is (never
 remove what was not saved), emits `sandbox.failed`, and is retried with a
-backoff. An operator cap (`--session-sandbox-max-running N`) refuses new
-starts with a clear error when reached; it does not stop someone else's
-instance.
+backoff. The same path serves a snapshot refused by the disk quota, when
+one is set. The cap on running instances (`--session-sandbox-max-running
+N`, none by default) refuses new starts with a clear error when reached;
+it does not stop someone else's instance.
 
 **Restart.** A podman container does not die with agents-server.
 `recoverOnStartup` lists the backend's instances by label and compares:
@@ -461,12 +573,16 @@ instance.
 | `running` or `stopped` | unknown | `lost`: the next run restores from the newest snapshot and tells the model (§6.3); with no snapshot, it starts from the image and says so |
 | nothing (no session) | an instance with this store's label | removed, and traced. Snapshots with no row are dropped the same way |
 
-**Several servers on one Postgres.** A sandbox lives on one machine. The
-record carries `host`; a server that takes over a run whose sandbox is on
-another host (`takeOverExpired`) cannot use it, and cannot restore it
-either, since snapshots are local images. Recommendation: that run fails
-with `sandbox_elsewhere` and the session waits for its host. Sharing
-snapshots through a registry is question 8.
+**Several servers on one Postgres.** A sandbox lives on one host, and
+that does not change here (decision 8). The record carries the host id; a
+server that takes over a run (`takeOverExpired`) asks `sandboxPlacement`
+(§4.1). `Here` runs. `Elsewhere` fails the run with `sandbox_elsewhere`,
+naming the host, and the session waits for it: this server cannot use the
+instance, and cannot restore it either, since the only snapshot store is
+local. Reconciliation at start touches only instances and snapshots whose
+host label is this server's, so two servers sharing a store never remove
+each other's. `Movable`, the answer that would let another host restore
+from a fetched snapshot, exists in the type and is never returned yet.
 
 **Narrowing and secrets.** Unchanged. Secret parameter values reach a tool
 as today, in its environment or arguments, now through `sbExec`; they are
@@ -476,7 +592,8 @@ never written into the record or into `podman create`.
 
 The rule: **what runs a process or touches files for the model goes into
 the sandbox; what is the runtime itself, or a network call from it, stays
-on the host.**
+on the host.** The agent file can send a bash tool or an MCP server back
+to the host, one entry at a time.
 
 | tool kind | in a session with a sandbox | how |
 |---|---|---|
@@ -486,22 +603,57 @@ on the host.**
 | Developer Toolbox files, search, directory | inside | a small file interface, below |
 | Developer Toolbox build command | inside | `sbExec` |
 | Lua tools | the interpreter on the host; its `fs` module through the same file interface | Delivery 2; until then an agent with both `sessionSandbox` and a Lua toolbox that has `fs` fails to load |
-| MCP servers | on the host, as today | they are started per agent at load, not per session. An agent file can mark a server `"runs": "sandbox"` later (not planned here) |
+| MCP servers | inside, one server per session; or on the host, one per agent tree as today, when the entry says `"runs": "host"` | §9.2 |
 | System Toolbox, SQLite, OpenAPI, PostgREST, declared tools, helper calls | on the host | unchanged |
 
 A bash toolbox entry may say `"runs": "host"` for a tool that must stay
 outside (one that talks to a host service, or reads an `envdir`-provisioned
-credential the sandbox should not see as a file). The default for a
-session with a sandbox is `sandbox`. The tool list a model sees does not
-change either way.
+credential the sandbox should not see as a file). An MCP server entry has
+the same key with the same two values (§9.2). The default for a session
+with a sandbox is `sandbox`. The tool list a model sees does not change
+either way.
 
 **Tool `runtime` fields inside.** `envdir` and `environment` are read on
 the host and passed through `podman exec --env`. `rundir` is created
 inside. `timeout` and `cancel` apply to the host-side exec, which forwards
-signals. `run_as` becomes `podman exec --user`. `runtime.sandbox` (bwrap,
-Landlock) inside a container is not attempted in the first delivery: a
-tool that declares it and runs in a session sandbox fails to load naming
-the field, rather than being weakened without a word (§11, question 7).
+signals. `run_as` becomes `podman exec --user`. `runtime.sandbox` is
+enforced inside the instance, by bwrap (§9.1).
+
+### 9.1 `runtime.sandbox` inside a session sandbox: bwrap in the container
+
+Decision 7. A tool that declares `runtime.sandbox` and runs in a session
+sandbox keeps its confinement: **bwrap runs inside the instance**, around
+the tool, and the image has to provide it. The tool is not refused at
+load, and it is never run unconfined.
+
+* **Order of the wrappers.** `prepareLaunch` already builds the `Launch`
+  with bwrap around the tool. `sbExec` goes around that, so what the host
+  runs is `podman exec ... bwrap ... tool`. The session sandbox bounds
+  what the whole session can reach; `runtime.sandbox` narrows one tool
+  inside it, as it does on the host today.
+* **Paths** in `sandbox.fs.read` and `sandbox.fs.write` are paths inside
+  the instance. `net: none` and `tmp: private` are bwrap's
+  `--unshare-net` and a private `/tmp`, inside.
+* **The mechanism is bwrap only.** Landlock is applied by agents-exe
+  acting as its own helper (`System.Agents.Tools.Landlock`), and the
+  binary is not in the image. So for a tool that runs in an instance,
+  `--sandbox auto` means bwrap, and `--sandbox landlock` makes an agent
+  with such a tool fail to load, naming the tool and the flag. A tool
+  marked `"runs": "host"` follows the operator's flag as today.
+* **The image must have `bwrap`.** `check --probe` says whether each
+  agent's image does. At run time `ensureRunning` checks once per
+  instance, when an agent of the session has such a tool: a missing or
+  unusable `bwrap` fails the run with `sandbox_failed` and a message
+  naming `bwrap` and the image (§8, fail closed).
+* **To verify in Delivery 1:** that bwrap can create its namespaces
+  inside a rootless podman container on the development machine (nested
+  user namespaces, the default seccomp profile, the masked paths under
+  `/proc`), and which `podman create` options it takes when it cannot by
+  default. Those options are added only for sessions that have such a
+  tool, and `check --probe` prints them, since they loosen the container
+  for the sake of the inner confinement. If no rootless setting works,
+  the tool fails to load as first recommended and the owner is told: the
+  decision is not replaced by a silent weakening.
 
 **Files.** The Developer Toolbox calls `System.Directory` and `readFile`
 directly in about seventy places. They are moved behind one record:
@@ -530,22 +682,96 @@ The alternative is a worker inside the instance: the agents-exe binary
 mounted read-only and driven over the envelope protocol of
 `Session.Isolation`, which would run the Developer Toolbox code unchanged
 and faster. It ties every image to the binary's libc. Recommended as a
-later optimisation if exec cost shows (question 10).
+later optimisation if exec cost shows (decision 10).
 
 **Context.** `AGENT_SESSION_ID` and the other session variables are passed
 as today. Two are added: `AGENT_SANDBOX=1` and `AGENT_SANDBOX_WORKDIR`.
 
+### 9.2 MCP servers: on the host or per session
+
+Decision 13: an MCP server can run **on the host** (one process per agent
+tree, today's behaviour) or **per session, inside the sandbox**, and the
+agent file switches between the two. Per-session servers are built first
+(Delivery 1); the switch back to the host follows (Delivery 2). This
+closes S6.
+
+**The switch** is `runs` on the server's entry, the key bash toolbox
+entries have:
+
+```json
+{ "tag": "McpSimpleBinary",
+  "contents": { "name": "filesystem",
+                "executable": "/usr/bin/mcp-filesystem",
+                "args": ["/work"],
+                "runs": "sandbox" } }
+```
+
+| `runs` | the server | default when |
+|---|---|---|
+| `sandbox` | one process per session, started inside the session's instance | the agent has a `sessionSandbox` |
+| `host` | one process per agent tree, started at load on the host | the agent has none (and then `sandbox` is a `LoadingError`) |
+
+Until Delivery 2, `"runs": "host"` in an agent that has a `sessionSandbox`
+fails to load naming the key, so an agent written for Delivery 1 never
+changes meaning when the switch arrives.
+
+**A per-session server:**
+
+* **`executable` is a path inside the instance.** The image provides it,
+  or a read-only mount brings it. `check --probe` reports a missing one.
+* **It is started through `sbExec`**, with stdin and stdout as the
+  JSON-RPC channel, so the MCP client code is the one used today and only
+  the command changes. `env` values go through `podman exec --env`, as
+  for tools; they are resolved at load as today.
+* **It starts at the first call to one of its tools** in that session,
+  after `ensureRunning`, not with the instance: a session that never
+  calls it never pays for it. With `start: first-call`, such a call is
+  one that needs the sandbox.
+* **It is owned by the session**, in `globalProcessRegistry` like a
+  `service` process: stopped at delete, at the idle step and at
+  shutdown, and never counted for idleness (§5.1). After a stop, a
+  restore or a server restart, the next call starts it again and the
+  restore line says its memory is gone (§6.3). With `memory` snapshots
+  it runs under the in-instance supervisor of §6.2 and survives.
+* **Sharing follows the sandbox.** Each session has its own server
+  processes, also when it shares an instance (§5.2): a `share` child's
+  servers run in the owner's instance, owned by the child. A session that
+  reaches another agent by a tail call starts that agent's servers in the
+  instance it already has.
+* **A failure is a tool error, then a restart.** A server that exits or
+  does not answer `initialize` fails the call with the server's name and
+  its stderr tail; the next call starts it again.
+
+**The tool list** is the one part that does not fit "per session": the
+runtime registers an agent's tools at load, before any session exists.
+For a `sandbox` server the list is taken at load from a **probe
+instance**: an instance of the agent's image with the agent's mounts and
+no session, in which the server is started, asked `tools/list`, and
+which is then removed. The result is cached by image digest and server
+entry. So loading such an agent needs the backend and the image, which
+`--session-sandbox` and the refusals of §3 already require. A session's
+own server is trusted for calls only: a call to a tool it does not know
+is a tool error, and its list is not read again. To verify in Delivery 1:
+that the probe costs little enough at load (one create, one exec, one
+remove per distinct image and server); if not, the list is taken at the
+first session and cached, and load reads the cache.
+
+`--isolate-tools`, which also claims MCP calls, is already refused
+together with `--session-sandbox` (§3).
+
 ## 10. Events, API, clients, and the build plan
 
-**Events**, on the session's feed and the owner-wide one:
-`sandbox.started {session_id, backend, from}` (`image`, a snapshot id, or
+**Events**, on the session's feed and the owner-wide one, each with the
+sandbox host id (§4.1):
+`sandbox.started {session_id, backend, host, from}` (`image`, a snapshot id, or
 `stopped`), `sandbox.snapshotted {snapshot, kind, reason, size_bytes,
 seconds}`, `sandbox.stopped`, `sandbox.removed`, `sandbox.failed {step,
 detail}`. `session.created` and `session.updated` carry the record with
 the meta.
 
-**API**: `GET /v1/sessions/:id/sandbox` (the record, its snapshots, disk
-use), `POST /v1/sessions/:id/sandbox/snapshot` (`reason: manual`),
+**API**: `GET /v1/sessions/:id/sandbox` (the record with its host, its
+snapshots, disk use, the retention and limits in force, its per-session
+MCP servers and whether each is running), `POST /v1/sessions/:id/sandbox/snapshot` (`reason: manual`),
 `POST /v1/sessions/:id/sandbox/stop` (idle now). `POST /v1/sessions` and
 fork accept nothing new: the spec comes from the agent.
 
@@ -567,24 +793,37 @@ the mailbox, helper modes, archives and fork keep their meaning.
 
 As for helper call modes, each delivery is one PR, usable when it merges,
 with its documentation (`documentation/agents-server.md`,
-`documentation/binary-tool.md`, CHANGELOG) and tests. Deliveries 1 and 2
-are the feature as asked. 3 and 4 depend on the owner's answers and can be
-left unfiled.
+`documentation/binary-tool.md`, CHANGELOG) and tests. The owner accepted
+this order (decision 14): deliveries 1 and 2 are the feature as asked, 3
+and 4 are optional and can be left unfiled.
 
 **Delivery 1: a podman sandbox that follows the session.** Closes S1, S2,
-S3. No snapshots yet: idle is `stop`, and a stopped container keeps its
+S3, S6. No snapshots yet: idle is `stop`, and a stopped container keeps its
 disk, so the lockstep is already real.
 
 Ships:
 
 * the verification this spec owes: commit and exec timings, what a
-  rootless podman can and cannot do here, layer limits; §6 and §11 updated
-  with the findings;
+  rootless podman can and cannot do here, layer limits, bwrap inside a
+  rootless container (§9.1), the cost of the MCP probe instance (§9.2);
+  §6 and §9 updated with the findings;
 * `SandboxBackend` and the podman backend (create, start, stop, remove,
-  status, list, exec); `--session-sandbox`, `--session-sandbox-images`,
-  `--session-sandbox-max-running`;
+  status, list, exec); `--session-sandbox`, `--session-sandbox-images`;
+* the several-hosts shapes of §4.1 with their single implementation:
+  `SandboxHostId` and `--session-sandbox-host-id`, `SandboxHosts`,
+  `sandboxPlacement` (`Here`, `Elsewhere`), host ids in refs, labels,
+  the record and events, `sandbox_elsewhere`;
+* the configurable limits that need no snapshot:
+  `--session-sandbox-idle-seconds`, `--session-sandbox-max-running`;
 * `sessionSandbox` in the agent file, the load-time refusals, `check
   --probe`;
+* `runtime.sandbox` by bwrap inside the instance (§9.1): the wrapper
+  order, the `bwrap` check at `ensureRunning`, the refusal of `--sandbox
+  landlock` for tools that run inside;
+* per-session MCP servers (§9.2): `"runs": "sandbox"` as the default for
+  an agent with a sandbox, the probe instance for the tool list, start at
+  first call through `sbExec`, ownership and stop; `"runs": "host"`
+  refused at load for such an agent until Delivery 2;
 * the `sandbox` column and record; the lifecycle rows of §5 that need no
   snapshot: create, `ensureRunning`, the idle timer with `stop` and
   `keep`, cancel, delete with the `DeletionPlan` counts, shutdown,
@@ -600,16 +839,24 @@ Ships:
 Tested by:
 
 * unit tests: the spec parser, the state machine over every row of §5 and
-  §8 with a fake backend, `ToolFs` laws run against `hostFs` and a fake;
+  §8 with a fake backend, `ToolFs` laws run against `hostFs` and a fake,
+  `sandboxPlacement` with two host ids, the operator defaults against
+  agent-file values;
 * runner tests with a scripted LLM and the fake backend, on SQLite and
   Postgres: create, run, idle stop, restart, message again; a `return` and
   a `detached` child sharing; a compaction and a tail call keeping the
-  instance; delete; reconciliation of each row; fail closed when the
-  backend refuses;
+  instance; delete; reconciliation of each row, leaving another host's
+  instances alone; a run taken over by a server with another host id
+  failing with `sandbox_elsewhere`; fail closed when the backend refuses,
+  and when `bwrap` is missing for a tool that needs it; two sessions of
+  one agent each getting their own MCP server, restarted after an idle
+  stop;
 * tests against real podman, skipped with a message where podman is
   missing: a bash tool and each file capability inside a container, a
   service process surviving two runs, a file written in one run read in
-  the next after a stop;
+  the next after a stop, a tool with `runtime.sandbox` denied a path and
+  the network by bwrap inside the container, an MCP server started in
+  the container and called over `podman exec`;
 * one end-to-end run against the local test agent (`localdev-agents/`).
 
 **Delivery 2: snapshots and lineage.** Closes S4, S5.
@@ -617,8 +864,15 @@ Tested by:
 Ships:
 
 * `sbSnapshot` and `sbDropSnapshot` for `filesystem`, the
-  `sandbox_snapshots` table, `idle.then: snapshot` as the default,
-  restore, retention and squashing, disk accounting;
+  `sandbox_snapshots` table with its `host`, `store` and `location`
+  columns, `SnapshotStore` with `localSnapshots` (§4.1), `idle.then:
+  snapshot` as the default, restore, squashing, disk accounting;
+* configurable retention (§6.4): `snapshot.keep` and
+  `snapshot.maxAgeSeconds`, `--session-sandbox-keep`,
+  `--session-sandbox-snapshot-max-age`, `--session-sandbox-disk-quota-mb`,
+  the limits in force in `GET .../sandbox` and `runnerStats`;
+* the MCP switch (§9.2): `"runs": "host"` for an agent with a sandbox,
+  next to the per-session servers of Delivery 1;
 * the snapshot at a continue recorded on the archive; fork at the head, of
   a prefix and of an archive; `fork` and `fresh` helpers;
 * the restore line (§6.3) and final service handles; `lost` restoring from
@@ -632,7 +886,10 @@ Ships:
 Tested by: the state machine with snapshots; runner tests for each lineage
 row of §7 (a fork of an archive gets the files of the swap; a prefix fork
 picks by `turn_count`; a `fork` child's writes do not reach the parent);
-retention never dropping a snapshot something points at; real podman:
+retention never dropping a snapshot something points at, under each
+setting of `keep`, the age limit and the quota; one agent with a `host`
+and a `sandbox` MCP server, the first shared by two sessions and the
+second not; real podman:
 snapshot, remove, restore, and three forks from one snapshot; both
 migrations on a database from before; an end-to-end run where a session
 installs a package, idles past the timer, and uses it after the restore.
@@ -640,16 +897,21 @@ installs a package, idles past the timer, and uses it after the restore.
 **Delivery 3: memory snapshots (optional).** `snapshot.kind: memory` on
 podman with CRIU: the probe, the ordered fallback, the in-instance
 supervisor for service processes, the restore line saying processes were
-kept. Only if the owner wants running processes to survive idle (question
-3) and accepts what it needs (root or the capability).
+kept, per-session MCP servers under the supervisor. Only if the owner
+wants running processes to survive idle (decision 3) and accepts what it
+needs (root or the capability).
 
 **Delivery 4: a VM backend (optional).** A second `SandboxBackend`, chosen
-by `--session-sandbox`, with the hypervisor the owner picks (question 2).
-The lifecycle, the records and the tools do not change; the delivery is
-the backend, its exec channel and its two snapshot kinds.
+by `--session-sandbox`, with the hypervisor the owner picks (decision 2:
+none yet). The lifecycle, the records and the tools do not change; the
+delivery is the backend, its exec channel and its two snapshot kinds.
+bwrap inside (§9.1) and per-session MCP servers (§9.2) go through
+`sbExec` and need nothing new.
 
 Delivery 2 needs Delivery 1. Deliveries 3 and 4 each need Delivery 2 and
-not each other.
+not each other. Sandboxes on several hosts are in none of them (decision
+8): what §4.1 prepares would make that a fifth delivery, to be specified
+when the owner asks for it.
 
 **The owner's reminder.** The owner asked to be reminded, once this is
 implemented, to ping the Discord thread
@@ -662,60 +924,48 @@ sandboxes are implemented: ping the Discord thread" and the link above. It
 is a reminder, so it blocks no other feature: its target is the delivery
 feature itself, which is already done.
 
-## 11. Questions for the owner
+## 11. Decisions
 
-None of these is decided. Each has this spec's recommendation.
+The first version of this spec asked the owner 14 questions, each with a
+recommendation. The owner answered all of them on 2026-12-09 (recorded on
+projectz feature fbea7ad2). Nothing is left open. Ten recommendations were
+accepted as written and four were changed; the changed ones are 7, 8, 12
+and 13.
 
-1. **Podman only, or an interface for podman and VMs?** (Asked in the
-   chat.) Recommended: the interface now (§4), podman as its only backend
-   until Delivery 4.
-2. **Which VM, if any?** Not recommended yet: it depends on what the VM is
-   for. Stronger isolation with the same workflow points at `podman
-   --runtime krun`; full machine state (a kernel, systemd, memory
-   snapshots) points at QEMU or Firecracker with a guest agent.
-3. **Idle snapshot: memory or filesystem?** (Asked in the chat.)
-   Recommended: `filesystem` by default, `memory` as an opt-in in Delivery
-   3 (§6.1), because the server runs rootless and a memory checkpoint
-   cannot be forked.
-4. **A helper's sandbox: shared, forked or fresh?** (Asked in the chat.)
-   Recommended: `share` by default for `return` and `detached`, `fork` and
-   `fresh` on the reference; a tail call has the session's sandbox by
-   construction (§5.2).
-5. **When does it start, and when is it idle?** Recommended: at the first
-   run (`start: first-run`), idle 300 seconds after the last run stops,
-   then snapshot and remove. `start: create` matches the owner's wording
-   ("instantiate a session == start") more literally and costs a container
-   for sessions that never run.
-6. **A tail call into an agent with a different `sessionSandbox`.**
-   Recommended: the session's sandbox is kept and the called agent's
-   declaration is ignored, with a trace. The alternative, switching image
-   on a tail call, would throw the files away at the moment the caller
-   hands work over.
-7. **A tool with `runtime.sandbox` in a session sandbox.** Recommended:
-   refuse at load in Delivery 1. Alternatives: run bwrap inside the
-   container (the image must have it), or map `net: none` and the paths
-   onto the exec.
-8. **Sessions on several hosts.** Recommended: out of scope. A sandbox and
-   its snapshots are local to one host and the run stays there (§8).
-   Pushing snapshots to a registry would lift this and raises who may read
-   them.
-9. **The name.** Recommended: `sessionSandbox` and `--session-sandbox`,
-   since `sandbox` already names three other things (§1.2). `environment`
-   is the alternative.
-10. **File tools: exec per operation, or a worker in the instance?**
-    Recommended: exec per operation behind `ToolFs` (§9), the worker later
-    if it is too slow.
-11. **Do service processes hold a sandbox up?** Recommended: yes (§5.1),
-    with `idle.ignoreServices` to turn it off.
-12. **Retention and limits.** Recommended: 3 snapshots per session plus
-    those pointed at, no time limit, an operator cap on running instances,
-    no disk quota beyond the report. Budgets stay with
-    `todos/buckette-integration.md`.
-13. **MCP servers.** Recommended: on the host, as today. Per-session
-    servers inside the sandbox are a change to how agents load and are
-    left out.
-14. **Build order.** Recommended: the four deliveries of §10, the last two
-    optional.
+| | question | decision | |
+|---|---|---|---|
+| 1 | Podman only, or an interface for podman and VMs? | The interface now, podman as its only backend until Delivery 4 (§4). | as recommended |
+| 2 | Which VM, if any? | None chosen yet. It depends on what the VM is for: `podman --runtime krun` for stronger isolation with the same workflow, QEMU or Firecracker with a guest agent for full machine state. | as recommended |
+| 3 | Idle snapshot: memory or filesystem? | `filesystem` by default; `memory` as an opt-in in Delivery 3 (§6.1). | as recommended |
+| 4 | A helper's sandbox: shared, forked or fresh? | `share` by default for `return` and `detached`; `fork` and `fresh` opt-in on the reference; a tail call keeps the session's sandbox (§5.2). | as recommended |
+| 5 | When does it start, and when is it idle? | At the first run (`start: first-run`); idle 300 seconds after the last run stops, then snapshot and remove (§5). | as recommended |
+| 6 | A tail call into an agent with a different `sessionSandbox`. | The session's sandbox is kept, the called agent's declaration is ignored, and a trace says so (§5). | as recommended |
+| 7 | A tool with `runtime.sandbox` in a session sandbox. | **bwrap runs inside the container; the image must provide it** (§9.1). | **changed**: the recommendation was to refuse such a tool at load |
+| 8 | Sessions on several hosts. | Still out of scope, and **the interfaces needed for it are prepared now** (§4.1): host ids, backends by host, one placement function, a snapshot store. | **changed**: the recommendation was out of scope with nothing prepared |
+| 9 | The name. | `sessionSandbox` and `--session-sandbox` (§3). | as recommended |
+| 10 | File tools: exec per operation, or a worker in the instance? | Exec per operation behind `ToolFs`; the worker later if it is too slow (§9). | as recommended |
+| 11 | Do service processes hold a sandbox up? | Yes; `idle.ignoreServices` turns it off (§5.1). | as recommended |
+| 12 | Retention and limits. | The recommended defaults (3 snapshots per session plus those pointed at, no time limit, a cap on running instances, no disk quota beyond the report), **each of them configurable** (§3, §6.4). | **changed**: the defaults were recommended as fixed |
+| 13 | MCP servers. | **Switchable between the host and per-session, inside the sandbox; per-session servers are built first** (§9.2). | **changed**: the recommendation was the host only |
+| 14 | Build order. | The four deliveries of §10, the last two optional. | as recommended |
+
+Three points where this spec had to read a decision more precisely than
+it was stated. They are written here so the owner can correct them in
+review:
+
+* **Decision 7** names bwrap. Landlock inside the instance is not
+  provided, because it needs the agents-exe binary there; an operator who
+  set `--sandbox landlock` gets a load error for the tools concerned
+  (§9.1). If Delivery 1 finds that bwrap cannot run in a rootless
+  container here under any setting, the fallback is the refusal first
+  recommended, and the owner is asked again.
+* **Decision 12** kept "a cap on running instances" without a number.
+  The default is no cap until the operator sets one, like the disk quota
+  (§3).
+* **Decision 13** says per-session first. It is read as a build order:
+  Delivery 1 ships per-session servers and refuses `"runs": "host"` for
+  an agent with a sandbox; Delivery 2 adds that value. Agents without a
+  `sessionSandbox` keep their host servers throughout.
 
 ## Related docs
 
