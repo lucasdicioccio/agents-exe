@@ -37,6 +37,15 @@ import System.Agents.SessionSandbox.Podman
 import System.Agents.SessionSandbox.Spec
 import System.Agents.SessionSandbox.Store
 import System.Agents.Tools.ScriptRuntime (Launch (..), SandboxMechanism (..), defaultToolRuntimeConfig, ToolRuntimeConfig (..))
+import qualified System.Agents.Tools.Bash as Bash
+import System.Agents.Tools.Context (ToolExecutionContext (..), mkMinimalContext)
+import System.Agents.Base (ConversationId (..))
+import System.Agents.Session.Types (TurnId (..))
+import qualified Data.Text.Encoding as TextEnc
+import Data.UUID (nil)
+import Prod.Tracer (Tracer (..))
+import System.Directory (doesFileExist, getPermissions, setOwnerExecutable, setPermissions)
+import System.IO.Temp (withSystemTempDirectory)
 
 tests :: TestTree
 tests =
@@ -442,15 +451,22 @@ lifecycleTests =
 testImage :: Text
 testImage = "docker.io/library/debian:bookworm-slim"
 
+-- | An image with bubblewrap, built by the developer; the bwrap test is skipped without it.
+bwrapImage :: Text
+bwrapImage = "localhost/agents-exe-test-bwrap:latest"
+
 withPodman :: (SandboxManager -> SandboxBackend -> IO ()) -> IO ()
-withPodman k = do
+withPodman = withPodmanImage testImage
+
+withPodmanImage :: Text -> (SandboxManager -> SandboxBackend -> IO ()) -> IO ()
+withPodmanImage image k = do
     exe <- findExecutable "podman"
     case exe of
         Nothing -> putStrLn "  (skipped: no podman on this machine)"
         Just _ -> do
-            (code, _, _) <- readProcessWithExitCode "podman" ["image", "exists", Text.unpack testImage] ""
+            (code, _, _) <- readProcessWithExitCode "podman" ["image", "exists", Text.unpack image] ""
             if code /= ExitSuccess
-                then putStrLn ("  (skipped: podman has no " <> Text.unpack testImage <> ")")
+                then putStrLn ("  (skipped: podman has no " <> Text.unpack image <> ")")
                 else do
                     store <- Text.pack . show <$> UUIDv4.nextRandom
                     let b = podmanBackend (defaultPodmanConfig (SandboxHostId ("test-" <> store)) store)
@@ -461,6 +477,31 @@ withPodman k = do
                     recs <- st.sstList
                     void (deleteSandboxes mgr False (map fst recs))
                     either (\(e :: SomeException) -> assertFailure (show e)) pure r
+
+-- | A tool call's context in a session with a sandbox.
+sandboxCtx :: SandboxManager -> SessionId -> IO ToolExecutionContext
+sandboxCtx mgr sid = do
+    let base = mkMinimalContext sid (ConversationId nil) (TurnId nil) (\_ _ -> fail "no portal")
+    pure base{ctxSessionSandbox = Just (hookFor mgr sid)}
+
+writeTool :: FilePath -> String -> IO ()
+writeTool path content = do
+    writeFile path content
+    perms <- getPermissions path
+    setPermissions path (setOwnerExecutable True perms)
+
+describeThen :: String -> String -> String
+describeThen json body =
+    unlines ["#!/usr/bin/env bash", "if [[ \"$1\" == \"describe\" ]]; then", "  cat << 'EOF'", json, "EOF", "  exit 0", "fi", body]
+
+loadTool :: FilePath -> IO Bash.ScriptDescription
+loadTool = loadToolWith defaultToolRuntimeConfig
+
+loadToolWith :: ToolRuntimeConfig -> FilePath -> IO Bash.ScriptDescription
+loadToolWith cfg path = Bash.loadScriptWith cfg nullTracer path >>= either (\e -> assertFailure (show e)) pure
+
+nullTracer :: Tracer IO a
+nullTracer = Tracer (const (pure ()))
 
 execIn :: SandboxManager -> SessionId -> [String] -> IO (ExitCode, String, String)
 execIn mgr sid argv =
@@ -512,6 +553,56 @@ podmanTests =
             -- a fork's writes do not reach the source
             (_, src, _) <- execIn mgr sid ["cat", "/work/f"]
             src @?= "kept\n"
+        , testCase "a bash tool (v1) and a v2 oneshot run inside, in the workdir" $ withPodman $ \mgr _ ->
+            withSystemTempDirectory "sandbox-tools" $ \dir -> do
+                let v1 = dir <> "/v1"
+                    v2 = dir <> "/v2"
+                writeTool v1 (describeThen "{\"slug\": \"v1\", \"description\": \"d\", \"args\": []}" "echo \"$(pwd) $AGENT_SANDBOX $(cat /etc/debian_version | cut -c1-2)\"; echo made > made.txt")
+                writeTool v2 (describeThen "{\"protocol\": 2, \"slug\": \"v2\", \"description\": \"d\", \"args\": [], \"runtime\": {\"environment\": {\"GREETING\": \"hi\"}}}" "printf '{\"g\": \"%s\", \"made\": \"%s\"}\\n' \"$GREETING\" \"$(cat /work/made.txt)\"")
+                sid <- newSid
+                _ <- createRecord mgr sid (defaultSandboxSpec testImage){specMounts = [SandboxMount dir dir False]} False
+                ctx <- sandboxCtx mgr sid
+                d1 <- loadTool v1
+                r1 <- Bash.runValueWith defaultToolRuntimeConfig nullTracer d1 (Just ctx) (Aeson.object [])
+                either (assertFailure . show) (\o -> Text.strip (TextEnc.decodeUtf8 o) @?= "/work 1 12") r1
+                d2 <- loadTool v2
+                r2 <- Bash.runValueWith defaultToolRuntimeConfig nullTracer d2 (Just ctx) (Aeson.object [])
+                case r2 of
+                    Right out -> do
+                        let o = TextEnc.decodeUtf8 out
+                        assertBool (Text.unpack o) ("\"made\":\"made\"" `Text.isInfixOf` o && "\"g\":\"hi\"" `Text.isInfixOf` o)
+                    Left e -> assertFailure (show e)
+                -- nothing ran on the host
+                exists <- doesFileExist (dir <> "/made.txt")
+                assertBool "host untouched" (not exists)
+        , testCase "runtime.sandbox is enforced by bwrap inside the instance" $ withPodmanImage bwrapImage $ \mgr _ ->
+            withSystemTempDirectory "sandbox-tools" $ \dir -> do
+                let t = dir <> "/confined"
+                writeTool t (describeThen "{\"protocol\": 2, \"slug\": \"c\", \"description\": \"d\", \"args\": [], \"runtime\": {\"sandbox\": {\"fs\": {\"read\": [], \"write\": [\"/work/out\"]}, \"net\": \"none\"}}}" "if echo x > /work/denied 2>/dev/null; then echo work:ok; else echo work:denied; fi; if echo x > /work/out/f 2>/dev/null; then echo out:ok; else echo out:denied; fi; if (exec 3<>/dev/tcp/1.1.1.1/53) 2>/dev/null; then echo net:ok; else echo net:denied; fi")
+                sid <- newSid
+                _ <- createRecord mgr sid (defaultSandboxSpec bwrapImage){specMounts = [SandboxMount dir dir False]} True
+                void (execIn mgr sid ["mkdir", "-p", "/work/out"])
+                ctx <- sandboxCtx mgr sid
+                let cfg = defaultToolRuntimeConfig{sandboxMechanism = Just SandboxAuto}
+                d <- loadToolWith cfg t
+                r <- Bash.runValueWith cfg nullTracer d (Just ctx) (Aeson.object [])
+                case r of
+                    Right out -> do
+                        let o = show out
+                        assertBool o ("out:ok" `isInfixOf` o && "net:denied" `isInfixOf` o)
+                    Left e -> assertFailure (show e)
+                -- what the tool may write reached the instance; the rest did not
+                (c1, _, _) <- execIn mgr sid ["test", "-e", "/work/out/f"]
+                c1 @?= ExitSuccess
+                (c2, _, _) <- execIn mgr sid ["test", "-e", "/work/denied"]
+                assertBool "a write outside fs.write stayed in bwrap's own tmpfs" (c2 /= ExitSuccess)
+        , testCase "fail closed: bwrap missing from the image fails the start" $ withPodman $ \mgr _ -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec testImage) True
+            r <- ensureRunning mgr sid
+            case r of
+                Left e -> assertBool (show e) ("bwrap" `Text.isInfixOf` sandboxErrorText e)
+                Right _ -> assertFailure "started without bwrap"
         , testCase "reconciliation finds a stopped container" $ withPodman $ \mgr b -> do
             sid <- newSid
             _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
