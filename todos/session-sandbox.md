@@ -548,8 +548,14 @@ anywhere: the only snapshot store built is the local one (§4.1).
 
 Two stored things, on SQLite and Postgres, in one migration per database.
 
-**A column `sandbox` on the session row** (JSON, next to `relation` and
-`helper_call` in `SessionMeta`):
+**A table `session_sandboxes`**: one row per session that has a record,
+`session_id` (the primary key), `record` (the JSON below) and
+`updated_at`. The record is kept apart from the session row and its
+`SessionMeta` (owner decision, 2026-12-09): the sandbox manager reads and
+writes it on its own, with no compare-and-store against the session's
+version, and a session without a sandbox has no row at all. Deleting a
+session deletes its row; an archive gets a row of its own.
+
 
 ```json
 { "backend": "podman", "state": "snapshotted",
@@ -578,8 +584,8 @@ How each lineage link gets its environment:
 
 | link | what points at a snapshot |
 |---|---|
-| a live session | `sandbox.snapshot`, its newest |
-| an archive (`continuedFrom`) | its own `sandbox` column: state `snapshotted`, the snapshot taken at the swap, no instance ever. Forking the archive, the undo of a compaction, restores the files of that moment too (closes S4) |
+| a live session | the `snapshot` of its record, its newest |
+| an archive (`continuedFrom`) | its own `session_sandboxes` row: state `snapshotted`, the snapshot taken at the swap, no instance ever. Forking the archive, the undo of a compaction, restores the files of that moment too (closes S4) |
 | a fork (`forkedFromSessionId`) | starts `snapshotted` from the snapshot chosen in §5; that snapshot's `parent` chain goes back into the source's history |
 | a `share` child | `sharedFrom`, no snapshot of its own |
 | a `fork` child | starts from the `helper-fork` snapshot |
@@ -589,8 +595,8 @@ one with `turn_count` at most the prefix length. It is exact only when a
 snapshot was taken at that boundary, and the fork's first turn says which
 turn the files are from.
 
-The session JSON served to clients shows `sandbox` without the spec's
-mounts (host paths). `session-print` prints the state and the snapshot
+Clients read the record from `GET /v1/sessions/:id/sandbox` (§10), without
+the spec's mounts (host paths); the session JSON does not carry it. `session-print` prints the state and the snapshot
 chain with `--with-archives`.
 
 ## 8. Failures and restarts
@@ -873,7 +879,7 @@ Ships, first:
 * per-session MCP servers (§9.2): `"runs": "sandbox"` as the default for
   an agent with a sandbox, the probe instance for the tool list, start at
   first call through `sbExec`, ownership and stop;
-* the `sandbox` column and record; the lifecycle rows of §5 that need no
+* the `session_sandboxes` table and record; the lifecycle rows of §5 that need no
   snapshot: create, `ensureRunning`, the idle timer with `stop` and
   `keep`, cancel, delete with the `DeletionPlan` counts, shutdown,
   reconciliation at start;
