@@ -49,6 +49,7 @@ module System.Agents.SessionSandbox.Manager (
 
     -- * Tools (§9)
     hookFor,
+    withProbeInstance,
     insideLaunch,
 
     -- * Reading
@@ -85,6 +86,7 @@ import System.Agents.Session.AgentConfig (matchGlob)
 import System.Agents.Session.Types (SessionId (..))
 import System.Agents.SessionSandbox.Backend
 import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..))
+import System.Agents.SessionSandbox.Mcp (stopSessionMcp)
 import System.Agents.SessionSandbox.Podman (labelBwrap, labelSession)
 import System.Agents.SessionSandbox.Spec
 import System.Agents.SessionSandbox.Store
@@ -512,6 +514,7 @@ idleStep mgr sid reason turnCount = withSandboxLock mgr sid $ do
                 case lim.slIdleThen of
                     IdleKeep -> pure False
                     IdleStop -> do
+                        stopServersIn mgr sid
                         res <- b.sbStop inst
                         case res of
                             Right () -> do
@@ -521,6 +524,7 @@ idleStep mgr sid reason turnCount = withSandboxLock mgr sid $ do
                                 pure True
                             Left e -> failed r e "stop"
                     IdleSnapshot -> do
+                        stopServersIn mgr sid
                         snap <- takeSnapshot mgr b sid r inst reason Nothing (fromMaybe (-1) turnCount)
                         case snap of
                             Left e -> failed r e "snapshot"
@@ -543,6 +547,37 @@ idleStep mgr sid reason turnCount = withSandboxLock mgr sid $ do
         emitEv mgr sid "failed" r.recHost ["step" .= (step :: Text), "detail" .= sandboxErrorText e]
         pure False
 
+{- | Stop the per-session MCP servers of every session using the owner's
+instance (§9.2), before the instance stops.
+-}
+stopServersIn :: SandboxManager -> SessionId -> IO ()
+stopServersIn mgr owner = do
+    recs <- mgr.smStore.sstList
+    stopSessionMcp (owner : [s | (s, r) <- recs, r.recSharedFrom == Just owner])
+
+{- | Run an action against a probe instance of a spec (§9.2): created from
+the image with the spec's mounts, started, and removed after, whatever
+happens. It is labelled as this store's, so a probe left behind by a crash
+is removed at the next reconciliation.
+-}
+withProbeInstance :: SandboxManager -> SandboxSpec -> ((ExecRequest -> Launch) -> IO a) -> IO (Either Text a)
+withProbeInstance mgr spec act = case localBackend mgr of
+    Left e -> pure (Left (sandboxErrorText e))
+    Right b -> do
+        name <- ("agents-probe-" <>) . UUID.toText <$> UUIDv4.nextRandom
+        b.sbCreate name spec [] Nothing >>= \case
+            Left e -> pure (Left (sandboxErrorText e))
+            Right inst -> do
+                r <- try $ do
+                    started <- b.sbStart inst
+                    case started of
+                        Left e -> pure (Left (sandboxErrorText e))
+                        Right () -> Right <$> act (b.sbExec inst)
+                _ <- b.sbRemove inst
+                pure $ case r of
+                    Left (e :: SomeException) -> Left (Text.pack (show e))
+                    Right x -> x
+
 -- | @POST /v1/sessions/:id/sandbox/stop@: the idle step now.
 stopNow :: SandboxManager -> SessionId -> Maybe Int -> IO (Either Text SandboxRecord)
 stopNow mgr sid turns =
@@ -556,7 +591,7 @@ stopNow mgr sid turns =
                     then do
                         -- keep means nothing happens at idle; an explicit stop still stops
                         _ <- withSandboxLock mgr owner $ case (r.recInstance, localBackend mgr) of
-                            (Just inst, Right b) -> b.sbStop inst >>= either (const (pure ())) (\() -> mgr.smStore.sstPut owner r{recState = SbStopped} >> emitEv mgr owner "stopped" r.recHost [])
+                            (Just inst, Right b) -> stopServersIn mgr owner >> b.sbStop inst >>= either (const (pure ())) (\() -> mgr.smStore.sstPut owner r{recState = SbStopped} >> emitEv mgr owner "stopped" r.recHost [])
                             _ -> pure ()
                         pure ()
                     else () <$ idleStep mgr owner ReasonIdle turns
@@ -798,6 +833,7 @@ deleteSandboxes mgr dryRun sessions = do
                         Right () -> emitEv mgr sid "removed" inst.irHost [] >> pure True
                         Left _ -> pure False
             dropped <- forM snaps (dropSnapshot mgr)
+            stopSessionMcp sessions
             forM_ (map fst mine) mgr.smStore.sstDelete
             atomically $ modifyTVar' mgr.smLocks (\m -> foldr Map.delete m sessions)
             pure (length (filter id removed), length (filter id dropped))

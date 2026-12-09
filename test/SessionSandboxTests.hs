@@ -8,7 +8,7 @@ placement, the operator's defaults against the agent file's values, and the
 lifecycle of §5 and §8 against a fake backend; then the podman backend
 itself, skipped where podman or the test image is missing.
 -}
-module SessionSandboxTests (tests, fakeBackend, FakeBackend (..)) where
+module SessionSandboxTests (tests, fakeBackend, FakeBackend (..), FakeInstance (..)) where
 
 import Control.Concurrent.STM
 import Control.Exception (SomeException, try)
@@ -54,6 +54,11 @@ import System.Agents.FileSandbox.Predicate (PathPredicate (..))
 import qualified System.Agents.Tools.DeveloperToolbox as Dev
 import System.Agents.Tools.DirectoryListing (FileEntry (..), ListDirectoryOp (..))
 import System.Agents.Tools.ToolFs
+import qualified System.Agents.Base as Base
+import System.Agents.AgentTree.ToolLoader (loadMcpServers)
+import System.Agents.SessionSandbox.Mcp (McpProbe (..), runningSessionMcp, setMcpProbe)
+import System.Agents.ToolRegistration (ToolRegistration (..))
+import qualified System.Agents.Tools.Base as ToolBase
 
 tests :: TestTree
 tests =
@@ -102,6 +107,13 @@ specTests =
             assertBool "relative workdir" (isLeft (parseSpec "{\"image\":\"x\",\"workdir\":\"work\"}"))
             assertBool "net" (isLeft (parseSpec "{\"image\":\"x\",\"net\":\"bridge\"}"))
             assertBool "relative mount target" (isLeft (parseSpec "{\"image\":\"x\",\"mounts\":[{\"host\":\"a\",\"at\":\"b\"}]}"))
+        , testCase "runs: host and sandbox parse on bash entries and MCP servers" $ do
+            (Aeson.eitherDecode "{\"Path\": \"./t\", \"runs\": \"host\"}" :: Either String Base.FileSystemDirectoryDescription) @?= Right (Base.FileSystemDirectoryDescription Nothing "./t" Nothing Nothing Nothing (Just RunsHost))
+            (Base.singleToolRuns <$> (Aeson.eitherDecode "{\"Path\": \"./t\", \"runs\": \"sandbox\"}" :: Either String Base.SingleToolDescription)) @?= Right (Just RunsSandbox)
+            case Aeson.eitherDecode "{\"tag\":\"McpSimpleBinary\",\"contents\":{\"name\":\"s\",\"executable\":\"/bin/s\",\"args\":[],\"runs\":\"host\"}}" of
+                Right (Base.McpSimpleBinary c) -> c.mcpRuns @?= Just RunsHost
+                Left e -> assertFailure e
+            assertBool "an unknown value is refused" (isLeft (Aeson.eitherDecode "\"vm\"" :: Either String ToolRuns))
         , testCase "relative mounts resolve against the agent file" $
             (resolveMountPaths "/agents/a.json" (defaultSandboxSpec "x"){specMounts = [SandboxMount "./seed" "/seed" False]}).specMounts
                 @?= [SandboxMount "/agents/./seed" "/seed" False]
@@ -515,8 +527,6 @@ devToolbox root = do
                 , developerToolboxActivation = Nothing
                 }
     Dev.initializeToolbox nullTracer desc >>= either assertFailure' pure
-  where
-    assertFailure' e = assertFailure e >> fail e
 
 -- | The developer toolbox's file capabilities against a filesystem whose @/work@ is @root@'s view.
 devToolboxOn :: ToolFs -> FilePath -> Assertion
@@ -598,6 +608,32 @@ withPodmanImage image k = do
                     recs <- st.sstList
                     void (deleteSandboxes mgr False (map fst recs))
                     either (\(e :: SomeException) -> assertFailure (show e)) pure r
+
+{- | A minimal MCP server over stdio: one tool, @where@, answering where it
+runs and how many times it was started there.
+-}
+mcpServerScript :: String
+mcpServerScript =
+    unlines
+        [ "#!/bin/bash"
+        , "f=/tmp/agents-mcp-test-starts-$(hostname)"
+        , "n=$(( $(cat \"$f\" 2>/dev/null || echo 0) + 1 )); echo $n > \"$f\""
+        , "if [ -n \"$AGENT_SANDBOX\" ]; then where=sandbox; else where=host; fi"
+        , "while IFS= read -r line; do"
+        , "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\" *: *\\([0-9][0-9]*\\).*/\\1/p')"
+        , "  case \"$line\" in"
+        , "    *'\"method\":\"initialize\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"t\",\"version\":\"1\"}}}\\n' \"$id\" ;;"
+        , "    *'\"method\":\"tools/list\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"where\",\"description\":\"d\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}\\n' \"$id\" ;;"
+        , "    *'\"method\":\"tools/call\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"%s %s %s\"}]}}\\n' \"$id\" \"$where\" \"$n\" \"$(hostname)-$$\" ;;"
+        , "  esac"
+        , "done"
+        ]
+
+minimalAgentJson :: LBS8.ByteString
+minimalAgentJson = "{\"slug\":\"a\",\"flavor\":\"OpenAIv1\",\"modelUrl\":\"http://localhost\",\"apiKeyId\":\"k\",\"modelName\":\"m\",\"announce\":\"a\",\"systemPrompt\":[\"s\"]}"
+
+assertFailure' :: String -> IO a
+assertFailure' e = assertFailure e >> fail e
 
 -- | A tool call's context in a session with a sandbox.
 sandboxCtx :: SandboxManager -> SessionId -> IO ToolExecutionContext
@@ -739,6 +775,47 @@ podmanTests =
                 Left e -> assertFailure (show e)
             -- and none of it reached the host
             doesFileExist "/work/f.txt" >>= (@?= False)
+        , testCase "MCP servers: per session in the sandbox, restarted after a stop; on the host, shared" $ withPodman $ \mgr _ ->
+            withSystemTempDirectory "sandbox-mcp" $ \dir -> do
+                let srv = dir <> "/srv"
+                writeTool srv mcpServerScript
+                setMcpProbe (McpProbe (withProbeInstance mgr))
+                let spec = (idleSpec IdleStop){specImage = testImage, specMounts = [SandboxMount dir dir False]}
+                    server n runs = Base.McpSimpleBinary (Base.McpSimpleBinaryConfiguration n srv [] Nothing runs Nothing)
+                agent0 <- either assertFailure' pure (Aeson.eitherDecode minimalAgentJson)
+                let agent = agent0{Base.sessionSandbox = Just spec, Base.mcpServers = Just [server "insandbox" Nothing, server "onhost" (Just RunsHost)]}
+                toolsV <- newTVarIO []
+                release <- newTVarIO []
+                loaded <- loadMcpServers nullTracer Map.empty agent toolsV release
+                assertBool "loads" (isNothing loaded)
+                regs <- readTVarIO toolsV
+                length regs @?= 2
+                [inSandbox] <- pure [r | r <- regs, "insandbox" `isInfixOf` show r]
+                [onHost] <- pure [r | r <- regs, "onhost" `isInfixOf` show r]
+                s1 <- newSid
+                s2 <- newSid
+                forM_ [s1, s2] $ \s -> createRecord mgr s spec False
+                let callAs :: SessionId -> ToolRegistration -> IO String
+                    callAs sid reg = do
+                        ctx <- sandboxCtx mgr sid
+                        show <$> ToolBase.toolRun reg.innerTool nullTracer ctx (Aeson.object [])
+                a1 <- callAs s1 inSandbox
+                a2 <- callAs s2 inSandbox
+                assertBool (a1 <> " / " <> a2) ("sandbox 1 " `isInfixOf` a1 && "sandbox 1 " `isInfixOf` a2 && a1 /= a2)
+                h1 <- callAs s1 onHost
+                h2 <- callAs s2 onHost
+                assertBool h1 ("host " `isInfixOf` h1)
+                h1 @?= h2
+                runningSessionMcp s1 >>= (@?= ["insandbox"])
+                -- the idle step stops the session's server with its instance; the next call starts it again
+                void (stopNow mgr s1 Nothing)
+                runningSessionMcp s1 >>= (@?= [])
+                a1' <- callAs s1 inSandbox
+                assertBool a1' ("sandbox 2 " `isInfixOf` a1')
+                -- the other session's server was left alone
+                callAs s2 inSandbox >>= (@?= a2)
+                -- release the host server
+                readTVarIO release >>= sequence_
         , testCase "reconciliation finds a stopped container" $ withPodman $ \mgr b -> do
             sid <- newSid
             _ <- createRecord mgr sid (defaultSandboxSpec testImage) False

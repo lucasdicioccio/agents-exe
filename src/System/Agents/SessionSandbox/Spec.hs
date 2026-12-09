@@ -28,6 +28,7 @@ module System.Agents.SessionSandbox.Spec (
     IdleThen (..),
     SnapshotKind (..),
     HelperSandbox (..),
+    ToolRuns (..),
     defaultSandboxSpec,
     snapshotKindText,
     idleThenText,
@@ -212,6 +213,25 @@ instance FromJSON HelperSandbox where
         "fresh" -> pure HelperFresh
         "none" -> pure HelperNone
         other -> fail ("sandbox: unknown value " <> show other <> ", allowed: share, fork, fresh, none")
+
+{- | The @runs@ key of a bash toolbox entry or an MCP server entry (§9,
+§9.2): where its processes run for a session that has a sandbox. Unset
+means 'RunsSandbox' for an agent with a @sessionSandbox@, and the host
+otherwise.
+-}
+data ToolRuns = RunsSandbox | RunsHost
+    deriving (Show, Eq, Ord, Generic)
+
+instance ToJSON ToolRuns where
+    toJSON = \case
+        RunsSandbox -> "sandbox"
+        RunsHost -> "host"
+
+instance FromJSON ToolRuns where
+    parseJSON = Aeson.withText "runs" $ \case
+        "sandbox" -> pure RunsSandbox
+        "host" -> pure RunsHost
+        other -> fail ("runs: unknown value " <> show other <> ", allowed: sandbox, host")
 
 -- | An agent's @sessionSandbox@.
 data SandboxSpec = SandboxSpec

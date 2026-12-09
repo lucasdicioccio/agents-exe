@@ -15,7 +15,7 @@ tests are skipped.
 module Main (main) where
 
 import System.Agents.SessionSandbox.Backend (InstanceRef (..), SandboxHostId (..))
-import System.Agents.SessionSandbox.Spec (SnapshotKind (..), defaultSandboxSpec)
+import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SnapshotKind (..), defaultSandboxSpec)
 import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..))
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently)
@@ -191,7 +191,7 @@ queryTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \sto
     ids allSessionsQuery{sqHideArchives = True, sqRelation = Just RelationArchive} >>= (@?= [archive.smSessionId])
     ids allSessionsQuery{sqHideArchives = True, sqAgent = Just "a"} >>= (@?= map (.smSessionId) [other, parent])
   where
-    helperCall = HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) True ReportNone
+    helperCall = HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) True ReportNone (Just HelperFork)
 
     store :: SessionBackend -> (SessionMeta -> SessionMeta) -> IO SessionMeta
     store backend f = do

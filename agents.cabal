@@ -102,6 +102,7 @@ library agents-lib
                     , System.Agents.SessionSandbox.Backend
                     , System.Agents.SessionSandbox.Hook
                     , System.Agents.SessionSandbox.Manager
+                    , System.Agents.SessionSandbox.Mcp
                     , System.Agents.SessionSandbox.Podman
                     , System.Agents.SessionSandbox.Spec
                     , System.Agents.SessionSandbox.Store
@@ -645,6 +646,7 @@ test-suite agents-tests
                     , RunnerTests
                     , HelperCallModesTests
                     , SessionSandboxTests
+                    , SessionSandboxRunnerTests
                     , TailCallTests
                     , RunnerCoordinationTests
                     , HostClientTests

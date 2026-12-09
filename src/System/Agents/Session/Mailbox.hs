@@ -52,6 +52,7 @@ import Data.Time (getCurrentTime)
 
 import System.Agents.Tools.Bindings.Types (ScopedBinding)
 import System.Agents.Tools.Params.Types (ParamName, ParamValue)
+import System.Agents.SessionSandbox.Spec (HelperSandbox)
 
 import System.Agents.Session.Types (
     CallMode (..),
@@ -429,6 +430,8 @@ data SubagentNarrowing = SubagentNarrowing
     -}
     , snReport :: HelperReportMode
     -- ^ For a detached helper: whether its run ends are mailed to its parent (§4.5).
+    , snSandbox :: Maybe HelperSandbox
+    -- ^ @todos/session-sandbox.md@ §5.2: the helper's sandbox; 'Nothing' is @share@.
     }
 
 {- | A request, made by a tool call of the session itself, to continue the
@@ -455,7 +458,7 @@ type ContinueAs = ContinueCall -> IO (Either Text Text)
 
 -- | No narrowing at all: a plain declared helper, called for its answer.
 noNarrowing :: SubagentNarrowing
-noNarrowing = SubagentNarrowing Nothing [] [] Map.empty CallReturn ReportFinal
+noNarrowing = SubagentNarrowing Nothing [] [] Map.empty CallReturn ReportFinal Nothing
 
 {- | A @watch-session@ request (@todos/session-mailbox.md@, Phase 6, §7): the
 target session, an optional filter on 'SessionEvent' kinds (as their

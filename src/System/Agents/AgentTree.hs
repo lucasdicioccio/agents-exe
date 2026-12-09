@@ -872,6 +872,7 @@ wireAgentTools props graph nodeMap (nodeSlug, node) =
                                     (mRef >>= AgentsBase.extraAgentCallModes)
                                     (AgentsBase.helperCallModes node.nodeConfig)
                             , AgentsBase.hrReport = Maybe.fromMaybe ReportFinal (mRef >>= AgentsBase.extraAgentReport)
+                            , AgentsBase.hrSandbox = mRef >>= AgentsBase.extraAgentSandbox
                             }
                 helperRefs = [(helperNode, helperRef helperNode mWith narrowable) | (helperNode, mWith, narrowable) <- allHelpers]
 

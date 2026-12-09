@@ -48,7 +48,7 @@ module System.Agents.Host (
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO, writeTVar)
 import Control.Exception (Exception, IOException, throwIO, try)
-import Control.Monad (forM_, zipWithM)
+import Control.Monad (forM, forM_, zipWithM)
 import Data.Foldable (toList)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (partition)
@@ -60,8 +60,8 @@ import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, getCurrentTime)
 import Database.SQLite.Simple (Only (..), query_, withConnection)
 import Prod.Tracer (Tracer, contramap, runTracer)
-import System.Directory (removePathForcibly)
-import System.FilePath ((</>))
+import System.Directory (getCurrentDirectory, removePathForcibly)
+import System.FilePath (isAbsolute, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 
 import System.Agents.AgentFactory (AgentDeps (..), Completion, SessionSink (..), defaultAgentDeps)
@@ -81,9 +81,10 @@ import System.Agents.Session.Types (IsolationSpec, SessionId)
 import System.Agents.Session.WatchStore (WatchStore, mkSqliteWatchStore)
 import System.Agents.SessionStore (FileSessionStore (..), SessionBackend, backendCatalog, fileSessionBackend, mkCompositeSessionStore, mkSqliteSessionStore)
 import System.Agents.SessionSandbox.Backend (BackendSupport (..), SandboxBackend (..), SandboxHostId (..), singleHost)
-import System.Agents.SessionSandbox.Manager (SandboxConfig (..), SandboxManager (..), imageAllowed, newSandboxManager)
+import System.Agents.SessionSandbox.Manager (SandboxConfig (..), SandboxManager (..), imageAllowed, newSandboxManager, withProbeInstance)
+import System.Agents.SessionSandbox.Mcp (McpProbe (..), setMcpProbe)
 import System.Agents.SessionSandbox.Podman (defaultPodmanConfig, podmanBackend)
-import System.Agents.SessionSandbox.Spec (SandboxSpec (..))
+import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SandboxSpec (..), ToolRuns (..))
 import System.Agents.SessionSandbox.Store (SandboxStore, mkSqliteSandboxStore)
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import System.Agents.Tools.Base (Tool (..), ToolDef (..))
@@ -248,6 +249,12 @@ data HostTrace
       HostStoredAgentSkipped !Text !Text
     | -- | Session sandboxes reconciled at start (@todos/session-sandbox.md@ §8).
       HostSandboxReconciled !Text
+    | {- | @todos/session-sandbox.md@ §5, decision 6: a tail call or a
+      continue into an agent whose @sessionSandbox@ differs; the session
+      keeps its sandbox (the session, the agent, the image kept, the image
+      declared).
+      -}
+      HostSandboxDeclarationIgnored !SessionId !Text !Text !Text
     deriving (Show)
 
 data HostError
@@ -319,7 +326,11 @@ withHostStores cfg stores tracer action = do
             support <- sbBackend.sbProbe
             case support.bsAvailable of
                 Left why -> throwIO $ SessionSandboxRefused ("--session-sandbox " <> sbBackend.sbName <> ": " <> why)
-                Right () -> Just <$> newSandboxManager setup.sssConfig (singleHost sbBackend) stores.hsSandboxes
+                Right () -> do
+                    mgr <- newSandboxManager setup.sssConfig (singleHost sbBackend) stores.hsSandboxes
+                    -- §9.2: per-session MCP servers list their tools from a probe instance
+                    setMcpProbe (McpProbe (withProbeInstance mgr))
+                    pure (Just mgr)
     toolRuntime <- getToolRuntimeConfig
     let sandboxRefusals :: OSAgentNode -> IO [Text]
         sandboxRefusals = checkSandboxNeeds sandboxManager toolRuntime
@@ -637,12 +648,28 @@ data SandboxNeeds = SandboxNeeds
 nodeSandboxNeeds :: OSAgentNode -> IO SandboxNeeds
 nodeSandboxNeeds node = do
     regs <- concat <$> mapM (readTVarIO . (.osNodeTools)) (allNodes node)
-    let scripts = [d | r <- regs, BashTool d <- [r.innerTool.toolDef]]
+    hostRuns <- concat <$> mapM (hostRunPaths . (.osNodeConfig)) (allNodes node)
+    -- tools marked @"runs": "host"@ (§9) need neither a mount nor bwrap inside
+    let onHost :: ScriptDescription -> Bool
+        onHost sd = any (\p -> sd.scriptPath == p || takeDirectory sd.scriptPath == p) hostRuns
+        scripts = [d | r <- regs, BashTool d <- [r.innerTool.toolDef], not (onHost d)]
         dirs = nub [takeDirectory sd.scriptPath | sd <- scripts]
         bwrap = or [isJust rt.runtimeSandbox | sd <- scripts, Just rt <- [scriptRuntimeOf sd.scriptInfo]]
     canon <- mapM (\d -> either (const d) id <$> (try (canonicalizePath d) :: IO (Either IOException FilePath))) dirs
     pure (SandboxNeeds (nub canon) bwrap)
 
+
+{- | The bash tool sources of an agent that run on the host
+(@"runs": "host"@): directories and single tools, as absolute paths.
+-}
+hostRunPaths :: Base.Agent -> IO [FilePath]
+hostRunPaths agent = do
+    cwd <- getCurrentDirectory
+    let absolute p = if isAbsolute p then p else cwd </> p
+        descs = fromMaybe [] agent.bashToolboxes
+    pure $
+        [absolute (fromMaybe "" d.fsDirRoot </> d.fsDirPath) | Base.FileSystemDirectory d <- descs, d.fsDirRuns == Just RunsHost]
+            <> [absolute d.singleToolPath | Base.SingleTool d <- descs, d.singleToolRuns == Just RunsHost]
 
 -- | A node and every node below it.
 allNodes :: OSAgentNode -> [OSAgentNode]
@@ -653,8 +680,23 @@ allNodes n = n : concatMap allNodes n.osNodeChildren
 does not allow, a tool that needs Landlock inside an instance.
 -}
 checkSandboxNeeds :: Maybe SandboxManager -> ToolRuntimeConfig -> OSAgentNode -> IO [Text]
-checkSandboxNeeds mgr toolRuntime root = concat <$> mapM check (allNodes root)
+checkSandboxNeeds mgr toolRuntime root = do
+    own <- concat <$> mapM check (allNodes root)
+    nones <- if any (isJust . Base.sessionSandbox . (.osNodeConfig)) (allNodes root) then concat <$> mapM helperNone (allNodes root) else pure []
+    pure (own <> nones)
   where
+    -- §5.2: @sandbox: none@ only for a helper with no tool that needs one
+    helperNone :: OSAgentNode -> IO [Text]
+    helperNone node = do
+        let refs = [r | r <- fromMaybe [] (Base.extraAgents node.osNodeConfig), Base.extraAgentSandbox r == Just HelperNone]
+        fmap concat $ forM refs $ \r -> case [n | n <- allNodes root, Base.slug n.osNodeConfig == Base.extraAgentSlug r] of
+            (h : _) -> do
+                needs <- nodeSandboxNeeds h
+                pure
+                    [ "agent " <> Base.slug node.osNodeConfig <> ": extraAgents " <> Base.extraAgentSlug r <> ": sandbox: none is only for a helper with no tool that needs a sandbox, and this one has bash tools or a sessionSandbox"
+                    | not (null needs.snToolDirs) || isJust (Base.sessionSandbox h.osNodeConfig)
+                    ]
+            [] -> pure []
     check node = case Base.sessionSandbox node.osNodeConfig of
         Nothing -> pure []
         Just spec -> do

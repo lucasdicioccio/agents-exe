@@ -20,7 +20,8 @@ module System.Agents.AgentTree.ToolLoader (
     -- * Tool loading
     loadAgentTools,
 
-    -- * MCP server environment
+    -- * MCP servers
+    loadMcpServers,
     resolveMcpEnv,
     mergeMcpEnv,
 
@@ -28,7 +29,9 @@ module System.Agents.AgentTree.ToolLoader (
     LoadingError (..),
 ) where
 
-import Control.Concurrent.STM (TVar, atomically, modifyTVar', readTVar)
+import Control.Concurrent.Async (async)
+import Control.Concurrent.MVar (newMVar)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar)
 import Control.Exception (SomeException, try)
 import qualified Data.Aeson as Aeson
 import Data.Either (partitionEithers)
@@ -62,6 +65,7 @@ import System.Agents.Base (
     PostgRESTServerOnDisk (..),
     PostgRESTToolboxDescription (..),
     SessionIntrospectionScope (..),
+    SingleToolDescription (..),
     SqliteToolboxDescription (..),
     SystemToolCapability (..),
     SystemToolboxDescription (..),
@@ -69,6 +73,8 @@ import System.Agents.Base (
     resolveBuiltinToolboxSandboxes,
  )
 import System.Agents.SessionStore (SessionCatalog)
+import qualified System.Agents.SessionSandbox.Mcp as SessionMcp
+import System.Agents.SessionSandbox.Spec (SandboxSpec, ToolRuns (..))
 import System.Agents.Tools.Bindings.Types (BindingValue (..))
 import System.Agents.ToolRegistration (ToolRegistration)
 import qualified System.Agents.ToolRegistration as ToolReg
@@ -259,11 +265,20 @@ loadBashSources tracer resolvedParams agent toolsTVar = do
                             -- A service tool also brings its typed send companion,
                             -- and any service the shared processes tool, once
                             -- (todos/bash-tools-v2.md §2.4).
-                            let toolRegistrations = concatMap makeRegistrations activationAndScripts
+                            -- the sources are in the order of their descriptions;
+                            -- @"runs": "host"@ keeps a source's tools out of the
+                            -- session sandbox (todos/session-sandbox.md §9)
+                            let runsOf d = case d of
+                                    FileSystemDirectory fd -> fd.fsDirRuns
+                                    SingleTool sd -> sd.singleToolRuns
+                                    Capability _ -> Nothing
+                                toolRegistrations = concat (zipWith makeRegistrations (map runsOf descriptions <> repeat Nothing) activationAndScripts)
                                   where
-                                    makeRegistrations (mbActivation, toolBindings, scripts) =
+                                    makeRegistrations runs (mbActivation, toolBindings, scripts) =
                                         let specialized = Bindings.specializeProcessParams resolvedParams toolBindings
-                                         in concatMap
+                                            placed = if runs == Just RunsHost then map ToolReg.runOnHost else id
+                                         in placed $
+                                            concatMap
                                                 ( \script -> case ToolReg.registerBashToolsInLLMWith runOptions mbActivation script of
                                                     (start : companions) -> Bindings.applyBindings specialized start : companions
                                                     [] -> []
@@ -370,7 +385,7 @@ execution's current working directory.
 collectBashDescriptions :: Agent -> [BashToolboxDescription]
 collectBashDescriptions agent =
     let legacyDir = case toolDirectory agent of
-            Just dir -> [FileSystemDirectory $ FileSystemDirectoryDescription Nothing dir Nothing Nothing Nothing]
+            Just dir -> [FileSystemDirectory $ FileSystemDirectoryDescription Nothing dir Nothing Nothing Nothing Nothing]
             Nothing -> []
         toolboxDescs = fromMaybe [] (bashToolboxes agent)
      in legacyDir ++ toolboxDescs
@@ -405,7 +420,7 @@ loadMcpServers tracer resolvedParams agent toolsTVar releaseTVar = do
     if null servers
         then pure Nothing
         else do
-            errors <- mapM (loadMcpServer (contramap McpToolboxTrace tracer) resolvedParams toolsTVar releaseTVar) servers
+            errors <- mapM (loadMcpServer (contramap McpToolboxTrace tracer) resolvedParams agent toolsTVar releaseTVar) servers
             pure $ collectFirstError errors
 
 {- | Load a single MCP server and register its tools.
@@ -414,14 +429,58 @@ Catches exceptions during initialization and returns a graceful error.
 loadMcpServer ::
     Tracer IO McpToolbox.Trace ->
     Params ->
+    Agent ->
     TVar [ToolRegistration] ->
     TVar [IO ()] ->
     McpServerDescription ->
     IO (Maybe LoadingError)
-loadMcpServer tracer resolvedParams toolsTVar releaseTVar (McpSimpleBinary config) =
+loadMcpServer tracer resolvedParams agent toolsTVar releaseTVar (McpSimpleBinary config) =
     case resolveMcpEnv resolvedParams (fromMaybe Map.empty config.env) of
         Left msg -> pure $ Just $ McpLoadingError (Text.unpack config.name ++ ": " ++ Text.unpack msg)
-        Right extraEnv -> startMcpServer tracer toolsTVar releaseTVar config extraEnv
+        -- @todos/session-sandbox.md@ §9.2: where the server runs
+        Right extraEnv -> case (agent.sessionSandbox, config.mcpRuns) of
+            (Nothing, Just RunsSandbox) ->
+                pure $ Just $ McpLoadingError (Text.unpack config.name ++ ": runs: \"sandbox\" needs a sessionSandbox on the agent")
+            (Just spec, runs)
+                | runs /= Just RunsHost -> startSessionMcpServer tracer toolsTVar spec config extraEnv
+            _ -> startMcpServer tracer toolsTVar releaseTVar config extraEnv
+
+{- | A server that runs per session inside its sandbox (§9.2): its tools are
+listed from a probe instance of the agent's image now, and each call goes
+to the session's own server, started at its first call.
+-}
+startSessionMcpServer ::
+    Tracer IO McpToolbox.Trace ->
+    TVar [ToolRegistration] ->
+    SandboxSpec ->
+    McpSimpleBinaryConfiguration ->
+    [(String, String)] ->
+    IO (Maybe LoadingError)
+startSessionMcpServer tracer toolsTVar spec config extraEnv = do
+    let entry = SessionMcp.McpServerEntry config.name config.executable (map Text.unpack config.args) extraEnv
+    listed <- SessionMcp.probeMcpTools tracer spec entry
+    case listed of
+        Left why -> pure $ Just $ McpLoadingError (Text.unpack why)
+        Right tools -> do
+            toolsVar <- newTVarIO tools
+            done <- newMVar ()
+            idle <- async (pure ())
+            let box =
+                    McpToolbox.Toolbox
+                        { McpToolbox.name = config.name
+                        , McpToolbox.job = idle
+                        , McpToolbox.toolsList = toolsVar
+                        , McpToolbox.callTool = \_ _ _ -> pure Nothing
+                        , McpToolbox.initialDiscoveryDone = done
+                        , McpToolbox.mcpActivation = config.mcpActivation
+                        , McpToolbox.stopToolbox = pure ()
+                        , McpToolbox.sessionResolver = Just (\hook sid -> SessionMcp.sessionMcpToolbox tracer hook sid entry)
+                        }
+                (errs, regs) = partitionEithers (map (ToolReg.registerMcpToolInLLM box) tools)
+            atomically $ modifyTVar' toolsTVar (\existing -> existing ++ regs)
+            pure $ case errs of
+                (e : _) -> Just $ McpLoadingError e
+                [] -> Nothing
 
 {- | Resolve the @env@ of an MCP server to process environment entries.
 

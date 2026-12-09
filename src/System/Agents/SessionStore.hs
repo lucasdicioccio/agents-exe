@@ -132,6 +132,7 @@ import System.IO (IOMode (..), hClose, openBinaryFile)
 import System.IO.Error (ioeGetErrorString)
 
 import System.Agents.Base (ConversationId (..), DeclaredToolSpec)
+import System.Agents.SessionSandbox.Spec (HelperSandbox)
 import System.Agents.Session.Types (
     HelperReportMode (..),
     Session (..),
@@ -285,18 +286,21 @@ data HelperCallInfo = HelperCallInfo
     -- ^ Whether the call also carried secret bindings or @with@ values.
     , hciReport :: HelperReportMode
     -- ^ For a detached helper: whether its run ends are mailed to its parent.
+    , hciSandbox :: Maybe HelperSandbox
+    -- ^ @todos/session-sandbox.md@ §5.2: the helper's sandbox; 'Nothing' is @share@.
     }
     deriving (Show, Eq)
 
 instance Aeson.ToJSON HelperCallInfo where
     toJSON h =
-        Aeson.object
+        Aeson.object $
             [ "here" Aeson..= h.hciHere
             , "rest" Aeson..= h.hciRest
             , "with" Aeson..= h.hciWith
             , "secret_part" Aeson..= h.hciSecretPart
             , "report" Aeson..= h.hciReport
             ]
+                <> maybe [] (\m -> ["sandbox" Aeson..= m]) h.hciSandbox
 
 instance Aeson.FromJSON HelperCallInfo where
     parseJSON = Aeson.withObject "HelperCallInfo" $ \o ->
@@ -306,6 +310,7 @@ instance Aeson.FromJSON HelperCallInfo where
             <*> (fromMaybe Map.empty <$> o Aeson..:? "with")
             <*> (fromMaybe False <$> o Aeson..:? "secret_part")
             <*> (fromMaybe ReportFinal <$> o Aeson..:? "report")
+            <*> o Aeson..:? "sandbox"
 
 -- | The JSON kept in the @helper_call@ column.
 encodeHelperCall :: HelperCallInfo -> Text

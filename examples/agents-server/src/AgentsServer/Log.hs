@@ -73,6 +73,7 @@ hostTraceLogger logger = Tracer $ \case
     HostCoordinationFailed reason -> logLine logger "coordination.failed" ["reason" .= reason]
     HostStoredAgentSkipped slug reason -> logLine logger "agents.stored_skipped" ["slug" .= slug, "reason" .= reason]
     HostSandboxReconciled report -> logLine logger "sandbox.reconciled" ["report" .= report]
+    HostSandboxDeclarationIgnored sid agent kept declared -> logLine logger "sandbox.declaration_ignored" ["session_id" .= sid, "agent" .= agent, "image_kept" .= kept, "image_declared" .= declared]
     HostAgentTrace t -> agentTrace [] t
     HostSubAgentTrace (OneShotTool.OneShotTrace t) -> agentTrace ["sub_agent" .= True] t
     HostTreeTrace t -> logLine logger "agent_tree" ["event" .= constructorName t]

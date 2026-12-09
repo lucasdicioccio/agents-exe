@@ -418,6 +418,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                     , SessionBase.snWith = resolveWith ctx.ctxParams (Map.union refWith (Map.difference callWith refWith))
                     , SessionBase.snMode = mode
                     , SessionBase.snReport = helperRef.hrReport
+                    , SessionBase.snSandbox = helperRef.hrSandbox
                     }
         case (mode, Ctx.ctxRunSubagent ctx) of
             -- @todos/helper-call-modes.md@ §4.1: a detached call takes the
@@ -473,6 +474,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                     , SessionBase.snWith = resolveWith ctx.ctxParams (Map.union refWith (Map.difference callWith refWith))
                     , SessionBase.snMode = CallTail
                     , SessionBase.snReport = helperRef.hrReport
+                    , SessionBase.snSandbox = Nothing
                     }
             request =
                 SessionBase.ContinueCall

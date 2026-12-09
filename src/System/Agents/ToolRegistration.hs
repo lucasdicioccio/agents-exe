@@ -32,6 +32,7 @@ module System.Agents.ToolRegistration (
     registerBashToolInLLM,
     registerBashToolInLLMWith,
     registerBashToolsInLLMWith,
+    runOnHost,
     registerCapabilityToolInLLMWith,
     tagBackendResult,
     registerProcessesTool,
@@ -2295,10 +2296,18 @@ mcpTool toolbox desc =
   where
     call = ()
     run _tracer ctx (Aeson.Object v) = do
-        ret <- McpTools.callTool toolbox desc (Just v) (Context.ctxProgressCallback ctx)
-        case ret of
-            (Just (Right rsp)) -> pure $ extractContentsFromToolCall rsp
-            err -> pure $ McpToolError call (mconcat ["calling error: ", show err])
+        -- @todos/session-sandbox.md@ §9.2: a per-session server is the
+        -- session's own, started inside its sandbox at its first call.
+        target <- case toolbox.sessionResolver of
+            Nothing -> pure (Right toolbox)
+            Just resolve -> resolve (Context.ctxSessionSandbox ctx) (Context.ctxSessionId ctx)
+        case target of
+            Left why -> pure $ McpToolError call (Text.unpack why)
+            Right box -> do
+                ret <- McpTools.callTool box desc (Just v) (Context.ctxProgressCallback ctx)
+                case ret of
+                    (Just (Right rsp)) -> pure $ extractContentsFromToolCall rsp
+                    err -> pure $ McpToolError call (mconcat ["calling error: ", show err])
     run _tracer _ctx _ = do
         pure $ McpToolError call ("can only call McpTools with Aeson.Object")
     extractContentsFromToolCall :: McpClient.CallToolResultRsp -> CallResult ()
@@ -2727,6 +2736,20 @@ systemTool box =
             Just (Aeson.Bool b) -> b
             _ -> False
 
+
+{- | A tool whose processes run on the host even in a session with a
+sandbox (@"runs": "host"@, @todos/session-sandbox.md@ §9): its calls do not
+see the session's sandbox.
+-}
+runOnHost :: ToolRegistration -> ToolRegistration
+runOnHost reg =
+    reg
+        { innerTool = onHost reg.innerTool
+        , findTool = fmap onHost . reg.findTool
+        }
+  where
+    onHost :: Tool a -> Tool a
+    onHost t = t{ToolBase.toolRun = \tr ctx v -> ToolBase.toolRun t tr ctx{Context.ctxSessionSandbox = Nothing} v}
 
 -- | Builder for a DeveloperToolbox-based tool.
 developerTool :: DeveloperTools.Toolbox -> Tool ()

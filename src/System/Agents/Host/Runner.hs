@@ -201,7 +201,7 @@ import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
 import System.Agents.Tools.ScriptService (globalProcessRegistry, handleStatus, isFinal, sessionHandles, stopSessionProcesses)
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
 import System.Agents.SessionSandbox.Backend (SandboxError (..), sandboxErrorText)
-import System.Agents.SessionSandbox.Spec (SandboxMount (..), SandboxSpec (..), StartPolicy (..))
+import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SandboxMount (..), SandboxSpec (..), StartPolicy (..))
 import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxStore (..), SnapshotReason (..))
 import System.Agents.Tools.Params.Types (
     ParamName,
@@ -795,6 +795,7 @@ helperCallInfo narrowing =
         , hciSecretPart =
             any sbSecret (narrowing.snHere <> narrowing.snRest) || any (.pvSecret) (Map.elems narrowing.snWith)
         , hciReport = narrowing.snReport
+        , hciSandbox = narrowing.snSandbox
         }
 
 -- | The narrowing a stored 'HelperCallInfo' gives back: its non-secret part.
@@ -805,6 +806,7 @@ persistedNarrowing call =
         , snRest = call.hciRest
         , snWith = Map.map (\v -> ParamValue v False) call.hciWith
         , snReport = call.hciReport
+        , snSandbox = call.hciSandbox
         }
 
 {- | The helper's node with the bindings addressed at it wrapping a copy of
@@ -982,7 +984,7 @@ serverRunSubagent runner rootNode parentSid slug narrowing prompt = do
                         origin =
                             SessionOrigin
                                 { soRelation = Just (if detached then RelationDetached else RelationCall)
-                                , soHelperCall = if detached || narrowed then Just call else Nothing
+                                , soHelperCall = if detached || narrowed || isJust narrowing.snSandbox then Just call else Nothing
                                 , soAdjust = if narrowed then Just (applyNarrowing narrowing) else Nothing
                                 }
                     result <-
@@ -1541,13 +1543,13 @@ lostRequiredParams runner live meta =
 
 -- | Start a run from the given version (call under the session's lock).
 startRun :: SessionRunner -> LiveSession -> RunMode -> Params -> Session -> SessionMeta -> IO (Either RunnerError SessionMeta)
-startRun runner live mode overlay sess meta =
+startRun runner live mode overlay sess0 meta =
     sessionAgent runner live meta >>= \case
         Left err -> pure (Left err)
         Right agent0 ->
           sandboxBeforeRun runner live.lsSessionId >>= \case
             Left err -> pure (Left err)
-            Right () ->
+            Right notice -> withNotice notice >>= \sess ->
              acquireRun runner live.lsSessionId >>= \case
                 False -> pure (Left (RunInProgress live.lsSessionId))
                 True -> do
@@ -1566,6 +1568,22 @@ startRun runner live mode overlay sess meta =
                             handle <- async $ runLoop runner live mode agent
                             atomically $ writeTVar live.lsRun (Just handle)
                             pure (Right meta')
+
+  where
+    -- §6.3: the model is told on the run where the instance changed. A
+    -- pending user turn carries the line ahead of its text; otherwise it is
+    -- mail, read at the run's next receive point.
+    withNotice :: Maybe Text -> IO Session
+    withNotice = \case
+        Nothing -> pure sess0
+        Just line -> case sess0.turns of
+            UserTurn content usage : rest
+                | null content.userToolResponses ->
+                    let q = case content.userQuery of
+                            Nothing -> UserQuery line []
+                            Just (UserQuery t media) -> UserQuery (line <> "\n\n" <> t) media
+                     in pure sess0{turns = UserTurn content{userQuery = Just q} usage : rest}
+            _ -> sess0 <$ sandboxMail runner live.lsSessionId line
 
 {- | Step a session until it should stop.
 
@@ -1898,7 +1916,8 @@ continueLocked runner live agent sess meta req strict prompt = do
 
     -- The agent of the new frame, and what is stored of the call that made it.
     rebuild :: Text -> OSAgentNode -> SubagentNarrowing -> Params -> IO (RunnerAgent, Maybe HelperCallInfo)
-    rebuild _slug declared narrowing overlay = do
+    rebuild toSlug declared narrowing overlay = do
+        sandboxOnSwap runner sid toSlug declared
         node <- narrowedNode declared narrowing.snHere
         owner <- rootOwner runner meta.smOwner meta.smParent
         -- §5.3: the session keeps the values the called agent declares.
@@ -2422,7 +2441,7 @@ createSessionForNodeAt runner sid parent owner slug node origin security tools m
                             , smRelation = origin.soRelation
                             , smHelperCall = origin.soHelperCall
                             }
-                sandboxOnCreate runner sid parent origin.soRelation node
+                sandboxOnCreate runner sid parent origin.soRelation (origin.soHelperCall >>= (.hciSandbox)) node
                 sessionAgent runner live meta0 >>= \case
                     Left err -> pure (Left err)
                     Right agent -> case missingRequiredParams node agent overlay of
@@ -3592,47 +3611,73 @@ deleteSession runner sid mode =
 -- Session sandboxes (@todos/session-sandbox.md@)
 -------------------------------------------------------------------------------
 
-{- | §5, create: the record of a new session. A helper session shares its
-caller's sandbox (§5.2, @share@, the default); a session of an agent with
-a @sessionSandbox@ gets a record of its own, with the agent's tool
-directories mounted read-only at the same paths; @start: create@ starts it
-now.
+{- | §5, create: the record of a new session. A helper session of a caller
+with a sandbox gets one by its reference's @sandbox@ (§5.2): @share@ (the
+default) uses the caller's instance, @fork@ starts from a snapshot of the
+caller taken now, @fresh@ from the helper's own @sessionSandbox@ (the
+caller's image when it has none), @none@ gets no sandbox. A session of an
+agent with a @sessionSandbox@ and no such caller gets a record of its own,
+with the agent's tool directories mounted read-only at the same paths;
+@start: create@ starts it now.
 -}
-sandboxOnCreate :: SessionRunner -> SessionId -> Maybe SessionId -> Maybe SessionRelation -> OSAgentNode -> IO ()
-sandboxOnCreate runner sid parent relation node = for_ runner.srHost.hostSandbox $ \mgr -> guarded runner $ do
-    shared <- case (parent, relation) of
-        (Just p, rel) | rel /= Just RelationArchive -> Sandbox.createSharedRecord mgr sid p
+sandboxOnCreate :: SessionRunner -> SessionId -> Maybe SessionId -> Maybe SessionRelation -> Maybe HelperSandbox -> OSAgentNode -> IO ()
+sandboxOnCreate runner sid parent relation helperMode node = for_ runner.srHost.hostSandbox $ \mgr -> guarded runner $ do
+    caller <- case (parent, relation) of
+        (Just p, rel) | rel /= Just RelationArchive -> fmap (\o -> (p, o)) <$> Sandbox.ownerOf mgr p
         _ -> pure Nothing
-    case (shared, Base.sessionSandbox node.osNodeConfig) of
-        (Just _, _) -> pure ()
-        (Nothing, Nothing) -> pure ()
-        (Nothing, Just spec) -> do
+    case (caller, fromMaybe HelperShare helperMode) of
+        (Just (p, _), HelperShare) -> void (Sandbox.createSharedRecord mgr sid p)
+        (Just (p, _), HelperFork) -> do
+            callerTurns <- maybe 0 (length . (.turns) . fst) <$> getSession runner p
+            forked <- Sandbox.forkRecord mgr p sid Nothing callerTurns ReasonFork
+            for_ (forked >>= snd) (sandboxMail runner sid)
+        (Just (_, (_, callerRec)), HelperFresh) ->
+            ownRecord mgr (Just (fromMaybe callerRec.recSpec (Base.sessionSandbox node.osNodeConfig)))
+        (Just _, HelperNone) -> pure ()
+        (Nothing, _) -> ownRecord mgr (Base.sessionSandbox node.osNodeConfig)
+  where
+    ownRecord mgr = \case
+        Nothing -> pure ()
+        Just spec -> do
             needs <- nodeSandboxNeeds node
             let mounts = [SandboxMount d d False | d <- needs.snToolDirs, d `notElem` map (.mountHost) spec.specMounts]
             _ <- Sandbox.createRecord mgr sid spec{specMounts = spec.specMounts <> mounts} needs.snBwrap
             when (spec.specStart == StartCreate) $ void (Sandbox.ensureRunning mgr sid)
+
+{- | §5, a tail call or a continue into another agent (decision 6): the
+session keeps its sandbox, and the called agent's @sessionSandbox@ is
+ignored, which a trace says when it differs. A session that had none gets
+the called agent's.
+-}
+sandboxOnSwap :: SessionRunner -> SessionId -> Text -> OSAgentNode -> IO ()
+sandboxOnSwap runner sid slug node = for_ runner.srHost.hostSandbox $ \mgr -> guarded runner $
+    case Base.sessionSandbox node.osNodeConfig of
+        Nothing -> pure ()
+        Just spec ->
+            Sandbox.ownerOf mgr sid >>= \case
+                Just (_, r)
+                    | r.recSpec.specImage /= spec.specImage || r.recSpec.specWorkdir /= spec.specWorkdir ->
+                        runTracer runner.srHost.hostTracer $ HostSandboxDeclarationIgnored sid slug r.recSpec.specImage spec.specImage
+                    | otherwise -> pure ()
+                Nothing -> sandboxOnCreate runner sid Nothing Nothing Nothing node
 
 {- | §5, a run starts: make the instance run before the first step (unless
 the agent starts it at its first tool call), and tell the model when the
 run starts on an instance other than the one its last run ended on (§6.3).
 Fails closed (§8).
 -}
-sandboxBeforeRun :: SessionRunner -> SessionId -> IO (Either RunnerError ())
+sandboxBeforeRun :: SessionRunner -> SessionId -> IO (Either RunnerError (Maybe Text))
 sandboxBeforeRun runner sid = case runner.srHost.hostSandbox of
-    Nothing -> pure (Right ())
+    Nothing -> pure (Right Nothing)
     Just mgr ->
         Sandbox.ownerOf mgr sid >>= \case
-            Nothing -> pure (Right ())
+            Nothing -> pure (Right Nothing)
             Just (_, r)
-                | r.recSpec.specStart == StartFirstCall -> pure (Right ())
+                | r.recSpec.specStart == StartFirstCall -> pure (Right Nothing)
                 | otherwise ->
                     Sandbox.ensureRunning mgr sid >>= \case
                         Left e -> pure (Left (sandboxRunnerError e))
-                        Right _ -> do
-                            Sandbox.takeNotice mgr sid >>= traverse_ (sandboxMail runner sid)
-                            pure (Right ())
-  where
-    traverse_ f = maybe (pure ()) f
+                        Right _ -> Right <$> Sandbox.takeNotice mgr sid
 
 sandboxRunnerError :: SandboxError -> RunnerError
 sandboxRunnerError e = case e of

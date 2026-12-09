@@ -109,6 +109,7 @@ import qualified RunnerCoordinationTests
 import qualified RunnerTests
 import qualified HelperCallModesTests
 import qualified SessionSandboxTests
+import qualified SessionSandboxRunnerTests
 import qualified TailCallTests
 import qualified OwnerIsolationTests
 import qualified System.Environment as Env
@@ -208,6 +209,7 @@ tests =
         , RunnerTests.tests
         , HelperCallModesTests.tests
         , SessionSandboxTests.tests
+        , SessionSandboxRunnerTests.tests
         , TailCallTests.tests
         , OwnerIsolationTests.tests
         , RunnerCoordinationTests.tests
@@ -653,6 +655,7 @@ bashToolboxTests =
                     , Base.fsDirBasenameFilter = Nothing
                     , Base.fsDirActivation = Nothing
                     , Base.fsDirBindings = Nothing
+                    , Base.fsDirRuns = Nothing
                     }
             let json = encode desc
             let mDesc = decode json :: Maybe Base.FileSystemDirectoryDescription
@@ -664,6 +667,7 @@ bashToolboxTests =
                     , Base.fsDirBasenameFilter = Just ".sh"
                     , Base.fsDirActivation = Nothing
                     , Base.fsDirBindings = Nothing
+                    , Base.fsDirRuns = Nothing
                     }
             let json = encode desc
             let mDesc = decode json :: Maybe Base.FileSystemDirectoryDescription
@@ -673,6 +677,7 @@ bashToolboxTests =
                     { Base.singleToolPath = "/path/to/special-tool.sh"
                     , Base.singleToolActivation = Nothing
                     , Base.singleToolBindings = Nothing
+                    , Base.singleToolRuns = Nothing
                     }
             let json = encode desc
             let mDesc = decode json :: Maybe Base.SingleToolDescription
@@ -684,6 +689,7 @@ bashToolboxTests =
                     , Base.fsDirBasenameFilter = Just ".sh"
                     , Base.fsDirActivation = Nothing
                     , Base.fsDirBindings = Nothing
+                    , Base.fsDirRuns = Nothing
                     }
             let wrapped = Base.FileSystemDirectory desc
             let json = encode wrapped
@@ -694,14 +700,15 @@ bashToolboxTests =
                     { Base.singleToolPath = "/path/to/tool.sh"
                     , Base.singleToolActivation = Nothing
                     , Base.singleToolBindings = Nothing
+                    , Base.singleToolRuns = Nothing
                     }
             let wrapped = Base.SingleTool desc
             let json = encode wrapped
             let mWrapped = decode json :: Maybe Base.BashToolboxDescription
             mWrapped @?= Just wrapped
         , testCase "agent with bashToolboxes" $ do
-            let fsDir = Base.FileSystemDirectory $ Base.FileSystemDirectoryDescription Nothing "./tools" Nothing Nothing Nothing
-            let single = Base.SingleTool $ Base.SingleToolDescription "/path/to/special.sh" Nothing Nothing
+            let fsDir = Base.FileSystemDirectory $ Base.FileSystemDirectoryDescription Nothing "./tools" Nothing Nothing Nothing Nothing
+            let single = Base.SingleTool $ Base.SingleToolDescription "/path/to/special.sh" Nothing Nothing Nothing
             let agent = Base.Agent
                     { Base.slug = "test-agent"
                     , Base.apiKeyId = "openai"
@@ -738,7 +745,7 @@ bashToolboxTests =
             let mAgent = decode json :: Maybe Base.Agent
             mAgent @?= Just agent
         , testCase "agent with both legacy toolDirectory and bashToolboxes" $ do
-            let fsDir = Base.FileSystemDirectory $ Base.FileSystemDirectoryDescription Nothing "./extra-tools" Nothing Nothing Nothing
+            let fsDir = Base.FileSystemDirectory $ Base.FileSystemDirectoryDescription Nothing "./extra-tools" Nothing Nothing Nothing Nothing
             let agent = Base.Agent
                     { Base.slug = "test-agent"
                     , Base.apiKeyId = "openai"

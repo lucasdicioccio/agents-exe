@@ -217,10 +217,10 @@ slugOf :: OSAgentNode -> Text
 slugOf node = Base.slug node.osNodeConfig
 
 tailRef :: HelperRef
-tailRef = HelperRef Nothing True [CallTail] ReportFinal
+tailRef = HelperRef Nothing True [CallTail] ReportFinal Nothing
 
 detachedRef :: HelperRef
-detachedRef = HelperRef Nothing True [CallDetached] ReportFinal
+detachedRef = HelperRef Nothing True [CallDetached] ReportFinal Nothing
 
 -- | The @prompt_agent_\<helper\>@ tool of a caller, with the given reference.
 helperTool :: Host -> Text -> OSAgentNode -> HelperRef -> IO ToolRegistration

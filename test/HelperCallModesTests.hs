@@ -146,8 +146,8 @@ toolSchemaTest = do
         keys :: ToolRegistration -> [Text]
         keys reg = map (.propertyKey) reg.declareTool.toolDescriptionParamProperties
         plain = tool (Base.plainHelperRef Nothing True)
-        choice = tool (HelperRef Nothing True [CallReturn, CallDetached] ReportFinal)
-        single = tool (HelperRef Nothing True [CallDetached] ReportFinal)
+        choice = tool (HelperRef Nothing True [CallReturn, CallDetached] ReportFinal Nothing)
+        single = tool (HelperRef Nothing True [CallDetached] ReportFinal Nothing)
     -- Exactly the schema of before call modes.
     keys plain @?= ["what", "bindings", "with", "as"]
     plain.declareTool.toolDescriptionText @?= "asks a prompt to the expert agent: reviewer"
@@ -267,7 +267,7 @@ relationJsonTest = do
     now <- getCurrentTime
     let root = freshSessionMeta (sidN 1) now
         legacyChild = root{smSessionId = sidN 2, smParent = Just (sidN 1)}
-        detached = legacyChild{smRelation = Just RelationDetached, smHelperCall = Just (HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) False ReportFinal)}
+        detached = legacyChild{smRelation = Just RelationDetached, smHelperCall = Just (HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) False ReportFinal Nothing)}
         field key meta = case Aeson.toJSON meta of
             Aeson.Object o -> Aeson.decode (Aeson.encode o) >>= \(m :: Map.Map Text Aeson.Value) -> Map.lookup key m
             _ -> Nothing
@@ -321,7 +321,7 @@ sqliteMigrationTest = do
     detached <- backend.sbQuery allSessionsQuery{sqRelation = Just RelationDetached}
     length detached @?= 0
     -- A new write records the relation and what the call added.
-    let call = HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) True ReportNone
+    let call = HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) True ReportNone Nothing
     _ <- expectRight =<< backend.sbCompareAndStore childMeta{smRelation = Just RelationDetached, smHelperCall = Just call} childSess
     Just (_, rewritten) <- backend.sbLoadMeta childSid
     (rewritten.smRelation, rewritten.smHelperCall) @?= (Just RelationDetached, Just call)
@@ -359,7 +359,7 @@ wire host pair ref extra = do
                 <> extra
 
 detachedRef :: HelperRef
-detachedRef = HelperRef Nothing True [CallReturn, CallDetached] ReportFinal
+detachedRef = HelperRef Nothing True [CallReturn, CallDetached] ReportFinal Nothing
 
 isReviewer :: OSAgentNode -> Bool
 isReviewer node = Base.slug node.osNodeConfig == "reviewer"
