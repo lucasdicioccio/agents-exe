@@ -14,6 +14,9 @@ tests are skipped.
 -}
 module Main (main) where
 
+import System.Agents.SessionSandbox.Backend (InstanceRef (..), SandboxHostId (..))
+import System.Agents.SessionSandbox.Spec (SnapshotKind (..), defaultSandboxSpec)
+import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..))
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, tryPutMVar)
@@ -109,6 +112,7 @@ main = do
                         , testCase "a runner flow: deferred call, completion, cascade delete" (runnerTest baseUrl)
                         , testCase "stored agents: put, replace, list, delete" (agentStoreTest baseUrl)
                         , testCase "the mail store round-trips envelopes across mailboxes" (mailStoreTest baseUrl)
+                        , testCase "session sandbox records and snapshot rows round-trip" (sandboxStoreTest baseUrl)
                         , testCase "a run lease is held by one process, renewed, and free once expired or released" (leaseTest baseUrl)
                         , testCase "two processes append mail to one session without reusing a sequence number" (sharedMailTest baseUrl)
                         , testCase "two servers: the run is on one, the other queues mail for it and follows it" (twoServersTest baseUrl)
@@ -125,7 +129,7 @@ migrationsTest baseUrl = withDatabase baseUrl $ \url -> do
     withPostgresStores url $ \_ -> pure ()
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT component, version FROM schema_migrations ORDER BY component, version" :: IO [(Text, Int)]
-        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("session_watches", 1)]
+        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("session_sandboxes", 1), ("session_watches", 1)]
 
 casTest :: String -> Assertion
 casTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do
@@ -382,6 +386,25 @@ agentStoreTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $
 -- | 'System.Agents.Postgres.mkPostgresMailStore', hydrating a fresh
 -- durable mailbox from what an earlier one wrote (mirrors how the runner
 -- re-hydrates a session's mailbox on load).
+sandboxStoreTest :: String -> Assertion
+sandboxStoreTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do
+    sid <- newSessionId
+    now <- getCurrentTime
+    let st = stores.hsSandboxes
+        rec0 = SandboxRecord "podman" SbRunning Nothing (defaultSandboxSpec "debian:13") (Just (InstanceRef "podman" (SandboxHostId "h") "agents-x")) (SandboxHostId "h") Nothing Nothing True (Just now) Nothing
+        row = SnapshotRow "snap_1" sid "podman" (SandboxHostId "h") "local" "h" SnapshotFilesystem "localhost/agents-exe/x:1" Nothing 4 ReasonIdle (Just "l") now (Just 42)
+    st.sstPut sid rec0
+    st.sstGet sid >>= (@?= Just rec0)
+    st.sstPut sid rec0{recState = SbSnapshotted, recInstance = Nothing, recSnapshot = Just "snap_1"}
+    fmap (.recState) <$> st.sstGet sid >>= (@?= Just SbSnapshotted)
+    st.sstPutSnapshot row
+    st.sstSnapshots >>= (@?= [row])
+    map fst <$> st.sstList >>= (@?= [sid])
+    st.sstDeleteSnapshot "snap_1"
+    st.sstDelete sid
+    st.sstSnapshots >>= (@?= [])
+    st.sstGet sid >>= (@?= Nothing)
+
 mailStoreTest :: String -> Assertion
 mailStoreTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do
     sid <- newSessionId
