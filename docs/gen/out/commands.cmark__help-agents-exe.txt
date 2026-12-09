@@ -3,7 +3,9 @@ Usage: agents-exe [--api-keys AGENTS-KEY] [--log-file LOGFILE]
                   [--log-http LOGHTTP] [--log-json-file JSONFILE] 
                   [--agent-file AGENTFILE] [-a|--agent SLUG] COMMAND 
                   [--set NAME=VALUE] [--pin NAME=VALUE] [--set-json NAME=JSON] 
-                  [--pin-json NAME=JSON] [--params-file FILE]
+                  [--pin-json NAME=JSON] [--params-file FILE] 
+                  [--envdir-root DIR] [--run-as-mechanism setpriv|sudo|runuser] 
+                  [--sandbox bwrap|landlock|auto] [--backend CAPABILITY=BACKEND]
 
   Your favorite agent framework.
 
@@ -25,6 +27,19 @@ Available options:
                            repeatable
   --params-file FILE       JSON file of {"name": value, ...} parameter values;
                            repeatable. Flags win over a file's values.
+  --envdir-root DIR        Directory holding the envdirs bash tools may declare
+                           (runtime.envdir: one subdirectory per tool, one file
+                           per variable)
+  --run-as-mechanism setpriv|sudo|runuser
+                           How bash tools declaring runtime.run_as are run as
+                           their user
+  --sandbox bwrap|landlock|auto
+                           How bash tools declaring runtime.sandbox are confined
+                           (auto: bwrap where it works, else landlock)
+  --backend CAPABILITY=BACKEND
+                           Try this backend of a capability first (its file
+                           name, e.g. web_read=read-curl); repeatable; an
+                           unknown name is ignored
   -h,--help                Show this help text
 
 Available commands:
@@ -38,6 +53,8 @@ Available commands:
                            and optionally executing
   tui                      Interactive terminal UI, over an embedded runner or,
                            with --attach, a running server
+  spectate                 Read-only live dashboard of a running server: session
+                           tree, tool calls and model text
   run                      
   echo-prompt              
   describe                 

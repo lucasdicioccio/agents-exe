@@ -51,6 +51,10 @@ Tool output here
 <tr><td><code>description</code></td><td>String</td><td>Yes</td><td>Human-readable description for the LLM</td></tr>
 <tr><td><code>args</code></td><td>Array</td><td>Yes</td><td>List of argument definitions</td></tr>
 <tr><td><code>empty-result</code></td><td>Object</td><td>No</td><td>Behavior when tool returns empty output</td></tr>
+<tr><td><code>commands</code></td><td>Array</td><td>No</td><td>Subcommands, each its own tool (see [Subcommands](#subcommands))</td></tr>
+<tr><td><code>protocol</code></td><td>Number</td><td>No</td><td><code>1</code> (default) or <code>2</code> (see [Protocol v2](#protocol-v2-framed-output))</td></tr>
+<tr><td><code>process</code></td><td>Object</td><td>No</td><td>Protocol 2 only: how output is cut into events (see [Protocol v2](#protocol-v2-framed-output))</td></tr>
+<tr><td><code>runtime</code></td><td>Object</td><td>No</td><td>Protocol 2 only: how the tool is run: user, sandbox, envdir, rundir, timeouts (see [Runtime](#protocol-v2-runtime))</td></tr>
 </table>
 ```
 
@@ -84,6 +88,310 @@ The `mode` field determines how arguments are passed to the script:
 </table>
 ```
 
+## Subcommands
+
+A program that does several things through subcommands, each with its own arguments, lists them in `commands`. It is then exposed as one tool per subcommand, named `bash_<slug>_<name>`, whose arguments are the top-level `args` (shared by every subcommand) followed by the subcommand's own:
+
+```json
+{
+  "slug": "kv",
+  "description": "a key-value store",
+  "args": [ { "name": "store", "description": "store name", "type": "string",
+              "backing_type": "string", "arity": "single", "mode": "dashdashspace" } ],
+  "commands": [
+    { "name": "get", "description": "reads a key",
+      "args": [ { "name": "key", "description": "the key", "type": "string",
+                  "backing_type": "string", "arity": "single", "mode": "dashdashspace" } ] },
+    { "name": "set", "description": "writes a key",
+      "args": [ { "name": "key", "description": "the key", "type": "string",
+                  "backing_type": "string", "arity": "single", "mode": "dashdashspace" },
+                { "name": "value", "description": "the value", "type": "string",
+                  "backing_type": "string", "arity": "single", "mode": "positional" } ],
+      "empty-result": { "tag": "AddMessage", "contents": "done" } }
+  ]
+}
+```
+
+`run` receives the subcommand name first, then the arguments:
+
+```bash
+$ ./kv run set --store s1 --key k v
+```
+
+Each command has `name` (ASCII letters, digits, `_`, `-`; unique), `description`, and optionally `args`, `empty-result` and `output-media-type` (overriding the top-level ones). A subcommand may not redeclare a shared argument. A description that breaks these rules fails to load. Use `agents-exe check-tool-call --tool ./kv --command set` to validate a payload against one subcommand. The design notes are in `todos/bash-tools-subcommands.md`.
+
+## Protocol v2: framed output
+
+A tool that adds `"protocol": 2` to its `describe` output is a v2 tool. The full design is `todos/bash-tools-v2.md`; what is implemented today is its first slice: `oneshot` tools (run to completion, as v1) whose standard output is cut into **events** that the runtime validates and renders.
+
+```json
+{
+  "protocol": 2,
+  "slug": "scan",
+  "description": "Scans files and reports findings",
+  "args": [],
+  "process": {
+    "mode": "oneshot",
+    "output": {
+      "framing": "jsonl",
+      "event": { "type": "object",
+                 "properties": { "file": {"type": "string"}, "level": {"enum": ["info", "error"]} },
+                 "required": ["file"] }
+    }
+  }
+}
+```
+
+```html
+<table>
+<tr><th><code>process</code> field</th><th>Values</th><th>Meaning</th></tr>
+<tr><td><code>mode</code></td><td><code>oneshot</code> (default), <code>stream</code>, <code>service</code></td><td><code>stream</code>: see [Protocol v2: stream](#protocol-v2-stream); <code>service</code>: see [Protocol v2: service](#protocol-v2-service)</td></tr>
+<tr><td><code>output.framing</code></td><td><code>jsonl</code> (default), <code>lines</code>, <code>chunks</code></td><td>One JSON value per line, one text line per event, or the raw output</td></tr>
+<tr><td><code>output.event</code></td><td>a JSON Schema</td><td>The shape of one event under <code>jsonl</code></td></tr>
+<tr><td><code>ready</code></td><td><code>{"kind": "exit"}</code>; for a <code>stream</code> also <code>{"kind": "line", "match": REGEX}</code> and <code>{"kind": "immediate"}</code></td><td>When the tool counts as started; only <code>exit</code> applies to a <code>oneshot</code></td></tr>
+</table>
+```
+
+What the model receives as the tool result:
+
+- `jsonl`: a JSON array of the events, one per non-empty line. A line that is not JSON, or does not match `output.event`, is kept as `{"invalid": {"raw": "<the line>", "error": "<why>"}}`, never dropped.
+
+- `lines`: the non-empty lines, joined by newlines.
+
+- `chunks`: the output unchanged (the only framing allowed with `output-media-type`).
+
+
+An empty output still gets the `empty-result` message. While the tool runs, each event is also reported as progress, as it arrives: `{"stream": "stdout", "event": <event>, "events": <count>}`.
+
+The event schema supports a practical subset of JSON Schema: `type` (including `integer` and lists of types), `enum`, `const`, `properties`, `required`, `additionalProperties`, `items`, `minItems`/`maxItems`, `minLength`/`maxLength`, `minimum`/`maximum`, `allOf`, `anyOf`, `oneOf`, `not`, and boolean schemas. Other keywords are ignored.
+
+A v1 tool ignores every v2 field, so `process` without `"protocol": 2` changes nothing. Declarations that only apply to a `service` (`process.input`, `process.digest`) make any other tool fail to load rather than be ignored. `commands` works in v2 too: every subcommand shares the `process` and `runtime` declarations.
+
+### Protocol v2: stream
+
+A `stream` tool runs for as long as it has something to report: a log follower, a long build, a watcher that exits when its condition is met. Its standard output is cut into events with the same framing and validation as a `oneshot`, but the whole output is never kept:
+
+- each event is reported as progress as it arrives (`{"stream": "stdout", "event": <event>, "events": <count>}`), which is what `get-tool-call-status` shows while the call runs;
+
+- the call completes when the tool exits, and the result is its **latest events**: under `jsonl`, `{"events": [...], "elided": <n>}`; under `lines` the lines, and under `chunks` the chunks, preceded by `[<n> earlier lines elided]` when some were dropped. The agent's `streamResultEvents` (default 200) says how many are kept;
+
+- under `chunks` each read of standard output is an event;
+
+- a tool that exits with a failure fails the call, and the error carries the tail of its standard error and the result so far;
+
+- no events and an `empty-result` message: the message is the result.
+
+
+```json
+{
+  "protocol": 2,
+  "slug": "follow_build",
+  "description": "Follows a build until it ends, reporting each step",
+  "args": [],
+  "process": {
+    "mode": "stream",
+    "output": { "framing": "jsonl", "event": { "type": "object", "required": ["step"] } },
+    "ready": { "kind": "line", "match": "\"step\": *\"started\"" }
+  },
+  "runtime": { "timeout": { "start": 30, "stop": 5 } }
+}
+```
+
+`runtime.timeout.start` bounds reaching `ready`, not the whole run: under `{"kind": "line"}`, the first line of standard output matching the POSIX extended regular expression `match` (that line is still an event); under `{"kind": "exit"}`, the whole run. A `stream` tool declaring `timeout.start` without one of those fails to load, as does a `line` ready under `chunks` framing and `output-media-type`. Once ready, the tool runs until it exits or the call is cancelled (`cancel-tool-call`, or the agent's `asyncCallTimeoutSeconds`), then gets its `cancel` signal and, after `timeout.stop`, `SIGKILL`.
+
+A stream is best run as an asynchronous call, so the model gets the `running` placeholder, can follow the events with `get-tool-call-status`, and gets the result when the tool exits. The tool can ask for that itself with `process.background`:
+
+```json
+"process": { "mode": "stream", "background": true }
+```
+
+`true` runs each call as `RunAsync`, detached per the agent's `asyncYieldStrategy`; `{"attachSeconds": n}` runs it as `RunAsync` with that many seconds to finish before it is detached (`0` detaches at once); `false`, or no field, declares nothing. A `oneshot` tool may declare it too (a long build, say). It only takes effect under an asynchronous `executionMode`, like any `RunAsync`.
+
+The agent still decides. A call's disposition is, first match wins:
+
+- .1 the agent's `toolCallPolicyConfig.rules` entry naming the tool;
+
+- .1 the tool's `process.background`;
+
+- .1 the agent's `toolCallPolicyConfig.default` (without a `toolCallPolicyConfig`, the agent's built-in default, `runSync`).
+
+
+So an agent overrides a tool's declaration by naming the tool in a rule (e.g. `{"tool": "bash_follow_build", "disposition": {"tag": "runSync"}}`), while its `default` only covers tools that declare nothing. The `wrappers` decorate whichever disposition was picked. The declaration is read when the agent is built, with the tool list. Under a synchronous disposition the call simply waits for the exit, as any call does. Standard input gets the `stdin`-mode arguments and is closed, as for a `oneshot`: talking to a running tool is the `service` mode.
+
+### Protocol v2: service
+
+A `service` tool starts a process that outlives the call: a log watcher, a REPL, a small server. Starting it is an ordinary call with the declared `args`; it completes when the process is **ready**, and its result is a **process handle**:
+
+```json
+{"process": "p-1a2b3c4d", "tool": "bash_log_watcher", "status": "running", "since": "..."}
+```
+
+Each start is a new process with its own handle; starting the same tool on two files gives two handles. A process belongs to the session that started it: other sessions neither see nor reach it.
+
+```json
+{
+  "protocol": 2,
+  "slug": "log_watcher",
+  "description": "Follows a log file and reports matching lines. A service: send it {op: pattern|pause|resume}.",
+  "args": [ { "name": "path", "type": "string", "backing_type": "string",
+              "arity": "single", "mode": "dashdashspace", "description": "the file to follow" } ],
+  "process": {
+    "mode": "service",
+    "output": { "framing": "jsonl", "event": { "type": "object", "required": ["line"] } },
+    "input":  { "framing": "jsonl", "event": { "type": "object",
+                "properties": { "op": {"enum": ["pattern", "pause", "resume"]}, "value": {"type": "string"} },
+                "required": ["op"] } },
+    "ready": { "kind": "line", "match": "watching" },
+    "digest": { "per": "round" }
+  },
+  "runtime": { "timeout": { "start": 10, "stop": 5, "idle": 3600 }, "on_exit": "report",
+               "cancel": { "send": { "op": "quit" } } }
+}
+```
+
+- `ready`: `{"kind": "line", "match": REGEX}` (that line is still an event) or `{"kind": "immediate"}` (the default); `exit` does not apply. `runtime.timeout.start` bounds reaching a `line` ready (a service with `timeout.start` and no `line` ready fails to load). A process that exits, or times out, before it is ready fails the call, with the tail of its standard error, and leaves no handle.
+
+- **Output** is cut into events as for a `stream`, and kept in a bounded ring (the agent's `streamResultEvents`, default 200) with the tail of standard error. Events reach the session as **mail** from `process:<handle>`, a JSON digest `{"process", "tool", "events": [...], "elided": n}`, folded as `process.digest` declares: `{"per": "events", "n": N}` every N events, `{"per": "seconds", "n": N}` every N seconds, `{"per": "round"}` (the default) once the output has been quiet for a second. Mail wakes the session like any other mail from the system (`wakeOn` `tool`). Without a mail router (no mailbox in this front-end) the events are only in the ring.
+
+- **Input**: with `process.input`, standard input stays open (after the `stdin`-mode arguments) and the tool gets a typed companion, `<tool>_send` (`bash_log_watcher_send`), present from load. Its arguments are `process` (the handle) and `event`, whose schema is `input.event` verbatim. The event is checked against the schema and written as one JSON line (`jsonl`) or as the string (`lines`). The answer is the events the process produced within about two seconds (returned once it is quiet for 0.3s; those events are not mailed again), or `{"status": "accepted"}`. Without `process.input`, standard input is closed and there is no companion.
+
+- **`processes`**: an agent with at least one service tool also gets one shared tool, `processes`, whatever the number of families:
+
+
+```html
+<table>
+<tr><th><code>command</code></th><th>Arguments</th><th>Answer</th></tr>
+<tr><td><code>list</code></td><td></td><td>every process of this session: handle, tool, status, <code>since</code>, <code>age_seconds</code></td></tr>
+<tr><td><code>status</code></td><td><code>process</code></td><td>the handle, <code>events</code>, <code>sent</code>, <code>restarts</code>, <code>last_events</code>, <code>last_stderr</code>, the accepted <code>input</code> schema, the declared <code>runtime</code></td></tr>
+<tr><td><code>tail</code></td><td><code>process</code>, <code>n</code> (default 20)</td><td>the latest <code>n</code> events, oldest first, and how many earlier ones are <code>elided</code></td></tr>
+<tr><td><code>stop</code></td><td><code>process</code>, <code>force</code></td><td>the declared <code>cancel</code> (a signal, or the <code>send</code> event written to stdin), <code>SIGKILL</code> after <code>timeout.stop</code> (default 2s); <code>force</code> kills at once. Answers the final handle</td></tr>
+</table>
+```
+
+- **Status**: `starting`, `running`, `stopping`, `exited` (with `code`, negative for a signal), `failed` (with `reason`), `restarting` (with `restarts`). A finished process stays listed until its session is deleted.
+
+- **`runtime.on_exit`**: `report` (default) and `fail`: the exit is final and mailed (`{"process", "exit", "status": "exited", "code"}`); `restart`: the process is started again with the same arguments after 1, 2, 4... seconds (at most 30), each restart mailed, at most 5 times, then `failed`. A process that exits before it was first ready is never restarted: its start fails.
+
+- **`runtime.timeout.idle`**: a process with no output event and no input event for that many seconds is stopped (its declared `cancel`), and the exit mail says `"stopped": "idle for ...s"`.
+
+- Deleting a session stops its processes with their declared `cancel`. Processes are not durable (D3): they are lost with agents-exe, and a handle from before a restart is answered as unknown.
+
+
+### Protocol v2: runtime
+
+A v2 tool may say how it wants to be run, in the spirit of a systemd unit or a daemontools service directory. The tool names **what** it needs; the operator names **how** it is enforced, with options of `agents-exe` (given before the subcommand). A tool that declares something the operator did not configure **fails to load**, naming the field: it never runs unconfined, or as the wrong user, by silence.
+
+```json
+{
+  "protocol": 2,
+  "slug": "report",
+  "description": "Builds the daily report",
+  "args": [],
+  "runtime": {
+    "run_as": { "user": "reports", "group": "reports" },
+    "sandbox": { "fs": { "read": ["/var/log"], "write": ["state"] }, "net": "none", "tmp": "private" },
+    "envdir": "report",
+    "environment": { "LC_ALL": "C" },
+    "rundir": "state",
+    "timeout": { "start": 60, "stop": 5 },
+    "cancel": "SIGTERM"
+  }
+}
+```
+
+```html
+<table>
+<tr><th><code>runtime</code> field</th><th>Meaning</th><th>Operator option</th></tr>
+<tr><td><code>envdir</code></td><td>A directory name under the envdir root, read the daemontools way at every call: one file per variable, the file name is the name, the first line (trailing spaces and tabs removed) is the value; an empty file unsets the variable</td><td><code>--envdir-root DIR</code> (there is no implicit location)</td></tr>
+<tr><td><code>environment</code></td><td>Literal variables; they win over the envdir</td><td></td></tr>
+<tr><td><code>rundir</code></td><td>A directory relative to the tool's directory (no <code>..</code>), created if missing, made the working directory</td><td></td></tr>
+<tr><td><code>timeout.start</code></td><td>Seconds the call has to complete (for a <code>stream</code>: to reach <code>ready</code>); past it the tool is stopped and the call fails</td><td></td></tr>
+<tr><td><code>timeout.stop</code></td><td>Seconds between the cancel signal and <code>SIGKILL</code> (default 0.1)</td><td></td></tr>
+<tr><td><code>cancel</code></td><td>The signal sent first when the call is cancelled or times out: <code>"SIGTERM"</code> (default) or <code>"SIGINT"</code></td><td></td></tr>
+<tr><td><code>run_as</code></td><td><code>{"user", "group"}</code>: run the tool as this user (and group; by default the user's primary group)</td><td><code>--run-as-mechanism setpriv\|sudo\|runuser</code></td></tr>
+<tr><td><code>sandbox</code></td><td><code>{"fs": {"read": [...], "write": [...]}, "net": "host"\|"none", "tmp": "shared"\|"private"}</code>: what the tool may touch</td><td><code>--sandbox bwrap\|landlock\|auto</code></td></tr>
+</table>
+```
+
+The environment a tool sees, from lowest to highest precedence: the `agents-exe` environment, the session context variables, the envdir, `environment`, then the tool's own `env`-mode arguments.
+
+**run_as.** `setpriv` and `runuser` need `agents-exe` to run as root (or with `CAP_SETUID`/`CAP_SETGID`); `sudo` runs `sudo -n --preserve-env -u USER [-g GROUP]`, so the sudoers rule must allow it without a password and with `SETENV` (the envdir travels in the environment, never on the command line). The rundir is created by the `agents-exe` user: give the tool's user access to it.
+
+**sandbox.** Under `bwrap` (bubblewrap) the tool runs in a mount namespace where only the system's executables and libraries (`/usr`, `/bin`, `/lib*`, `/etc`, read-only), `/proc`, `/dev`, `/tmp` (the host's under `shared`, a fresh tmpfs under `private`), the tool's own directory (read-only) and the declared paths exist. `fs.read` paths are mounted read-only and `fs.write` paths read-write; relative paths are relative to the tool's directory, and a declared path that does not exist fails the call. `net: none` is a network namespace with no interface. The tool dies with `agents-exe`. bubblewrap needs unprivileged user namespaces, which some distributions restrict.
+
+Under `landlock` nothing is hidden: the tool sees the whole file system, but the kernel denies every access outside its rules. It may read and execute the same system paths, `/proc` and its own directory, read `fs.read`, and do anything under `fs.write` and (`tmp: shared`) `/tmp`; `/dev/null`, `/dev/zero` and `/dev/full` are writable and `/dev/random`, `/dev/urandom` readable. On kernels with Landlock ABI 6 or later it can only signal processes inside its own sandbox. Landlock needs no privilege and no namespaces, only a kernel that has it enabled (`landlock` in `/sys/kernel/security/lsm`); the rules are applied by `agents-exe` itself, which the tool is started through (`agents-exe __agents-exe-landlock-exec ... -- tool run ...`) and which execs the tool once the rules are in place. The rules hold for the tool's children too, and set `no_new_privs`, so set-user-ID programs (such as `sudo`) do not gain privileges inside. It cannot honour everything bubblewrap does, and a tool asking for it fails to load under `--sandbox landlock`, naming the reason: `net: none` (Landlock only denies TCP bind and connect, UDP and unix sockets stay open), `tmp: private`, and a tool whose directory is under `/tmp` with `tmp: shared` (a path cannot be made read-only beneath one that is writable). A kernel without Landlock fails every sandboxed tool to load, saying why.
+
+`--sandbox auto` picks, per tool, the strongest mechanism that honours every declared field: bubblewrap when it can build a sandbox on this host (probed once per process), else Landlock when the kernel has it and the tool asks for nothing Landlock cannot enforce; a tool that neither can honour fails to load, giving both reasons. `run_as` and `sandbox` compose: the sandbox is set up for the process that runs as the user (under `landlock`, that user must be able to execute the `agents-exe` binary).
+
+`timeout.idle` and `on_exit` only apply to a `service`, and `cancel: {"send": ...}` needs an open stdin (a `service` with `process.input`): on any other tool they fail to load (see [Protocol v2: service](#protocol-v2-service )). An unknown field in `runtime` (a typo such as `run-as`) also fails to load.
+
+### Protocol v2: check
+
+A v2 tool may say `"check": true` in `describe` and then answers `./tool check` with a cheap, **read-only** self-test: no writes, no login, no remote mutation, no long-lived process (a `service` is not started). It prints one JSON document and exits 0 when the tool is usable:
+
+```json
+{ "ok": false, "detail": "jina reader answered 429", "fix": "set JINA_API_KEY in the envdir" }
+```
+
+`detail` and `fix` are for the operator; `fix` is a prescription. A subcommand tool is checked once (`./tool check`, no subcommand).
+
+`agents-exe check --probe [--json]` loads the agent files as plain `check` does, then runs the `check` of every bash tool any agent of the tree loads, exactly as a call would run it (same `runtime`: envdir, `environment`, rundir, `run_as`, `sandbox`; bounded by `timeout.start`, else 30 seconds). Each tool is reported as:
+
+```html
+<table>
+<tr><th>Status</th><th>Meaning</th></tr>
+<tr><td><code>ok</code></td><td><code>check</code> exited 0 and printed <code>"ok": true</code></td></tr>
+<tr><td><code>failed</code></td><td>anything else: a non-zero exit, <code>"ok": false</code>, no JSON document, a timeout or a launch error, with <code>detail</code> (and <code>fix</code> when the tool gave one)</td></tr>
+<tr><td><code>unverified</code></td><td>the tool declares no <code>check</code> (a v1 tool, or one that cannot be checked without side effects); never reported <code>ok</code></td></tr>
+<tr><td><code>skipped</code></td><td>the operator's <code>--sandbox</code> cannot enforce what the tool's <code>sandbox</code> declares; <code>check</code> was not run</td></tr>
+</table>
+```
+
+A tool with a `sandbox` also reports the configured `--sandbox` and the mechanism it resolved to (with `--sandbox auto`: `bwrap` or `landlock`). `--json` prints the report in the shape of `todos/bash-tools-v2.md` §1.5: a tool binary that is not a backend of a capability (next section) is a capability of its own, with one backend:
+
+```json
+[ { "capability": "web_read", "active": "web_read",
+    "backends": [ { "name": "web_read", "path": "tools/web_read", "tools": ["web_read"],
+                    "status": "ok", "ms": 310,
+                    "sandbox": { "configured": "auto", "mechanism": "landlock" } } ] } ]
+```
+
+A capability's active backend is its first `ok` one, else its first `unverified` one. Exit codes with `--probe`: 1 when an agent file does not load, 2 when every file loads but a tool, or a required capability, has no active backend (`failed` or `skipped`), 0 otherwise. Only bash tools are probed.
+
+### Protocol v2: capabilities with ordered backends
+
+The same capability can be served by several tool binaries. An agent declares it in `bashToolboxes`, preferred backend first:
+
+```json
+{ "tag": "Capability",
+  "contents": { "capability": "web_read",
+                "backends": ["tools/web/read-jina", "tools/web/read-curl"],
+                "required": true } }
+```
+
+The model sees one tool, `bash_web_read`, with the description of the active backend. `activation` and `bindings` work as for a `SingleTool` (bindings name the tool `bash_web_read`). A backend is named by its file name (`read-jina`); relative paths are resolved from the working directory.
+
+- **Same arguments.** Every backend is a single-command tool (no `commands`), not a `service`, and declares the same `args`: names, types and arity. Argument descriptions and calling modes may differ. Anything else is a loading error.
+
+- **The active backend** is chosen when the agent loads: backends are probed in order (their `check`, as in `check --probe`) and probing stops at the first `ok` one, which is active; otherwise the first `unverified` one is. A backend that does not load here (missing binary, failing `describe`) is `failed`. The choice holds until the agent is loaded again. Plain tools are still never probed at load.
+
+- **No active backend.** A required capability (the default) fails the agent's loading, with every probe in the error; one with `"required": false` is left out of the agent's tools.
+
+- **The operator's override.** `agents-exe --backend web_read=read-curl` (repeatable) moves the named backend first. A name no backend has is ignored, so a stale override never hides a working backend.
+
+- **Results name their backend.** A text result starts with a `[backend read-curl]` line; an error is a `ScriptBackendError` naming the capability and the backend. A failed call is not retried on the next backend: the model sees the failure. A binary (media) result is left as it is.
+
+
+`agents-exe check --probe` reports a capability with every backend probed, in the order they are tried, and the active one:
+
+```
+- capability web_read: active read-curl
+  - failed      read-jina  (4ms)  jina answered 429  fix: set JINA_API_KEY
+  - unverified  read-curl  the tool declares no check
+```
+
+and with `--json` the §1.5 shape, `{"capability", "active", "backends"}`.
+
 ## Empty Result Behavior
 
 The optional `empty-result` field controls what happens when the tool produces no output:
@@ -110,7 +418,15 @@ When a tool is executed within a session, `agents-exe` passes session context vi
 <tr><td><code>AGENT_TURN_ID</code></td><td>UUID of the current turn</td><td><code>7c8b9d20-beef-22e2-91c5-11d15fe541d9</code></td></tr>
 <tr><td><code>AGENT_AGENT_ID</code></td><td>UUID of the executing agent (if available)</td><td><code>a1b2c3d4-e5f6-7890-abcd-ef1234567890</code></td></tr>
 <tr><td><code>AGENT_SESSION_JSON</code></td><td>Full session serialized as JSON (when requested)</td><td><code>{...}</code></td></tr>
+<tr><td><code>AGENT_SANDBOX</code></td><td><code>1</code> when the tool runs inside its session's sandbox (a podman container, see <code>documentation/agents-server.md</code>, Session sandboxes)</td><td><code>1</code></td></tr>
+<tr><td><code>AGENT_SANDBOX_WORKDIR</code></td><td>The sandbox's working directory, where the tool runs</td><td><code>/work</code></td></tr>
 </table>
+```
+
+Inside a session sandbox the tool runs through `podman exec` in the session's container, at the same path (its directory is mounted read-only), and receives only the variables its call sets (the context variables above, its envdir, `environment` and `env`-mode arguments), not the server's own environment. `runtime.sandbox` is enforced by bwrap inside the container, which the image has to provide. A cancel (a timeout, a stop, a cancelled run) reaches the process inside and its children, as on the host. A tool that must stay on the host (one that talks to the host's services, say) is loaded from a bash tools entry with `"runs": "host"`:
+
+```json
+{"tag": "FileSystemDirectory", "contents": {"Path": "tools/host", "runs": "host"}}
 ```
 
 ### Use Cases for Context

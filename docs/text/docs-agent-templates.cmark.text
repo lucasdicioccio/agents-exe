@@ -187,13 +187,39 @@ $a.agent({
 <tr><th>function</th><th>fields</th></tr>
 <tr><td><code>developer-toolbox</code></td><td><code>name</code>, <code>capabilities</code>; optional <code>description</code>, <code>sandbox</code>, <code>activation</code>, <code>buildCommand</code></td></tr>
 <tr><td><code>system-toolbox</code></td><td><code>name</code>, <code>capabilities</code>; optional <code>description</code>, <code>sandbox</code>, <code>activation</code>, <code>envVarFilter</code>, <code>commandFilter</code></td></tr>
-<tr><td><code>lua-toolbox</code></td><td><code>name</code>; optional <code>description</code>, <code>maxMemoryMB</code>, <code>maxExecutionTimeSeconds</code>, <code>allowedTools</code>, <code>allowedHosts</code>, <code>sandbox</code>, <code>activation</code></td></tr>
+<tr><td><code>lua-toolbox</code></td><td><code>name</code>; optional <code>description</code>, <code>maxMemoryMB</code>, <code>maxExecutionTimeSeconds</code>, <code>allowedTools</code>, <code>allowedHosts</code>, <code>httpMode</code>, <code>deniedHosts</code>, <code>sandbox</code>, <code>activation</code></td></tr>
+<tr><td><code>sqlite-toolbox</code></td><td><code>name</code>, <code>versioning</code>; optional <code>description</code>, <code>activation</code></td></tr>
 <tr><td><code>tools-dir</code></td><td><code>path</code>; optional <code>filter</code>, <code>activation</code>, <code>bindings</code> (a <code>bashToolboxes</code> entry)</td></tr>
 <tr><td><code>tool</code></td><td><code>path</code>; optional <code>activation</code>, <code>bindings</code> (a <code>bashToolboxes</code> entry)</td></tr>
 <tr><td><code>mcp</code></td><td><code>name</code>, <code>executable</code>; optional <code>args</code>, <code>activation</code>, <code>env</code> (an <code>mcpServers</code> entry)</td></tr>
 <tr><td><code>helper</code></td><td><code>slug</code>, <code>path</code>; optional <code>with</code>, <code>narrowable</code> (an <code>extraAgents</code> entry)</td></tr>
 </table>
 ```
+
+`sqlite-toolbox`'s `versioning` is one of:
+
+```html
+<table>
+<tr><th>function</th><th>access</th></tr>
+<tr><td><code>sqlite-read-only(path)</code></td><td>the database at <code>path</code>, <code>SELECT</code> only</td></tr>
+<tr><td><code>sqlite-read-write(path)</code></td><td>the database at <code>path</code>, every query</td></tr>
+<tr><td><code>sqlite-versioned({basePath, shared, storageRoot, retention})</code></td><td>writes go to snapshots copied from <code>basePath</code>; <code>shared</code> (<code>global</code>, <code>conversation</code>, <code>turn</code> or <code>tool-call</code>) is required; <code>storageRoot</code> and <code>retention</code> (<code>{maxSnapshots, maxAgeDays}</code>) are optional</td></tr>
+</table>
+```
+
+```
+$a.sqlite-toolbox({
+  name: "memory",
+  description: "a set of memories",
+  versioning: $a.sqlite-versioned({
+    basePath: "./memories.sqlite",
+    shared: "conversation",
+    retention: {maxSnapshots: 100}
+  })
+})
+```
+
+See [SQLite Tools](/docs-tools.html#sqlite-tools ) for what each mode does.
 
 **Agent**
 

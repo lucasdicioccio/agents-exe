@@ -1,0 +1,253 @@
+<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">agents-exe</title><id>https://lucasdicioccio.github.io/agents-exe/atom.xml</id><updated>2026-12-09T12:00:00Z</updated><entry><id>https://lucasdicioccio.github.io/agents-exe/session-sandboxes-design.html</id><title type="text">A session that carries its machine</title><updated>2026-12-09T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="a-session-that-carries-its-machine"&gt;A session that carries its machine&lt;/h2&gt;
+&lt;p&gt;An agents-exe session is durable: its turns are stored, a run can stop on a
+tool call and resume in another process, a long conversation is compacted
+into an archive and continued, and any session can be forked at its head or
+at an earlier turn. Until now, all of that covered the &lt;em&gt;conversation&lt;/em&gt; only.
+What the tools did (the packages they installed, the repository they cloned,
+the build directory they filled) happened on the host, in whatever state the
+host happened to be in, and no part of the session knew about it.&lt;/p&gt;
+&lt;p&gt;So a fork of a session brought back the words and not the files. Undoing a
+compaction by forking its archive brought back the earlier conversation, on
+top of today’s disk. A server restart kept the conversation and lost the
+running processes, without telling the model.&lt;/p&gt;
+&lt;p&gt;Session sandboxes close that gap: a session can carry a whole execution
+environment, a podman container, &lt;strong&gt;in lockstep&lt;/strong&gt; with its conversation. This
+article is about the ideas behind the design. The how-to and the reference
+are in the &lt;a href="/agents-exe/docs-session-sandboxes.html"&gt;session sandboxes guide&lt;/a&gt;, and the
+full design, with every decision and measurement, in the
+&lt;a href="/agents-exe/specs-session-sandbox.html"&gt;spec&lt;/a&gt;.&lt;/p&gt;
+&lt;h3 id="the-example-an-ubuntu-machine-of-its-own"&gt;The example: an Ubuntu machine of its own&lt;/h3&gt;
+&lt;p&gt;The agent that made the feature feel real is small. Its system prompt says
+“you have your own Ubuntu 24.04 machine”, it has one bash tool, and its
+agent file asks for a sandbox:&lt;/p&gt;
+&lt;div class="code code--highlighted"&gt;&lt;div class="sourceCode"&gt;&lt;pre class="sourceCode"&gt;&lt;code class="sourceCode"&gt;&lt;span id="1"&gt;&lt;a href="#1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="st"&gt;&amp;quot;sessionSandbox&amp;quot;&lt;/span&gt;&lt;span class="er"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="2"&gt;&lt;a href="#2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;image&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;docker.io/library/ubuntu:24.04&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="3"&gt;&lt;a href="#3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;workdir&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;/work&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="4"&gt;&lt;a href="#4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;net&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;private&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="5"&gt;&lt;a href="#5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;resources&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;cpus&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;4&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;memoryMb&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;8192&lt;/span&gt; &lt;span class="fu"&gt;},&lt;/span&gt;&lt;/span&gt;
+&lt;span id="6"&gt;&lt;a href="#6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;start&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;first-call&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="7"&gt;&lt;a href="#7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;idle&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;afterSeconds&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;600&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;then&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;snapshot&amp;quot;&lt;/span&gt; &lt;span class="fu"&gt;},&lt;/span&gt;&lt;/span&gt;
+&lt;span id="8"&gt;&lt;a href="#8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;snapshot&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;kind&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;filesystem&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;keep&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;3&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt;&lt;/span&gt;
+&lt;span id="9"&gt;&lt;a href="#9" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="fu"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;&lt;p&gt;The bash tool is an ordinary executable tool: it reads a script on its
+standard input and runs it. It declares no confinement of its own, because
+the container is the boundary; inside, the script is root and has outgoing
+network. The operator starts the server with &lt;code&gt;--session-sandbox podman&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;Then:&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;
+&lt;p&gt;The user asks for something that needs &lt;code&gt;jq&lt;/code&gt;. At the first tool call the
+container is created from the image, and the model runs &lt;code&gt;apt-get update &amp;amp;&amp;amp; apt-get install -y jq&lt;/code&gt; as root. Nothing on the host changes.&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;The conversation goes quiet. Ten minutes after the last run, the
+container is committed to a local image and removed. The session’s event
+feed says &lt;code&gt;sandbox.snapshotted&lt;/code&gt;.&lt;/p&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;The user comes back, after lunch or after a server restart, and sends a
+message. Before the first step of that run, a container is created from
+the snapshot, and the message is preceded by one generated line:&lt;/p&gt;
+&lt;pre&gt;&lt;code&gt;[sandbox restored from a filesystem snapshot taken after turn 4. Files are as they were. Processes were not kept.]
+&lt;/code&gt;&lt;/pre&gt;
+&lt;/li&gt;
+&lt;li&gt;
+&lt;p&gt;&lt;code&gt;jq&lt;/code&gt; is there. The model does not install it again, and knows that a
+service it had started would have to be started again.&lt;/p&gt;
+&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;That is the whole user-visible feature. The rest of this article is about
+what it takes for that to stay true through every other thing a session
+can do.&lt;/p&gt;
+&lt;h3 id="lockstep-one-sandbox-step-for-each-session-step"&gt;Lockstep: one sandbox step for each session step&lt;/h3&gt;
+&lt;p&gt;&lt;img src="/agents-exe/gen/images/session-sandbox.dot.png" alt="The states of a session’s sandbox and the session steps that move it" /&gt;&lt;/p&gt;
+&lt;p&gt;The first idea is to not invent a lifecycle. A session already has one:
+it is created, runs start and stop, it goes idle, it is compacted, tail-called,
+forked, deleted, recovered after a restart. Each of those is one function in
+the session runner, holding the session’s lock. The sandbox adds &lt;strong&gt;one call&lt;/strong&gt;
+to each of them, under the lock that function already holds:&lt;/p&gt;
+&lt;table&gt;
+&lt;tr&gt;&lt;th&gt;when the session…&lt;/th&gt;&lt;th&gt;its sandbox…&lt;/th&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;starts a run&lt;/td&gt;&lt;td&gt;is made to run before the first step: created, started, or restored&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;stops a run&lt;/td&gt;&lt;td&gt;arms an idle timer, nothing more: a quick follow-up costs nothing&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;has been idle long enough&lt;/td&gt;&lt;td&gt;is snapshotted and removed (or stopped, or kept)&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;is compacted, tail-called or continued&lt;/td&gt;&lt;td&gt;is carried over; a snapshot is recorded on the archive&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;is forked&lt;/td&gt;&lt;td&gt;branches: the fork starts from a snapshot&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;is deleted&lt;/td&gt;&lt;td&gt;is removed, with its snapshots&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;is recovered after a restart&lt;/td&gt;&lt;td&gt;is reconciled with the containers that are still there&lt;/td&gt;&lt;/tr&gt;
+&lt;/table&gt;
+&lt;p&gt;Its state (&lt;code&gt;none&lt;/code&gt;, &lt;code&gt;running&lt;/code&gt;, &lt;code&gt;stopped&lt;/code&gt;, &lt;code&gt;snapshotted&lt;/code&gt;, &lt;code&gt;lost&lt;/code&gt;, &lt;code&gt;failed&lt;/code&gt;) is
+kept next to the session’s status, not inside it, in a record of its own.
+A session without a sandbox has no record and behaves exactly as before.&lt;/p&gt;
+&lt;p&gt;The backend is a small interface, not podman calls spread through the
+runner. Its central function, the one that runs a command inside, returns
+the same &lt;em&gt;launch&lt;/em&gt; value (a command, arguments, environment and directory)
+that every tool process is already started from. So the sandbox is one more
+wrapper around a command, like bwrap and running as another user already
+were, and nothing above the interface knows what an image is.&lt;/p&gt;
+&lt;h3 id="idle-snapshot-restore-and-telling-the-model"&gt;Idle, snapshot, restore, and telling the model&lt;/h3&gt;
+&lt;p&gt;Keeping one container per conversation running forever does not scale: a
+host holds a handful of running instances (eight by default) and any number
+of conversations. So a sandbox that is idle is snapshotted and removed.&lt;/p&gt;
+&lt;p&gt;“Idle” needs a careful definition. A sandbox is idle when no run is active
+on its session or on any session sharing it, no background tool call is
+running in it, and no &lt;code&gt;service&lt;/code&gt; process started in it is alive. The last
+clause matters: a snapshot of the files does not keep processes, so a
+session that started a dev server and went quiet would otherwise lose it
+after a few minutes. By default a live service holds the sandbox up until
+its own idle timeout stops it.&lt;/p&gt;
+&lt;p&gt;The snapshot is a filesystem one: &lt;code&gt;podman commit&lt;/code&gt;, so files come back and
+processes do not. That was the cheaper, rootless choice, and it covers
+what people actually lose today: installed packages, a checkout, build
+outputs, caches. Measured on a laptop with rootless podman: creating a
+container takes 0.07 s, starting it 0.1 s, one exec about 0.12 s, and a
+commit of a small container 0.16 s. A snapshot, a removal, a restore and
+three forks from one snapshot take about four seconds in all.&lt;/p&gt;
+&lt;p&gt;The loss of processes is made explicit instead of hidden. &lt;strong&gt;A model that set
+something up and finds it gone will loop&lt;/strong&gt;: it retries, it reinstalls, it
+starts doubting its own memory of the conversation. So whenever a run starts
+on another instance than the one the last run ended on, the runtime adds a
+line saying so, which turn the files are from, and which service processes
+did not survive, by name. When there is no new message to attach it to,
+the line arrives as mail from &lt;code&gt;sandbox&lt;/code&gt;. The service handles that died end
+with &lt;code&gt;stopped: sandbox snapshotted&lt;/code&gt;, so the process list agrees with the
+line.&lt;/p&gt;
+&lt;h3 id="lineage-covers-the-files"&gt;Lineage covers the files&lt;/h3&gt;
+&lt;p&gt;Every snapshot is a row in the store, with the number of turns its session
+had when it was taken, why it was taken, and the snapshot its instance had
+started from. That is what lets the session’s lineage cover its environment:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;A fork at the head&lt;/strong&gt; starts from a snapshot of its source taken right
+then.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;A fork of a prefix&lt;/strong&gt; starts from the newest snapshot taken at or before
+that turn, and its first turn says which turn the files are from. It is
+exact when a snapshot was taken at that boundary; &lt;code&gt;idle.afterSeconds: 0&lt;/code&gt;
+snapshots at every run end and makes every fork of a prefix exact, at the
+price of one commit per run.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;An archive&lt;/strong&gt;, which a compaction, a tail call or a client’s &lt;code&gt;continue&lt;/code&gt;
+leaves behind, records the snapshot taken at the swap. Forking the
+archive, which is how a compaction is undone, now brings back the files
+of that moment too.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The model can take a restore point itself before a risky step (the system
+toolbox’s &lt;code&gt;sandbox snapshot&lt;/code&gt;, with a label), and forking the session at
+that point is the undo.&lt;/p&gt;
+&lt;p&gt;Retention follows the same idea: a snapshot that a session, an archive or a
+fork points at is never dropped, nor a session’s newest one while it is the
+only copy of the files. Beyond that, a session keeps its three newest by
+default. Committed images share layers, so a chain costs its differences
+only.&lt;/p&gt;
+&lt;h3 id="helpers-share-by-default-fork-on-request"&gt;Helpers share by default, fork on request&lt;/h3&gt;
+&lt;p&gt;A helper agent’s session is a child of its caller’s. Should it get the same
+machine, a copy, or its own? The reference to the helper says, with
+&lt;code&gt;&amp;quot;sandbox&amp;quot;&lt;/code&gt;: &lt;code&gt;share&lt;/code&gt;, &lt;code&gt;fork&lt;/code&gt;, &lt;code&gt;fresh&lt;/code&gt; or &lt;code&gt;none&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;&lt;code&gt;share&lt;/code&gt; is the default&lt;/strong&gt;, because it is what a helper does on the host
+today, and callers rely on it: “fix the failing test” is useless if the fix
+lands in a copy. A helper called for its answer runs while its caller waits,
+so sharing has no concurrency of its own. A &lt;em&gt;detached&lt;/em&gt; helper runs alongside
+its caller, and two agents editing one tree can collide; that was already
+true on the host, and an agent that wants isolation says &lt;code&gt;fork&lt;/code&gt;. The forked
+helper then gets a copy taken at the call, and reports back the way two
+people would: with a patch or a path. Merging two snapshots is not something
+a container backend can do, and the design does not pretend to.&lt;/p&gt;
+&lt;p&gt;A tail call has no choice to make: the session is the same, so is the
+machine, even when the called agent would have declared another one (the
+server logs that the declaration was ignored).&lt;/p&gt;
+&lt;h3 id="what-runs-inside-and-what-stays-on-the-host"&gt;What runs inside, and what stays on the host&lt;/h3&gt;
+&lt;p&gt;The rule is short: &lt;strong&gt;what runs a process or touches files for the model goes
+inside; what is the runtime itself, or a network call from it, stays on the
+host.&lt;/strong&gt;&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Bash tools run through &lt;code&gt;podman exec&lt;/code&gt;, in the workdir. Their directories are
+mounted read-only at the same paths, so a tool’s own files are where it
+expects them; its &lt;code&gt;describe&lt;/code&gt; and &lt;code&gt;check&lt;/code&gt; still run on the host, at load.
+&lt;/li&gt;
+&lt;li&gt;The file tools of the developer toolbox and the Lua &lt;code&gt;fs&lt;/code&gt; module work on
+the container’s files, one exec per operation: a plain &lt;code&gt;cat&lt;/code&gt;, &lt;code&gt;stat&lt;/code&gt;,
+&lt;code&gt;find&lt;/code&gt; or a write to a temporary file then &lt;code&gt;mv&lt;/code&gt;. An image needs a shell
+and coreutils, and nothing of ours.
+&lt;/li&gt;
+&lt;li&gt;MCP servers run one per session, inside, started at their first call.
+Their tool list is read at load from a short-lived probe container of the
+same image. An entry can say &lt;code&gt;&amp;quot;runs&amp;quot;: &amp;quot;host&amp;quot;&lt;/code&gt; to keep a server (or a bash
+toolbox) on the host when it has to talk to a host service.
+&lt;/li&gt;
+&lt;li&gt;System, SQLite and OpenAPI tools, and helper calls, are the runtime
+itself, and stay outside.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;bwrap inside the container.&lt;/strong&gt; A bash tool can already ask for its own
+confinement (paths, network, a private &lt;code&gt;/tmp&lt;/code&gt;), which agents-exe provides
+with bwrap. Inside a session sandbox that confinement is kept, not dropped:
+bwrap runs inside the container, around the tool, so the host runs
+&lt;code&gt;podman exec … bwrap … tool&lt;/code&gt;. The session sandbox bounds what the whole
+session can reach; the tool’s own sandbox narrows one tool within it. With
+the default options, bwrap cannot create namespaces in a rootless
+container. Two capabilities in the container’s own user namespace,
+&lt;code&gt;SYS_ADMIN&lt;/code&gt; and &lt;code&gt;NET_ADMIN&lt;/code&gt;, are enough (nothing is granted on the host),
+and they are added only for sessions whose agent has such a tool.&lt;/p&gt;
+&lt;h3 id="secrets-stay-out-of-snapshots"&gt;Secrets stay out of snapshots&lt;/h3&gt;
+&lt;p&gt;A commit records the container’s configuration, environment included. If an
+API key were passed when the container is created, every snapshot would hold
+it, and every fork would inherit it. So &lt;strong&gt;nothing secret is given at
+create&lt;/strong&gt;. The variables a tool’s call needs (from its envdir, its declared
+environment, its arguments, the session’s parameters) are passed with
+&lt;code&gt;podman exec --env&lt;/code&gt;, which belongs to that one exec and is in no image.&lt;/p&gt;
+&lt;p&gt;The snapshots themselves still hold whatever the tools wrote, credentials a
+tool saved to disk included. They are treated like the conversation: they
+stay on the host that took them, are never pushed anywhere, and are deleted
+with the session.&lt;/p&gt;
+&lt;h3 id="failing-closed"&gt;Failing closed&lt;/h3&gt;
+&lt;p&gt;A tool that should run in the sandbox never runs on the host instead. A run
+that cannot get its container fails with &lt;code&gt;sandbox_failed&lt;/code&gt;, and the next one
+tries again. A snapshot that fails leaves the container as it is: never
+remove what was not saved.&lt;/p&gt;
+&lt;p&gt;A container also does not die with the server. At start, the server lists
+the containers labelled with its host id and compares them with its
+records: a running one is adopted, a stopped one marked &lt;code&gt;stopped&lt;/code&gt;, a missing
+one &lt;code&gt;lost&lt;/code&gt; (the next run restores from the newest snapshot, and tells the
+model what was lost), and one that no record knows is removed.&lt;/p&gt;
+&lt;h3 id="what-was-left-open-on-purpose"&gt;What was left open, on purpose&lt;/h3&gt;
+&lt;p&gt;Three extensions were designed and not built. The interfaces leave room for
+each, so that adding one changes implementations, not types, stored rows or
+the lifecycle.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Memory snapshots.&lt;/strong&gt; A snapshot has a kind, &lt;code&gt;filesystem&lt;/code&gt; or &lt;code&gt;memory&lt;/code&gt;, in
+the types, in the backend’s interface and in each stored row. Only
+&lt;code&gt;filesystem&lt;/code&gt; is built. A &lt;code&gt;memory&lt;/code&gt; snapshot (CRIU, through &lt;code&gt;podman container checkpoint&lt;/code&gt;) would keep processes too, but podman documents checkpointing
+as unavailable rootless, and the processes agents-exe starts through &lt;code&gt;podman exec&lt;/code&gt; have
+their pipes held on the host, which a checkpoint cuts. The work would be a
+small supervisor inside the container that owns service processes. Until
+then, asking for &lt;code&gt;memory&lt;/code&gt; fails to load, by name.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;A VM backend.&lt;/strong&gt; The backend is an interface, not podman. A VM fills the
+same record: create from a base disk, exec through a guest agent, a disk
+snapshot for &lt;code&gt;filesystem&lt;/code&gt; and the hypervisor’s state save for &lt;code&gt;memory&lt;/code&gt;. One
+route keeps almost all of the podman backend: &lt;code&gt;podman --runtime krun&lt;/code&gt; runs
+each container in a micro-VM, with the same commands.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Several hosts.&lt;/strong&gt; A sandbox lives on one machine, and a server never runs
+or restores another machine’s sandbox. But a host id is recorded everywhere
+a sandbox is named (the backend, every reference, the container’s labels,
+the session’s record, each snapshot row and each event); backends are
+looked up by host; one function decides where a run may happen, answering
+&lt;em&gt;here&lt;/em&gt;, &lt;em&gt;elsewhere&lt;/em&gt; or &lt;em&gt;movable&lt;/em&gt;; and moving a snapshot between hosts has
+its signature, with one store built, the local one. A registry store,
+pushing and pulling committed images, would be the second, and the first
+case where &lt;em&gt;movable&lt;/em&gt; is ever answered.&lt;/p&gt;
+&lt;h3 id="read-more"&gt;Read more&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-session-sandboxes.html"&gt;Session sandboxes, the guide&lt;/a&gt;: the agent
+file, the operator options, the API and events.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-agents-server.html#session-sandboxes"&gt;agents-server&lt;/a&gt;: the server’s
+side.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/specs-session-sandbox.html"&gt;The spec&lt;/a&gt;: the design in full, with what
+was measured and each decision.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-sessions.html"&gt;Sessions&lt;/a&gt; and
+&lt;a href="/agents-exe/docs-async-tool-calls.html"&gt;asynchronous tool calls&lt;/a&gt;: the session
+lifecycle the sandbox follows.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/session-sandboxes-design.html" rel="alternate"/><summary type="text">Each agents-exe session can now carry a podman container: started with the session, snapshotted when it goes idle, restored when it resumes, and branched when the conversation is forked. The design ideas behind it, and what was left open on purpose.</summary></entry></feed>

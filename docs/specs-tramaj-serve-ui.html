@@ -1,0 +1,607 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Spec: tramaj in the serve UI, and a tool that teaches the served agent tramaj</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/specs-tramaj-serve-ui.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat."><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Spec: tramaj in the serve UI, and a tool that teaches the served agent tramaj"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat."><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Spec: tramaj in the serve UI, and a tool that teaches the served agent tramaj"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/specs-tramaj-serve-ui.html"><meta property="og:description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat."><meta name="article:published_time" content="2026-12-09T23:10:56Z"><meta name="article:modified_time" content="2026-12-09T23:10:56Z"><meta name="ks:article_json" content="/agents-exe/json/specs-tramaj-serve-ui.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/specs-tramaj-serve-ui.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-09T23:10:56Z","datePublished":"2026-12-09T23:10:56Z","description":"Status: proposal, 2026-11-23, asked for by the owner in the project chat.","headline":"Spec: tramaj in the serve UI, and a tool that teaches the served agent tramaj","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/specs-tramaj-serve-ui.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="search-box" data-base-path="/agents-exe"><script type="text/javascript" src="/agents-exe/js/search-box.js" async></script></div></nav><div class="main"><article><header class="heading"><h1>Spec: tramaj in the serve UI, and a tool that teaches the served agent tramaj</h1><p>On <span>Wed, 09 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 3914 words, 6 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/specs-session-sandbox.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">17/18</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/specs-salmon-preview-deployment.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/tramaj-serve-ui.md"><code>todos/tramaj-serve-ui.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<h2 id="spec-tramaj-in-the-serve-ui-and-a-tool-that-teaches-the-served-agent-tramaj">Spec: tramaj in the serve UI, and a tool that teaches the served agent tramaj</h2>
+<p>Status: proposal, 2026-11-23, asked for by the owner in the project chat.
+Nothing here is implemented. Four decisions were made by the owner before
+this spec and are not reopened here:</p>
+<ol>
+<li>Render <strong>client-side</strong>, by bundling tramaj-js into the serve UI.
+</li>
+<li>Render <strong><code>```tramaj</code> fenced blocks</strong> in agent replies.
+</li>
+<li>The reference tool is a new <strong><code>TramajToolbox</code></strong> builtin with
+<code>list_sections</code> / <code>read_section</code>, split on the reference’s numbered
+sections, plus the Node JSON format document.
+</li>
+<li>Opt-in is <strong>both</strong> a per-agent <code>builtinToolboxes</code> entry and a <code>serve</code>
+flag that adds it to every served agent.
+</li>
+</ol>
+<h3 id="goal">Goal</h3>
+<p>A person chatting with an agent through the page <code>agents-exe serve</code> (and
+plain <code>agents-server</code>) serves at <code>/</code> sees a tramaj program in the agent’s
+reply rendered as a document (tables, lists, headings) instead of as source.
+An agent that has the tool can read the tramaj language reference when it
+needs it, so it writes programs that the page can render.</p>
+<p>Everything degrades to today’s behaviour: a block that does not render is
+shown as its source, a client other than the page shows the reply text as
+it always did, and an agent without the toolbox is unchanged.</p>
+<p>Non-goals: Markdown rendering of the rest of a reply; tramaj actions doing
+anything in the page (§4.5); rendering tramaj server-side or in the TUI;
+<code>import</code> of libraries from a reply (§4.3); editing the reference text (it
+belongs to the tramaj repository).</p>
+<h3 id="the-split-with-the-tramaj-side">The split with the tramaj side</h3>
+<table>
+<tr><th>Owned by the tramaj repository</th><th>Owned by agents-exe (this spec)</th></tr>
+<tr><td>The text of the language reference and of the Node JSON document</td><td>Vendoring both files, at the commit agents-exe pins (§1)</td></tr>
+<tr><td>A stable, versioned path for both files</td><td>The bump procedure and the check that everything moved together (§1.3)</td></tr>
+<tr><td>Stable <code>## N. Title</code> section headings</td><td>Splitting on them, and failing the build when they break (§5.2)</td></tr>
+<tr><td>Which tramaj-hs version (and tramaj-js version) each reference matches</td><td>Recording that in the vendored manifest and showing it to the model and the person (§1.2, §6)</td></tr>
+<tr><td>tramaj-js: parser, evaluator, <code>Node</code></td><td>The DOM renderer, the sanitizer, the bundle (§2, §4)</td></tr>
+</table>
+<p>Until the tramaj side publishes its stable path, this spec uses today’s
+paths, <code>specs/reference.md</code> and <code>specs/node-json.md</code>, and names them in one
+place (the bump script, §1.3), so changing them is a one-line edit.</p>
+<h3 id="references">References</h3>
+<ul>
+<li>tramaj repository, <code>specs/reference.md</code> (sections <code>## 1. Shape of the language</code> to <code>## 14. Open</code>), <code>specs/node-json.md</code> (the normative output
+format), <code>tramaj-js/src/index.ts</code> (<code>tryParseProgram</code>, <code>runProgramWith</code>,
+<code>Node</code>), <code>tramaj-react/src/fold.tsx</code> (the React fold, read for how scalars
+and <code>$sym</code> values are shown, not used).
+</li>
+<li>In this repository: <code>examples/agents-server/src/AgentsServer/UI.hs</code> (the
+page: one <code>Text</code>, no build step, vanilla JS, <code>embedFile</code> for the
+favicon), <code>AgentsServer/Api.hs</code> (routes <code>/</code>, <code>/favicon.*</code>),
+<code>AgentsServer/Server.hs</code> (<code>ServerOptions</code>, <code>ServerFlags</code>, <code>--no-ui</code>),
+<code>System.Agents.Base</code> (<code>BuiltinToolboxDescription</code>,
+<code>DeveloperToolboxDescription</code> as the model for a new kind),
+<code>System.Agents.AgentTree.ToolLoader</code> (<code>loadBuiltinToolbox</code>),
+<code>System.Agents.ToolRegistration</code> (builtin tool names),
+<code>System.Agents.Tools.DeveloperToolbox.Spec</code> (an embedded document served by
+a tool, <code>embedStringFile</code>), <code>cabal.project</code> (the tramaj-hs pin,
+<code>9f2a6212844f539581f743cdeb7574986150dc3f</code>, about 151 commits behind
+tramaj <code>main</code> on 2026-11-23), <code>documentation/agents-server.md</code>.
+</li>
+</ul>
+<h3 id="1-vendoring-the-reference-and-one-pin-for-everything-tramaj">1. Vendoring the reference, and one pin for everything tramaj</h3>
+<h4 id="11-files">1.1 Files</h4>
+<pre><code>vendor/tramaj/
+  MANIFEST.json       what was vendored, from where, and its digests
+  reference.md        copy of the tramaj reference at the pinned commit
+  node-json.md        copy of the Node JSON document at the pinned commit
+  LICENSE             tramaj's licence (MIT), carried with the copies
+</code></pre>
+<p>Both documents are embedded at compile time with <code>embedStringFile</code>, in a new
+module <code>System.Agents.Tools.TramajToolbox.Reference</code>, and listed in
+<code>extra-source-files</code> (as <code>documentation/binary-tool.md</code> already is). A
+binary carries its reference: nothing is read from disk at run time, and the
+reference a served agent reads is the one matching the binary’s evaluator.</p>
+<p><code>MANIFEST.json</code>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;tramajCommit&quot;</span><span class="fu">:</span> <span class="st">&quot;9f2a6212844f539581f743cdeb7574986150dc3f&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;referenceVersion&quot;</span><span class="fu">:</span> <span class="st">&quot;&lt;what the tramaj side names this reference&gt;&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;tramajHsVersion&quot;</span><span class="fu">:</span> <span class="st">&quot;0.x.y.z&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;tramajJsVersion&quot;</span><span class="fu">:</span> <span class="st">&quot;0.1.0&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;files&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;reference.md&quot;</span><span class="fu">:</span>  <span class="fu">{</span><span class="dt">&quot;source&quot;</span><span class="fu">:</span> <span class="st">&quot;specs/reference.md&quot;</span><span class="fu">,</span> <span class="dt">&quot;sha256&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span><span class="fu">},</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;node-json.md&quot;</span><span class="fu">:</span>  <span class="fu">{</span><span class="dt">&quot;source&quot;</span><span class="fu">:</span> <span class="st">&quot;specs/node-json.md&quot;</span><span class="fu">,</span> <span class="dt">&quot;sha256&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span><span class="fu">},</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;tramaj-ui.js&quot;</span><span class="fu">:</span>  <span class="fu">{</span><span class="dt">&quot;sha256&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span><span class="fu">},</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;tramaj-worker.js&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;sha256&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span><span class="fu">}</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>  <span class="fu">},</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;bundler&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;esbuild&quot;</span><span class="fu">:</span> <span class="st">&quot;0.x.y&quot;</span><span class="fu">,</span> <span class="dt">&quot;node&quot;</span><span class="fu">:</span> <span class="st">&quot;&lt;image digest&gt;&quot;</span><span class="fu">}</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p><code>referenceVersion</code> is whatever identifier the tramaj side gives each
+reference; until it gives one, it is the commit’s short hash. The manifest
+is embedded too, so the toolbox and the page can say which version they
+speak (§6).</p>
+<h4 id="12-one-pin">1.2 One pin</h4>
+<p>The tramaj commit is pinned <strong>once</strong>: <code>cabal.project</code>’s
+<code>source-repository-package</code> tag. The vendored documents, the tramaj-js
+inside the UI bundle, and tramaj-hs (which evaluates <code>.tramaj</code> agent files)
+all come from that commit. So the model reads the reference of the
+evaluator the page runs, and the evaluator the page runs is the one the
+server uses for agent files. A page that renders a program the server
+would refuse, or the reverse, is a bug this rule prevents.</p>
+<h4 id="13-bumping">1.3 Bumping</h4>
+<p>One script, <code>scripts/bump-tramaj.sh &lt;commit&gt;</code>, does the whole bump in one
+working-tree change, to be landed as one PR:</p>
+<ol>
+<li>rewrites the tag in <code>cabal.project</code> (and the freeze file, if it names
+tramaj-hs);
+</li>
+<li><code>git archive</code>s the two documents and the licence from that commit into
+<code>vendor/tramaj/</code>;
+</li>
+<li>rebuilds the UI bundle from that commit (§2.2);
+</li>
+<li>rewrites <code>MANIFEST.json</code> (commit, versions read from that commit’s
+<code>tramaj-hs/*.cabal</code> and <code>tramaj-js/package.json</code>, digests).
+</li>
+</ol>
+<p>The first bump is the catch-up from <code>9f2a621</code> to tramaj <code>main</code>, and it is
+its own slice (§9, slice 0): 151 commits include the integer/float split,
+the arithmetic builtins, sorting and the <code>?shape</code> traverse form, which
+change what <code>.tramaj</code> agent files evaluate to. It goes through the existing
+<code>TemplateTests</code> before anything in this spec depends on it.</p>
+<p>A Haskell test (<code>TramajVendorTests</code>) keeps the pin honest without needing
+node or the network: the tag in <code>cabal.project</code> equals
+<code>MANIFEST.json</code>’s <code>tramajCommit</code>, and the sha256 of every embedded file
+equals its manifest entry. A bump that forgets a step fails <code>cabal test</code>.</p>
+<h3 id="2-the-ui-bundle">2. The UI bundle</h3>
+<h4 id="21-what-is-bundled">2.1 What is bundled</h4>
+<p>The page stays a hand-written <code>Text</code> in <code>UI.hs</code>; nothing about it gets a
+build step. Next to it there are two <strong>pre-built, committed</strong> scripts:</p>
+<ul>
+<li><code>tramaj-ui.js</code>: the renderer the page calls (fence splitting, the DOM
+fold, the sanitizer, the fallback, worker management). No tramaj-js in
+it.
+</li>
+<li><code>tramaj-worker.js</code>: tramaj-js plus a 30-line message handler. It
+receives <code>{id, source}</code>, parses and evaluates, and posts back either
+<code>{id, ok: &quot;node&quot; | &quot;value&quot;, json}</code> or <code>{id, error: {kind, message}}</code>.
+</li>
+</ul>
+<p>Evaluation runs in a worker because a reply is untrusted input and tramaj,
+though it has no recursion and always terminates, can build an output
+exponential in the program’s size (nested <code>map</code> over ranges). The page
+terminates a worker that overruns its time budget and starts a new one
+(§4.4); the tab never freezes.</p>
+<p>Sources live in <code>ui/tramaj-render/</code> (TypeScript: <code>src/ui.ts</code>,
+<code>src/worker.ts</code>, <code>src/fold.ts</code>, <code>src/fences.ts</code>, tests), with their own
+<code>package.json</code> and <code>package-lock.json</code>. The outputs are committed at
+<code>examples/agents-server/assets/tramaj-ui.js</code> and <code>.../tramaj-worker.js</code>.</p>
+<h4 id="22-how-it-is-built">2.2 How it is built</h4>
+<p><code>scripts/build-tramaj-ui.sh</code>, run by the bump script and by hand after
+editing <code>ui/tramaj-render/</code>:</p>
+<ol>
+<li>In a container from <code>bundling/Containerfile.ui</code> (a node image pinned by
+digest, so the toolchain is fixed): <code>git clone</code> tramaj, <code>git checkout</code>
+the pinned commit, <code>npm ci &amp;&amp; npm run build</code> in <code>tramaj-js/</code> (its own
+lockfile pins its toolchain).
+</li>
+<li><code>npm ci</code> in <code>ui/tramaj-render/</code> (esbuild and the test runner, exact
+versions, from the lockfile).
+</li>
+<li><code>esbuild</code> bundles each entry into one ES2020 IIFE, <code>--minify</code>,
+<code>--legal-comments=inline</code> (tramaj’s MIT notice stays in the file),
+resolving <code>@lucasdicioccio/tramaj-js</code> to the step 1 checkout by alias.
+No source maps in the committed output.
+</li>
+<li>Runs the renderer’s tests (§8.2) against the bundle.
+</li>
+<li>Writes the two files and their digests in <code>MANIFEST.json</code>.
+</li>
+</ol>
+<p>tramaj-js is not on npm yet, which is why step 1 builds it from git. When
+it is published, step 1 becomes a dependency on the exact npm version in
+the lockfile (with its integrity hash), provided that version is built from
+the pinned commit; the manifest keeps the commit either way.</p>
+<h4 id="23-reproducible-and-checked">2.3 Reproducible, and checked</h4>
+<p>esbuild’s output is a function of its version, its flags and its inputs,
+all of which are pinned (node image digest, two lockfiles, tramaj commit).
+<code>checks/tramaj-ui-bundle</code> rebuilds in the container and fails if either
+output differs byte for byte from what is committed. It needs network and
+podman, so it is a check run before merging a bump or a renderer change
+(and in CI if CI grows one), not part of <code>cabal test</code>. <code>cabal build</code> never
+needs node: it embeds what is committed.</p>
+<h4 id="24-embedding-and-serving">2.4 Embedding and serving</h4>
+<p><code>UI.hs</code> embeds both files with <code>embedFile</code> (they join
+<code>extra-source-files</code>). <code>Api.hs</code> serves them at
+<code>/ui/tramaj-ui.js</code> and <code>/ui/tramaj-worker.js</code>, public like the favicon, with
+<code>Content-Type: text/javascript; charset=utf-8</code>,
+<code>X-Content-Type-Options: nosniff</code>, an <code>ETag</code> equal to the manifest digest,
+and <code>Cache-Control: no-cache</code> (revalidate; they are small and change with
+the binary). The page loads <code>tramaj-ui.js</code> with a <code>&lt;script defer&gt;</code> placed
+before its own inline script. Expected size: tens of kB for the renderer,
+on the order of 100 to 200 kB minified for the worker; it is fetched only
+by the page.</p>
+<p>The routes exist only when the page does (<code>uiEnabled</code>, not <code>--no-ui</code>).</p>
+<h3 id="3-finding-the-blocks">3. Finding the blocks</h3>
+<p><code>fences.ts</code> splits a reply’s <code>responseText</code> into a list of text runs and
+tramaj blocks:</p>
+<ul>
+<li>A block opens on a line that is exactly <code>```tramaj</code> (three or more
+backticks, then <code>tramaj</code>, then optionally spaces and <code>key=value</code> words,
+then the end of the line), and closes on the first later line consisting
+only of at least as many backticks. This is CommonMark’s fence rule,
+restricted to the info string <code>tramaj</code>.
+</li>
+<li>Info words: <code>version=&lt;v&gt;</code> (§4.6). Unknown words are ignored.
+</li>
+<li>An unclosed fence is not a block: the whole rest is a text run, as today.
+</li>
+<li>Fences with any other info string, and inline backticks, are text, as
+today. The page does not render Markdown; this spec does not change that.
+</li>
+</ul>
+<p>Text runs are appended with <code>createTextNode</code>, exactly as the page does now.
+So a reply without a tramaj block renders as it does today, byte for byte.</p>
+<p><strong>Streaming.</strong> While <code>text.delta</code> events arrive the reply is plain text, as
+now. The full render happens on <code>session.updated</code>, which already re-renders
+the whole log from the session. Re-rendering a log evaluates each block once
+per render; the page caches results by source text so a re-render does not
+re-evaluate, and does not flash.</p>
+<h3 id="4-rendering-a-block">4. Rendering a block</h3>
+<h4 id="41-the-steps">4.1 The steps</h4>
+<p>For each block, in order of appearance:</p>
+<ol>
+<li>Insert a host <code>&lt;div class=&quot;tramaj&quot;&gt;</code> holding the source in a <code>&lt;pre&gt;</code>
+(what the person sees until the result arrives, and the fallback).
+</li>
+<li>Send the source to the worker. The worker runs <code>tryParseProgram</code>, then
+<code>runProgramWith({mode: &quot;concrete&quot;, arithmetic: true}, emptyLibs, {}, program)</code> (or what the pinned tramaj-js names these).
+</li>
+<li>A <code>node</code> result goes through the fold (§4.2) into a closed shadow root
+attached to the host; the <code>&lt;pre&gt;</code> stays in the host, hidden, behind a
+small “source” toggle. A <code>value</code> result (an expression program) is shown
+as pretty-printed JSON in a <code>&lt;pre&gt;</code>, labelled “value”.
+</li>
+<li>Any failure is the fallback (§4.4).
+</li>
+</ol>
+<p>The context <code>$ctx</code> is the empty object, and the library table is empty: a
+program in a reply stands alone. <code>import(...)</code> fails with <code>UnknownLibrary</code>,
+which is the fallback, and the rendering note (§6.2) tells the model so.</p>
+<h4 id="42-the-fold-what-dom-a-model-may-cause">4.2 The fold: what DOM a model may cause</h4>
+<p>The model’s output is untrusted (a tool result can carry a prompt
+injection), and the fold is the security boundary. It is written for this
+page, not reused from <code>tramaj-react</code>, and it follows these rules:</p>
+<ul>
+<li><strong>Only</strong> <code>document.createElement</code>, <code>createTextNode</code>, <code>setAttribute</code> and
+<code>appendChild</code>. No <code>innerHTML</code>, <code>outerHTML</code>, <code>insertAdjacentHTML</code>,
+<code>document.write</code>, <code>DOMParser</code>, <code>Range.createContextualFragment</code> anywhere
+in <code>tramaj-ui.js</code> (a test greps the bundle for them).
+</li>
+<li><strong>Tags: an allow-list.</strong> <code>div span p br hr h1 h2 h3 h4 h5 h6 ul ol li dl dt dd table caption thead tbody tfoot tr th td pre code blockquote em strong b i u s small sub sup mark abbr kbd details summary section article header footer figure figcaption a</code>. The tag is compared
+lowercased. Any other tag (<code>script</code>, <code>style</code>, <code>img</code>, <code>iframe</code>, <code>svg</code>,
+<code>math</code>, <code>form</code>, <code>input</code>, <code>button</code>, <code>link</code>, <code>meta</code>, <code>base</code>, <code>object</code>,
+<code>video</code>, unknown names) is not created: its children are folded into a
+<code>&lt;span&gt;</code> (inline) carrying no attributes, and the block’s footer counts
+“N elements not shown”.
+</li>
+<li><strong>Attributes: an allow-list per tag.</strong> <code>title</code>, <code>lang</code>, <code>dir</code>, <code>class</code> on
+every allowed tag; <code>colspan</code>, <code>rowspan</code>, <code>scope</code>, <code>headers</code> on cells;
+<code>start</code>, <code>reversed</code> on <code>ol</code>; <code>open</code> on <code>details</code>; <code>href</code> on <code>a</code>. Names
+are compared lowercased; everything else is dropped, including every
+<code>on*</code> name, <code>style</code>, <code>id</code>, <code>src</code>, <code>srcset</code>, <code>action</code>, <code>formaction</code>,
+<code>xlink:*</code>. A name the DOM would reject is dropped before <code>setAttribute</code>
+can throw.
+</li>
+<li><strong>Links.</strong> <code>href</code> is kept only if, after trimming and removing ASCII
+control characters, it parses with <code>new URL(value)</code> (no base, so a
+relative URL is refused) to a protocol of <code>https:</code>, <code>http:</code> or
+<code>mailto:</code>. The link gets <code>rel=&quot;noopener noreferrer nofollow&quot;</code>,
+<code>target=&quot;_blank&quot;</code>, <code>referrerpolicy=&quot;no-referrer&quot;</code>, and the fold appends
+the URL’s host after the link text in small dim type, so the text cannot
+pass for another destination. A refused <code>href</code> leaves a plain <code>&lt;span&gt;</code>.
+</li>
+<li><strong>Values.</strong> Text leaves, attribute values and the element value slot are
+JSON values; they become characters as <code>tramaj-react</code> writes them
+(integer as digits, float with a fraction or exponent, strings as is,
+other JSON compactly stringified, a <code>{&quot;$sym&quot;: ...}</code> value as a dim
+placeholder). They only ever reach the DOM through <code>createTextNode</code> or
+<code>setAttribute</code> on an allowed name.
+</li>
+<li><strong>Actions</strong> (<code>Action</code> attributes) are dropped: the page attaches no
+handler, and the element is rendered as if it had none (§4.5).
+</li>
+<li><strong>Annotations</strong> are ignored.
+</li>
+<li><strong>Bounds.</strong> At most 5,000 elements and text nodes and a depth of 64 per
+block, checked in the worker before the result is posted, and again in
+the fold. Over the bound is the fallback, not a truncated render.
+</li>
+<li><strong>Isolation.</strong> The result lives in a <strong>closed shadow root</strong> with its own
+fixed stylesheet (readable table borders, the page’s colours, a max
+height with scrolling, <code>contain: content</code>). Classes from the program style
+nothing outside the block and the page’s classes do not leak in, so a
+program cannot dress itself as the page (a fake “Send result” card over
+the deferred-call card, for instance). With no <code>style</code> attribute and no
+<code>style</code> element, it cannot position anything outside its box either.
+</li>
+</ul>
+<h4 id="43-content-security-policy">4.3 Content Security Policy</h4>
+<p>As defence in depth, <code>/</code> gets a CSP header from now on (it has none today):</p>
+<pre><code>default-src 'none'; script-src 'self' 'sha256-&lt;inline script&gt;';
+worker-src 'self'; connect-src 'self'; img-src 'self' data:;
+style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none';
+frame-ancestors 'none'
+</code></pre>
+<p>The inline script’s hash is computed once from the <code>uiPage</code> constant (in
+Haskell, at startup or by Template Haskell). With <code>img-src</code> and
+<code>connect-src</code> at <code>'self'</code>, even a fold bug cannot make the page fetch an
+attacker’s URL by itself (the Markdown-image exfiltration pattern); only a
+click on a link the person can read leaves the page. <code>style-src</code> keeps
+<code>'unsafe-inline'</code> because the page’s own <code>&lt;style&gt;</code> and the shadow roots’
+stylesheets are inline; that is acceptable since no model-controlled text
+ever becomes a style. The CSP must not break today’s features (the
+<code>EventSource</code> with <code>access_token</code>, uploads, deferred-call cards): the UI
+route test (§8.1) and a manual run of the page check them.</p>
+<h4 id="44-errors-and-the-fallback">4.4 Errors and the fallback</h4>
+<p>A block falls back to <strong>its source, shown as today’s text would be</strong>, in a
+<code>&lt;pre&gt;</code>, with one dim line under it. The line says what happened and which
+tramaj the page speaks:</p>
+<table>
+<tr><th>What happened</th><th>The line</th></tr>
+<tr><td>parse error</td><td><code>tramaj: parse error at line L, column C: &lt;message&gt; (renderer: tramaj &lt;referenceVersion&gt;)</code></td></tr>
+<tr><td>evaluation error</td><td><code>tramaj: &lt;Kind&gt;: &lt;message&gt;</code>; kinds are stable (reference §12), messages are not</td></tr>
+<tr><td><code>UnknownLibrary</code></td><td><code>tramaj: imports are not available in chat replies</code></td></tr>
+<tr><td>over the time budget (1 s per block; the worker is terminated and replaced)</td><td><code>tramaj: took too long to render</code></td></tr>
+<tr><td>over the size or depth bound</td><td><code>tramaj: output too large to render</code></td></tr>
+<tr><td>more than 16 blocks in a reply, or a block over 32 KiB of source</td><td>the extra or oversized blocks are not evaluated: <code>tramaj: not rendered (limit)</code></td></tr>
+<tr><td><code>tramaj-ui.js</code> or the worker failed to load (old cache, CSP mistake, <code>--no-ui</code>)</td><td>no line: the reply is plain text, as today</td></tr>
+<tr><td>the fold throws anyway</td><td>the block falls back; the error goes to <code>console.error</code>; other blocks are unaffected</td></tr>
+</table>
+<p>Each block is independent: one failing block never stops the others or the
+rest of the page. The fallback is never an empty box.</p>
+<h4 id="45-actions">4.5 Actions</h4>
+<p>tramaj actions (<code>action(&quot;on-click&quot;, key, payload)</code>) have no meaning in the
+page in this spec: they are dropped and the program renders read-only. A
+later spec may map a clicked action to a new user message (for example
+<code>[action &lt;key&gt;] &lt;payload&gt;</code>), which would need its own design for
+confirmation and for what an injected program could make the person send.
+Listed in the open questions.</p>
+<h4 id="46-versions">4.6 Versions</h4>
+<p>A reply may say which reference it was written against: <code>```tramaj version=&lt;v&gt;</code>. The page always tries to render with the tramaj it has.
+If the block falls back <strong>and</strong> its <code>version</code> differs from the bundle’s
+<code>referenceVersion</code>, the fallback line adds <code>(written for tramaj &lt;v&gt;; this page renders tramaj &lt;referenceVersion&gt;)</code>. A block without <code>version</code> is
+taken to be written for the bundled one. The page never refuses a block
+for its version alone: tramaj is mostly additive, and a working render is
+better than a principled refusal.</p>
+<p>The model learns the version from the toolbox (§5.3), so in practice a
+block names the version the binary renders; the mismatch case is an old
+session’s history viewed after an upgrade, or an agent that wrote tramaj
+from its training rather than from the tool.</p>
+<h3 id="5-tramajtoolbox">5. <code>TramajToolbox</code></h3>
+<h4 id="51-configuration">5.1 Configuration</h4>
+<p>A new <code>BuiltinToolboxDescription</code> constructor, <code>TramajToolbox TramajToolboxDescription</code>, with the same JSON shape as the others:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;TramajToolbox&quot;</span><span class="fu">,</span> <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;Name&quot;</span><span class="fu">:</span> <span class="st">&quot;tramaj&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;Description&quot;</span><span class="fu">:</span> <span class="st">&quot;The tramaj language reference&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;Activation&quot;</span><span class="fu">:</span> <span class="kw">null</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a><span class="fu">}}</span></span></code></pre></div></div><p>No sandbox, no capabilities list: the toolbox reads only text embedded in
+the binary, does no IO and has nothing to restrict. <code>builtinToolboxFileSandbox</code>
+is <code>Nothing</code> for it. Tool names follow the builtin convention in
+<code>ToolRegistration</code> (<code>tramaj_&lt;Name&gt;_list_sections</code>,
+<code>tramaj_&lt;Name&gt;_read_section</code>).</p>
+<h4 id="52-sections">5.2 Sections</h4>
+<p>The splitter (a pure function, <code>splitReference :: Text -&gt; [Section]</code>, run
+once at load time over the embedded text) cuts the reference at each line
+matching <code>^## ([0-9]+)\. (.+)$</code>. Each section runs to the next such line;
+<code>###</code> subsections stay inside their section. The text before <code>## 1.</code> is
+section <code>intro</code>. Ids are the numbers as strings (<code>&quot;1&quot;</code> to <code>&quot;14&quot;</code> today).</p>
+<p>Two more sections are added after the numbered ones:</p>
+<ul>
+<li><code>node-json</code>: the whole of <code>node-json.md</code> (about 190 lines, not split).
+</li>
+<li><code>rendering</code>: a short document written in <strong>this</strong> repository,
+<code>documentation/tramaj-rendering.md</code>, also embedded, saying what the chat
+page does with a tramaj block (§6.2).
+</li>
+</ul>
+<p>The vendor test (§8.1) asserts the split of the vendored text: <code>intro</code> plus
+a contiguous run <code>1..N</code> with N at least 10, non-empty titles, and the
+concatenation of the sections equals the original byte for byte. If the
+tramaj side ever changes its headings, the bump fails its tests rather than
+serving a one-section reference.</p>
+<h4 id="53-tools">5.3 Tools</h4>
+<p><strong><code>list_sections</code></strong>, no arguments. Returns:</p>
+<pre><code>tramaj reference &lt;referenceVersion&gt; (tramaj-hs &lt;v&gt;, tramaj-js &lt;v&gt;, commit &lt;short&gt;)
+Fenced ```tramaj blocks in your replies are rendered by the agents-exe chat
+page; see section &quot;rendering&quot; first.
+
+id         title                               size
+rendering  Answering in tramaj in this chat    2 KB
+intro      Tramaj - Language Reference         3 KB
+1          Shape of the language               2 KB
+...
+14         Open                                1 KB
+node-json  Normative Node JSON representation  7 KB
+</code></pre>
+<p><strong><code>read_section</code></strong>, <code>{&quot;id&quot;: &quot;11&quot;, &quot;offset&quot;: 0}</code> (<code>offset</code> optional, in
+characters). Returns the section’s text from <code>offset</code>, at most 24,000
+characters, cut at a line end. When more is left, it ends with the same kind
+of line <code>read-file-range</code> writes after a capped read: <code>[section 11 continues: call read_section with id &quot;11&quot; and offset 24113]</code>. An unknown id
+answers with the list of valid ids, not a bare error, so a ~25B model
+corrects itself in one step.</p>
+<p>The tool descriptions are written for a small model: one sentence on what
+the tool returns, the example call, and (on <code>list_sections</code>) “call this
+before writing a ```tramaj block”.</p>
+<h4 id="54-loading">5.4 Loading</h4>
+<p><code>loadBuiltinToolbox</code> gets a <code>TramajToolbox</code> case building two tools over the
+pre-split sections. Construction cannot fail (the text is in the binary and
+its shape was checked by the test suite), so there is no
+<code>BuiltinToolboxInitError</code> path beyond the generic one.</p>
+<h3 id="6-how-the-agent-learns-it-may-answer-in-tramaj">6. How the agent learns it may answer in tramaj</h3>
+<h4 id="61-through-the-tool-not-the-system-prompt">6.1 Through the tool, not the system prompt</h4>
+<p>The served agent learns it from the toolbox: the tool descriptions say the
+chat page renders <code>```tramaj</code> blocks, and <code>list_sections</code> puts the
+<code>rendering</code> section first. Tool descriptions are sent on every request, so
+an agent that has the toolbox always knows; an agent that does not, never
+gets told, and its replies stay as they are. No system prompt is changed by
+agents-exe: a system prompt belongs to the agent’s author, who can add a
+line (“prefer a tramaj table for tabular answers”) if they want more.</p>
+<p>The <code>rendering</code> section’s wording does not claim every client renders: it
+says the agents-exe chat page does, and that other clients of the same
+session (the API, <code>agents-exe</code> TUI, a worker) show the source. That way an
+agent served to several kinds of client is told the truth, and a source
+block is still readable.</p>
+<h4 id="62-what-rendering-says">6.2 What <code>rendering</code> says</h4>
+<p>In about a page, for the model:</p>
+<ul>
+<li>when a block helps (a table, a list of records, a small report) and when
+plain text is better;
+</li>
+<li>the fence: <code>```tramaj version=&lt;referenceVersion&gt;</code>, one program
+per block, at most 16 blocks and 32 KiB per block;
+</li>
+<li>a document program (<code>.table(...)</code>) renders; an expression program shows
+its value as JSON;
+</li>
+<li><code>$ctx</code> is <code>{}</code> and imports are not available: put the data in the program;
+</li>
+<li>the tags and attributes that render (§4.2’s lists), that links need an
+absolute <code>https:</code>/<code>http:</code>/<code>mailto:</code> URL, that actions do nothing;
+</li>
+<li>one complete worked example (a small table built with <code>map</code>), checked by
+a test to render with the bundled renderer (§8.2).
+</li>
+</ul>
+<h3 id="7-opt-in">7. Opt-in</h3>
+<h4 id="71-per-agent">7.1 Per agent</h4>
+<p>An agent lists the toolbox in <code>builtinToolboxes</code> (§5.1). This works under
+every runner (one-shot, TUI, <code>serve</code>), since the reference is useful to an
+agent writing <code>.tramaj</code> files too, wherever it runs.</p>
+<h4 id="72-for-every-served-agent---tramaj-reference">7.2 For every served agent: <code>--tramaj-reference</code></h4>
+<p>A new server flag, in <code>ServerFlags</code> so both <code>agents-exe serve</code> and plain
+<code>agents-server</code> get it:</p>
+<pre><code>--tramaj-reference   Give every served agent the tramaj reference toolbox
+</code></pre>
+<p>When set, the server adds <code>TramajToolbox</code> with <code>Name: &quot;tramaj&quot;</code> to each
+<strong>root</strong> agent it serves (the <code>--agent-file</code>/<code>--agent</code> ones and agents
+stored through the API), at load time, before sandbox resolution:</p>
+<ul>
+<li>an agent that already has a <code>TramajToolbox</code> keeps its own entry (its name
+and activation win), and gets no second one;
+</li>
+<li>an agent that has another builtin toolbox named <code>tramaj</code> keeps it, and
+the server’s entry is named <code>tramaj_reference</code> instead; a further clash is
+reported at startup like any toolbox name clash;
+</li>
+<li>helper agents (agents reached as tools) are not changed: they answer
+their caller, not the person, and their output is never shown as a reply
+in the page.
+</li>
+</ul>
+<p>The flag changes the agents’ tool lists, so it is logged once at startup
+with the count of agents it touched. Without the flag nothing changes.</p>
+<h4 id="73-rendering-is-not-opt-in">7.3 Rendering is not opt-in</h4>
+<p>The page renders tramaj blocks whenever it is served, with no flag: a reply
+without a block is unchanged (§3), so there is nothing to turn off for an
+agent that does not write tramaj. <code>--no-ui</code> still removes the page and its
+scripts.</p>
+<h3 id="8-tests">8. Tests</h3>
+<h4 id="81-haskell-cabal-test">8.1 Haskell (<code>cabal test</code>)</h4>
+<ul>
+<li><code>TramajVendorTests</code>: pin equality (<code>cabal.project</code> tag vs manifest), the
+sha256 of each embedded file vs manifest, the split of the vendored
+reference (§5.2), <code>node-json</code> present and non-empty.
+</li>
+<li><code>TramajToolboxTests</code>: JSON round trip of <code>TramajToolboxDescription</code> and of
+the <code>BuiltinToolboxDescription</code> tag; <code>list_sections</code> lists <code>rendering</code>,
+<code>intro</code>, <code>1..N</code>, <code>node-json</code> with the manifest’s versions; <code>read_section</code>
+of each id; paging (<code>offset</code>, the continuation line, the last page has
+none, an offset past the end); unknown id lists the valid ids; tool names.
+</li>
+<li>Server tests (<code>examples/agents-server/test</code>): <code>--tramaj-reference</code> adds
+the toolbox to a root agent, keeps an agent’s own, renames on a name
+clash, leaves helpers alone, is off by default; <code>GET /ui/tramaj-ui.js</code> and
+<code>/ui/tramaj-worker.js</code> answer 200 with the JS content type, <code>nosniff</code> and
+the manifest <code>ETag</code>, and 404 with <code>--no-ui</code>; <code>GET /</code> carries the CSP
+header and its <code>sha256-</code> source matches the inline script in <code>uiPage</code>.
+</li>
+</ul>
+<h4 id="82-the-renderer-uitramaj-render-vitest-with-a-dom-emulation-run-by-build-tramaj-uish-and-the-bundle-check">8.2 The renderer (<code>ui/tramaj-render</code>, vitest with a DOM emulation, run by <code>build-tramaj-ui.sh</code> and the bundle check)</h4>
+<ul>
+<li>Fences: a reply with none is one text run; several blocks; a longer
+closing fence; an unclosed fence; <code>```tramajx</code>, <code>```Tramaj</code>
+and other info strings are text; <code>version=</code> parsed; CRLF line ends.
+</li>
+<li>Rendering: each allowed tag; each allowed attribute; scalars (integer,
+float, <code>$sym</code>); an expression program shows JSON; the <code>rendering</code>
+section’s worked example renders.
+</li>
+<li>A hostile corpus, each case asserting the resulting DOM contains no
+<code>script</code>, <code>iframe</code>, <code>img</code>, <code>svg</code>, <code>style</code>, no <code>on*</code> or <code>style</code> attribute,
+no <code>href</code> outside the three schemes, and no node outside the shadow root:
+<code>.script(...)</code>, <code>.img</code> with <code>src</code>, <code>.a</code> with <code>href</code> as <code>javascript:</code>,
+<code> JaVaScRiPt:</code>, <code>java\tscript:</code>, <code>data:</code>, <code>vbscript:</code>, a relative URL;
+<code>onclick</code> and <code>onClick</code> attributes; <code>.svg</code> with <code>onload</code>; <code>style</code> and
+<code>class</code> attempts at overlaying; a tag name the DOM rejects; an attribute
+name the DOM rejects; actions; a text value holding <code>&lt;script&gt;</code> (stays
+text).
+</li>
+<li>Bounds: an exponential program hits the time budget and the worker is
+replaced and still works for the next block; 5,001 nodes; depth 65; a
+33 KiB block; a 17th block.
+</li>
+<li>Fallback: parse error, each evaluation error kind, <code>UnknownLibrary</code>,
+version mismatch line; one failing block among good ones.
+</li>
+<li>A grep of the built <code>tramaj-ui.js</code> for the forbidden DOM sinks (§4.2).
+</li>
+</ul>
+<h4 id="83-manually-before-merging-the-ui-slice">8.3 Manually, before merging the UI slice</h4>
+<p>Run <code>agents-exe serve --tramaj-reference</code> against the LAN test agent, ask
+for a table, check it renders, that a deferred-call card, uploads and
+streaming still work under the CSP, and that the hostile corpus pasted as a
+reply (through a stub LLM) renders inert. A headless-browser e2e under
+<code>checks/</code> is possible later; not required by this spec.</p>
+<h3 id="9-implementation-slices">9. Implementation slices</h3>
+<p>Each slice is one PR and leaves <code>main</code> working.</p>
+<ol start="0">
+<li><strong>Catch up the pin.</strong> Bump tramaj-hs from <code>9f2a621</code> to the tramaj commit
+that publishes the stable reference paths; fix what the 151 commits
+change in <code>.tramaj</code> agent file evaluation (<code>TemplateTests</code>). No UI, no
+toolbox. Needs the tramaj side’s stable paths first, or uses today’s.
+</li>
+<li><strong>Vendor and the toolbox.</strong> <code>vendor/tramaj/</code>, <code>bump-tramaj.sh</code> (docs
+and manifest only), <code>TramajToolbox</code>, the <code>rendering</code> document,
+<code>TramajVendorTests</code>, <code>TramajToolboxTests</code>. Usable on its own: an agent
+can read the reference under any runner.
+</li>
+<li><strong><code>--tramaj-reference</code>.</strong> The flag and its tests;
+<code>documentation/agents-server.md</code>.
+</li>
+<li><strong>The bundle.</strong> <code>ui/tramaj-render/</code> with the fence splitter, fold,
+worker and their tests; <code>build-tramaj-ui.sh</code>, <code>Containerfile.ui</code>,
+<code>checks/tramaj-ui-bundle</code>; committed outputs and manifest digests;
+<code>bump-tramaj.sh</code> calls the build. Not loaded by the page yet.
+</li>
+<li><strong>The page.</strong> Routes, embedding, the <code>&lt;script defer&gt;</code>, the call from
+<code>render()</code>, the CSP header and its tests; the manual check of §8.3;
+<code>documentation/agents-server.md</code>.
+</li>
+</ol>
+<h3 id="decisions-proposed">Decisions (proposed)</h3>
+<ul>
+<li>One tramaj commit for tramaj-hs, the bundled tramaj-js and the vendored
+docs, pinned in <code>cabal.project</code> and checked by a test (§1.2).
+</li>
+<li>Committed, reproducible bundle outputs; <code>cabal build</code> never needs node
+(§2).
+</li>
+<li>Evaluation in a worker with a time budget; DOM only through an
+allow-list fold into a closed shadow root; CSP on <code>/</code> (§4).
+</li>
+<li>Fallback is the source plus one line; never an empty box, never a page
+error (§4.4).
+</li>
+<li>No system prompt change; the toolbox tells the agent, including that
+other clients show the source (§6).
+</li>
+<li>Rendering always on with the page; the toolbox opt-in per agent or with
+<code>--tramaj-reference</code> for root agents (§7).
+</li>
+</ul>
+<h3 id="open-questions-for-the-owner">Open questions for the owner</h3>
+<ol>
+<li><strong>Actions.</strong> Keep them inert for now (§4.5), or plan a follow-up where a
+click sends a message back to the session?
+</li>
+<li><strong>Images and inline style.</strong> Both are refused (exfiltration and page
+spoofing). Is a table without <code>style</code> and without images enough for
+what you want agents to show, or should a later slice allow <code>img</code> with
+<code>data:</code> URLs only, or a small set of style properties?
+</li>
+<li><strong>Helper agents</strong> are not given the toolbox by <code>--tramaj-reference</code>
+(§7.2). Should a helper that writes <code>.tramaj</code> files get it too, or is
+the per-agent entry enough for them?
+</li>
+<li><strong>Slice 0 timing.</strong> Catch the pin up to tramaj <code>main</code> now, as its own
+PR, or wait for the tramaj side’s stable reference paths and do it once?
+</li>
+<li><strong><code>$ctx</code> and libraries.</strong> A reply’s program sees <code>{}</code> and no imports.
+Should the tramaj-hs standard library the server already loads for agent
+files also be available in the page (it would have to be bundled too)?
+</li>
+</ol>
+</section></div><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

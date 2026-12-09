@@ -28,7 +28,7 @@ cabal run agents-server -- \
 <table>
 <tr><th>Flag</th><th>Default</th><th>Meaning</th></tr>
 <tr><td><code>--agent-file FILE</code></td><td>(required)</td><td>A root agent file. Repeat it to serve several agents; each is addressed by its <code>slug</code>, which must be unique.</td></tr>
-<tr><td><code>--api-keys FILE</code></td><td>(required)</td><td>The API keys file, as for <code>agents-exe</code>.</td></tr>
+<tr><td><code>--api-keys FILE</code></td><td>(none)</td><td>The API keys file, as for <code>agents-exe</code>. Optional: without it the agents call their models without authentication. See [Unauthenticated LLM endpoints](#unauthenticated-llm-endpoints).</td></tr>
 <tr><td><code>--db FILE\|URL</code></td><td><code>agents-server.db</code></td><td>Where sessions and continuation tokens live: a SQLite file, or a <code>postgresql://</code> URL (see [Postgres](#postgres)). Created or migrated on start.</td></tr>
 <tr><td><code>--bind HOST</code></td><td><code>127.0.0.1</code></td><td>Address to listen on.</td></tr>
 <tr><td><code>--port PORT</code></td><td><code>8080</code></td><td>Port to listen on.</td></tr>
@@ -42,16 +42,22 @@ cabal run agents-server -- \
 <tr><td><code>--socket PATH</code></td><td>(none)</td><td>Also listen on this Unix domain socket, in addition to <code>--bind</code>/<code>--port</code>. A stale file at the path is removed at start; the socket is created with mode <code>0600</code>. Requests over it carry no <code>Origin</code> header and need no bearer token beyond what <code>--auth-tokens</code> imposes elsewhere: the socket, and who can reach it on the filesystem, is the trust boundary. Closed and unlinked on shutdown.</td></tr>
 <tr><td><code>--owner-api-keys OWNER=FILE</code></td><td>(none)</td><td>This owner's sessions call the LLM with the keys in <code>FILE</code> instead of the ones in <code>--api-keys</code>. Repeatable. Needs <code>--auth-tokens</code>. See [API keys per owner](#api-keys-per-owner).</td></tr>
 <tr><td><code>--isolate-tools docker:IMAGE\|process:PATH</code></td><td>(none)</td><td>Run bash and MCP tool calls outside the server process. See [Isolating tool calls](#isolating-tool-calls).</td></tr>
+<tr><td><code>--sandbox bwrap\|landlock\|auto</code></td><td>(none)</td><td>How bash tools declaring <code>runtime.sandbox</code> are confined. Without it such a tool fails its agent's load. See [Sandboxing bash tools](#sandboxing-bash-tools).</td></tr>
+<tr><td><code>--envdir-root DIR</code></td><td>(none)</td><td>Directory of the envdirs bash tools may declare (<code>runtime.envdir</code>). See [Sandboxing bash tools](#sandboxing-bash-tools).</td></tr>
+<tr><td><code>--run-as-mechanism setpriv\|sudo\|runuser</code></td><td>(none)</td><td>How bash tools declaring <code>runtime.run_as</code> are run as their user. See [Sandboxing bash tools](#sandboxing-bash-tools).</td></tr>
+<tr><td><code>--backend CAPABILITY=BACKEND</code></td><td>(none)</td><td>Try this backend of a capability first. Repeatable. See [Sandboxing bash tools](#sandboxing-bash-tools).</td></tr>
 <tr><td><code>--set NAME=VALUE</code>, <code>--set-json NAME=JSON</code></td><td>(none)</td><td>Set a process-scope parameter value, shared by every session. Repeatable. See [Parameters](#parameters).</td></tr>
 <tr><td><code>--pin NAME=VALUE</code>, <code>--pin-json NAME=JSON</code></td><td>(none)</td><td>Like <code>--set</code>, but sessions cannot override it. Repeatable. See [Parameters](#parameters).</td></tr>
 </table>
 ```
 
+A helper called `detached` runs next to its caller instead of inside one tool call: see [Detached helpers](#detached-helpers ).
+
 Sub-agents (`prompt_agent_<slug>` calls) run as real sessions of their own: the child is created, stored in the same database and linked to the calling session as its parent (`smParent` / `GET /v1/sessions?parent=`), _before_ the parent's tool call returns — a client watching the parent's `parent=` listing, or subscribing with `scope=owner`/`scope=all`, sees `session.created` for it right away, and the child's own `session.updated` events (its stream, not the parent's) show its progress live, the same as any other session. The parent's tool call waits for the child to stop and returns its final answer as the tool result, same as before; cancelling the parent's call cancels the child (`cancelRun`), and the child can also be cancelled, inspected or subscribed to directly and independently through its own id. `subcall.started`/`subcall.completed`/`subcall.failed` (below) still appear on the _parent's_ stream for convenience, now carrying the child's real session id. A call with narrowing (`bindings`/`with`/`as`) still runs in-tool, inside the parent's own call, with no session of its own — the older behaviour, kept for that case until it is supported the same way.
 
 ### Configuration
 
-`agents-server` itself only ever takes agent files from `--agent-file`: it has no config file of its own. `agents-exe serve` is the same code (see [Embedding the runner in your own program](#embedding-the-runner-in-your-own-program )) behind agents-exe's own config loading: it reads `agents-exe.cfg.json` and resolves agent files the way the TUI and every other `agents-exe` command do (`agentsFiles`, `agentsDirectories`, the `~/.config/agents-exe/default` fallback, `--agent-file`, `--agent SLUG` to pick one agent by name), and shares agents-exe's global `--api-keys`, `--set`/`--pin`/`--set-json`/ `--pin-json` and `--params-file`. Its own flags are the rest of this table (`--db`, `--bind`, `--port`, `--live-session-ttl`, `--shutdown-grace`, `--auth-tokens`, `--stream-tokens`, `--admin-owners`, `--no-ui`, `--cors-origin`, `--socket`, `--owner-api-keys`, `--isolate-tools`); `--db` defaults next to the resolved sessions directory instead of `./agents-server.db`:
+`agents-server` itself only ever takes agent files from `--agent-file`: it has no config file of its own. `agents-exe serve` is the same code (see [Embedding the runner in your own program](#embedding-the-runner-in-your-own-program )) behind agents-exe's own config loading: it reads `agents-exe.cfg.json` and resolves agent files the way the TUI and every other `agents-exe` command do (`agentsFiles`, `agentsDirectories`, the `~/.config/agents-exe/default` fallback, `--agent-file`, `--agent SLUG` to pick one agent by name), and shares agents-exe's global `--api-keys`, `--set`/`--pin`/`--set-json`/ `--pin-json` and `--params-file`. Its own flags are the rest of this table (`--db`, `--bind`, `--port`, `--live-session-ttl`, `--shutdown-grace`, `--auth-tokens`, `--stream-tokens`, `--admin-owners`, `--no-ui`, `--cors-origin`, `--socket`, `--owner-api-keys`, `--isolate-tools`); `--db` defaults next to the resolved sessions directory instead of `./agents-server.db`. The bash-tool runtime options (`--sandbox`, `--envdir-root`, `--run-as-mechanism`, `--backend`) are agents-exe global options there, given before `serve` (`agents-exe --sandbox bwrap serve …`):
 
 ```bash
 agents-exe --agent-file ./weather.json serve --port 8080
@@ -71,10 +77,11 @@ The server describes itself, so a client that knows only its URL can start using
 <tr><td><code>GET /</code></td><td>A small chat page, for a person at this machine. Served on a loopback bind, or when <code>--auth-tokens</code> is on; <code>--no-ui</code> turns it off.</td></tr>
 <tr><td><code>GET /openapi.json</code></td><td>The whole API as an OpenAPI 3 document, generated from the routes.</td></tr>
 <tr><td><code>GET /healthz</code></td><td>Liveness and counters.</td></tr>
+<tr><td><code>GET /favicon.ico</code>, <code>GET /favicon.png</code></td><td>The project's icon (a PNG, embedded in the binary), so browser tabs show it.</td></tr>
 </table>
 ```
 
-None of the three needs a bearer token: they describe the server, not its sessions or its agents.
+None of these needs a bearer token: they describe the server, not its sessions or its agents.
 
 The OpenAPI document is the machine-readable reference, and it is generated from the same servant types that route the requests, so it cannot drift from the server. An agents-exe agent can use it directly as a toolbox:
 
@@ -86,13 +93,24 @@ The OpenAPI document is the machine-readable reference, and it is generated from
 
 The chat page is one self-contained HTML document with no build step and no assets. It starts sessions, follows their event streams, offers a box to complete deferred tool calls, and attaches files, so it doubles as a worked example of the API. Its session list follows `GET /v1/events` (see [Following every session](#following-every-session )), so sessions created, deleted or changed by any other client (another tab, an attached TUI, a script) show up without a reload.
 
+**Lineage.** A session's children are drawn under it in the sidebar, indented: the helpers it called, and its [detached helpers](#detached-helpers ), which carry a `detached` badge. Any of them opens like a session of your own; a message typed into a detached helper is mail to it. The page finds children with `GET /v1/sessions?parent=<id>` (three levels down), since a helper's session has no owner and is not in the plain listing of an authenticated caller.
+
+**History, compact, continue.** A session whose context was replaced (a [tail call, a continue or a compaction](#tail-calls-and-compaction )) shows a line at the top of its conversation saying so, with a link to the _earlier turns_, and a **history (N)** link in the header that lists its N archives, oldest first. An archive opens read-only: no message box, and a _Fork from here_ button that makes a normal session of it, which is the undo. Two header buttons act on the open session:
+
+- **Compact** asks for a compaction (`POST /v1/sessions/:id/continue {"compact": true}`);
+
+- **Continue with agent** continues it in place with the agent chosen in the sidebar, in a fresh context whose first message is the text in the message box (`{"agent", "prompt", "params"}`). It asks for confirmation first.
+
+
+Both are followed live: on `session.continued` the conversation is redrawn with the line naming the reason and the two agents (`compaction: @lead → @lead`), and the history count goes up; a `compaction.skipped` is shown with its reason.
+
 **Attachments.** _Attach_ adds files to the next message, up to 20 MB in total (the body limit is 32 MiB and base64 adds a third). They are sent as the `media` field described under [API reference](#api-reference ), and the agent's model must accept them.
 
 A PDF is sent as a `file` content part, text is inlined into the message, and anything else is sent as an image. So images, PDFs and text files (including CSV, JSON, YAML and Markdown) all work; audio and video depend on the provider.
 
 ### An agent for the examples
 
-The examples below use an agent that defers every tool call to an external worker:
+The examples below use an agent with one tool, `get_weather`, that the server does not run itself: the agent file declares it by its schema only, in a `DeclaredToolbox`, and a worker outside the server runs it.
 
 ```json
 {
@@ -105,18 +123,86 @@ The examples below use an agent that defers every tool call to an external worke
     "modelName": "gpt-4o-mini",
     "announce": "answers weather questions",
     "systemPrompt": ["You answer weather questions. Use get_weather."],
-    "builtinToolboxes": [],
-    "mcpServers": [],
-    "executionMode": "asynchronous",
-    "toolCallPolicyConfig": {
-      "default": {"tag": "defer", "reason": "weather service"},
-      "rules": []
-    }
+    "builtinToolboxes": [
+      {
+        "tag": "DeclaredToolbox",
+        "contents": {
+          "Name": "weather-service",
+          "Description": "Tools the weather worker runs",
+          "Tools": [
+            {
+              "name": "get_weather",
+              "description": "Current weather for a city",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "city": {"type": "string", "description": "City name"}
+                },
+                "required": ["city"]
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "mcpServers": []
   }
 }
 ```
 
-Agents without a `toolCallPolicyConfig` run all their tools in the server process and never wait on the outside world. The server always runs agents in asynchronous mode.
+`agents-exe --agent-file ./weather.json check --tools list` lists `get_weather` with the agent's other tools.
+
+The server always runs agents in asynchronous mode. Agents run their other tools in the server process, unless their `toolCallPolicyConfig` defers them too (`"default": {"tag": "defer", "reason": "…"}` defers every call).
+
+### Declared tools
+
+A `DeclaredToolbox` declares tools by schema only: the server gives them to the model and never runs them. Its `contents`:
+
+```html
+<table>
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>Name</code></td><td>Names the toolbox.</td></tr>
+<tr><td><code>Description</code></td><td>What the toolbox is for (optional).</td></tr>
+<tr><td><code>Tools</code></td><td>The tools, each <code>{name, description, inputSchema}</code>, the shape of an MCP <code>tools/list</code> entry.</td></tr>
+</table>
+```
+
+- `name` is what the model calls the tool by, as given, without a prefix: 1 to 64 letters, digits, `_` or `-`, distinct within the toolbox.
+
+- `inputSchema` is a JSON Schema with `"type": "object"`. Each entry of `properties` reaches the model as written (nested objects, arrays and enums included), and `required` names the properties the model must send. Without `inputSchema` the tool takes no arguments.
+
+
+Every call to a declared tool is **deferred**, whatever the agent's `toolCallPolicyConfig` says: its rules and wrappers do not apply to these tools. The call shows up like any deferred call: the session stops in `waiting_external`, a `calls.deferred` event carries it, and `pending` lists it with its `continuation_token`. Its `disposition` is `{"tag": "defer", "reason": "declared"}`, so a worker can tell declared tools from calls the policy deferred.
+
+Each pending call has a `tool_call_id`, set when the model made the call and stored with the session: it stays the same in the `calls.deferred` event, in `GET /v1/sessions/:id/pending`, in the session view, and across server restarts. A worker that may run a call twice (it crashed after running it, but before posting the result) can use it as an idempotency key. Posting a second result to the same token answers `409 token_already_completed`.
+
+Outside agents-server (`agents-exe run`, a Lua script calling the tool through its portal), nothing can take the call over, so a call to a declared tool answers the model an error saying so.
+
+### Tools for one session
+
+`POST /v1/sessions` takes an optional `tools`: a list of tools in the shape of a `DeclaredToolbox` tool (`{name, description, inputSchema}`, same rules). They are added to that one session, on top of its agent's tools, and they behave like declared tools: the model sees them, and every call to one is deferred with `{"tag": "defer", "reason": "declared"}`. A client can so give each conversation the tools it may use without storing a new agent (`PUT /v1/agents`).
+
+```bash
+curl -s localhost:8080/v1/sessions -H 'content-type: application/json' -d '{
+  "agent": "weather",
+  "prompt": "Is ACME up today?",
+  "tools": [{"name": "lookup_stock", "description": "Latest price of a stock",
+             "inputSchema": {"type": "object",
+                             "properties": {"ticker": {"type": "string"}},
+                             "required": ["ticker"]}}]
+}'
+```
+
+- The session view lists them as `tools` (absent when the session has none).
+
+- They are stored with the session: after a restart the server adds them again when it rebuilds the session's agent. A fork inherits them.
+
+- A name that the agent's tools already have, or one given twice, answers `422 tool_name_clash`, and so does a fork with `agent` whose tools have one of the session's names. A tool entry that breaks the declared-tool rules (a bad name, a non-object `inputSchema`) answers `400 bad_request`.
+
+- They are fixed when the session is created: a message with `tools` answers `422 tools_fixed`.
+
+- If the agent later gains a tool with the same name (its file changed, `PUT /v1/agents`), the agent's tool wins and the session's is left out.
+
 
 -----------------------------
 
@@ -129,7 +215,7 @@ curl -s -X POST 'localhost:8080/v1/sessions?wait=true' \
      -d '{"agent": "weather", "prompt": "Weather in Paris?"}'
 ```
 
-The LLM called `get_weather`, which the policy defers, so the session is waiting on the outside world (turns elided):
+The LLM called `get_weather`, a declared tool, so the session is waiting on the outside world (turns elided):
 
 ```json
 {
@@ -148,7 +234,7 @@ The LLM called `get_weather`, which the policy defers, so the session is waiting
       "tool_call_id": "017bb633-3306-4f95-8512-534427a4c030",
       "continuation_token": "0dd070c1-eada-4669-9755-bb75a2783df1",
       "tool": "get_weather",
-      "disposition": {"tag": "defer", "reason": "weather service"},
+      "disposition": {"tag": "defer", "reason": "declared"},
       "call": {
         "id": "call_1",
         "type": "function",
@@ -214,6 +300,208 @@ How far a run goes is set in the body: `run` on create and messages (`none`, `st
 A result posted while a run is active is checked and queued, and the run applies it before its next step. If the result makes the session able to progress, a run about to stop keeps going instead. Posting with `"resume": false` stores the result without starting a run; `resume` later. While a run is active the result is queued for it, and `resume` is ignored: the run applies it either way.
 
 -----------------------------
+
+## Detached helpers
+
+A call to a helper agent (`prompt_agent_<slug>`) has a **call mode**. The agent file says which modes a helper allows, and the call picks one.
+
+```json
+{ "extraAgents": [
+    { "slug": "reviewer", "path": "reviewer.json",
+      "call-modes": ["return", "detached"] } ] }
+```
+
+```html
+<table>
+<tr><th>key</th><th>where</th><th>meaning</th></tr>
+<tr><td><code>call-modes</code></td><td>an <code>extraAgents</code> reference</td><td>A non-empty list among <code>return</code>, <code>detached</code>, <code>tail</code>. The first one is the default.</td></tr>
+<tr><td><code>helperCallModes</code></td><td>the agent</td><td>The same list, for every helper that does not say otherwise (a helper found through <code>toolDirectory</code> has no reference).</td></tr>
+<tr><td><code>report</code></td><td>an <code>extraAgents</code> reference</td><td><code>"final"</code> (default) or <code>"none"</code>: whether the helper, called detached, mails its parent each time one of its runs stops.</td></tr>
+<tr><td><code>maxDetachedHelpers</code></td><td>the agent</td><td>How many live (not deleted) detached helper sessions one session may have. Default 8.</td></tr>
+</table>
+```
+
+With nothing set, every helper allows `["return"]` and its tool schema is exactly what it was. With more than one mode the tool gains an optional `mode` argument; with exactly one there is nothing to choose and no argument. `tail` is parsed and refused when called: it comes with tail calls and compaction (`todos/helper-call-modes.md`, Delivery 2).
+
+- **`return`**: the helper runs to its final answer, which is the tool result. The child session has `"relation": "call"`. This is the sub-agent call described above, under any `toolCallPolicyConfig` disposition.
+
+
+- **`detached`**: the helper runs in a session of its own next to the caller's. The call returns at once:
+
+- ```json
+{ "mode": "detached", "session_id": "9c1e...", "agent": "reviewer",
+  "status": "running", "note": "This helper runs alongside you. ..." }
+```
+
+- The child session has `"relation": "detached"`. There are no `subcall.*` events for it (they are a started/completed pair around a call that returns); it is announced by `session.created`. Its first message is the call's `what`, after a header saying whose helper it is and how its answers travel.
+
+
+
+The mode brings two tools, added by the runtime and not listed in an agent file. In a tool list they carry the `io_` prefix of every built-in tool, as `io_prompt_agent_<slug>` does:
+
+- The helper gets **`message_parent`** `{"text", "expects_reply"?, "interrupt"?}`: it writes to its direct parent before it is done, for instance to ask a question. It is allowed whatever the helper's `mailScope` and `interruptScope` say, `interrupt` included. That permission belongs to the pair: `send-message` still follows the scopes, so a helper cannot write to a grandparent or a sibling this way.
+
+- The parent (any agent with a helper that allows `detached`, or with the `spawn-session` capability) gets **`helpers`**:
+
+
+```html
+<table>
+<tr><th><code>op</code></th><th>arguments</th><th>result</th></tr>
+<tr><td><code>list</code></td><td></td><td>its detached helpers: session id, agent, status, unread reports</td></tr>
+<tr><td><code>send</code></td><td><code>session</code>, <code>text</code>, <code>expects_reply</code>?, <code>interrupt</code>?</td><td>a receipt and the helper's status; the text is the helper's next message. <code>interrupt</code> follows the parent's <code>interruptScope</code> (default <code>children</code>, so it is allowed)</td></tr>
+<tr><td><code>status</code></td><td><code>session</code></td><td>status, turn count, the start of its last answer</td></tr>
+<tr><td><code>stop</code></td><td><code>session</code></td><td>cancels the helper's run; the session stays</td></tr>
+<tr><td><code>wait</code></td><td><code>timeout_seconds</code>?</td><td>waits for mail, such as a helper's answer (the <code>wait</code> capability, for agents that do not list it)</td></tr>
+</table>
+```
+
+**Reports.** Each time a detached helper's run stops, the server mails its parent a `helperReport` (`{tag, sessionId, status, answer}`): the status and, when the run ended on a final answer, that answer (cut at 16 KiB, with a line saying how to read the rest), or the detail of a failure. The parent's model reads it as:
+
+```
+[helper "reviewer" (session 9c1e...) stopped: idle]
+The migration drops an index that report_daily depends on.
+```
+
+So any agent can be used detached without knowing about mail: its final answer of each run is its message to the parent, and the parent's `helpers send` is its next user message. A run that stops `paused` or `waiting_external` is not reported. A parent whose mailbox is full, or a report past the hop limit, is dropped and logged (`sessions.helper_report_dropped`): the answer stays in the helper's session.
+
+**Waking.** Mail from another session, and a helper's report, start a run (`until_blocked`) on a recipient that is `idle` or `ready` with no run, when the sender's kind is in the recipient agent's `wakeOn`. The kind uses the lineage: mail from the recipient's parent is `parent`, mail from one of its children is `child`, anything else from a session is `peer`. The default `wakeOn` (`user`, `tool`, `parent`, `child`) therefore wakes a parent on its helper's mail and a helper on its parent's, and an agent can remove `child` to be left alone. A burst of mail costs one run: a run folds in everything unread. A `paused` recipient also needs `resumeOnAnyMail`; one that is `waiting_external` or `failed` is not woken, and the mail stays queued. Mail a user posts (`POST .../mail`) keeps its rule: it wakes a paused session only.
+
+**Hops.** `message_parent`, `helpers send` and reports are stamped with one more than the highest hop count among the agent mail folded into the sender's turns since its last message from a user (0 when there is none). With the mailbox's limit of 16 hops, a parent and a helper that keep answering each other stop after about eight rounds unless a user speaks.
+
+**Lifetime.**
+
+```html
+<table>
+<tr><th>event</th><th>a <code>call</code> child</th><th>a <code>detached</code> child</th></tr>
+<tr><td>the parent's call is interrupted or times out</td><td>cancelled</td><td>(there is no call)</td></tr>
+<tr><td>the parent's run ends</td><td></td><td>keeps running; its report wakes the parent</td></tr>
+<tr><td>the parent's run is cancelled</td><td>cancelled through the call</td><td>keeps running; stop it with <code>helpers stop</code>, <code>POST .../cancel</code>, or a delete</td></tr>
+<tr><td>the parent is deleted</td><td>deleted with it</td><td>deleted with it; refused while it runs unless <code>cancel_running=true</code></td></tr>
+<tr><td>it is deleted while its parent runs</td><td>refused</td><td>allowed</td></tr>
+<tr><td>the server restarts</td><td>recovered</td><td>recovered; see below</td></tr>
+</table>
+```
+
+**Narrowing across restarts.** What a call narrows (`bindings`, `with`, `as`) is stored with the child session when it is not secret, so a server that rebuilds the child's agent, after a restart or an eviction, narrows it the same way. A secret binding or `with` value is never stored. A child that had one and lost it with the process does not run again: it is marked `failed` with the detail `narrowing_lost` (requests on it answer `409 narrowing_lost`), and a detached helper's parent gets a report saying so. This holds for `call` children too, which used to resume un-narrowed.
+
+The `spawn-session` capability takes the same path as a detached call: the helper is looked up among the caller's own helpers, at any depth, then among the server's agents; it gets the header, it reports, and it counts in `maxDetachedHelpers`. A session a client creates under a parent (`POST /v1/sessions` with `parent`) is `detached` too, with no header and no report.
+
+`GET /v1/sessions` takes `relation=call|detached|archive` next to `parent=`, and every session with a parent shows its `relation` (a session stored before the column existed reads as `call`). Archives (see [Tail calls and compaction](#tail-calls-and-compaction )) are left out unless `include_archived=true` or `relation=archive` is given.
+
+## Tail calls and compaction
+
+A helper whose reference allows the `tail` call mode can be **tail-called**: the call ends the caller's conversation, and the session continues with the helper in a fresh context. **Compaction** is the same operation with the agent calling itself and a summary as the prompt. Both keep the session's id, so whoever waits on it, mails it or owns it notices nothing but the new agent; the turns that are replaced go to an **archive**.
+
+```json
+{ "slug": "lead",
+  "extraAgents": [
+    { "slug": "writer", "path": "writer.json", "call-modes": ["tail"] } ] }
+```
+
+With `tail` as the only mode, `prompt_agent_writer` has no `mode` argument and can only be tail-called; with several modes the call picks with `"mode": "tail"`.
+
+### What a tail call does
+
+`prompt_agent_writer {"what": "write the report from these findings: ..."}` records `{"mode": "tail", "continued_as": "writer", "request": "..."}` as its result, and before the next completion:
+
+- .1 the turns so far are stored as an archive session;
+
+- .1 the session's turns become one user message: a generated header, then `what`, then any mail that had not been answered yet;
+
+- .1 the session is rebound to the called agent (its system prompt, its tools, the call's `bindings` and `with`);
+
+- .1 the same run goes on: no `run.stopped`, no `run.started`, only a `session.continued` event.
+
+
+```
+[continued from session 7c1e... (agent "lead", 42 turns). The earlier
+conversation is not in your context. Live helper sessions: 9c1e...
+(reviewer, running).]
+
+write the report from these findings: ...
+```
+
+The called agent's final answer is the session's answer. A client that was waiting (`?wait=true`, `awaitRun`) gets it; if the session is itself a helper called for its answer, its caller gets it as the tool result. A later message goes to the called agent: the session does not go back to the first one.
+
+```html
+<table>
+<tr><th></th><th>carried over?</th></tr>
+<tr><td>the conversation</td><td>no: archived</td></tr>
+<tr><td>the call's <code>what</code></td><td>yes: the new first message</td></tr>
+<tr><td>session id, owner, parent, seal, session token</td><td>yes</td></tr>
+<tr><td>unread mail, and mail read with the call's result</td><td>yes</td></tr>
+<tr><td>detached helpers</td><td>yes: they keep their parent, their reports reach the called agent, the header lists them</td></tr>
+<tr><td>session parameters</td><td>the values whose names the called agent declares (secret ones included); the call's <code>with</code> on top</td></tr>
+<tr><td>the session's own tools</td><td>yes; a name clash with the called agent's tools refuses the call</td></tr>
+<tr><td>running background tool calls</td><td>no, see below</td></tr>
+</table>
+```
+
+Restrictions, each answered with an error as the call's result and nothing else done:
+
+- a tail call must be the only tool call of its turn;
+
+- no tool call may still be running in the background, unless the call passes `"abandon_calls": true`, which cancels them;
+
+- the target must be known to the session's agent, and its tools must not clash with the session's own.
+
+
+### The archive
+
+An archive is a stored session with relation `archive`, the live session as its parent, and the turns as they were. The live session's `continuedFrom` names its newest archive, and each archive names the one before it, which gives the whole history in order.
+
+- It is **read-only**: a message, mail, a resume or a continue on it answers `409 archived`.
+
+- It is **hidden from default listings**: `GET /v1/sessions` leaves archives out unless `include_archived=true` (or `relation=archive`) is given.
+
+- It is **deleted with its session**.
+
+- **Forking it is the undo**: `POST /v1/sessions/<archive>/fork` gives a normal session with the old turns and the old agent, at the place in the lineage the session had.
+
+
+### Continuing from a client
+
+```sh
+curl -s -X POST localhost:8080/v1/sessions/$SID/continue \
+  -H 'content-type: application/json' \
+  -d '{"agent": "writer", "prompt": "Write the report from the findings so far."}'
+```
+
+`POST /v1/sessions/:id/continue {"agent"?, "prompt", "params"?}` is the same operation asked by a client: "continue with another agent" in place, where a fork with `agent` does it in a copy. `agent` is one of the server's agents or a helper of the session's agent; absent, the session keeps its agent and only gets a fresh context. An idle session starts a run at once; a running one applies the request between two steps (and refuses it, with a `compaction.skipped` event, when tool calls are still running in the background).
+
+### Compaction
+
+Compaction replaces the conversation by a summary of it. Three triggers:
+
+- .1 **The model.** With the System Toolbox capability `compact`, the agent calls `compact {"summary": "..."}` when it decides to: it writes what it needs to keep, and its conversation is replaced by it. The restrictions of a tail call apply.
+
+
+- .1 **The runner, on a threshold.**
+
+- .1 ```json
+{ "compaction": { "trigger": { "contextBytes": 400000 },
+                  "summarizer": "self",
+                  "instructions": "Keep decisions, open tasks, file paths." } }
+```
+
+- .1 Before an LLM completion, when nothing runs in the background and the session's measured bytes are at or over `contextBytes`, the runner obtains a summary and continues the session from it. `summarizer` is `"self"` (the default: one completion of the agent, with no tools, over the rendered conversation and the instructions) or the slug of one of the agent's helpers, which is called for its answer. The last user message, when it is still unanswered, is kept verbatim after the summary.
+
+
+- .1 **The user.** `POST /v1/sessions/:id/continue {"compact": true}`, or the TUI's compact key: the same as 2, on demand, with or without a `compaction` option on the agent.
+
+
+
+A summary that fails or comes back empty cancels the compaction: the run goes on in the frame it had, a `compaction.skipped` event says why, and the threshold is tried again once the session has grown by a tenth.
+
+The measure is `sessionTotalBytes`: the bytes each turn recorded (system prompt, tools, query, tool results, answer). It grows faster than the context itself, since every user turn counts the system prompt and the tools again, so set the threshold with that in mind.
+
+### Events
+
+`session.continued` carries `archive`, `from_agent`, `to_agent` and `reason` (`tail-call`, `compaction` or `api`), on the session's feed and on `GET /v1/events`; the usual `session.updated` with the new head turn follows. `compaction.skipped` carries a `message`.
+
+### In `agents-exe run`
+
+The root session of a run can be tail-called and compacted (by the model and by the threshold); its archives are stored next to it as `conv.<archive id>.json`. A helper that runs inside its caller's tool call has no session of its own: a tail call from it is refused with an error saying so. Under the server and the TUI such a helper is a real session, and its tail call works: its caller gets the called agent's answer.
 
 ## Mail
 
@@ -401,29 +689,31 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 <tr><td><code>GET /</code></td><td></td><td><code>200 text/html</code> chat page</td><td>404 when the page is off</td></tr>
 <tr><td><code>GET /openapi.json</code></td><td></td><td><code>200</code> OpenAPI 3 document</td><td></td></tr>
 <tr><td><code>GET /healthz</code></td><td></td><td><code>200 {ok, live_sessions, active_runs}</code></td><td></td></tr>
+<tr><td><code>GET /favicon.ico</code>, <code>GET /favicon.png</code></td><td></td><td><code>200 image/png</code></td><td></td></tr>
 <tr><td><code>POST /mcp</code></td><td>JSON-RPC message or batch</td><td><code>200</code> JSON-RPC answer, or <code>202</code></td><td>see [MCP over HTTP](#mcp-over-http)</td></tr>
 <tr><td><code>GET /v1/agents</code></td><td></td><td><code>200 [{slug, description, model, system_prompt, tools, parameters, helpers, source, …}]</code></td><td></td></tr>
 <tr><td><code>GET /v1/agents/:slug</code></td><td></td><td><code>200</code> agent (same shape)</td><td>404 <code>unknown_agent</code></td></tr>
 <tr><td><code>PUT /v1/agents/:slug</code></td><td>agent configuration</td><td><code>201</code> (new) or <code>200</code> agent</td><td>403 <code>agent_edits_disabled</code> / <code>forbidden</code>, 400 <code>agent_uses_files</code> / <code>agent_invalid_paths</code> / <code>unknown_helper</code> / <code>helper_cycle</code> / <code>agent_failed_to_load</code> / <code>bad_request</code>, 409 <code>agent_defined_by_file</code></td></tr>
 <tr><td><code>DELETE /v1/agents/:slug</code></td><td></td><td><code>200 {deleted}</code></td><td>403, 404 <code>unknown_agent</code>, 409 <code>agent_defined_by_file</code> / <code>agent_in_use</code></td></tr>
-<tr><td><code>POST /v1/sessions?wait=&amp;timeout=</code></td><td><code>{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?}</code></td><td><code>201</code> session (with <code>session_token</code> once, when asked), with a <code>Location</code> header</td><td>404 <code>unknown_agent</code>, 404 <code>unknown_session</code> (parent), 400 <code>bad_request</code>, see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions)</td></tr>
+<tr><td><code>POST /v1/sessions?wait=&amp;timeout=</code></td><td><code>{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?}</code></td><td><code>201</code> session (with <code>session_token</code> once, when asked), with a <code>Location</code> header</td><td>404 <code>unknown_agent</code>, 404 <code>unknown_session</code> (parent), 400 <code>bad_request</code>, 422 <code>tool_name_clash</code> (see [Tools for one session](#tools-for-one-session)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions)</td></tr>
 <tr><td><code>DELETE /v1/sessions/:id/token</code></td><td>none</td><td><code>200</code> session</td><td>404; revokes the session's token, also during a run</td></tr>
 <tr><td><code>GET /v1/sessions?agent=&amp;status=&amp;parent=&amp;limit=&amp;before=</code></td><td></td><td><code>200 {sessions, next_before}</code></td><td>400 <code>bad_request</code></td></tr>
 <tr><td><code>GET /v1/sessions/:id?wait=&amp;timeout=</code></td><td></td><td><code>200</code> session, or <code>202</code> when <code>wait</code> expired with a run still active</td><td>404 <code>unknown_session</code></td></tr>
-<tr><td><code>POST /v1/sessions/:id/messages?wait=&amp;timeout=</code></td><td><code>{prompt, media?, run?, params?, interrupt?}</code></td><td><code>202</code> or <code>200</code> session</td><td>404, 409 <code>run_in_progress</code>, 409 <code>not_accepting_messages</code>, see [Parameters](#parameters)</td></tr>
+<tr><td><code>POST /v1/sessions/:id/messages?wait=&amp;timeout=</code></td><td><code>{prompt, media?, run?, params?, interrupt?}</code></td><td><code>202</code> or <code>200</code> session</td><td>404, 409 <code>run_in_progress</code>, 409 <code>not_accepting_messages</code>, 422 <code>tools_fixed</code>, see [Parameters](#parameters)</td></tr>
 <tr><td><code>POST /v1/sessions/:id/resume?wait=&amp;timeout=</code></td><td><code>{mode?, params?}</code> or no body</td><td><code>202</code> or <code>200</code> session</td><td>404, 409 <code>run_in_progress</code>, see [Parameters](#parameters)</td></tr>
 <tr><td><code>POST /v1/sessions/:id/cancel</code></td><td></td><td><code>200</code> session metadata</td><td>404, 409 <code>no_active_run</code></td></tr>
 <tr><td><code>POST /v1/sessions/:id/cancel-attached</code></td><td></td><td><code>200</code> session metadata</td><td>404</td></tr>
 <tr><td><code>POST /v1/sessions/:id/pause</code></td><td></td><td><code>200</code> session metadata</td><td>404</td></tr>
 <tr><td><code>POST /v1/sessions/:id/mail</code></td><td><code>{body, priority?}</code></td><td><code>202</code> mail <code>Receipt</code>: <code>{id, seq, duplicate}</code></td><td>404, see [Mail](#mail)</td></tr>
 <tr><td><code>GET /v1/sessions/:id/mail?unread=</code></td><td></td><td><code>200 {mail: [Envelope]}</code></td><td>404</td></tr>
-<tr><td><code>POST /v1/sessions/:id/fork</code></td><td><code>{at_turn?, agent?, params?}</code></td><td><code>201</code> new session, with a <code>Location</code> header</td><td>404 <code>unknown_session</code> / <code>unknown_turn</code> / <code>unknown_agent</code>, see [Parameters](#parameters)</td></tr>
+<tr><td><code>POST /v1/sessions/:id/continue</code></td><td><code>{agent?, prompt, params?}</code> or <code>{compact: true}</code></td><td><code>200</code> session metadata</td><td>404 <code>unknown_session</code> / <code>unknown_agent</code>, 409 <code>archived</code>, 422 <code>continue_refused</code> / <code>tool_name_clash</code>, see [Tail calls and compaction](#tail-calls-and-compaction)</td></tr>
+<tr><td><code>POST /v1/sessions/:id/fork</code></td><td><code>{at_turn?, agent?, params?}</code></td><td><code>201</code> new session, with a <code>Location</code> header</td><td>404 <code>unknown_session</code> / <code>unknown_turn</code> / <code>unknown_agent</code>, 422 <code>tool_name_clash</code>, see [Parameters](#parameters)</td></tr>
 <tr><td><code>PUT /v1/sessions/:id/params</code></td><td><code>{params}</code></td><td><code>200</code> session</td><td>404, 409 <code>run_in_progress</code>, 422/403 as in [Parameters](#parameters); <code>message</code>-scope names are <code>422 invalid_params</code></td></tr>
 <tr><td><code>GET /v1/sessions/:id/pending</code></td><td></td><td><code>200 {calls}</code></td><td>404</td></tr>
 <tr><td><code>GET /v1/sessions/:id/events?after=</code></td><td></td><td><code>200 text/event-stream</code></td><td>404</td></tr>
 <tr><td><code>GET /v1/events?scope=&amp;after=</code></td><td></td><td><code>200 text/event-stream</code></td><td>403 <code>forbidden</code> (<code>scope=all</code> without authentication off or an admin owner)</td></tr>
 <tr><td><code>POST /v1/continuations/:token?wait=&amp;timeout=</code></td><td><code>{result, resume?, params?}</code></td><td><code>202</code> or <code>200</code> session</td><td>404 <code>unknown_token</code>, 409 <code>token_already_completed</code>, 409 <code>conflict</code>, see [Parameters](#parameters)</td></tr>
-<tr><td><code>DELETE /v1/sessions/:id?dry_run=</code></td><td></td><td><code>200 {sessions, continuations, dry_run}</code></td><td>404, 409 <code>run_in_progress</code></td></tr>
+<tr><td><code>DELETE /v1/sessions/:id?dry_run=&amp;cancel_running=</code></td><td></td><td><code>200 {sessions, continuations, dry_run}</code></td><td>404, 409 <code>run_in_progress</code></td></tr>
 </table>
 ```
 
@@ -433,7 +723,7 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 
 `wait=true` on `GET /v1/sessions/:id` first waits (up to `timeout` seconds, default 120, at most 600) for the session's active run to stop, then answers the session with `200`, or `202` if a run is still active once the time is up. Without `wait`, it answers at once, always `200`.
 
-`at_turn` on fork is a 0-based index into the session's `turns`, **newest first** (`turns[0]` is the most recent turn): the fork keeps that turn and every older one, dropping anything newer. Absent, the whole session is copied. `agent` rebinds the fork to another agent's slug (also how to "continue with another agent": fork with no `at_turn`, or `at_turn: 0`, and an `agent`). `params` on a fork are overlaid on the source's persisted, non-secret session values and validated like any request's; secrets are never inherited and have to be given again. `PUT /v1/sessions/:id/params` sets session-scope values (a `null` clears one) without starting a run, e.g. to rotate a credential or re-supply secrets after a restart. The fork gets a fresh `session_id`, `forkedFromSessionId` set to the source, the source's parent link and non-secret parameters, and `status` derived from the turns it kept -- never the source's own status, and it starts no run, so it never picks up a later change to the source.
+`at_turn` on fork is a 0-based index into the session's `turns`, **newest first** (`turns[0]` is the most recent turn): the fork keeps that turn and every older one, dropping anything newer. Absent, the whole session is copied. `agent` rebinds the fork to another agent's slug (also how to "continue with another agent": fork with no `at_turn`, or `at_turn: 0`, and an `agent`). `params` on a fork are overlaid on the source's persisted, non-secret session values and validated like any request's; secrets are never inherited and have to be given again. `PUT /v1/sessions/:id/params` sets session-scope values (a `null` clears one) without starting a run, e.g. to rotate a credential or re-supply secrets after a restart. The fork gets a fresh `session_id`, `forkedFromSessionId` set to the source, the source's parent link, non-secret parameters and own `tools`, and `status` derived from the turns it kept -- never the source's own status, and it starts no run, so it never picks up a later change to the source.
 
 Any endpoint that reads a body or a query parameter can answer `400 bad_request`; the table names it only where it is the usual outcome. Other errors: `401 unauthorized` when authentication is on (with a `WWW-Authenticate: Bearer` header), `403 forbidden_origin` when it is off (see [Authentication](#authentication )), `404 not_found` for an unknown path, `405 method_not_allowed`, `413 payload_too_large` for bodies over 32 MiB, and `500 internal_error`.
 
@@ -451,7 +741,7 @@ Mail (a message, or any other envelope R1 folds into a turn) normally becomes a 
 
 **`pause`** posts `Pause` control mail: the run stops at its next iteration and the session is stored as `status: "paused"`. Attached calls keep running unless the agent's config sets `pauseCancelsCalls` — cancel them explicitly with `cancel-attached` instead. `resume` works from `paused` regardless of whether the pause has taken effect yet.
 
-**Deleting** removes the session, all its sub-sessions, and their continuation tokens. It is refused while a run is active on any of them or on a parent session. `dry_run=true` answers with what would be removed and changes nothing.
+**Deleting** removes the session, all its sub-sessions, and their continuation tokens. It is refused while a run is active on any of them or on a parent session whose helper call it is. `dry_run=true` answers with what would be removed and changes nothing. `cancel_running=true` first cancels the runs below the session (its [detached helpers](#detached-helpers ), which may well be running while the session itself is idle) instead of refusing because of them; a run on the session itself still refuses the delete. A detached helper can be deleted while its parent runs: unlike a helper call that returns, nothing of the parent writes into it.
 
 ### Postgres
 
@@ -585,6 +875,21 @@ With `--auth-tokens tokens.json`, every endpoint except `/healthz` needs an `Aut
 
 All owners share the agents of the server, and its API keys unless they have their own (next section).
 
+### Unauthenticated LLM endpoints
+
+Some LLM endpoints need no key: a llama.cpp, vLLM or ollama server on the LAN, for instance. The server does not need an API keys file for them.
+
+- `agents-server` without `--api-keys` starts with no keys.
+
+- `agents-exe serve` without `--api-keys` uses `~/.config/agents-exe/secret-keys` (or `secret-keys` in the configured config directory) when it exists, and starts with no keys when it does not, logging a `server.no-api-keys` line. A file named with `--api-keys` must exist, as before.
+
+
+An agent whose `apiKeyId` is not found (no keys file, or a file without that id) calls its `modelUrl` without an `Authorization` header. With a keys file that holds the id, the key is sent as a bearer token, as before. A tool secret sourced from an API key (`{"tag": "ApiKey", ...}`) does not resolve without a keys file, as for a key id missing from the file.
+
+```bash
+agents-server --agent-file ./qwen-lan.json --port 8080
+```
+
 ### API keys per owner
 
 By default every owner's sessions call the LLM with the keys in `--api-keys`. `--owner-api-keys OWNER=FILE` gives one owner a keys file of their own, in the same format; repeat it for several owners:
@@ -685,6 +990,106 @@ What is not:
 
 - It is off unless the flag is given, and applies to this server only: `agents-exe run` and the TUI's own loop run tools in-process.
 
+
+## Sandboxing bash tools
+
+A bash tool (protocol 2) can declare a `runtime` the operator has to configure: `sandbox` (filesystem, network and `/tmp` confinement), `envdir` (secrets read from a directory) and `run_as` (another user). The server never guesses: a tool declaring one fails its agent's load, and the server does not start, until the matching option is given. `agents-server` takes the same options as `agents-exe`, with the same meanings ([tools.md](/docs-tools.html ), `todos/bash-tools-v2.md` §1.2):
+
+```bash
+agents-server --agent-file ./workbench.json --sandbox bwrap
+```
+
+```html
+<table>
+<tr><th>Option</th><th>For tools declaring</th></tr>
+<tr><td><code>--sandbox bwrap\|landlock\|auto</code></td><td><code>runtime.sandbox</code>. <code>auto</code> picks bwrap where it works, else Landlock.</td></tr>
+<tr><td><code>--envdir-root DIR</code></td><td><code>runtime.envdir</code>: <code>DIR/&lt;name&gt;/</code> holds one file per variable.</td></tr>
+<tr><td><code>--run-as-mechanism setpriv\|sudo\|runuser</code></td><td><code>runtime.run_as</code>.</td></tr>
+<tr><td><code>--backend CAPABILITY=BACKEND</code></td><td>Capabilities with several backends: try this one first. Repeatable.</td></tr>
+</table>
+```
+
+They apply to every agent the server loads, including stored agents, and are read before the first agent file is loaded, so load-time checks see them.
+
+- Landlock cannot honour `net: "none"` or `tmp: "private"`: under `--sandbox landlock` (or `auto` resolving to Landlock) a tool asking for either fails to load. Use bwrap for those.
+
+- Under Landlock a tool is started by re-executing the server binary as its launcher (`agents-server __agents-exe-landlock-exec …`), which confines itself and then executes the tool. bwrap has no such step.
+
+- With `--isolate-tools`, bash tool calls go to the worker and these options do not confine them there: the worker's own setup does. They still decide whether the tool loads.
+
+
+-----------------------------
+
+## Session sandboxes
+
+An agent can ask for each of its sessions to carry a whole execution environment: a podman container whose life follows the session's (`todos/session-sandbox.md`). The agent file says what it needs; the operator says how it is provided. [session-sandboxes.md](/docs-session-sandboxes.html ) is the guide, with a worked example; this section is the server's side.
+
+```json
+{ "sessionSandbox": {
+    "image": "docker.io/library/debian:13",
+    "workdir": "/work",
+    "net": "private",
+    "resources": { "cpus": 2, "memoryMb": 4096 },
+    "mounts": [ { "host": "./seed", "at": "/seed", "mode": "ro" } ],
+    "start": "first-run",
+    "idle": { "afterSeconds": 300, "then": "snapshot" },
+    "snapshot": { "kind": "filesystem", "keep": 3 } } }
+```
+
+```bash
+agents-server --agent-file ./workbench.json --session-sandbox podman \
+  --session-sandbox-images 'docker.io/library/*'
+```
+
+```html
+<table>
+<tr><th>key</th><th>values</th><th>default</th></tr>
+<tr><td><code>image</code></td><td>the OCI image a new instance starts from</td><td>required</td></tr>
+<tr><td><code>workdir</code></td><td>where tools run (created if missing)</td><td><code>/work</code></td></tr>
+<tr><td><code>net</code></td><td><code>host</code>, <code>none</code>, <code>private</code> (podman's own network, outgoing only)</td><td><code>private</code></td></tr>
+<tr><td><code>resources</code></td><td><code>cpus</code>, <code>memoryMb</code></td><td>none</td></tr>
+<tr><td><code>mounts</code></td><td>host directories (relative to the agent file), read-only unless <code>"mode": "rw"</code>; a <code>rw</code> mount is outside every snapshot</td><td>none</td></tr>
+<tr><td><code>start</code></td><td><code>create</code> (with the session), <code>first-run</code>, <code>first-call</code></td><td><code>first-run</code></td></tr>
+<tr><td><code>idle.afterSeconds</code>, <code>idle.then</code></td><td>how long after a run stops, then <code>snapshot</code> (snapshot and remove the instance), <code>stop</code> (stop it, its disk kept) or <code>keep</code></td><td>the operator's default, <code>snapshot</code></td></tr>
+<tr><td><code>idle.ignoreServices</code></td><td>whether live <code>service</code> processes stop holding the sandbox up</td><td><code>false</code></td></tr>
+<tr><td><code>snapshot.kind</code></td><td><code>filesystem</code>. <code>memory</code> is not supported and fails to load</td><td><code>filesystem</code></td></tr>
+<tr><td><code>snapshot.keep</code>, <code>snapshot.maxAgeSeconds</code></td><td>retention, see below</td><td>the operator's defaults</td></tr>
+</table>
+```
+
+**What follows the session.** A run starts the instance (from the image, a stopped instance, or the newest snapshot) before its first step; a run that cannot get it fails with `503 sandbox_failed`, and its tools never run on the host instead. When a run stops, the idle timer starts; when it fires and nothing holds the sandbox (a run of the session or of a helper sharing it, a background call, a live `service` process), `idle.then` applies. A compaction, a tail call and a client's `continue` keep the instance, and record a snapshot taken at the swap on the archive, so forking the archive brings back the files of that moment. A fork starts from a snapshot of its source: taken now for a fork at the head, the newest one at or before the turn for a fork of a prefix. A helper session shares its caller's instance. Deleting a session removes its instance and its snapshots. When a run starts on an instance other than the one the last run ended on, the model is told: the line leads the message that starts the run (`[sandbox restored from a filesystem snapshot taken after turn 41. ...]`), or comes as mail from `sandbox` when the run has no new message.
+
+**Helpers.** A helper reference in `extraAgents` takes `"sandbox"`: `share` (the default: the helper's session uses its caller's instance), `fork` (its own instance, from a snapshot of the caller's taken at the call; its writes do not reach the caller), `fresh` (its own instance from its own `sessionSandbox`, or the caller's spec) or `none` (no sandbox; refused at load for a helper with bash tools or a `sessionSandbox` of its own, when the tree has any). A tail call or a continue into another agent keeps the session's sandbox; when that agent declares a different one, the server logs `sandbox.declaration_ignored`.
+
+**What runs inside.** Bash tools (v1 and v2 `oneshot`, `stream` and `service`) run through `podman exec` in the instance, in `workdir`. The directories of the agent's bash tools are mounted read-only at the same paths. Only the variables a tool's call sets on top of the server's environment (its envdir, `environment`, arguments, the session variables) are passed, through the exec, never at create: a snapshot keeps the container's configuration, and no secret is in it. Two variables are added: `AGENT_SANDBOX=1` and `AGENT_SANDBOX_WORKDIR`. A tool with `runtime.sandbox` is confined by bwrap inside the instance: the image has to provide `bwrap`, the container gets `CAP_SYS_ADMIN` and `CAP_NET_ADMIN` in its own user namespace so that bwrap can build its namespaces, and a missing `bwrap` fails the run. `--sandbox landlock` cannot confine a tool inside an instance and fails such an agent's load. The developer toolbox (read, write, patch, search, directory, the build command) and the Lua `fs` module work on the instance's files through `podman exec`. MCP servers of an agent with a sandbox run one per session inside the instance (`"runs": "sandbox"`, the default): their tool list is read at load from a short-lived probe container of the same image, the server starts at the session's first call to it, stops with the instance and starts again after. `"runs": "host"` on an MCP server or a bash tools entry keeps it on the host (an MCP server then shared by every session, as without a sandbox). System, SQLite, OpenAPI and PostgREST tools run on the host.
+
+**For the model.** The System Toolbox capability `sandbox` gives `status` (the record, snapshots and limits) and `snapshot` with a `label`, a restore point before a risky step; forking the session is the undo.
+
+**Operator options.**
+
+```html
+<table>
+<tr><th>option</th><th>what it sets</th><th>default</th></tr>
+<tr><td><code>--session-sandbox podman</code></td><td>enables the backend; without it an agent with <code>sessionSandbox</code> fails to load</td><td>off</td></tr>
+<tr><td><code>--session-sandbox-images PATTERN</code></td><td>glob an image must match (repeatable)</td><td>any</td></tr>
+<tr><td><code>--session-sandbox-idle-seconds N</code></td><td><code>idle.afterSeconds</code> for agents that do not say</td><td>300</td></tr>
+<tr><td><code>--session-sandbox-keep N</code></td><td><code>snapshot.keep</code> for agents that do not say</td><td>3</td></tr>
+<tr><td><code>--session-sandbox-snapshot-max-age S</code></td><td><code>snapshot.maxAgeSeconds</code> for agents that do not say</td><td>no limit</td></tr>
+<tr><td><code>--session-sandbox-max-running N</code></td><td>instances running at once on this host; a start beyond is refused</td><td>8</td></tr>
+<tr><td><code>--session-sandbox-disk-quota-mb N</code></td><td>disk used by all snapshots; a snapshot beyond fails and leaves the instance</td><td>reported, not limited</td></tr>
+<tr><td><code>--session-sandbox-host-id ID</code></td><td>this machine's sandbox host id, stable across restarts</td><td>the hostname</td></tr>
+</table>
+```
+
+`--session-sandbox` and `--isolate-tools` are refused together. Retention: a snapshot a session, an archive or a fork points at is never dropped; beyond that, a session keeps its `keep` newest and drops those older than the age limit. Each restore and snapshot adds a layer to the image chain; a snapshot whose image would reach 100 layers is committed with `podman commit --squash`, into one layer (a chain of 300 commits worked on rootless overlay with podman 5.7, so this bounds the cost of a deep chain rather than avoiding a hard limit). `GET /healthz` and the runner's stats report, under `sandboxes`, the instances running on this host, the snapshots and the bytes they use, and the limits in force (`max_running`, `disk_quota_mb`, and the defaults `keep`, `snapshot_max_age_seconds`, `idle_seconds`).
+
+**Processes.** A cancelled tool call (a timeout, a stop, a cancelled run) stops the process inside the instance and its children: `podman exec` does not forward a signal to the process it started, so each exec runs under a small host shell that, when signalled, kills the exec's process group inside. The image needs `/bin/sh`. `service` processes die when their instance stops or is snapshotted: their handles become final with `stopped: sandbox stopped` (or `sandbox snapshotted`), `processes list` says so, and the next restore line names them (`2 service processes stopped (bash_dev_server p_3f2a, ...)`).
+
+**Restarts.** A container does not die with the server. At start the server compares its records with the containers labelled with its host id: a running one is adopted, a stopped one marked `stopped`, a missing one `lost` (the next run restores from the newest snapshot, or the image, and tells the model), and a container no record knows is removed. Containers of another host id are never touched; a run taken over by a server with another host id fails with `409 sandbox_elsewhere`. At shutdown, running instances are treated as idle, within 30 seconds.
+
+**API.** `GET /v1/sessions/:id/sandbox` answers the record (without host paths), its snapshots, the disk they use and the limits in force (404 `no_sandbox` when the session has none). `POST /v1/sessions/:id/sandbox/stop` applies the idle step now; `POST /v1/sessions/:id/sandbox/snapshot {"label"?}` takes a snapshot (`reason: manual`). A delete's plan counts `sandbox_instances` and `sandbox_snapshots`. Events on the session's feed: `sandbox.started` (`from`: `image`, `stopped` or a snapshot id), `sandbox.snapshotted` (`snapshot`, `kind`, `reason`, `size_bytes`, `seconds`), `sandbox.stopped`, `sandbox.removed`, `sandbox.failed` (`step`, `detail`), each with `host`. The TUI shows them in its status bar and as a `[sandbox running]` (stopped, snapshotted, failed) badge on the conversation; the serve web UI shows the state as a badge in the header and, in the history view, the snapshot each archive holds. `agents-exe tui --session-sandbox podman` (and the same options) gives the TUI's embedded runner the backend. `agents-exe check --probe` reports whether podman is usable and each declared image is in the local store (exit 2 when not).
+
+**`agents-exe run`.** `agents-exe run --session-sandbox podman` (and the same options) gives the root session of a run its own instance; without the flag, an agent with a `sessionSandbox` fails to load, as under the server. Helpers run in-tool under `run` and share the root's instance (their reference's `sandbox` mode applies under the server only). With `--session-file`, the records of the session and of its archives, and their snapshot rows, are kept in the file under a `sandbox` key; at the end of the run, `idle.then` applies at once (a snapshot and the instance removed, by default; `stop` and `keep` stop it), and the next `run --session-file` on that file restores the instance, the restore line going with the run's prompt. Without `--session-file` nothing can resume the session, so its instance and snapshots are removed at the end of the run. The containers of a run carry the store label `agents-exe-run`, which a server's reconciliation never takes for its own. `agents-exe session-print` prints a file's sandbox state and snapshot chain, and those of its archives with `--with-archives`.
 
 -----------------------------
 

@@ -202,6 +202,10 @@ agents-exe run \
   --file ./source-code.py
 ```
 
+**Detached helpers.** A helper whose reference allows the `detached` call mode (`"call-modes"`, see `documentation/agents-server.md`, Detached helpers) can be called detached in `run` too. It then lives in this process's memory: it runs as a thread next to the root agent, is narrowed as the call says, is found at any depth below the caller, gets `message_parent`, and mails its answer to its parent each time one of its runs ends. The process ends with the root agent's run, and its helpers with it: a root that wants their answers waits for them with `helpers {"op": "wait"}`. `helpers {"op": "stop"}` ends a helper for good here, since there is no stored session to start again.
+
+**Tail calls and compaction.** The root agent of a run can tail-call a helper whose reference allows the `tail` call mode: the run goes on with the helper in a fresh context, in the same session, and the helper's answer is what `run` prints. An agent with a `compaction` option is compacted at its threshold, and one with the `compact` capability can compact itself. The turns that are replaced are stored next to the session, as `conv.<archive id>.json` (see `documentation/agents-server.md`, Tail calls and compaction). A helper that runs inside its caller's tool call cannot tail-call: the call answers with an error saying so.
+
 ### tui
 
 Start the interactive Terminal UI.
@@ -484,6 +488,14 @@ agents-exe session-print --n-turns 5 session.json
 
 # Reverse order
 agents-exe session-print --antichronological session.json
+```
+
+A turn that folded mail in lists it under `📬 Mail`: who sent each message, whether it interrupted, and for a detached helper's report the status its run stopped with.
+
+A session that was tail-called or compacted shows `Continued from (archive): <id>` in its header. `--with-archives` prints its archives first, oldest to newest, when they are next to the session file (as `conv.<archive id>.json`, where `agents-exe run` stores them):
+
+```bash
+agents-exe session-print --with-archives conv.<id>.json
 ```
 
 ### session-edit
@@ -875,6 +887,29 @@ echo '{"command": "ls -la"}' | \
     agents-exe tool-call bash --log-file ./tool-debug.log
 ```
 
+### session
+
+Operate durable sessions one step at a time, outside the TUI.
+
+```bash
+agents-exe [--agent-file FILE] session SUBCOMMAND [OPTIONS]
+```
+
+```html
+<table>
+<tr><th>Subcommand</th><th>Description</th></tr>
+<tr><td><code>start</code></td><td>Create a new durable session from a prompt</td></tr>
+<tr><td><code>step</code></td><td>Run exactly one scheduling step on a session</td></tr>
+<tr><td><code>pause</code></td><td>Run one async step and yield</td></tr>
+<tr><td><code>resume</code></td><td>Continue execution until completion or next yield</td></tr>
+<tr><td><code>pending</code></td><td>List deferred calls and continuation tokens</td></tr>
+<tr><td><code>complete</code></td><td>Inject an external result for a continuation token</td></tr>
+<tr><td><code>run-isolated</code></td><td>Execute deferred <code>RunIsolated</code> calls</td></tr>
+</table>
+```
+
+See [durable-workflows-howto.md](/docs-durable-workflows-howto.html ) for a walkthrough and `agents-exe session SUBCOMMAND --help` for the options of each.
+
 ### serve
 
 Run agents over HTTP, like `agents-server`, loading agents-exe.cfg.json like the TUI does.
@@ -886,6 +921,8 @@ agents-exe serve [--agent-file FILE...] [--agent SLUG] [OPTIONS]
 **Description:**
 
 `agents-exe serve` is `agents-server`'s code (sessions in SQLite or Postgres, the HTTP API and SSE stream, MCP over HTTP, the chat page) run behind agents-exe's own config loading, so it resolves agent files the same way every other `agents-exe` command does: `--agent-file` (repeatable), else `agents-exe.cfg.json`'s `agentsFiles` plus every `.json` and `.tramaj` file under `agentsDirectories`, else `~/.config/agents-exe/default`; `--agent SLUG` narrows to one agent by slug, failing with the list of available slugs if it does not match. It shares agents-exe's global `--api-keys`, `--set`/`--set-json`/`--pin`/`--pin-json` and `--params-file`, so those are not repeated below.
+
+The API keys file is optional for `serve`: when `--api-keys` is not given and the default `secret-keys` file does not exist, the server starts without keys and calls the LLM endpoints without authentication (for unauthenticated endpoints such as a LAN llama.cpp or ollama server). A file named with `--api-keys` must exist. See `agents-server.md`, "Unauthenticated LLM endpoints".
 
 **Options:**
 
@@ -1056,7 +1093,7 @@ A new agent works on the directory it is started from:
 ```html
 <table>
 <tr><th>Toolbox</th><th>Gives the agent</th></tr>
-<tr><td><code>developer</code> (DeveloperToolbox)</td><td>Reading and editing files (<code>read-file-range</code>, <code>write-file-range</code>, <code>patch-file</code>), and the agent/tool scaffolding helpers</td></tr>
+<tr><td><code>developer</code> (DeveloperToolbox)</td><td>Searching, reading and editing files (<code>search-files</code>, <code>read-file-range</code>, <code>write-file-range</code>, <code>patch-file</code>), and the agent/tool scaffolding helpers</td></tr>
 <tr><td><code>system</code> (SystemToolbox)</td><td>The working directory and directory listings (<code>working-directory</code>, <code>list-directory</code>)</td></tr>
 <tr><td><code>memory</code> (SqliteToolbox)</td><td>A read-write SQLite database, <code>./{slug}-memory.sqlite</code>, created on first use</td></tr>
 </table>
@@ -1094,9 +1131,9 @@ File access is limited by one file sandbox, `workspace`, declared in the agent's
       {
         "tag": "DeveloperToolbox",
         "contents": {
-          "Name": "developer",
+          "Name": "fs",
           "Description": "Tools for developing agents and tools",
-          "Capabilities": ["show-spec", "validate-agent", "create-agent", "create-tool", "read-file-range", "write-file-range", "patch-file"],
+          "Capabilities": ["show-spec", "validate-agent", "create-agent", "create-tool", "read-file-range", "write-file-range", "patch-file", "search-files"],
           "FileSandbox": {"ref": "workspace"}
         }
       },
@@ -1443,157 +1480,9 @@ Session Storage:
     3. ~/.config/agents-exe/sessions/
 ```
 
-### export
+### export / import (removed)
 
-Export agent/tool configurations to archive or git.
-
-```bash
-agents-exe export [OPTIONS]
-```
-
-**Source Options:**
-
-```html
-<table>
-<tr><th>Option</th><th>Description</th></tr>
-<tr><td><code>--all</code></td><td>Export all loaded agents</td></tr>
-<tr><td><code>--agent-slug SLUG</code></td><td>Export specific agent by slug</td></tr>
-<tr><td><code>--tools-only</code></td><td>Export only tools, not agent config</td></tr>
-<tr><td><code>--tool TOOLNAME</code></td><td>Export specific tool</td></tr>
-</table>
-```
-
-**Destination Options:**
-
-```html
-<table>
-<tr><th>Option</th><th>Description</th></tr>
-<tr><td><code>-o, --output FILE</code></td><td>Output file path</td></tr>
-<tr><td><code>--git-url URL</code></td><td>Git remote URL</td></tr>
-<tr><td><code>--git-branch BRANCH</code></td><td>Git branch</td></tr>
-<tr><td><code>--git-message MESSAGE</code></td><td>Commit message</td></tr>
-<tr><td><code>--git-push</code></td><td>Push after commit</td></tr>
-<tr><td><code>--git-tag TAG</code></td><td>Create git tag</td></tr>
-</table>
-```
-
-**Format Options:**
-
-```html
-<table>
-<tr><th>Option</th><th>Description</th></tr>
-<tr><td><code>--format FORMAT</code></td><td>Archive format: tar, tar.gz, zip</td></tr>
-<tr><td><code>--namespace NAMESPACE</code></td><td>Namespace for export (e.g., "team.project")</td></tr>
-<tr><td><code>--no-tools</code></td><td>Exclude tools from export</td></tr>
-<tr><td><code>--no-mcp</code></td><td>Exclude MCP servers from export</td></tr>
-</table>
-```
-
-**Examples:**
-
-```bash
-# Export to tar.gz
-agents-exe export --output ./my-agent.tar.gz
-
-# Export to git
-agents-exe export \
-  --git-url https://github.com/user/agents-repo \
-  --git-branch main \
-  --git-message "Update agent" \
-  --git-push
-
-# Export tools only
-agents-exe export --tools-only --output ./tools.tar.gz
-
-# Export specific agent
-agents-exe export --agent-slug my-agent --output ./agent.tar.gz
-
-# With namespace
-agents-exe export --namespace team-a.project-1 --output ./export.tar.gz
-```
-
-### import
-
-Import agent/tool configurations from archive or git.
-
-```bash
-agents-exe import [OPTIONS]
-```
-
-**Source Options:**
-
-```html
-<table>
-<tr><th>Option</th><th>Description</th></tr>
-<tr><td><code>-f, --from-file FILE</code></td><td>Import from archive file</td></tr>
-<tr><td><code>--git-url URL</code></td><td>Import from git URL</td></tr>
-<tr><td><code>--git-ref REF</code></td><td>Git ref (branch, tag, commit)</td></tr>
-<tr><td><code>--namespace NAMESPACE</code></td><td>Namespace to import from</td></tr>
-</table>
-```
-
-**Destination Options:**
-
-```html
-<table>
-<tr><th>Option</th><th>Description</th></tr>
-<tr><td><code>--to-current</code></td><td>Import to current directory</td></tr>
-<tr><td><code>--to PATH</code></td><td>Import to specific path</td></tr>
-<tr><td><code>--to-config-dir</code></td><td>Import to config directory</td></tr>
-<tr><td><code>--install-to-agent FILE</code></td><td>Install tools to agent's tool directory</td></tr>
-<tr><td><code>--install-to-tooldir DIR</code></td><td>Install tools to specific directory</td></tr>
-</table>
-```
-
-**Mode Options:**
-
-```html
-<table>
-<tr><th>Option</th><th>Description</th></tr>
-<tr><td><code>--overwrite</code></td><td>Overwrite existing files</td></tr>
-<tr><td><code>--merge</code></td><td>Merge with existing files</td></tr>
-<tr><td>(default)</td><td>Fail on conflict</td></tr>
-</table>
-```
-
-**List Options:**
-
-```html
-<table>
-<tr><th>Option</th><th>Description</th></tr>
-<tr><td><code>--list-namespaces</code></td><td>List available namespaces (git only)</td></tr>
-<tr><td><code>--list-tools</code></td><td>List available tools (git only)</td></tr>
-</table>
-```
-
-**Examples:**
-
-```bash
-# Import from archive
-agents-exe import --from-file ./agent.tar.gz
-
-# Import from git
-agents-exe import \
-  --git-url https://github.com/user/agents-repo \
-  --git-ref main
-
-# Import tools to agent
-agents-exe import \
-  --from-file ./tools.tar.gz \
-  --install-to-agent ./my-agent.json
-
-# Import with overwrite
-agents-exe import --from-file ./agent.tar.gz --overwrite
-
-# List namespaces
-agents-exe import --git-url https://github.com/user/repo --list-namespaces
-
-# Import specific namespace
-agents-exe import \
-  --git-url https://github.com/user/repo \
-  --namespace team-a.tools \
-  --to ./tools/
-```
+The `export` and `import` commands have been removed (issue &#35;339). Agent and tool configurations are plain files: copy them, or share them through git. See [export-import.md](/docs-export-import.html ).
 
 ### cowsay
 
@@ -1647,16 +1536,6 @@ agents-exe describe [OPTIONS]
 **Output:** JSON schema for tool calling.
 
 **Use case:** Integration with external systems that need to understand the agent's interface.
-
-### self-describe
-
-Output information about the agents-exe binary itself.
-
-```bash
-agents-exe self-describe
-```
-
-**Output:** Version, build info, and available commands.
 
 ## Configuration File
 
@@ -1777,11 +1656,8 @@ agents-exe run --agent-file ./my-assistant.json --prompt "Test"
 # 6. Start interactive session
 agents-exe tui --agent-file ./my-assistant.json
 
-# 7. Export for sharing
-agents-exe export --agent-file ./my-assistant.json --output ./my-assistant.tar.gz
-
-# 8. Import elsewhere
-agents-exe import --from-file ./my-assistant.tar.gz --to ./new-location/
+# 7. Share it: agent and tool files are plain files (see export-import.md)
+cp -r ./my-assistant.json ./tools ./shared-agents/
 ```
 
 ### Multi-Agent Setup

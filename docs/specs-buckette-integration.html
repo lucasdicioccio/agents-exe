@@ -1,0 +1,934 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html"><meta property="og:description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="article:published_time" content="2026-12-09T23:10:56Z"><meta name="article:modified_time" content="2026-12-09T23:10:56Z"><meta name="ks:article_json" content="/agents-exe/json/specs-buckette-integration.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/specs-buckette-integration.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-09T23:10:56Z","datePublished":"2026-12-09T23:10:56Z","description":"Status: proposal, 2026-11-23, asked for by the owner in the project chat;","headline":"Spec: optional buckette integration (a fleet of agents under one budget)","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="search-box" data-base-path="/agents-exe"><script type="text/javascript" src="/agents-exe/js/search-box.js" async></script></div></nav><div class="main"><article><header class="heading"><h1>Spec: optional buckette integration (a fleet of agents under one budget)</h1><p>On <span>Wed, 09 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 5575 words, 11 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/specs-async-tool-calls-progress.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">7/18</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/specs-os-as-standalone-server.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/buckette-integration.md"><code>todos/buckette-integration.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<h2 id="spec-optional-buckette-integration-a-fleet-of-agents-under-one-budget">Spec: optional buckette integration (a fleet of agents under one budget)</h2>
+<p>Status: proposal, 2026-11-23, asked for by the owner in the project chat;
+revised 2026-11-24 with the owner’s answers (see “Decisions (2026-11-24)”).
+Nothing here is implemented. The whole mechanism is <strong>optional and off by
+default</strong>: an agent description without a <code>budget</code> field, run by a process
+without buckette configuration, behaves exactly as today (§8).</p>
+<h3 id="goal">Goal</h3>
+<p>Run a <strong>fleet of agents-exe agents</strong> (one-shot runs from cron, TUI sessions,
+<code>agents-exe-server</code> sessions, their helper agents and their tools) under
+buckette budgets, using the three mechanisms buckette describes for
+token-maxxers and for workflow systems:</p>
+<ol>
+<li><strong>Reporting.</strong> Every agent tells buckette what it used (turns, tokens,
+money, tool resources), with enough metadata to break the usage down by
+agent, session, model or tool. Nothing is refused.
+</li>
+<li><strong>Reservation.</strong> A run holds what it expects to use <em>before</em> it starts,
+keeps and grows the hold while it runs, and settles what it really used
+when it ends. A run that does not fit is told before it starts, not
+halfway through.
+</li>
+<li><strong>Protected classes.</strong> Each agent spends as a class (<code>interactive</code>,
+<code>batch</code>…). The bucket keeps a floor under the share that lower classes
+must not take, so a batch fleet cannot use up what chat needs.
+</li>
+</ol>
+<p>The three things the owner listed are framed in those terms:</p>
+<table>
+<tr><th>Asked for</th><th>Here</th></tr>
+<tr><td>(a) monitor or gate turns and tokens</td><td>reporting per completion (§3); the run reservation, its grows and its refusals (§4); under a class (§5)</td></tr>
+<tr><td>(b) tools report, reserve, consume resources, declared in the tool description</td><td>the same reporting and reservation, per call, declared in <code>describe</code>, in an MCP tool's <code>_meta</code> (<code>buckette/resources</code>), or by the agent (§6)</td></tr>
+<tr><td>(c) sub-agents with a delegated budget</td><td>a share carved out of the caller's hold; a reservation of its own for a child of a lower class; or a real child bucket for a child that runs elsewhere (§7)</td></tr>
+</table>
+<p>Adoption follows buckette’s own three steps for workflows: <strong>monitored</strong>
+(<code>mode: &quot;report&quot;</code>, every dimension in reporting mode), <strong>controlled</strong>
+(<code>mode: &quot;reserve&quot;</code>, dimensions switched to locking, classes declared),
+<strong>scheduled</strong> (refills and floors that release over the period: configured
+in buckette, agents-exe only has to wait well, §4.4). Each step keeps what
+the previous one gave, and an agent description changes by one field between
+the first two.</p>
+<p>Non-goals: agents-exe never creates credit, never changes a dimension’s mode
+or a class declaration during a run, never receives webhooks (no public
+callback URL: no <code>Async</code> mode), and does not use claims, auctions, transfers
+or receipts.</p>
+<h3 id="references">References</h3>
+<ul>
+<li><strong>The tenant guide</strong> is the reference for every integration point in this
+document. Each tenant serves it at <code>/docs/llm.md</code> on its own host (the one
+read for this spec: <code>https://euw1-tpm52cdn-tomme.api.buckette.co/docs/llm.md</code>),
+with <code>/openapi.json</code> and <code>/help/&lt;topic&gt;</code> (<code>reservations</code>, <code>classes</code>,
+<code>delegation</code>) beside it. Field names below were checked against that
+<code>/openapi.json</code> on 2026-11-23.
+</li>
+<li><strong>The console guide</strong>, <code>https://console-api.buckette.co/docs/llm.md</code>, is
+used for one thing only: setting the integration up and checking it
+(§2.4). agents-exe never calls the console API during a run.
+</li>
+<li>buckette’s pages for the two audiences this spec follows:
+<code>https://www.buckette.co/for-token-maxxers.html</code> (the pacer: hold, grow,
+settle; a floor under the share you must not lose) and
+<code>https://www.buckette.co/for-workflows.html</code> (monitored, controlled,
+scheduled), and the post
+<code>https://www.buckette.co/blog-monitoring-to-strategy.html</code>.
+</li>
+<li>In this repository: <code>System.Agents.Base</code> (<code>Agent</code>, <code>ToolCallPolicyConfig</code>,
+<code>WrapperMatch</code>), <code>System.Agents.Session.Step</code> (the conversation loop),
+<code>System.Agents.LLMs.OpenAI</code> (<code>TokenUsage</code>), <code>System.Agents.Session.Types</code>
+(<code>Decorator</code>, <code>ToolCallDisposition</code>, <code>StepByteUsage</code>, <code>SessionStatus</code>),
+<code>System.Agents.Tools.ScriptTypes</code>/<code>ScriptRuntime</code> (bash tools v2,
+<code>todos/bash-tools-v2.md</code>, <code>documentation/binary-tool.md</code>),
+<code>System.Agents.Tools.Secrets</code> (<code>SecretSource</code>), <code>System.Agents.AgentTree</code>
+(helper agents as tools), <code>documentation/agents-server.md</code>.
+</li>
+</ul>
+<h3 id="1-the-buckette-surface-used">1. The buckette surface used</h3>
+<ul>
+<li>A <strong>bucket</strong> has named <strong>dimensions</strong> (<code>turns</code>, <code>tokens</code>, <code>usd</code>,
+<code>browser_slots</code>…). A dimension is <code>Reporting</code> (never refuses, may go
+negative), <code>Locking</code> (a use that does not fit is refused) or
+<code>MeteredOverage</code>. <strong>The mode belongs to the dimension, not to the
+request:</strong> going from monitored to controlled is a change in buckette.
+</li>
+<li><strong>Report:</strong> <code>POST /buckets/:id/consume</code> <code>{&quot;crAmounts&quot;, &quot;crMode&quot;, &quot;crClass&quot;, &quot;crIdempotencyKey&quot;, &quot;crMetadata&quot;}</code> answers <code>ConsumeSuccess</code>
+(<code>coConsumed</code>, <code>coRemaining</code>) or <code>ConsumeShortfall</code> (<code>coShortfall</code>,
+<code>coAvailable</code>, <code>coEta</code>, <code>coProtection</code>). <code>crMode</code> <code>Partial</code> never fails;
+<code>Strict</code> is all or nothing. <code>POST /buckets/:id/check</code> asks without
+spending.
+</li>
+<li><strong>Reserve:</strong> <code>POST /buckets/:id/reservations</code> <code>{&quot;rrvAmounts&quot;, &quot;rrvClass&quot;, &quot;rrvExpiresAt&quot;, &quot;rrvTransactionId&quot;, &quot;rrvMetadata&quot;}</code> answers
+<code>ReserveSuccess</code> (<code>rsReservation.rvId</code>, <code>rvExpiresAt</code>) or
+<code>ReserveShortfall</code> (<code>roShortfall</code>, <code>roAvailable</code>, <code>roProtection</code>). Then
+<code>.../reservations/:rid/grow</code> <code>{&quot;grqAmounts&quot;, &quot;grqTransactionId&quot;}</code> (checked
+like a new reservation, all or nothing), <code>.../refresh</code> <code>{&quot;rfrExpiresAt&quot;}</code>,
+<code>.../commit</code> <code>{&quot;crqAmounts&quot;, &quot;crqMetadata&quot;}</code> (spends at most what is held,
+frees the rest; zero gives a dimension back whole) and <code>.../release</code>. A
+hold with an expiry frees itself when its holder dies; a bucket’s
+reservation policy can cap that lifetime.
+</li>
+<li><strong>Classes:</strong> a bucket declares classes with a floor per dimension
+(<code>PUT /buckets/:id/class-config</code>, an admin’s job). A consume, check or
+reserve of a class succeeds only if what it leaves available stays at or
+above the floor; the floor can release (<code>linear</code>, <code>step</code>) as the next
+refill approaches. The outcome carries <code>coProtection</code>/<code>roProtection</code>
+<code>{&quot;cpClass&quot;, &quot;cpFloor&quot;, &quot;cpProtected&quot;}</code>: <code>cpProtected: true</code> means the
+balance would have served the request and the floor held it back. A key
+can be limited to classes (<code>cakreClasses</code>), which is what makes a class
+binding. Errors: <code>400 unknown_class</code>, <code>400 class_required</code>,
+<code>403 class_not_allowed</code>. <strong>Classes are not inherited by a split child, a
+split applies no floor, and a class-limited key cannot split</strong>
+(<code>403 class_limited_key</code>).
+</li>
+<li><strong>Delegation:</strong> <code>POST /buckets/:id/split</code> <code>{&quot;srAllocation&quot;, &quot;srIdempotencyKey&quot;, &quot;srMetadata&quot;, &quot;srExpiresAt&quot;}</code> carves a child bucket
+(<code>srChildId</code>); <code>POST /buckets/:child/reclaim</code> <code>{&quot;rrMode&quot;, &quot;rrCascade&quot;}</code>
+returns it; <code>POST /api-keys</code> with <code>cakreBucketId</code> mints a key confined to
+the child, deactivated by the reclaim.
+</li>
+<li><strong>Reading back:</strong> <code>GET /buckets/pacing</code>, <code>GET /buckets/:id/consume-breakdown?key=&lt;metadata key&gt;</code>, <code>POST /buckets/:id/eta</code>, the per-period ledger, the event log.
+</li>
+<li>Errors are <code>{&quot;errCode&quot;, &quot;errMessage&quot;, &quot;errDetails&quot;}</code>; some are about the
+tenant, not the call (<code>403 tenant_on_hold</code>, <code>410 tenant_moved</code>,
+<code>429 rate_limited</code>), and <code>wrong_key_kind</code> says a console key (<code>cpk_...</code>)
+was sent to a tenant, or a tenant key (<code>bk_...</code>) to the console.
+</li>
+</ul>
+<h3 id="2-the-fleet-and-its-configuration">2. The fleet, and its configuration</h3>
+<h4 id="21-one-allowance-many-agents">2.1 One allowance, many agents</h4>
+<p>The model this spec is built for:</p>
+<pre><code>tenant
+└── fleet bucket  &quot;agents: weekly allowance&quot;       dimensions: turns, tokens, usd
+      classes: interactive {}                      (no floor: may spend everything)
+               batch       {tokens: floor 400000, release linear}
+               backfill    {tokens: floor 800000, release step}
+      refilled weekly (buckette's schedule)
+      ├── consumed by  tui sessions          class interactive
+      ├── consumed by  agents-exe-server     class interactive
+      ├── consumed by  nightly one-shots     class batch
+      └── consumed by  re-indexing agent     class backfill
+</code></pre>
+<p>Every agent of the fleet spends from the <strong>same bucket</strong>, each as its class,
+each run under its own reservation. That is what lets the floors work: they
+compare one class’s request with what the whole allowance has left. A fleet
+may of course have several such buckets (one per team, per provider
+allowance, per customer); an agent names the one it spends from.</p>
+<h4 id="22-process-level-connection-and-credentials">2.2 Process level: connection and credentials</h4>
+<p>In <code>agents-exe.cfg.json</code>, or as flags that win over it:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;agentsDirectories&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;./agents/&quot;</span><span class="ot">]</span><span class="fu">,</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;buckette&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;url&quot;</span><span class="fu">:</span> <span class="st">&quot;https://euw1-tpm52cdn-tomme.api.buckette.co&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;key&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;ApiKeySource&quot;</span><span class="fu">,</span> <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="st">&quot;buckette&quot;</span><span class="fu">},</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;bucket&quot;</span><span class="fu">:</span> <span class="st">&quot;5f0c...&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;class&quot;</span><span class="fu">:</span> <span class="st">&quot;batch&quot;</span><span class="fu">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;agentClasses&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;re-index&quot;</span><span class="fu">:</span> <span class="st">&quot;backfill&quot;</span><span class="fu">,</span> <span class="dt">&quot;web-search&quot;</span><span class="fu">:</span> <span class="st">&quot;batch&quot;</span><span class="fu">},</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;labels&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;fleet&quot;</span><span class="fu">:</span> <span class="st">&quot;nightly&quot;</span><span class="fu">,</span> <span class="dt">&quot;host&quot;</span><span class="fu">:</span> <span class="st">&quot;worker-3&quot;</span><span class="fu">},</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;onUnreachable&quot;</span><span class="fu">:</span> <span class="st">&quot;closed&quot;</span><span class="fu">,</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;timeoutMs&quot;</span><span class="fu">:</span> <span class="dv">2000</span><span class="fu">,</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;retries&quot;</span><span class="fu">:</span> <span class="dv">1</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>  <span class="fu">}</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p>Flags: <code>--buckette-url URL</code>, <code>--buckette-key ID</code> (an id in the <code>--api-keys</code>
+file), <code>--budget-bucket BUCKET</code>, <code>--budget-class CLASS</code>,
+<code>--budget-on-unreachable open|closed</code>, <code>--budget-dry-run</code> (§8.3),
+<code>--no-budget</code> (§8.1), <code>--agent-class SLUG=CLASS</code> (repeatable, as
+<code>agentClasses</code>). They are global to the process, like <code>--envdir-root</code>,
+and shared by <code>agents-exe-server</code>, which adds <code>--owner-budget OWNER=BUCKET[:CLASS]</code> (repeatable, needs <code>--auth-tokens</code>) in the spirit of
+<code>--owner-api-keys</code>.</p>
+<p><strong>The class is process configuration only</strong> (decision Q12). It is a
+deployment fact, not agent behaviour: the same agent file is <code>interactive</code>
+in a TUI and <code>batch</code> under cron. Agent files carry no class, and a <code>class</code>
+key in a <code>budget</code> field is a load error that points here. The
+<strong>class-limited key is the single source of truth</strong>: it says which classes
+this machine may spend as, and buckette enforces it (<code>403 class_not_allowed</code>). The settings above only choose among the classes the
+key allows:</p>
+<ul>
+<li>A key limited to exactly one class needs nothing else: <code>class</code> may be
+left out, no class is sent, and buckette applies the key’s class. If
+<code>class</code> is set it must be that class.
+</li>
+<li>A key that allows several classes (a server with sessions of several
+grades, or children of a lower class, §7.2) needs <code>class</code> (the default
+for every run) and <code>agentClasses</code> (a class per agent slug, for the agents
+that differ). Each named class must be one the key allows. A slug has
+one class per process, wherever that agent runs: a helper that should
+spend as its caller in one place and as <code>batch</code> in another is given a
+second slug (decision Q16).
+</li>
+<li>A key with no class limit (one trust domain) works the same way, but
+nothing outside the process checks the choice (§5).
+</li>
+</ul>
+<p><code>check --probe</code> compares every configured class with the key’s
+<code>akiClasses</code> before any run (§2.4); at run time a mismatch is a
+configuration error, never a shortfall.</p>
+<p><strong>Credentials.</strong> <code>key</code> is a <code>SecretSource</code>: <code>ApiKeySource</code> (an entry of the
+<code>--api-keys</code> file, the default way), <code>FileSystem</code>, <code>EnvVar</code> or <code>Command</code>.
+<strong><code>Given</code> (an inline value) is refused at load</strong>, and no flag takes the key
+itself. An agent description never contains or names a key. The key is a
+tenant key (<code>bk_...</code>) with <code>ScopeConsume</code> and <code>ScopeRead</code>; nothing at run
+time needs <code>ScopeAdmin</code> or <code>ScopeRefill</code>. The recommended fleet key is
+confined to the fleet bucket (<code>cakreBucketId</code>) and, for a batch fleet,
+<strong>limited to its class</strong> (<code>cakreClasses: [&quot;batch&quot;]</code>): the machine then
+cannot present itself as <code>interactive</code> whatever its agent files say. The key
+never appears in logs, traces, session files, tool environments or tool
+results; the <code>Authorization</code> header is redacted by the HTTP logger.</p>
+<h4 id="23-agent-level-the-budget-field">2.3 Agent level: the <code>budget</code> field</h4>
+<p>One new optional field on <code>Agent</code>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;nightly-digest&quot;</span><span class="fu">,</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;budget&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;reserve&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;report&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;...&quot;</span><span class="fu">:</span> <span class="st">&quot;§3&quot;</span> <span class="fu">},</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;run&quot;</span><span class="fu">:</span>    <span class="fu">{</span> <span class="dt">&quot;...&quot;</span><span class="fu">:</span> <span class="st">&quot;§4&quot;</span> <span class="fu">},</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;tools&quot;</span><span class="fu">:</span>  <span class="fu">{</span> <span class="dt">&quot;...&quot;</span><span class="fu">:</span> <span class="st">&quot;§6&quot;</span> <span class="fu">},</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;delegation&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;...&quot;</span><span class="fu">:</span> <span class="st">&quot;§7&quot;</span> <span class="fu">}</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">}</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><table>
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>mode</code></td><td><code>"report"</code> (default): reporting only, nothing is ever refused. <code>"reserve"</code>: runs and gated tool calls take reservations.</td></tr>
+<tr><td><code>bucket</code></td><td>Optional: <code>{"id": "..."}</code> or <code>{"param": "name"}</code> (an agent parameter, <code>todos/tool-partial-application.md</code>). Absent: the process's bucket. A bucket id is not a secret.</td></tr>
+</table>
+<p>There is no <code>class</code> field (§2.2, decision Q12).</p>
+<p>Precedence for the bucket: a helper agent called under §7 uses what its
+caller gives it; else the agent’s own; else <code>--owner-budget</code>; else the
+process’s. An agent that needs a bucket and finds none fails to load (§8.1).</p>
+<p>Precedence for the class of a run, all of it process configuration: a
+helper carved from its caller’s hold spends as its caller (§7.1), and a
+helper given a lower class of its own uses that class (§7.2); otherwise, on
+the server, the owner’s <code>--owner-budget</code> class; else <code>agentClasses[slug]</code>;
+else <code>class</code>; else none is sent, and buckette applies the key’s single
+class or the bucket’s <code>default_class</code>.</p>
+<p>Dimension names in <code>budget</code> are dimension names of that bucket.</p>
+<h4 id="24-setting-up-and-checking">2.4 Setting up and checking</h4>
+<p><strong>Setting up</strong> is an operator’s task, done once per fleet, and it is where
+the console guide applies. The documentation page that ships with slice 1
+gives it as a runbook:</p>
+<ol>
+<li>On the console (<code>https://console-api.buckette.co</code>, a <code>cpk_...</code> key from
+the Console’s Account tab or the device flow: <code>POST /auth/device/start</code>,
+a person approves the code, <code>POST /auth/device/token</code>): <code>GET /me</code> is
+<code>active</code>, <code>GET /tenants/plan-options</code> has a plan with <code>poiRemaining &gt; 0</code>,
+<code>POST /tenants</code> returns <code>ctrExternalUrl</code> (the <code>buckette.url</code> above) and
+<code>ctrAdminApiKey</code> (shown once).
+</li>
+<li>On the tenant, with the admin key: create the fleet bucket with its
+dimensions <strong>in <code>Reporting</code> mode first</strong>, a title and labels
+(<code>buckette/bucket-title</code>, <code>buckette/labels</code>); later its refill schedule,
+its reservation policy (a default and a maximum hold lifetime) and its
+<code>class-config</code>.
+</li>
+<li>Mint the fleet’s run-time key: <code>POST /api-keys</code> with <code>ScopeConsume</code>,
+<code>ScopeRead</code>, <code>cakreBucketId</code>, and <code>cakreClasses</code> where wanted. Put it in
+the <code>--api-keys</code> file under the id <code>buckette.key</code> names. The admin key
+is not given to agents-exe.
+</li>
+</ol>
+<p><code>agents-exe budget init</code> (the last slice, optional, Q9) automates steps 2
+and 3 from an admin key given as a <code>SecretSource</code>. Step 1 stays with a
+person: creating tenants and accepting plans is an account owner’s act.</p>
+<p><strong>Checking.</strong> Plain <code>agents-exe check</code> validates syntax and references
+(decorators, maps, delegation slugs, <code>Given</code> refused). <code>agents-exe check --probe</code> also asks the tenant, spending nothing (<code>GET</code>, <code>/check</code> and <code>/eta</code>
+only):</p>
+<table>
+<tr><th>Probe</th><th>Failure it names</th></tr>
+<tr><td><code>GET /health</code>, then an authenticated read</td><td>unreachable; <code>wrong_key_kind</code> ("a console key was configured where a tenant key is needed"); <code>401</code>; <code>tenant_on_hold</code> with its reason; <code>tenant_moved</code></td></tr>
+<tr><td>the key's scopes and limits</td><td>missing <code>ScopeConsume</code>; a key that is not confined to a bucket (warning); a key with no class limit (warning: classes are then whatever the process says); every configured class (<code>class</code>, <code>agentClasses</code>, <code>--owner-budget</code>) against the key's <code>akiClasses</code> (<code>class_not_allowed</code> before any run)</td></tr>
+<tr><td>each agent's bucket</td><td>not found; a named dimension missing</td></tr>
+<tr><td>modes</td><td>a warning for <code>mode: "reserve"</code> on a <code>Reporting</code> dimension (it will never refuse) and for <code>mode: "report"</code> on a <code>Locking</code> one (reports may be clamped)</td></tr>
+<tr><td>classes</td><td>a configured class is not declared on the bucket (<code>unknown_class</code>); a class with a <code>linear</code>/<code>step</code> floor on a bucket without a schedule; a helper given a class of its own that is not lower than the class of every caller that may delegate to it (§7.2)</td></tr>
+<tr><td>reservation policy</td><td>none on the bucket: a crashed run's hold relies only on the expiry agents-exe sets (warning)</td></tr>
+</table>
+<p><code>check --probe --json</code> prints the same as data, for a fleet’s deployment
+pipeline. The console is consulted only by a person following the messages
+(<code>tenant_on_hold: overdue_invoice</code> is settled in the Console).</p>
+<h3 id="3-reporting">3. Reporting</h3>
+<p>A <strong>turn</strong> is one LLM completion request. After each one, agents-exe
+reports what the provider says it cost:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="st">&quot;report&quot;</span><span class="er">:</span> <span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;turns&quot;</span><span class="fu">:</span>  <span class="st">&quot;turns&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;total&quot;</span><span class="fu">:</span> <span class="st">&quot;tokens&quot;</span><span class="fu">},</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;cost&quot;</span><span class="fu">:</span>   <span class="fu">{</span> <span class="dt">&quot;dimension&quot;</span><span class="fu">:</span> <span class="st">&quot;usd&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>              <span class="dt">&quot;perMillion&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;prompt&quot;</span><span class="fu">:</span> <span class="fl">3.0</span><span class="fu">,</span> <span class="dt">&quot;completion&quot;</span><span class="fu">:</span> <span class="fl">15.0</span><span class="fu">,</span> <span class="dt">&quot;cached&quot;</span><span class="fu">:</span> <span class="fl">0.3</span><span class="fu">}</span> <span class="fu">},</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;metadata&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;project&quot;</span><span class="fu">:</span> <span class="st">&quot;digest&quot;</span><span class="fu">}</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p><code>tokens</code> maps what <code>TokenUsage</code> carries (<code>prompt</code>, <code>completion</code>, <code>total</code>,
+<code>cached</code>, <code>thinking</code>) to dimensions; <code>{&quot;prompt&quot;: &quot;tokens_in&quot;, &quot;completion&quot;: &quot;tokens_out&quot;}</code> is as valid. <code>cost</code> derives money from the same usage. Every
+part is optional. When a provider returns no <code>usage</code>, the amount is
+estimated from byte counts (<code>StepByteUsage</code>, bytes / 4) and flagged (Q4).</p>
+<p>In <code>mode: &quot;report&quot;</code>, one request per completion:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="er">POST</span> <span class="er">/buckets/&lt;b&gt;/consume</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;crAmounts&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;turns&quot;</span><span class="fu">:</span> <span class="dv">1</span><span class="fu">,</span> <span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">5321</span><span class="fu">,</span> <span class="dt">&quot;usd&quot;</span><span class="fu">:</span> <span class="fl">0.021</span><span class="fu">},</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;crMode&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;Partial&quot;</span><span class="fu">},</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;crClass&quot;</span><span class="fu">:</span> <span class="st">&quot;batch&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;crIdempotencyKey&quot;</span><span class="fu">:</span> <span class="st">&quot;&lt;sessionId&gt;:&lt;turnId&gt;:llm&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;crMetadata&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;agent&quot;</span><span class="fu">:</span> <span class="st">&quot;nightly-digest&quot;</span><span class="fu">,</span> <span class="dt">&quot;session&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span><span class="fu">,</span> <span class="dt">&quot;model&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span><span class="fu">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>                 <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;llm&quot;</span><span class="fu">,</span> <span class="dt">&quot;fleet&quot;</span><span class="fu">:</span> <span class="st">&quot;nightly&quot;</span><span class="fu">,</span> <span class="dt">&quot;host&quot;</span><span class="fu">:</span> <span class="st">&quot;worker-3&quot;</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>                 <span class="dt">&quot;project&quot;</span><span class="fu">:</span> <span class="st">&quot;digest&quot;</span><span class="fu">}</span> <span class="fu">}</span></span></code></pre></div></div><ul>
+<li><code>Partial</code>, because a report must never fail. On a <code>Reporting</code> dimension
+the amount always lands in full. On a <code>Locking</code> dimension that is short,
+or held back by the class’s floor, buckette takes what it may and the
+difference is traced as <code>budget.overrun</code> (with <code>protected: true</code> when
+<code>coProtection.cpProtected</code> says the floor did it). The work was already
+done; reporting does not pretend otherwise.
+</li>
+<li>The metadata is the fleet’s breakdown: <code>GET /buckets/&lt;b&gt;/consume-breakdown?key=agent</code> (or <code>session</code>, <code>model</code>, <code>host</code>,
+<code>kind</code>, <code>tool</code>, or any key of <code>report.metadata</code> and <code>buckette.labels</code>)
+works with nothing declared first. It stays under buckette’s 1 KiB cap;
+agents-exe truncates its own values, never the caller’s keys.
+</li>
+<li>Reports are sent off the loop’s path, in order per session, flushed
+before the process exits. A session never slows down or stops because of
+reporting, and never notices buckette being away (§8.2).
+</li>
+</ul>
+<p>This alone is the <strong>monitored</strong> stage: dashboards, per-period ledger,
+overflow alerts and pacing are all buckette’s, fed by these calls.</p>
+<h3 id="4-reservation-the-run-as-a-paced-unit">4. Reservation: the run as a paced unit</h3>
+<p>In <code>mode: &quot;reserve&quot;</code> the unit is the <strong>run</strong>: from the moment a session
+becomes runnable (a user message, a one-shot start, a resume, a helper call)
+until it next idles (final answer, pause, stop, failure).</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="st">&quot;run&quot;</span><span class="er">:</span> <span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;hold&quot;</span><span class="fu">:</span>  <span class="fu">{</span><span class="dt">&quot;turns&quot;</span><span class="fu">:</span> <span class="dv">20</span><span class="fu">,</span> <span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">200000</span><span class="fu">},</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;grow&quot;</span><span class="fu">:</span>  <span class="fu">{</span><span class="dt">&quot;turns&quot;</span><span class="fu">:</span> <span class="dv">10</span><span class="fu">,</span> <span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">100000</span><span class="fu">},</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;max&quot;</span><span class="fu">:</span>   <span class="fu">{</span><span class="dt">&quot;turns&quot;</span><span class="fu">:</span> <span class="dv">60</span><span class="fu">,</span> <span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">800000</span><span class="fu">},</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;ttlSeconds&quot;</span><span class="fu">:</span> <span class="dv">900</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;wrapUp&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;turns&quot;</span><span class="fu">:</span> <span class="dv">1</span><span class="fu">,</span> <span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">6000</span><span class="fu">},</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;onRefused&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;atStart&quot;</span><span class="fu">:</span> <span class="st">&quot;stop&quot;</span><span class="fu">,</span> <span class="dt">&quot;midRun&quot;</span><span class="fu">:</span> <span class="st">&quot;degrade&quot;</span><span class="fu">,</span> <span class="dt">&quot;waitSeconds&quot;</span><span class="fu">:</span> <span class="dv">0</span><span class="fu">}</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><h4 id="41-hold-before-the-run">4.1 Hold before the run</h4>
+<p>Before the first completion: <code>POST /buckets/&lt;b&gt;/reservations</code> with
+<code>rrvAmounts = hold</code>, <code>rrvClass</code>, <code>rrvExpiresAt = now + ttlSeconds</code>,
+<code>rrvTransactionId = &quot;&lt;sessionId&gt;:run:&lt;n&gt;&quot;</code> and the metadata of §3.</p>
+<ul>
+<li><code>ReserveSuccess</code>: the run starts. The reservation id is stored in the
+session (a new optional <code>budget</code> object in the session file), so a
+restarted process settles the same hold instead of taking another.
+</li>
+<li><code>ReserveShortfall</code>: the run does not start, and nothing was spent
+(§4.4). This is the point of the pacer: a run that does not fit is told
+before it starts.
+</li>
+</ul>
+<p>Only dimensions named in <code>hold</code> are held. Dimensions that <code>report</code> maps but
+<code>hold</code> does not are reported per completion exactly as in §3: buckette’s
+“lock one dimension, report another” (hold <code>tokens</code>, report <code>usd</code>).</p>
+<h4 id="42-keep-and-grow-while-it-runs">4.2 Keep and grow while it runs</h4>
+<ul>
+<li><strong>Local account.</strong> Each completion is debited from the hold in memory: no
+request per turn. A run costs one reserve, a few refreshes and grows, and
+one commit, whatever its length.
+</li>
+<li><strong>Refresh.</strong> At half the hold’s lifetime, <code>.../refresh</code> pushes
+<code>rfrExpiresAt</code> to <code>now + ttlSeconds</code> (buckette clamps it to the bucket’s
+policy). A process that dies stops refreshing and the hold frees itself.
+</li>
+<li><strong>Grow.</strong> Before a completion, if what is left of the hold (minus
+<code>wrapUp</code>) is less than the next turn’s estimate (the previous completion’s
+total tokens plus a margin, since a prompt only grows; one turn),
+<code>.../grow</code> asks for <code>grow</code> more, with <code>grqTransactionId = &quot;&lt;sessionId&gt;:run:&lt;n&gt;:grow:&lt;k&gt;&quot;</code>. A grow is checked like a new reservation,
+under the class’s floor <strong>of that moment</strong>, and is all or nothing. <code>max</code>
+bounds what a run may ever hold; reaching it is treated as a refused grow.
+</li>
+<li>A refused grow is §4.4, <code>midRun</code>.
+</li>
+</ul>
+<h4 id="43-settle-what-was-used">4.3 Settle what was used</h4>
+<p>When the run ends, <strong>however it ends</strong>: one <code>.../commit</code> with <code>crqAmounts</code>
+= what the run really used per held dimension, and <code>crqMetadata</code> (agent,
+session, model, turns, the end reason). The rest of the hold returns to the
+allowance; a run that used nothing commits zero. If real usage exceeded the
+hold (the last turn’s estimate was low), the hold is committed in full and
+the excess is reported <code>Partial</code> as in §3, a <code>budget.overrun</code> if it does not
+fit: a reservation bounds a run to its hold plus one turn’s estimate error.
+On a <code>MeteredOverage</code> dimension the commit names the real amount, as
+buckette allows.</p>
+<p>A long interactive session is many runs, each settled when the model
+answers, so its usage reaches the ledger as it goes. A single very long run
+is settled only at its end, and a crash loses its unsettled usage with its
+hold (the hold expires, uncommitted). <code>&quot;settleEvery&quot;: N</code> (turns) commits and
+re-reserves on the way for runs where that matters (Q6).</p>
+<h4 id="44-when-buckette-says-no">4.4 When buckette says no</h4>
+<p>A refusal carries the short dimensions, what is available, an ETA when
+buckette can compute one (<code>coEta</code>, or <code>POST /buckets/:id/eta</code> with
+<code>etqClass</code>), and whether a floor did it. agents-exe keeps the two cases
+apart everywhere (traces, messages, pause reasons):</p>
+<ul>
+<li><code>exhausted</code>: the allowance does not have it.
+</li>
+<li><code>protected</code> (<code>roProtection.cpProtected: true</code>): the allowance has it, and
+it is being kept for a higher class. <strong>This is the system working</strong>, not
+an incident; the ETA is when the floor releases or the bucket refills.
+</li>
+</ul>
+<p><code>onRefused.waitSeconds</code> applies first in both cases: agents-exe retries the
+reserve or grow until then, sleeping until the ETA when there is one. That
+is all the <strong>scheduled</strong> stage asks of agents-exe: a batch run started
+early waits for the floor’s release instead of failing. Then:</p>
+<table>
+<tr><th>Action</th><th><code>atStart</code></th><th><code>midRun</code></th></tr>
+<tr><td><code>stop</code> (default)</td><td>The run does not start. The session is saved <code>StatusPaused</code> with reason <code>budget_exhausted</code> or <code>budget_protected</code>, the dimensions and the ETA. A later resume asks again. One-shot commands exit 75 (<code>EX_TEMPFAIL</code>, Q7) and print the ETA: a cron job or a workflow engine can reschedule on it.</td><td>The run stops before the next completion and settles (§4.3); same status and reason. Nothing is lost: the session resumes where it was.</td></tr>
+<tr><td><code>ask</code></td><td>As <code>stop</code>, plus a question to whoever drives the session (TUI prompt, server event with <code>needsDecision</code>): <strong>retry</strong>, <strong>run unreserved for N turns</strong> (reporting only, the decision and its author recorded in the session), or <strong>stop</strong>. Where nobody can answer, <code>stop</code>.</td><td>Same.</td></tr>
+<tr><td><code>degrade</code></td><td>Not available (nothing is held to wrap up with): <code>stop</code>.</td><td>One last <strong>wrap-up</strong> completion, paid by the <code>wrapUp</code> part of the hold that ordinary turns never touch: no tools offered, a system note saying the budget is exhausted and asking for a final answer from what is known. Then settle and <code>stop</code>.</td></tr>
+</table>
+<p>agents-exe never tops a bucket up. A cheaper-model fallback is not in the
+first version (Q5).</p>
+<h3 id="5-protected-classes-across-the-fleet">5. Protected classes across the fleet</h3>
+<p>What classes ask of agents-exe is small, and it is everywhere:</p>
+<ul>
+<li><strong>Name the class on every request</strong> that can be refused or clamped:
+<code>crClass</code> on consume and check, <code>rrvClass</code> on reserve (a grow and a commit
+inherit the hold’s class). §2.2 and §2.3 say where the class comes from:
+the process, never the agent file.
+</li>
+<li><strong>Treat <code>protected</code> as its own outcome</strong> (§4.4), with its own trace, pause
+reason and exit message, so that a fleet operator reading “batch refused”
+does not conclude the allowance is too small. buckette’s shortfall
+statistics make the same distinction (<code>reason: &quot;protected&quot;</code>).
+</li>
+<li><strong>Fail loudly on class errors.</strong> <code>unknown_class</code>, <code>class_required</code> and
+<code>class_not_allowed</code> are configuration errors, caught by <code>check --probe</code>
+and reported as such at run time; they are never treated as shortfalls,
+never waited on.
+</li>
+<li><strong>Keep the fleet on the bucket that declares the classes.</strong> A split child
+has no classes and a split applies no floor, so a per-run or per-sub-agent
+child bucket would take the protected share out from under the floor.
+This is why the run’s budget is a <strong>reservation on the fleet bucket</strong>
+(§4), and why delegation carves from the caller’s hold, or, for a child
+of a lower class, takes a reservation of its own on the same bucket (§7),
+rather than splitting.
+</li>
+<li><strong>Let the key bind it.</strong> The process chooses the class among those its
+key allows (§2.2); an agent file cannot name one at all. A process
+misconfigured as <code>interactive</code> on a batch machine is refused by buckette
+(<code>403 class_not_allowed</code>). Without a class-limited key, the class is what
+the process says it is, which is enough inside one trust domain and not
+across teams.
+</li>
+</ul>
+<p>Declaring classes and floors is the bucket owner’s job, in buckette, with
+buckette’s own help (<code>GET /buckets/:id/class-floor-suggestion</code>, fed by the
+per-class ledger these reports fill). A typical fleet: <code>interactive</code> for
+sessions a person waits on (TUI, server), <code>batch</code> for scheduled one-shots,
+<code>backfill</code> for work that may take only what would otherwise be lost at the
+reset.</p>
+<h3 id="6-tools-the-same-two-mechanisms-per-call">6. Tools: the same two mechanisms, per call</h3>
+<h4 id="61-what-a-tool-declares-resources-in-describe">6.1 What a tool declares: <code>resources</code> in <code>describe</code></h4>
+<p>A bash tool (protocol 2) may add <code>resources</code> to its <code>describe</code> document. The
+names are <strong>the tool’s own</strong>; a tool knows nothing about buckette, buckets,
+classes or keys.</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;protocol&quot;</span><span class="fu">:</span> <span class="dv">2</span><span class="fu">,</span> <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;browse&quot;</span><span class="fu">,</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;resources&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;wall_seconds&quot;</span><span class="fu">,</span>  <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;report&quot;</span><span class="fu">,</span>  <span class="dt">&quot;actual&quot;</span><span class="fu">:</span> <span class="st">&quot;measured&quot;</span> <span class="fu">}</span><span class="ot">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;page_loads&quot;</span><span class="fu">,</span>    <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;consume&quot;</span><span class="fu">,</span> <span class="dt">&quot;amount&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;arg&quot;</span><span class="fu">:</span> <span class="st">&quot;max_pages&quot;</span><span class="fu">,</span> <span class="dt">&quot;default&quot;</span><span class="fu">:</span> <span class="dv">1</span><span class="fu">}</span> <span class="fu">}</span><span class="ot">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;usd&quot;</span><span class="fu">,</span>           <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;reserve&quot;</span><span class="fu">,</span> <span class="dt">&quot;amount&quot;</span><span class="fu">:</span> <span class="fl">0.50</span><span class="fu">,</span> <span class="dt">&quot;actual&quot;</span><span class="fu">:</span> <span class="st">&quot;reported&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;on_failure&quot;</span><span class="fu">:</span> <span class="st">&quot;commit&quot;</span> <span class="fu">}</span><span class="ot">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;browser_slots&quot;</span><span class="fu">,</span> <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;hold&quot;</span><span class="fu">,</span>    <span class="dt">&quot;amount&quot;</span><span class="fu">:</span> <span class="dv">1</span> <span class="fu">}</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><table>
+<tr><th><code>kind</code></th><th>Mechanism</th><th>Before the call</th><th>After the call</th></tr>
+<tr><td><code>report</code></td><td>reporting</td><td>nothing</td><td>the actual amount is reported (<code>Partial</code>); never refuses</td></tr>
+<tr><td><code>reserve</code></td><td>reservation</td><td>the declared amount (an upper bound) is held</td><td>the actual amount is committed, at most the bound; the rest is freed. <code>on_failure</code>: <code>release</code> (default: a failed call costs nothing) or <code>commit</code></td></tr>
+<tr><td><code>consume</code></td><td>reservation, committed in full</td><td>the declared amount is held</td><td>all of it is committed, whatever the outcome</td></tr>
+<tr><td><code>hold</code></td><td>reservation, released</td><td>the declared amount is held</td><td>all of it is freed: a concurrency slot, a licence seat</td></tr>
+</table>
+<p><code>amount</code> is a number, or <code>{&quot;arg&quot;: NAME, &quot;scale&quot;: K, &quot;default&quot;: D}</code> to take
+it from the call’s arguments (the view hooks have). A missing argument
+without <code>default</code>, or a non-numeric or negative value, fails the call
+before anything is asked.</p>
+<p><code>actual</code> says where the real amount comes from: <code>&quot;declared&quot;</code> (the
+<code>amount</code>); <code>&quot;measured&quot;</code> by the runtime, for the built-in names <code>calls</code>,
+<code>wall_seconds</code>, <code>stdout_bytes</code>, <code>stdin_bytes</code>; or <code>&quot;reported&quot;</code> by the tool:
+the runtime sets <code>AGENT_RESOURCE_REPORT</code> to the path of a fresh private
+file and the tool writes one JSON object there before exiting (<code>{&quot;usd&quot;: 0.12}</code>). A missing report falls back to the declared amount for <code>reserve</code>
+(the bound, the safe side) and to nothing for <code>report</code>, with a
+<code>budget.report_missing</code> trace. <code>stream</code>/<code>service</code> tools will instead carry
+<code>&quot;resources&quot;: {...}</code> in output events (slice 12).</p>
+<p>A v1 tool, or a v2 tool without <code>resources</code>, is unchanged.
+<code>agents-exe describe-tool</code> shows the parsed <code>resources</code>.</p>
+<h4 id="62-what-an-mcp-tool-declares-_metabucketteresources">6.2 What an MCP tool declares: <code>_meta[&quot;buckette/resources&quot;]</code></h4>
+<p>An MCP server declares the same list in a tool’s <code>_meta</code>, in its
+<code>tools/list</code> answer, under the key <strong><code>buckette/resources</code></strong> (decision Q10).
+The key is named after buckette, not after agents-exe, so that any agent
+harness that integrates buckette can read the same declaration from the
+same server:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;render_pdf&quot;</span><span class="fu">,</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;inputSchema&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;...&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span> <span class="fu">},</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;_meta&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;buckette/resources&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>      <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;render_seconds&quot;</span><span class="fu">,</span> <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;reserve&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>        <span class="dt">&quot;amount&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;arg&quot;</span><span class="fu">:</span> <span class="st">&quot;pages&quot;</span><span class="fu">,</span> <span class="dt">&quot;scale&quot;</span><span class="fu">:</span> <span class="dv">2</span><span class="fu">,</span> <span class="dt">&quot;default&quot;</span><span class="fu">:</span> <span class="dv">10</span><span class="fu">},</span> <span class="dt">&quot;actual&quot;</span><span class="fu">:</span> <span class="st">&quot;reported&quot;</span> <span class="fu">}</span><span class="ot">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>      <span class="fu">{</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;renderer_slots&quot;</span><span class="fu">,</span> <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;hold&quot;</span><span class="fu">,</span> <span class="dt">&quot;amount&quot;</span><span class="fu">:</span> <span class="dv">1</span> <span class="fu">}</span> <span class="ot">]</span> <span class="fu">}</span> <span class="fu">}</span></span></code></pre></div></div><ul>
+<li>Entries have the shape of §6.1, with <code>&quot;arg&quot;</code> read from the call’s
+<code>arguments</code>. The names are the server’s own, mapped by <code>tools.map</code> like
+any tool’s (§6.3).
+</li>
+<li><code>actual: &quot;reported&quot;</code> reads the call result’s
+<code>_meta[&quot;buckette/resources&quot;]</code>, an object of actual amounts
+(<code>{&quot;render_seconds&quot;: 7}</code>): the MCP counterpart of
+<code>AGENT_RESOURCE_REPORT</code>. A result without it falls back as in §6.1.
+<code>actual: &quot;measured&quot;</code> offers <code>calls</code> and <code>wall_seconds</code> only.
+</li>
+<li>This section is the reference for the convention: there is no separate
+page in buckette’s documentation for now (decision Q17).
+</li>
+<li>The convention is only a declaration and a report. It says nothing of
+buckets, classes or keys, and a server that uses it learns none of them.
+</li>
+<li>A declaration that does not parse is ignored for that tool, with a
+load-time warning naming the server and the tool: an MCP server is
+outside the agent author’s control, so this is not a <code>LoadingError</code>.
+Agent-side wrappers (§6.3) still apply.
+</li>
+<li>agents-exe’s MCP client has to keep <code>_meta</code> from <code>tools/list</code> and from
+<code>tools/call</code> results; today it drops both.
+</li>
+</ul>
+<h4 id="63-what-the-agent-declares-mapping-and-rules-for-any-tool">6.3 What the agent declares: mapping, and rules for any tool</h4>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="st">&quot;tools&quot;</span><span class="er">:</span> <span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;map&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;usd&quot;</span><span class="fu">:</span> <span class="st">&quot;usd&quot;</span><span class="fu">,</span> <span class="dt">&quot;page_loads&quot;</span><span class="fu">:</span> <span class="st">&quot;api_calls&quot;</span><span class="fu">,</span> <span class="dt">&quot;wall_seconds&quot;</span><span class="fu">:</span> <span class="kw">null</span> <span class="fu">},</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;unmapped&quot;</span><span class="fu">:</span> <span class="st">&quot;ignore&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;onRefused&quot;</span><span class="fu">:</span> <span class="st">&quot;tell&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;holdTtlSeconds&quot;</span><span class="fu">:</span> <span class="dv">600</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p><code>map</code> sends a tool’s resource name to a dimension of the agent’s bucket
+(absent: the same name; <code>null</code>: dropped). A resource whose dimension the
+bucket lacks is ignored with a load-time warning, or is a <code>LoadingError</code>
+under <code>&quot;unmapped&quot;: &quot;error&quot;</code>. Under <code>mode: &quot;report&quot;</code> every kind behaves as
+<code>report</code>: amounts are reported, nothing is held or refused.</p>
+<p>Tools without a declaration of their own (builtin toolboxes, OpenAPI,
+PostgREST, Lua, helper agents, bash tools whose author declared nothing,
+MCP tools without <code>_meta</code>), and any tool whose declaration the agent wants
+to change, get resources from the agent through a <strong>new decorator</strong> in the existing
+<code>toolCallPolicyConfig.wrappers</code>, matched by the existing <code>WrapperMatch</code>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="st">&quot;wrappers&quot;</span><span class="er">:</span> <span class="ot">[</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">{</span> <span class="dt">&quot;match&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tool&quot;</span><span class="fu">:</span> <span class="st">&quot;http_*&quot;</span><span class="fu">},</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;decorators&quot;</span><span class="fu">:</span> <span class="ot">[</span> <span class="fu">{</span><span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;budget&quot;</span><span class="fu">,</span> <span class="dt">&quot;resources&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>        <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;api_calls&quot;</span><span class="fu">,</span> <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;consume&quot;</span><span class="fu">,</span> <span class="dt">&quot;amount&quot;</span><span class="fu">:</span> <span class="dv">1</span><span class="fu">}</span> <span class="ot">]</span><span class="fu">}</span> <span class="ot">]</span> <span class="fu">}</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a><span class="ot">]</span></span></code></pre></div></div><p>Entries have the shape of §6.1 (<code>actual: &quot;reported&quot;</code> for bash and MCP
+tools only). For MCP tools both sources apply (decision Q10): the server’s
+<code>_meta</code> declaration first, then the agent’s wrappers. When a tool’s own
+declaration (<code>describe</code> or <code>_meta</code>) and wrappers name the same resource,
+the last matching wrapper wins for that name; <code>&quot;kind&quot;: &quot;none&quot;</code> silences
+one. The agent author has the last word.</p>
+<h4 id="64-the-lifecycle-around-one-call">6.4 The lifecycle around one call</h4>
+<ol>
+<li><strong>Before.</strong> After before-hooks (a denied call costs nothing) and after
+the cache (a hit costs nothing), all held amounts of the call go in
+<strong>one</strong> reservation: atomic across dimensions, with the run’s
+<code>rrvClass</code>, <code>rrvExpiresAt = now + max(holdTtlSeconds, the call's timeout)</code>, <code>rrvTransactionId = &quot;&lt;sessionId&gt;:&lt;toolCallId&gt;&quot;</code>, and metadata
+adding <code>tool</code> and <code>kind: &quot;tool&quot;</code> to §3’s.
+</li>
+<li><strong>Run.</strong> As today. Retries (<code>WithRetries</code>) happen inside the one
+reservation (Q8). A call that outlives its hold (async, later <code>service</code>)
+has it refreshed like a run’s.
+</li>
+<li><strong>Settle.</strong> One commit with per-dimension amounts (<code>consume</code> in full,
+<code>hold</code> zero, <code>reserve</code> the actual amount capped at the hold, or zero on
+failure with <code>on_failure: &quot;release&quot;</code>). A cancelled or timed-out call
+settles as a failure. <code>report</code> resources then go in one <code>Partial</code>
+consume keyed <code>&quot;&lt;sessionId&gt;:&lt;toolCallId&gt;:report&quot;</code>.
+</li>
+</ol>
+<p>The reservation id is kept on the tracked call, so a durable session
+restarted mid-call settles the right hold.</p>
+<p>A tool resource that is a dimension the <strong>run</strong> already holds (a tool that
+spends <code>tokens</code>) is debited from the run’s hold in memory instead of taking
+a hold of its own, and grows it when needed (§4.2).</p>
+<h4 id="65-refusal">6.5 Refusal</h4>
+<p>A refused reservation means the call <strong>does not run</strong>. <code>tools.onRefused</code>
+(overridable per decorator):</p>
+<table>
+<tr><th>Value</th><th>Effect</th></tr>
+<tr><td><code>tell</code> (default)</td><td>The model gets a tool error result: <code>budget refused: api_calls short by 1 (0 available); retry possible after 2026-11-23T12:00:00Z</code>, or <code>...: held back for higher-priority work until ...</code> when protected. It can do something else. Not a failure for <code>WithRetries</code>.</td></tr>
+<tr><td><code>wait</code></td><td>Retry for up to <code>waitSeconds</code>, sleeping until the ETA, then <code>tell</code>.</td></tr>
+<tr><td><code>defer</code></td><td>The call takes the existing <code>Defer</code> disposition with the refusal as its reason.</td></tr>
+<tr><td><code>stop</code></td><td>As §4.4 <code>midRun: "stop"</code> for the run.</td></tr>
+</table>
+<p>Amounts and availability are told to the model; bucket ids, class names of
+others and anything about the key are not.</p>
+<h3 id="7-sub-agents-a-share-of-the-callers-budget">7. Sub-agents: a share of the caller’s budget</h3>
+<p>A helper agent (a child under <code>toolDirectory</code>, or an <code>extraAgents</code> entry) is
+called as a tool; its run is a run (§4) with a budget given by its caller.</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="st">&quot;delegation&quot;</span><span class="er">:</span> <span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;default&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;allocation&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;turns&quot;</span><span class="fu">:</span> <span class="dv">10</span><span class="fu">,</span> <span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">60000</span><span class="fu">}</span> <span class="fu">},</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;agents&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;summarizer&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;allocation&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;turns&quot;</span><span class="fu">:</span> <span class="dv">3</span><span class="fu">,</span> <span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">20000</span><span class="fu">}</span> <span class="fu">},</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;web-search&quot;</span><span class="fu">:</span> <span class="fu">{</span> <span class="dt">&quot;fraction&quot;</span><span class="fu">:</span> <span class="fl">0.25</span><span class="fu">,</span> <span class="dt">&quot;max&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">100000</span><span class="fu">}</span> <span class="fu">},</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;linter&quot;</span><span class="fu">:</span>     <span class="st">&quot;inherit&quot;</span><span class="fu">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;sandboxed&quot;</span><span class="fu">:</span>  <span class="fu">{</span> <span class="dt">&quot;allocation&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;turns&quot;</span><span class="fu">:</span> <span class="dv">5</span><span class="fu">,</span> <span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">30000</span><span class="fu">},</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>                    <span class="dt">&quot;carve&quot;</span><span class="fu">:</span> <span class="st">&quot;split&quot;</span><span class="fu">,</span> <span class="dt">&quot;scopedKey&quot;</span><span class="fu">:</span> <span class="kw">true</span> <span class="fu">}</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">},</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;onRefused&quot;</span><span class="fu">:</span> <span class="st">&quot;tell&quot;</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p>Per child slug, or <code>default</code>: <code>allocation</code> (amounts per dimension), or
+<code>fraction</code> of what the caller has left (optionally capped by <code>max</code>), or
+<code>&quot;inherit&quot;</code> (the child draws on the caller’s budget without a share of its
+own; also what happens when <code>delegation</code> is absent, so a budgeted caller is
+never escaped through a child), or <code>&quot;none&quot;</code> (explicitly unbudgeted).</p>
+<p>How the share is taken depends on where the child runs and on its class,
+and the class comes from the process (§2.2), never from either agent file:</p>
+<table>
+<tr><th>The child</th><th><code>carve</code></th><th>§</th></tr>
+<tr><td>runs in the process, spends as its caller (no <code>agentClasses</code> entry, or the caller's own class)</td><td><code>"hold"</code> (default)</td><td>7.1</td></tr>
+<tr><td>runs in the process, and the process gives it a <strong>lower class</strong> of its own</td><td><code>"reserve"</code> (implied by that class)</td><td>7.2</td></tr>
+<tr><td>runs outside the process, or must be its own bucket</td><td><code>"split"</code> (explicit)</td><td>7.3</td></tr>
+</table>
+<h4 id="71-carve-hold-default-a-share-of-the-runs-reservation">7.1 <code>carve: &quot;hold&quot;</code> (default): a share of the run’s reservation</h4>
+<p>The child’s allocation is taken <strong>out of the caller’s hold</strong>, in the
+process: the caller’s local account is debited by the allocation (growing
+the hold first if it must, §4.2, under the caller’s class), the child run
+gets a local account of exactly that size, and what the child did not use
+is credited back to the caller’s account when the call ends, however it
+ends. No request to buckette is made for the child at all; its usage is
+settled with the caller’s commit, and reported with its own metadata
+(<code>agent: &lt;child&gt;</code>, <code>parent: &lt;caller&gt;</code>) for dimensions that are reported per
+completion.</p>
+<ul>
+<li>The child cannot grow: its allocation is its limit. Exhausted, it stops
+(or wraps up, if it declares <code>wrapUp</code>), and the caller gets a tool result
+saying so with whatever the child produced: <code>sub-agent stopped: budget exhausted (turns)</code>.
+</li>
+<li>Grandchildren carve from the child’s share: budgets nest along the call
+stack.
+</li>
+<li>The child spends as the <strong>caller’s class</strong>: it is the caller’s
+reservation. A child that must spend as another class takes §7.2.
+</li>
+<li>A child with no <code>budget</code> field of its own is still held to its share:
+<strong>a delegated budget is always enforced.</strong>
+</li>
+<li>This works with class-limited keys and keeps everything on the bucket
+that declares the classes (§5).
+</li>
+</ul>
+<p>Under <code>mode: &quot;report&quot;</code> there is nothing to carve: the child reports on the
+caller’s bucket and class, and <code>allocation</code> is ignored with a load-time
+note.</p>
+<h4 id="72-carve-reserve-a-lower-class-a-reservation-of-its-own">7.2 <code>carve: &quot;reserve&quot;</code>: a lower class, a reservation of its own</h4>
+<p>An interactive agent may hand a side task to a helper that does not need
+interactive priority: a re-indexing pass, a long web search, a digest
+nobody waits on (decision Q13). The process gives that helper a lower class
+(<code>&quot;agentClasses&quot;: {&quot;web-search&quot;: &quot;batch&quot;}</code>, §2.2), and the helper then
+<strong>takes a reservation of its own</strong> on the same fleet bucket, under its own
+class, instead of a carve from the caller’s hold. A carve cannot do it: a
+carve is the caller’s reservation and spends as the caller’s class.</p>
+<ul>
+<li><strong>Size.</strong> The delegation entry sizes it exactly as for a carve
+(<code>allocation</code>, or <code>fraction</code> of what the caller has left, capped by
+<code>max</code>). That is the child’s <code>hold</code>, and also its limit: like a carved
+child it does not grow, and stops or wraps up when it runs out (§7.1).
+</li>
+<li><strong>Request.</strong> <code>POST /buckets/&lt;b&gt;/reservations</code> with <code>rrvAmounts</code> = the
+share, <code>rrvClass</code> = the child’s class, <code>rrvExpiresAt</code> as in §4.1,
+<code>rrvTransactionId = &quot;&lt;callerSessionId&gt;:&lt;toolCallId&gt;:child&quot;</code> (a retried
+call finds the same hold) and metadata <code>agent: &lt;child&gt;</code>, <code>parent: &lt;caller&gt;</code>. It is checked under the <strong>lower class’s floor</strong>: the child can
+only take what that class may take, so the protected share of the
+caller’s class is never used by its side tasks.
+</li>
+<li><strong>The caller’s hold is untouched.</strong> Nothing is debited from the caller’s
+local account and nothing is credited back. The child’s usage goes to the
+ledger under its own class, which is what makes the per-class breakdown
+and buckette’s floor suggestions right.
+</li>
+<li><strong>Settle.</strong> The child commits its own reservation when the call ends,
+however it ends (§4.3). A crash leaves it to the hold’s expiry, like any
+run.
+</li>
+<li><strong>Refusal.</strong> A refused reservation is a refused helper call:
+<code>delegation.onRefused</code>, with the values of §6.5 (default <code>tell</code>:
+<code>sub-agent not started: held back for higher-priority work until ...</code>).
+<code>protected</code> is the expected outcome for a batch child at a busy hour, and
+is told apart from <code>exhausted</code> as everywhere (§4.4).
+</li>
+<li><strong>Only lower, never higher.</strong> A helper is never a way up: a class that is
+not lower than its caller’s is a configuration error at load and in
+<code>check --probe</code>. “Lower” is read from the class floors (decision Q15):
+class C is lower than class P when, on every dimension the child’s
+reservation names, C’s base floor is at least P’s (C leaves at least as
+much behind), read from the bucket’s <code>class-config</code> at start and in
+<code>check --probe</code>; equal floors are not “lower”, and there is no separate
+class order in the process configuration. The same class means
+a carve (§7.1). An explicit <code>&quot;carve&quot;: &quot;hold&quot;</code> on a child the process gives
+a lower class is a load error too: the two cannot both hold.
+</li>
+<li><strong>The key.</strong> The child’s class must be one the process’s key allows, so
+a fleet that uses this mints its key with both classes
+(<code>cakreClasses: [&quot;interactive&quot;, &quot;batch&quot;]</code>). The key stays the single
+source of truth for what the machine may spend as.
+</li>
+<li><strong>Nesting.</strong> The child’s own helpers carve from the child’s reservation
+(§7.1, at the child’s class) or take a still lower class of their own.
+</li>
+<li>Under <code>mode: &quot;report&quot;</code> nothing is held: the child reports per completion
+under its own class.
+</li>
+</ul>
+<h4 id="73-carve-split-a-real-child-bucket">7.3 <code>carve: &quot;split&quot;</code>: a real child bucket</h4>
+<p>For a child that runs <strong>outside the process</strong> (<code>runIsolated</code>, a remote
+deployment) or that must be visible as its own bucket in the Console:</p>
+<ul>
+<li><code>POST /buckets/&lt;caller-bucket&gt;/split</code> with <code>srAllocation</code>,
+<code>srIdempotencyKey = &quot;&lt;callerSessionId&gt;:&lt;toolCallId&gt;&quot;</code> (a retried call gets
+the same child, never a second debit), <code>srExpiresAt</code> as a backstop, and
+<code>srMetadata</code> with the title and labels buckette asks of every bucket an
+agent creates (<code>&quot;&lt;child slug&gt;: call &lt;toolCallId&gt;&quot;</code>, <code>agent:&lt;slug&gt;</code>,
+<code>parent:&lt;caller&gt;</code>, <code>session:&lt;id&gt;</code>).
+</li>
+<li>The child run uses that bucket as its own (§2.3), with <code>&quot;scopedKey&quot;: true</code> a key minted for it (<code>POST /api-keys</code>, <code>cakreBucketId</code>,
+<code>ScopeConsume</code> + <code>ScopeRead</code>) and handed to the isolated runner: the only
+place in this spec where a credential reaches another process.
+</li>
+<li>When the call ends, however it ends: <code>POST /buckets/&lt;child&gt;/reclaim</code>
+<code>{&quot;rrMode&quot;: &quot;ReclaimAll&quot;, &quot;rrCascade&quot;: true}</code>. The leftover returns to the
+caller’s bucket, the key stops working, the bucket stays readable as
+<code>archived</code>. A crash is covered by <code>srExpiresAt</code>.
+</li>
+</ul>
+<p>Limits, stated by buckette and therefore refused at load here: a
+class-limited key cannot split, and a split child has no classes and is
+carved without regard to floors. <code>carve: &quot;split&quot;</code> is for fleets that do not
+use classes on that bucket, or whose caller is of the top class. A child
+that needs a lower class and must also run outside the process is not
+supported: a split child has no classes to spend as.</p>
+<h3 id="8-off-by-default-and-failure">8. Off by default, and failure</h3>
+<h4 id="81-zero-behaviour-change-when-unconfigured">8.1 Zero behaviour change when unconfigured</h4>
+<ul>
+<li>No <code>budget</code> in the agent, no <code>budget</code> decorator, no <code>resources</code> in any
+tool: no buckette code runs, no HTTP client is built, session files and
+traces are what they are today. A <code>buckette</code> block that no agent uses
+does nothing either.
+</li>
+<li><code>resources</code> in a tool’s <code>describe</code> while the agent has no <code>budget</code>:
+parsed, shown by <code>describe-tool</code>, otherwise ignored.
+</li>
+<li>An agent with <code>budget</code> on a process without buckette url, key or bucket:
+a <code>LoadingError</code> naming what is missing; silently running a budgeted
+agent unbudgeted is the failure this prevents. <code>--no-budget</code> is the
+explicit way to ignore every budget rule (traced once as
+<code>budget.disabled</code>). See Q2.
+</li>
+</ul>
+<h4 id="82-buckette-unreachable">8.2 buckette unreachable</h4>
+<p>“Unreachable” is: connection or TLS failure, timeout, <code>5xx</code>,
+<code>429 rate_limited</code>, <code>403 tenant_on_hold</code>, <code>410 tenant_moved</code>, after
+<code>retries</code> attempts. <code>401</code>, <code>wrong_key_kind</code>, a <code>404</code> bucket and the class
+errors are configuration errors: reported as such, and following the same
+policy at run time.</p>
+<table>
+<tr><th>Step</th><th><code>open</code></th><th><code>closed</code></th></tr>
+<tr><td>report (always <code>open</code>)</td><td>dropped and counted (<code>budget.report_dropped</code>)</td><td>not available</td></tr>
+<tr><td>reserve at run start, or for a tool call</td><td>the run or call proceeds unreserved, traced <code>unreserved</code>; its usage is reported afterwards if buckette is back</td><td>as a refusal with reason <code>budget_unreachable</code>: §4.4 / §6.5</td></tr>
+<tr><td>grow</td><td>the run continues on what it holds, then unreserved</td><td>as a refused grow</td></tr>
+<tr><td>refresh</td><td>retried; the hold may lapse, the settle then reports instead</td><td>same</td></tr>
+<tr><td>settle</td><td>retried in the background, then reported <code>Partial</code>, then left to the hold's expiry; always traced</td><td>same: work done is never undone</td></tr>
+<tr><td>a lower-class child's reserve (§7.2)</td><td>the helper runs unreserved, under its own class, traced <code>unreserved</code></td><td>the helper call is refused</td></tr>
+<tr><td>split / reclaim</td><td>the child inherits the caller's budget / left to <code>srExpiresAt</code></td><td>the helper call is refused / same</td></tr>
+</table>
+<p>Default: <strong><code>closed</code> for reservations</strong> (a gate that opens when the network
+fails is not a gate), reporting always open (Q3). <code>onUnreachable</code> is set
+for the process and can be overridden in <code>run</code>, <code>tools</code> and <code>delegation</code>.
+Idempotency keys (<code>crIdempotencyKey</code>, <code>rrvTransactionId</code>,
+<code>grqTransactionId</code>, <code>srIdempotencyKey</code>) make every retry safe; a reserve
+repeated under a used transaction id is refused by buckette, and the client
+then finds the existing hold by that id in <code>GET /buckets/:id/reservations</code>.</p>
+<h4 id="83-dry-run">8.3 Dry run</h4>
+<p><code>--budget-dry-run</code>: every reservation becomes a <code>POST /buckets/:id/check</code>
+with the same amounts and class, nothing is held or spent beyond reporting,
+and what would have been refused is traced (<code>budget.would_refuse</code>, with
+<code>protected</code> when a floor would have done it). For moving a fleet from
+monitored to controlled without surprises.</p>
+<h3 id="9-observability">9. Observability</h3>
+<p><strong>Traces.</strong> A <code>BudgetTrace</code> family beside the LLM and tool traces, in the
+JSON log (<code>agentsLogs</code>), with session, turn and tool-call ids and the class:</p>
+<table>
+<tr><th>Event</th><th>Fields</th></tr>
+<tr><td><code>budget.reported</code></td><td>bucket, amounts, <code>estimated</code></td></tr>
+<tr><td><code>budget.overrun</code></td><td>dimension, amount not booked, <code>protected</code></td></tr>
+<tr><td><code>budget.reserved</code>, <code>budget.grown</code>, <code>budget.refreshed</code></td><td>bucket, amounts, reservation id, expiry, latency</td></tr>
+<tr><td><code>budget.refused</code></td><td><code>exhausted</code> or <code>protected</code>, requested, shortfall, available, floor, eta, the action taken</td></tr>
+<tr><td><code>budget.settled</code>, <code>budget.released</code></td><td>reservation id, committed, freed</td></tr>
+<tr><td><code>budget.carved</code>, <code>budget.returned</code></td><td>caller, child, allocation, returned</td></tr>
+<tr><td><code>budget.delegated_reserved</code></td><td>caller and child with their classes, reservation id, allocation (§7.2; the settle is an ordinary <code>budget.settled</code>)</td></tr>
+<tr><td><code>budget.meta_ignored</code></td><td>MCP server and tool, why its <code>buckette/resources</code> did not parse (§6.2)</td></tr>
+<tr><td><code>budget.split</code>, <code>budget.reclaimed</code></td><td>parent and child buckets, allocation, returned</td></tr>
+<tr><td><code>budget.unreachable</code>, <code>budget.report_dropped</code></td><td>error class, policy applied</td></tr>
+<tr><td><code>budget.would_refuse</code>, <code>budget.disabled</code>, <code>budget.report_missing</code></td><td>as above</td></tr>
+</table>
+<p>No event carries the key or a tool’s arguments.</p>
+<p><strong>In buckette.</strong> Every consume, reserve and commit carries the metadata of
+§3, so the event log, the consumption breakdown and the pacing read are the
+fleet’s view with nothing else to build. Thresholds, alerts, forwarders and
+monitors are configured in buckette and the Console.</p>
+<p><strong>For the fleet operator.</strong> <code>agents-exe budget status [--json]</code> reads, for
+the configured bucket: each dimension’s balance, held amount and mode; the
+class floors of this instant; the open reservations with their agent and
+session; the period’s pacing; the breakdown by <code>agent</code> and by class.
+Read-only (<code>ScopeRead</code>), and reporting reads may lag by a moment, as
+buckette says.</p>
+<p><strong>Server.</strong> The same events on <code>GET /v1/events</code> and the per-session stream
+as <code>budget.*</code>; a session’s JSON gains <code>budget</code> (class, held and used per
+dimension, the last refusal).</p>
+<p><strong>To the model</strong>, optionally: <code>&quot;run&quot;: {&quot;announce&quot;: {&quot;below&quot;: 0.2}}</code> appends
+one system note when what the run may still hold falls under that fraction
+(<code>[budget] about 7 turns and 61000 tokens left</code>); a <code>budget</code> capability of
+the system toolbox gives a read-only <code>budget_status</code> tool (amounts only).</p>
+<h3 id="10-implementation-slices">10. Implementation slices</h3>
+<p>Each is one PR. “→” is a dependency.</p>
+<ol>
+<li><strong>Configuration and types.</strong> <code>budget</code> on <code>Agent</code> (mode, report, run,
+tools, delegation; a <code>class</code> key refused with a message pointing to the
+process configuration), the <code>budget</code> decorator, the <code>buckette</code> block
+and flags (<code>class</code>, <code>agentClasses</code>, <code>--agent-class</code>), the key as a
+<code>SecretSource</code> with <code>Given</code> refused, plain <code>check</code> validation, <code>documentation/budgets.md</code> with the setup runbook
+(§2.4). Parsed and validated, never acted on.
+</li>
+<li><strong>Ledger and client.</strong> A <code>Ledger</code> record (check, consume, reserve, grow,
+refresh, commit, release, eta, split, reclaim) with the buckette HTTP
+client (class on every request, error classification of §8.2,
+idempotency keys, redaction) and an in-memory implementation with floors
+for tests. <code>BudgetTrace</code>. → 1
+</li>
+<li><strong><code>check --probe</code>.</strong> The table of §2.4, including every configured
+class against the key’s <code>akiClasses</code>. → 2
+</li>
+<li><strong>Reporting.</strong> §3 in both step functions, class and fleet metadata,
+estimated usage, the background sender. The monitored stage is usable
+from here. → 2
+</li>
+<li><strong>Run reservation.</strong> §4.1 to §4.3: hold, local account, refresh, grow,
+settle, the session’s <code>budget</code> object; <code>atStart</code>/<code>midRun: &quot;stop&quot;</code> with
+the <code>exhausted</code>/<code>protected</code> distinction, exit code, <code>onUnreachable</code>,
+<code>--budget-dry-run</code>, <code>--no-budget</code>. The controlled stage. → 4
+</li>
+<li><strong>Waiting and the other actions.</strong> <code>waitSeconds</code> with ETA, <code>ask</code> (TUI
+and server), <code>degrade</code> with the wrap-up. → 5
+</li>
+<li><strong>Tool budgets from the agent.</strong> The <code>budget</code> decorator for every tool
+kind: §6.4 and §6.5, <code>declared</code> and <code>measured</code> actuals. → 2 (and 5 for
+resources shared with the run’s hold)
+</li>
+<li><strong>Tool budgets from <code>describe</code>.</strong> <code>resources</code>, <code>tools.map</code>,
+<code>AGENT_RESOURCE_REPORT</code>, merge with wrappers, <code>describe-tool</code>,
+<code>documentation/binary-tool.md</code>. → 7
+</li>
+<li><strong>Tool budgets from MCP <code>_meta</code>.</strong> §6.2: keep <code>_meta</code> in the MCP client
+(<code>tools/list</code> and <code>tools/call</code>), read <code>buckette/resources</code> from both,
+merge with wrappers, <code>budget.meta_ignored</code>; §6.2 is the reference for
+MCP server authors (no separate page, Q17). → 7
+</li>
+<li><strong>Delegation by carving.</strong> §7.1, nesting, the enforced share for a child
+without <code>budget</code>. → 5
+</li>
+<li><strong>Delegation to a lower class.</strong> §7.2: the child’s own reservation, the
+“lower than its caller” check at load and in <code>check --probe</code>,
+<code>budget.delegated_reserved</code>. → 10, 3
+</li>
+<li><strong>Long calls.</strong> Refresh for async calls, settle on durable restart,
+resources of <code>stream</code>/<code>service</code> tools (waits for those bash-tools-v2
+modes), <code>settleEvery</code>. → 5, 7
+</li>
+<li><strong>Fleet surface.</strong> <code>agents-exe budget status</code>, server events and
+session JSON, <code>--owner-budget</code>, <code>announce</code>, <code>budget_status</code>. → 4
+</li>
+<li><strong>Delegation by split.</strong> §7.3 with scoped keys for isolated children.
+→ 10
+</li>
+<li><strong><code>agents-exe budget init</code>.</strong> Tenant-side setup from an admin key
+(bucket, dimensions, reservation policy, class-config, the run-time
+key). → 3
+</li>
+</ol>
+<p>Slices 1 to 4 put a fleet under monitoring; 5 and 6 pace it; 7 to 11 are
+the tool and sub-agent halves and can go in parallel after 5.</p>
+<h3 id="design-principles">Design principles</h3>
+<ul>
+<li><strong>D1. Three mechanisms, nothing else:</strong> reporting (<code>consume</code>, <code>Partial</code>),
+reservation (reserve, grow, refresh, commit), class named on every
+request. buckette is the only ledger; agents-exe keeps only the local
+account of a hold it owns.
+</li>
+<li><strong>D2. The paced unit is the run,</strong> not the turn: one reservation per run,
+turns debited locally, so a gated run costs a handful of requests.
+</li>
+<li><strong>D3. The fleet spends from the bucket that declares the classes.</strong>
+Per-run budgets are reservations, sub-agent budgets are carved from the
+hold or, for a child of a lower class, reserved on the same bucket under
+that class; a split is the exception, for children outside the process.
+</li>
+<li><strong>D4. <code>protected</code> is not <code>exhausted</code>,</strong> in traces, statuses, messages and
+exit output.
+</li>
+<li><strong>D5. Tools speak their own resource names;</strong> the agent maps them. A tool
+never sees buckette, a bucket id, a class or a key. MCP servers declare
+them under <code>_meta[&quot;buckette/resources&quot;]</code>, a key any harness can read.
+</li>
+<li><strong>D6. Tool budgets are a decorator</strong> of the existing wrapper rules, one
+code path for every tool kind; <code>describe.resources</code> and MCP <code>_meta</code>
+produce the same decorator, and the agent’s wrappers have the last word.
+</li>
+<li><strong>D7. A delegated budget is always enforced,</strong> and absent <code>delegation</code>
+means <code>inherit</code>, never “unbudgeted”.
+</li>
+<li><strong>D8. Reservations fail closed, reporting fails open.</strong>
+</li>
+<li><strong>D9. The key is process configuration:</strong> a tenant key, never inline,
+never in an agent description, never passed to a tool. The console API is
+for setup by a person, not for the run time.
+</li>
+<li><strong>D10. The class is process configuration too,</strong> chosen among the
+classes the key allows; the class-limited key is the single source of
+truth. Agent files carry no class, and a helper may only go down a class,
+never up.
+</li>
+</ul>
+<h3 id="decisions-2026-11-24">Decisions (2026-11-24)</h3>
+<p>The owner answered the fourteen open questions of the first draft (chat,
+2026-11-24). Eleven confirm the proposal; Q10, Q12 and Q13 changed the
+design, and the sections they touch were revised. Those three decisions
+raised Q15 to Q17, which the owner answered the same day (chat,
+2026-11-24). No question is open.</p>
+<table>
+<tr><th>#</th><th>Question</th><th>Decision</th><th>Where</th></tr>
+<tr><td>Q1</td><td>The paced unit</td><td>One reservation per run, with local per-turn accounting (as proposed).</td><td>§4</td></tr>
+<tr><td>Q2</td><td>A budgeted agent on a process without buckette</td><td>Load error unless <code>--no-budget</code> (as proposed).</td><td>§8.1</td></tr>
+<tr><td>Q3</td><td>buckette unreachable under <code>reserve</code></td><td><code>closed</code> by default; reporting always open (as proposed).</td><td>§8.2</td></tr>
+<tr><td>Q4</td><td>A provider that returns no <code>usage</code></td><td>Estimate from bytes and flag it (as proposed).</td><td>§3</td></tr>
+<tr><td>Q5</td><td><code>degrade</code></td><td>The wrap-up turn; no cheaper-model fallback in the first version (as proposed).</td><td>§4.4</td></tr>
+<tr><td>Q6</td><td>Unsettled usage of a crashed long run</td><td>Accepted: the hold expires and the usage is not booked; <code>settleEvery</code> stays available (as proposed).</td><td>§4.3</td></tr>
+<tr><td>Q7</td><td>Status and exit code on refusal</td><td><code>StatusPaused</code> with a reason, exit 75 (as proposed).</td><td>§4.4</td></tr>
+<tr><td>Q8</td><td>Retries</td><td>A tool call is paid once, whatever the number of attempts (as proposed).</td><td>§6.4</td></tr>
+<tr><td>Q9</td><td>Setup</td><td>The runbook plus an optional <code>agents-exe budget init</code>, tenant side only (as proposed).</td><td>§2.4</td></tr>
+<tr><td>Q10</td><td>MCP tools</td><td><strong>Both</strong>: <code>resources</code> read from the tool's <code>_meta</code> under <strong><code>buckette/resources</code></strong> (not <code>agents-exe/...</code>, so other agent harnesses can share the convention), and agent-side wrappers as well.</td><td>§6.2, §6.3</td></tr>
+<tr><td>Q11</td><td>Server tenancy</td><td>One tenant key with <code>--owner-budget OWNER=BUCKET[:CLASS]</code> (as proposed).</td><td>§2.2</td></tr>
+<tr><td>Q12</td><td>Where the class lives</td><td><strong>Process only.</strong> The class-limited key is the single source of truth; agent files carry no class.</td><td>§2.2, §2.3, §5</td></tr>
+<tr><td>Q13</td><td>Sub-agents and classes</td><td><strong>A child may have a lower class of its own</strong>, which takes a reservation of its own instead of a carve.</td><td>§7, §7.2</td></tr>
+<tr><td>Q14</td><td>Naming</td><td><code>budget</code> (agent field, CLI command) and <code>buckette</code> (connection), with <code>report.cost.perMillion</code> in the agent description (as proposed).</td><td>§2, §3</td></tr>
+<tr><td>Q15</td><td>What "lower class" means for a child (from Q13)</td><td>From the class floors: C is lower than P when C's base floor is at least P's on every dimension the child's reservation names, read from <code>class-config</code>; equal floors are not lower; no <code>classOrder</code> in the process configuration (as proposed).</td><td>§7.2</td></tr>
+<tr><td>Q16</td><td>Where a child's lower class is named (from Q12, Q13)</td><td>Per agent slug in the process's <code>agentClasses</code>: one class per helper per process; a second slug is the workaround (as proposed).</td><td>§2.2, §7.2</td></tr>
+<tr><td>Q17</td><td>A standalone page for the <code>buckette/resources</code> <code>_meta</code> convention (from Q10)</td><td>No: this spec (§6.2) is the reference for now; no page in buckette's documentation.</td><td>§6.2, slice 9</td></tr>
+</table>
+</section></div><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

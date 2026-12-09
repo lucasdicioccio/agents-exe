@@ -48,6 +48,7 @@ The framework supports multiple tool types:
 <tr><td><strong>IO Tools</strong></td><td>Haskell functions</td><td>In-process operations</td></tr>
 <tr><td><strong>Lua Tools</strong></td><td>Lua scripts</td><td>Embedded scripting</td></tr>
 <tr><td><strong>Skills</strong></td><td>Progressive disclosure</td><td>Procedural knowledge</td></tr>
+<tr><td><strong>Declared Tools</strong></td><td>Schema only, no implementation</td><td>Tools a client of agents-server runs (calls are always deferred, see <code>agents-server.md</code>)</td></tr>
 </table>
 ```
 
@@ -491,9 +492,20 @@ SQLite tools provide SQL query capabilities against SQLite databases.
 }
 ```
 
+`Versioning` chooses how the database is accessed:
+
+```html
+<table>
+<tr><th>Tag</th><th>Fields</th><th>Behaviour</th></tr>
+<tr><td><code>SqliteReadOnly</code></td><td><code>path</code></td><td>One connection to <code>path</code>; only reads (<code>SELECT</code>, <code>WITH</code>) are allowed</td></tr>
+<tr><td><code>SqliteReadWrite</code></td><td><code>path</code></td><td>One connection to <code>path</code>; every statement is allowed and writes go straight to the file</td></tr>
+<tr><td><code>SqliteVersioned</code></td><td><code>shared</code>, <code>basePath</code>, <code>storageRoot</code>, <code>retention</code></td><td>Every write goes to a new snapshot, never to <code>basePath</code>; see below</td></tr>
+</table>
+```
+
 ### Tool Interface
 
-Each SQLite toolbox exposes a single `sqlite_{name}_query` tool:
+Each SQLite toolbox exposes a `sqlite_{name}_query` tool:
 
 ```json
 {
@@ -505,14 +517,137 @@ Each SQLite toolbox exposes a single `sqlite_{name}_query` tool:
 
 - `sql` (string, required): SQL query to execute
 
+- `restore_from` (object, versioned toolboxes only): a `versionHandle`; the query runs on that snapshot instead of the current head
+
+
+It answers `{"columns": [...], "rows": [[...]], "rowCount": N, "executionTime": ...}`; on a versioned toolbox a write also returns the `versionHandle` of the snapshot it made.
+
+### Versioned toolboxes
+
+A `SqliteVersioned` toolbox never modifies its database in place. Each write (any statement other than `SELECT` or `WITH`) copies the database it starts from into a new snapshot file, runs on that copy, and returns a handle naming it. Reads run on the current database and make no snapshot. The original database, `basePath`, changes only when a snapshot is promoted.
+
+```json
+{
+  "tag": "SqliteToolbox",
+  "contents": {
+    "Name": "memory",
+    "Description": "a set of memories",
+    "Versioning": {
+      "tag": "SqliteVersioned",
+      "shared": "conversation",
+      "basePath": "/path/to/memories.sqlite",
+      "storageRoot": "/path/to/snapshots"
+    }
+  }
+}
+```
+
+- `shared` (required): the sharing scope, below
+
+- `basePath` (required): the original database; created empty if missing
+
+- `storageRoot` (optional): where snapshots are stored, below
+
+- `retention` (optional): which snapshots to keep, below
+
+
+The toolbox exposes three tools: `sqlite_{name}_query`, `sqlite_{name}_promote` and `sqlite_{name}_versions`.
+
+#### Sharing scopes
+
+The toolbox keeps a _head_, the latest snapshot written, per sharing scope. A query without `restore_from` runs on the head of the caller's scope, or on `basePath` when that scope has written nothing yet; a write moves the head to its new snapshot.
+
+```html
+<table>
+<tr><th><code>shared</code></th><th>One head per</th><th>A write is seen by</th></tr>
+<tr><td><code>global</code></td><td>toolbox</td><td>every later call, in any conversation</td></tr>
+<tr><td><code>conversation</code></td><td>session</td><td>later calls of the same session; a new session starts from <code>basePath</code></td></tr>
+<tr><td><code>turn</code></td><td>turn</td><td>later calls of the same turn; a new turn starts from <code>basePath</code></td></tr>
+<tr><td><code>tool-call</code></td><td>(none)</td><td>no later call: every call starts from <code>basePath</code>, so writes are chained with <code>restore_from</code></td></tr>
+</table>
+```
+
+Heads are kept in memory: after a restart every scope starts again from `basePath`, and earlier snapshots are reached through their handles (the versions tool lists them).
+
+#### Storage location
+
+Snapshots are stored under the storage root as `{session}/{turn}/snap-{N}/{name}.sqlite`, where `N` counts the toolbox's writes since it started. The storage root is `storageRoot` when set, else `$XDG_DATA_HOME/agents/sqlite-versions`, else `~/.local/share/agents/sqlite-versions`, else `/tmp/agents-sqlite-versions`. Two toolboxes with the same name and storage root share their snapshots.
+
+#### Version handles and `restore_from`
+
+A write answers with a `versionHandle`:
+
+```json
+{
+  "session_id": "550e8400_e29b_41d4_a716_446655440001",
+  "turn_id": "550e8400_e29b_41d4_a716_446655440003",
+  "tool_call_index": 0,
+  "toolbox_name": "memory",
+  "timestamp": "2026-10-15T09:00:00Z"
+}
+```
+
+Passing it back as `restore_from` runs the query on that snapshot:
+
+- a read sees the snapshot as it was written; later writes never change it, and the head stays where it was
+
+- a write copies the snapshot into a new one and makes that the head of the caller's scope, so the scope continues from the restored state (a branch); the restored snapshot itself is unchanged
+
+- a handle that does not resolve (another toolbox's, malformed, or a snapshot that was deleted) is an error, never a fallback to another database
+
+
+#### Promoting a snapshot
+
+`sqlite_{name}_promote` copies a snapshot over `basePath`, making it the baseline that new scopes start from:
+
+```json
+{"restore_from": {"session_id": "...", "turn_id": "...", "tool_call_index": 0, "toolbox_name": "memory"}}
+```
+
+Without `restore_from` it promotes the head of the caller's scope (or `basePath` itself, when the scope has not written yet). It answers `{"promoted_from": "...", "promoted_to": "..."}`. Heads already set are not moved: the promoting scope goes on from its own head, and sessions or turns that start afterwards read the promoted database. A promoted base outlives a restart. Read-only and read-write toolboxes have no promote.
+
+#### Listing versions
+
+`sqlite_{name}_versions` lists the stored snapshots, most recent first, so a handle can be found without having kept the result of the write that made it:
+
+```json
+{"all_sessions": false, "limit": 20}
+```
+
+- `all_sessions` (boolean, default `false`): list the snapshots of every session, not only the calling one
+
+- `limit` (number, default 20): how many to return
+
+
+It answers `{"versions": [{"versionHandle": {...}, "is_head": true}, ...], "total": N}`. Pass a `versionHandle` as `restore_from` to the query or promote tool. The list is read from the snapshot directory, so snapshots written before a restart are listed too; `is_head` marks the current head of the caller's sharing scope, which is kept in memory and so is never set right after a restart. The `timestamp` of a listed handle is the snapshot file's modification time.
+
+#### Snapshot retention
+
+Every write to a `SqliteVersioned` toolbox copies the whole database into a new snapshot, and by default none is ever deleted. An optional `retention` object in the versioning config bounds them:
+
+```json
+"Versioning": {
+  "tag": "SqliteVersioned",
+  "shared": "conversation",
+  "basePath": "/path/to/memories.sqlite",
+  "retention": {"maxSnapshots": 100, "maxAgeDays": 30}
+}
+```
+
+- `maxSnapshots` (integer, at least 1): keep at most this many snapshots of the toolbox, the most recent ones, counted across all sessions under the storage root
+
+- `maxAgeDays` (number, positive): delete snapshots whose file is older than this
+
+
+Both are optional; without `retention` (or with an empty object) every snapshot is kept. The policy is applied after each write. The snapshot just written and the current head of every sharing scope are never deleted, so the count can exceed `maxSnapshots` by the number of live heads. A deleted snapshot's `versionHandle` no longer resolves, and the base database is never touched.
 
 **Security:**
 
-- Read-only queries are encouraged
+- A `SqliteReadOnly` toolbox refuses every statement but `SELECT` and `WITH`
 
-- Write operations are allowed but logged
+- A `SqliteVersioned` toolbox only writes to snapshots; `basePath` changes only through the promote tool
 
-- No DDL by default (configurable)
+- Statements are classified by their first word, so this is a guard against mistakes, not a sandbox: an agent that can write can run any SQL
 
 
 ## File Sandbox System
@@ -1153,6 +1288,7 @@ The Developer Toolbox provides utilities for writing and validating agents and t
 <tr><td><code>read-file-range</code></td><td>Reads specific line ranges from a file (supports session reads and metadata-only)</td></tr>
 <tr><td><code>write-file-range</code></td><td>Replaces line ranges with multi-turn session support</td></tr>
 <tr><td><code>patch-file</code></td><td>Applies a unified diff patch to a file with rich error context</td></tr>
+<tr><td><code>search-files</code></td><td>Finds the lines matching a pattern in a file or directory tree, with their line numbers (capped)</td></tr>
 </table>
 ```
 
@@ -1167,6 +1303,8 @@ The Developer Toolbox provides utilities for writing and validating agents and t
         "Name": "dev",
         "Description": "Development utilities",
         "Capabilities": ["show-spec", "validate-agent", "create-agent", "create-tool", "read-file-range", "write-file-range", "patch-file"],
+        "WholeReadMaxLines": 400,
+        "WholeReadMaxBytes": 32768,
         "FileSandbox": {
           "fsbPredicate": {"tag": "DirectoryRecursive", "contents": "./src"},
           "fsbMaxFileSize": null,
@@ -1178,9 +1316,11 @@ The Developer Toolbox provides utilities for writing and validating agents and t
 }
 ```
 
+`WholeReadMaxLines` and `WholeReadMaxBytes` are optional: they cap a whole-file `read-file-range` (see below). They default to 400 lines and 32768 bytes; `0` turns a limit off.
+
 ### File Sandbox for Developer Tools
 
-The `read-file-range`, `write-file-range`, and `patch-file` capabilities require a file sandbox to be configured. These capabilities operate on file content and need explicit permission to access the filesystem.
+The `read-file-range`, `write-file-range`, `patch-file` and `search-files` capabilities require a file sandbox to be configured. These capabilities operate on file content and need explicit permission to access the filesystem.
 
 **Example: Allow editing source files only:**
 
@@ -1204,12 +1344,14 @@ The `read-file-range`, `write-file-range`, and `patch-file` capabilities require
 
 ### Tool Interface
 
-The developer toolbox exposes a single tool named `developer_{name}_developer_tools` with:
+The developer toolbox exposes a single tool named `developer_{name}` (e.g. `developer_fs` for `"Name": "fs"`). A name that is already `developer` or starts with `developer_` is used as is, so the tool name never repeats `developer`. Before 0.2.0.0 the tool was named `developer_{name}_developer_tools`. Pick a short name that says what the toolbox is for, such as `fs`, rather than `developer`. The tool takes:
 
 - **Parameter**: `capability` (string) - Which operation to perform
 
 - **Additional parameters** vary by capability
 
+
+The schema is built from the enabled capabilities only: a parameter is declared only when an enabled capability uses it, and no description (of a parameter or of the tool) names a capability that is not enabled, so a model is never invited to call one. A call to a known capability that is not enabled answers `CapabilityNotEnabledError` before its arguments are looked at; an unknown capability name answers a `ValidationError` listing the enabled ones.
 
 #### show-spec
 
@@ -1244,7 +1386,7 @@ Reads specific line ranges from a file and returns them with line numbers. Suppo
 <table>
 <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
 <tr><td><code>path</code></td><td>string</td><td>Yes</td><td>Path to the file to read</td></tr>
-<tr><td><code>ranges</code></td><td>string</td><td>No</td><td>Line ranges (e.g., <code>"1-10"</code>, <code>"5"</code>, <code>"head"</code>, <code>"tail"</code>, <code>"1-5,20-30"</code>). Omit to read entire file.</td></tr>
+<tr><td><code>ranges</code></td><td>string</td><td>No</td><td>Line ranges (e.g., <code>"1-10"</code>, <code>"5"</code>, <code>"head"</code>, <code>"tail"</code>, <code>"1-5,20-30"</code>). Omit (or <code>"whole"</code>) to read the entire file, up to the whole-file cap.</td></tr>
 <tr><td><code>session_id</code></td><td>string</td><td>No</td><td>Read from an in-progress write-file-range session's staged buffer</td></tr>
 <tr><td><code>metadata_only</code></td><td>boolean</td><td>No</td><td>Return only metadata (path, line counts, snapshot ref) without content</td></tr>
 </table>
@@ -1294,6 +1436,21 @@ Reads specific line ranges from a file and returns them with line numbers. Suppo
 
 The content includes line numbers prepended with a tab separator in the format `{line_num}\t{line_content}`.
 
+**Whole-file cap:** When `ranges` is omitted, empty or `"whole"`, the read returns at most the toolbox's `WholeReadMaxLines` (default 400) lines and `WholeReadMaxBytes` (default 32768) bytes of content, counting each line's UTF-8 bytes plus its newline. A file past the cap comes back with its first lines, `"truncated": true` and a `hint` naming the range to read next:
+
+```json
+{
+  "path": "./src/Big.hs",
+  "linesRead": 400,
+  "totalLineCount": 2134,
+  "rangesParsed": ["whole"],
+  "truncated": true,
+  "hint": "file has 2134 lines; showing lines 1-400 (whole-file reads are capped at 400 lines / 32768 bytes). Pass ranges='401-800' to read more, or a narrower range around what you need; explicit ranges are not capped."
+}
+```
+
+Explicit ranges (`"401-800"`, `"1-2134"`) are never capped, so a model pages through a large file with them. `metadata_only` reads are not affected. The `ranges` parameter's schema text states the cap in effect for the toolbox. `truncated` is `false` and `hint` is `null` on every other read.
+
 **Reading from Staged Sessions:** When `session_id` is provided, the read is served from the session's in-memory buffer rather than disk. This allows inspecting pending edits before committing:
 
 ```json
@@ -1303,6 +1460,59 @@ The content includes line numbers prepended with a tab separator in the format `
   "session_id": "sess-abc"
 }
 ```
+
+#### search-files
+
+Finds the lines that match a pattern in one file, or in every file under a directory, so the model can locate a symbol and then read or edit a range around it instead of paging through a capped whole-file read.
+
+**Parameters:**
+
+```json
+{
+  "capability": "search-files",
+  "path": "/path/to/file-or-directory",
+  "pattern": "hasCapability",
+  "regex": false,
+  "ignore_case": false,
+  "max_results": 50,
+  "name_patterns": ["*.hs"]
+}
+```
+
+```html
+<table>
+<tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+<tr><td><code>path</code></td><td>string</td><td>Yes</td><td>File or directory to search</td></tr>
+<tr><td><code>pattern</code></td><td>string</td><td>Yes</td><td>Text to look for, as a literal substring</td></tr>
+<tr><td><code>regex</code></td><td>bool</td><td>No</td><td>Treat <code>pattern</code> as a POSIX extended regex (default: false)</td></tr>
+<tr><td><code>ignore_case</code></td><td>bool</td><td>No</td><td>Match regardless of case (default: false)</td></tr>
+<tr><td><code>max_results</code></td><td>number</td><td>No</td><td>Matches returned at most (default: 50, clamped to 1..200)</td></tr>
+<tr><td><code>name_patterns</code></td><td>array</td><td>No</td><td>For a directory: glob patterns on file names</td></tr>
+</table>
+```
+
+**Response:**
+
+```json
+{
+  "path": "/path/to/src",
+  "pattern": "hasCapability",
+  "matches": "/path/to/src/A.hs:2\tfoo = hasCapability x\n",
+  "matchCount": 1,
+  "totalMatches": 1,
+  "filesSearched": 12,
+  "filesWithMatches": 1,
+  "filesSkipped": 0,
+  "truncated": false,
+  "hint": null
+}
+```
+
+Each match is one line: `N<TAB>text` for a file search (the same format as `read-file-range`), `path:N<TAB>text` for a directory search. Lines longer than 240 characters are cut. The matches are capped at `max_results` and 16 KB; past the cap `truncated` is true and `hint` says how to narrow the search. When nothing matches, `hint` says what was searched.
+
+The path and every file read are checked against the toolbox's file sandbox. A directory search skips hidden entries, binary files (a NUL byte in the first 8 KB), files over 16 MB and files the sandbox refuses (counted in `filesSkipped`), and reads at most 5000 files.
+
+When `search-files` is enabled, the hint of a capped whole-file `read-file-range` also points to it.
 
 #### write-file-range
 
@@ -1327,7 +1537,7 @@ Replaces specific lines in a file with new content. Supports **multi-turn edit s
 <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
 <tr><td><code>path</code></td><td>string</td><td>Yes</td><td>Path to the file to modify</td></tr>
 <tr><td><code>ranges</code></td><td>string</td><td>Yes</td><td>Range specs: <code>N</code> replace line N, <code>N-M</code> replace lines N-M, <code>N+</code> insert after line N, <code>head</code> prepend, <code>tail</code> append, <code>whole</code> overwrite file</td></tr>
-<tr><td><code>contentBlocks</code></td><td>array[string]</td><td>Yes</td><td>Array of content blocks, one per range. Use empty strings to delete lines.</td></tr>
+<tr><td><code>contentBlocks</code></td><td>array[string]</td><td>Yes</td><td>Array of content blocks, one per range. Use empty strings to delete lines. A bare string, a non-string element, or a missing <code>contentBlocks</code> (outside a session continuation) is refused rather than blanking the range.</td></tr>
 <tr><td><code>session_id</code></td><td>string</td><td>No</td><td>Continue an existing edit session</td></tr>
 <tr><td><code>expected_snapshot_ref</code></td><td>string</td><td>No</td><td>Optimistic locking: only proceed if file matches this snapshot</td></tr>
 <tr><td><code>commit</code></td><td>boolean</td><td>No</td><td>If true, write to disk and close session. If false, stage changes.</td></tr>
@@ -1462,9 +1672,9 @@ Applies a unified diff patch to a file atomically with context validation and ri
 
 - File headers (`---` and `+++` lines) are ignored
 
-- Hunk headers start with `@@` (e.g., `@@ -10,5 +11,6 @@`)
+- Hunk headers start with `@@` (e.g., `@@ -10,5 +11,6 @@`); the old start is the 1-based line of the hunk's first context or removed line; a hunk that does not match there is applied at the nearest place where its context and removed lines match exactly
 
-- Context lines have no prefix
+- Context lines start with a single space, then the file's text unchanged. Copy them from lines you actually read: a context line guessed from just outside the range read is the usual cause of a mismatch
 
 - Removed lines start with `-`
 
@@ -1475,7 +1685,9 @@ Applies a unified diff patch to a file atomically with context validation and ri
 
 - **Atomic application:** All hunks are validated before any changes are applied
 
-- **Context validation:** Each hunk's context lines must match exactly
+- **Context validation:** Each hunk's context lines must match exactly, with one exception (fuzz, below)
+
+- **Fuzz:** a hunk that matches nowhere, even with the offset search, is searched for again ignoring its first context line, then its last, then both. Ignored lines are left in the file as they are; removed lines and the context between changes must still match, and fuzz is not used when it would leave a hunk with no more checked lines than ignored ones. The result's `hunkFuzz` gives the number of ignored lines per hunk, next to `hunkOffsets`
 
 - **Overlap detection:** Hunks that would overlap are rejected
 
@@ -1768,9 +1980,45 @@ The Lua toolbox enables a powerful pattern called **Recursive Language Models (L
 <tr><td><code>MaxMemoryMB</code></td><td>integer</td><td>Maximum Lua heap memory in megabytes</td></tr>
 <tr><td><code>MaxExecutionTimeSeconds</code></td><td>integer</td><td>Maximum script execution time in seconds</td></tr>
 <tr><td><code>AllowedTools</code></td><td>[string]</td><td>Whitelist of tool names Lua scripts can call via the portal</td></tr>
-<tr><td><code>AllowedHosts</code></td><td>[string]</td><td>Whitelist of network hosts accessible to Lua HTTP module</td></tr>
+<tr><td><code>AllowedHosts</code></td><td>[string]</td><td>Whitelist of network hosts accessible to Lua HTTP module (allowlist mode); must be empty or absent in denylist mode; defaults to <code>[]</code></td></tr>
+<tr><td><code>HttpMode</code></td><td>string?</td><td><code>"allowlist"</code> (default) or <code>"denylist"</code>; see [HTTP access](#http-access-allowlist-or-denylist)</td></tr>
+<tr><td><code>DeniedHosts</code></td><td>[string]?</td><td>Hosts the HTTP module never reaches, in either mode; wins over <code>AllowedHosts</code></td></tr>
 <tr><td><code>FileSandbox</code></td><td>object?</td><td>File sandbox configuration for Lua <code>fs</code> module; inline or <code>{"ref": name}</code></td></tr>
 </table>
+```
+
+### HTTP access: allowlist or denylist
+
+`HttpMode` chooses how the Lua `http` module filters hosts. It is optional, so existing configs keep their behaviour:
+
+- `"allowlist"` (default): only `AllowedHosts` are reachable; an empty list means no network access.
+
+- `"denylist"`: every host is reachable except `DeniedHosts`. `AllowedHosts` must be empty or left out; a non-empty one fails to parse instead of being silently ignored.
+
+
+`DeniedHosts` applies in both modes and always wins over `AllowedHosts`.
+
+Matching rules, the same for both lists: an entry is an exact host (no scheme, port, path, prefix or wildcard), compared ignoring case and a trailing dot, so `169.254.169.254` refuses every port of that address and `metadata.google.internal` does not refuse `x.metadata.google.internal`. An IPv6 entry is written with or without brackets.
+
+An IP-literal entry in `DeniedHosts` also refuses any host that resolves to that address (a DNS name pointing at it, or another spelling such as `2852039166` for `169.254.169.254`, or an IPv4-mapped IPv6 address): when the list has IP literals the host is resolved before the request, and a host that cannot be resolved is refused.
+
+Redirects are followed up to 10 hops, and each hop's target goes through the same check, in both modes. A redirect to a refused host ends the call with `nil, "Redirect to <url> refused: ..."`.
+
+A denylist is a convenience, not a network sandbox: it cannot see a host whose DNS answer changes between the check and the connection. Use a firewall rule when the address must be unreachable.
+
+```json
+{
+  "tag": "LuaToolbox",
+  "contents": {
+    "Name": "lua",
+    "Description": "Lua with open web access, minus instance metadata",
+    "MaxMemoryMB": 256,
+    "MaxExecutionTimeSeconds": 300,
+    "AllowedTools": [],
+    "HttpMode": "denylist",
+    "DeniedHosts": ["169.254.169.254", "fd00:ec2::254", "metadata.google.internal"]
+  }
+}
 ```
 
 ### File Sandbox for Lua
@@ -1811,7 +2059,7 @@ The Lua toolbox provides a sandboxed execution environment:
 
 - **Path sandboxing**: Filesystem access restricted to `FileSandbox` configuration
 
-- **Host whitelisting**: HTTP requests limited to `allowedHosts`
+- **Host filtering**: HTTP requests limited to `AllowedHosts`, or with `"HttpMode": "denylist"` to every host except `DeniedHosts`; redirects are re-checked
 
 - **Tool whitelist**: Only tools in `allowedTools` can be called through the portal
 
@@ -2485,7 +2733,7 @@ Tools are named according to their type and toolbox:
 <tr><td>PostgREST</td><td><code>postgrest_{toolbox}_{method}_{table}</code></td><td><code>postgrest_mydb_get_users</code></td></tr>
 <tr><td>SQLite</td><td><code>sqlite_{toolbox}_query</code></td><td><code>sqlite_analytics_query</code></td></tr>
 <tr><td>System</td><td><code>system_{toolbox}_system_info</code></td><td><code>system_system_system_info</code></td></tr>
-<tr><td>Developer</td><td><code>developer_{toolbox}_developer_tools</code></td><td><code>developer_dev_developer_tools</code></td></tr>
+<tr><td>Developer</td><td><code>developer_{toolbox}</code></td><td><code>developer_fs</code></td></tr>
 <tr><td>Lua</td><td><code>lua_{toolbox}_execute</code></td><td><code>lua_utils_execute</code></td></tr>
 <tr><td>IO</td><td><code>io_{slug}</code></td><td><code>io_calculator</code></td></tr>
 <tr><td>IO (Agent)</td><td><code>io_prompt_agent_{slug}</code></td><td><code>io_prompt_agent_helper</code></td></tr>
@@ -2662,7 +2910,7 @@ data PortalError
 
 - .1 **Recursive agents**: When using LRM pattern, set appropriate maxDepth to prevent infinite recursion
 
-- .1 **Lua security**: Always specify allowedTools, allowedPaths, and allowedHosts - empty means no access
+- .1 **Lua security**: Always specify AllowedTools, FileSandbox, and AllowedHosts - empty means no access (a denylist `HttpMode` opens the network to everything but `DeniedHosts`)
 
 - .1 **Media output**: Declare `output-media-type` for tools that produce binary content
 
