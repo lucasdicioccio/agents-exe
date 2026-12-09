@@ -1549,8 +1549,20 @@ from a snapshot of its source: taken now for a fork at the head, the
 newest one at or before the turn for a fork of a prefix. A helper session
 shares its caller's instance. Deleting a session removes its instance and
 its snapshots. When a run starts on an instance other than the one the
-last run ended on, the model is told, as mail from `sandbox`
-(`[sandbox restored from a filesystem snapshot taken after turn 41. ...]`).
+last run ended on, the model is told: the line leads the message that
+starts the run (`[sandbox restored from a filesystem snapshot taken after
+turn 41. ...]`), or comes as mail from `sandbox` when the run has no new
+message.
+
+**Helpers.** A helper reference in `extraAgents` takes `"sandbox"`:
+`share` (the default: the helper's session uses its caller's instance),
+`fork` (its own instance, from a snapshot of the caller's taken at the
+call; its writes do not reach the caller), `fresh` (its own instance from
+its own `sessionSandbox`, or the caller's spec) or `none` (no sandbox;
+refused at load for a helper with bash tools or a `sessionSandbox` of its
+own, when the tree has any). A tail call or a continue into another agent
+keeps the session's sandbox; when that agent declares a different one, the
+server logs `sandbox.declaration_ignored`.
 
 **What runs inside.** Bash tools (v1 and v2 `oneshot`, `stream` and
 `service`) run through `podman exec` in the instance, in `workdir`. The
@@ -1564,9 +1576,20 @@ added: `AGENT_SANDBOX=1` and `AGENT_SANDBOX_WORKDIR`. A tool with
 to provide `bwrap`, the container gets `CAP_SYS_ADMIN` and `CAP_NET_ADMIN`
 in its own user namespace so that bwrap can build its namespaces, and a
 missing `bwrap` fails the run. `--sandbox landlock` cannot confine a tool
-inside an instance and fails such an agent's load. Other tools (developer
-toolbox files, Lua, MCP servers, system, SQLite, OpenAPI, PostgREST) still
-run on the host in this version.
+inside an instance and fails such an agent's load. The developer toolbox
+(read, write, patch, search, directory, the build command) and the Lua `fs`
+module work on the instance's files through `podman exec`. MCP servers of
+an agent with a sandbox run one per session inside the instance
+(`"runs": "sandbox"`, the default): their tool list is read at load from a
+short-lived probe container of the same image, the server starts at the
+session's first call to it, stops with the instance and starts again after.
+`"runs": "host"` on an MCP server or a bash tools entry keeps it on the
+host (an MCP server then shared by every session, as without a sandbox).
+System, SQLite, OpenAPI and PostgREST tools run on the host.
+
+**For the model.** The System Toolbox capability `sandbox` gives `status`
+(the record, snapshots and limits) and `snapshot` with a `label`, a restore
+point before a risky step; forking the session is the undo.
 
 **Operator options.**
 
@@ -1605,7 +1628,13 @@ paths), its snapshots, the disk they use and the limits in force (404
 (`from`: `image`, `stopped` or a snapshot id), `sandbox.snapshotted`
 (`snapshot`, `kind`, `reason`, `size_bytes`, `seconds`), `sandbox.stopped`,
 `sandbox.removed`, `sandbox.failed` (`step`, `detail`), each with `host`.
-The TUI shows them in its status bar.
+The TUI shows them in its status bar and as a `[sandbox running]` (stopped,
+snapshotted, failed) badge on the conversation; the serve web UI shows the
+state as a badge in the header and, in the history view, the snapshot each
+archive holds. `agents-exe tui --session-sandbox podman` (and the same
+options) gives the TUI's embedded runner the backend. `agents-exe check
+--probe` reports whether podman is usable and each declared image is in the
+local store (exit 2 when not).
 
 ---
 

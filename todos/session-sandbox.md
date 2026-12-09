@@ -49,9 +49,24 @@ Measured on the development machine (podman 5.7.0, rootless, overlay,
   outside `fs.write` stays in bwrap's tmpfs and the network is cut. The
   backend adds these two capabilities only for sessions whose agent has a
   tool with `runtime.sandbox`. Decision 7 holds as decided.
+* **The MCP probe instance (§9.2):** create and start 0.2 s, remove 0.26 s
+  (measured again on 2026-12-09, a busier machine where one exec took
+  0.2 s), plus the server's `initialize` and `tools/list` inside: under a
+  second per `runs: sandbox` server at load, once per process thanks to a
+  cache keyed by image, command, arguments and variable names. The
+  runner test of a per-session server, two sessions and a restart, takes
+  about 6 s against real podman.
+* **ToolFs:** each file operation of the developer toolbox and the Lua
+  `fs` module is one exec (0.12 to 0.2 s); the search tool reads files in
+  batches of 200 per exec.
+* **End to end** (agents-server with a Qwen model on the LAN): a session
+  ran `apt-get install -y jq` in `debian:bookworm-slim` with `net: host`,
+  went idle, was snapshotted (100 MB image) and its container removed; the
+  next message restored it, the model was told so in the message, and
+  `jq` worked without being installed again.
 * Not measured yet: the layer limit of a long commit chain (squashing),
-  the cost of the MCP probe instance (§9.2), and whether `podman exec`
-  forwards the cancel signal to the process inside.
+  and whether `podman exec` forwards the cancel signal to the process
+  inside.
 
 ## Goal
 

@@ -11,6 +11,9 @@
 - Fail closed: a sandbox that cannot start fails the run with `503 sandbox_failed`; a session whose sandbox lives on another host id fails with `409 sandbox_elsewhere`. At start the server reconciles its records with the containers labelled with its host id (adopted, stopped, lost, orphans removed); at shutdown running instances are treated as idle
 - API: `GET /v1/sessions/:id/sandbox`, `POST .../sandbox/stop`, `POST .../sandbox/snapshot`; events `sandbox.started`, `sandbox.snapshotted`, `sandbox.stopped`, `sandbox.removed`, `sandbox.failed`; a delete's plan counts `sandbox_instances` and `sandbox_snapshots`. New tables `session_sandboxes` and `sandbox_snapshots` (SQLite and Postgres)
 - Library: `System.Agents.SessionSandbox.{Spec,Backend,Podman,Store,Manager,Hook}`; `Base.Agent.sessionSandbox`, `ExtraAgentRef.extraAgentSandbox`; `Host.hcSessionSandbox`, `hostSandbox`, `HostStores.hsSandboxes`; `ToolExecutionContext.ctxSessionSandbox`, `Session.Base.Agent.ctxSessionSandbox`; `EventBody.SandboxChanged`; `RunnerError.SandboxUnavailable`; `DeletionPlan.dpSandboxInstances`/`dpSandboxSnapshots`
+- The developer toolbox and the Lua `fs` module work on the instance's files (`ToolFs`: `hostFs`, `sandboxFs`); MCP servers run one per session inside the instance, their tool list probed at load; `"runs": "host"` on an MCP server or a bash tools entry keeps it on the host
+- Helper references take `"sandbox": share | fork | fresh | none`; a tail call or continue keeps the session's sandbox and logs `sandbox.declaration_ignored` when the new agent declares another
+- System Toolbox capability `sandbox` (`status`, `snapshot` with a `label`); `check --probe` checks podman and the declared images; `tui --session-sandbox`; sandbox badges in the TUI and the serve web UI, archive snapshots in its history view
 - See `documentation/agents-server.md` (Session sandboxes) and `todos/session-sandbox.md`
 
 #### Helper call modes: the serve web UI

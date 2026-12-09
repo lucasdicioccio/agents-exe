@@ -322,7 +322,9 @@ ensureRunning mgr sid =
                             result <- startLocked mgr b owner r
                             case result of
                                 Left e -> do
-                                    mgr.smStore.sstPut owner r{recState = if r.recState == SbRunning then SbRunning else SbFailed, recDetail = Just (sandboxErrorText e)}
+                                    -- The start may have recorded an instance it made.
+                                    cur <- fromMaybe r <$> mgr.smStore.sstGet owner
+                                    mgr.smStore.sstPut owner cur{recState = if cur.recState == SbRunning then SbRunning else SbFailed, recDetail = Just (sandboxErrorText e)}
                                     emitEv mgr owner "failed" r.recHost ["step" .= ("start" :: Text), "detail" .= sandboxErrorText e]
                                     pure (Left e)
                                 Right inst -> pure (Right inst)
@@ -356,7 +358,11 @@ startLocked mgr b owner r = case (r.recState, r.recInstance) of
     running inst from notice = do
         ok <- checkBwrap mgr b r inst
         case ok of
-            Left e -> pure (Left e)
+            Left e -> do
+                -- Kept, stopped and recorded, so a delete removes it (§8).
+                _ <- b.sbStop inst
+                mgr.smStore.sstPut owner r{recState = SbStopped, recInstance = Just inst}
+                pure (Left e)
             Right () -> do
                 mgr.smStore.sstPut owner r{recState = SbRunning, recInstance = Just inst, recDetail = Nothing, recLostSince = notice <|> r.recLostSince}
                 emitEv mgr owner "started" r.recHost ["backend" .= b.sbName, "from" .= (from :: Text)]

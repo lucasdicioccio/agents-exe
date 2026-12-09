@@ -563,7 +563,13 @@ session's container, at the same path (its directory is mounted
 read-only), and receives only the variables its call sets (the context
 variables above, its envdir, `environment` and `env`-mode arguments), not
 the server's own environment. `runtime.sandbox` is enforced by bwrap inside
-the container, which the image has to provide.
+the container, which the image has to provide. A tool that must stay on the
+host (one that talks to the host's services, say) is loaded from a bash
+tools entry with `"runs": "host"`:
+
+```json
+{"tag": "FileSystemDirectory", "contents": {"Path": "tools/host", "runs": "host"}}
+```
 
 ### Use Cases for Context
 

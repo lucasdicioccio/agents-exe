@@ -760,6 +760,11 @@ podmanTests =
             case r of
                 Left e -> assertBool (show e) ("bwrap" `Text.isInfixOf` sandboxErrorText e)
                 Right _ -> assertFailure "started without bwrap"
+            -- the instance it made is recorded, so a delete removes it; a retry fails the same way
+            Just rec <- recordOf mgr sid
+            (rec.recState, isJust rec.recInstance) @?= (SbFailed, True)
+            ensureRunning mgr sid >>= either (const (pure ())) (const (assertFailure "started without bwrap"))
+            fmap (.recInstance) <$> recordOf mgr sid >>= (@?= Just rec.recInstance)
         , testCase "the file interface and the developer toolbox work inside the instance" $ withPodman $ \mgr _ -> do
             sid <- newSid
             _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
