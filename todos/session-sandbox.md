@@ -1016,15 +1016,14 @@ the interfaces that leave room for them.
   instance is a possible way to lift it; it is not decided.
 
 **The owner's reminder.** The owner asked to be reminded, once this is
-implemented, to ping the Discord thread
-<https://discord.com/channels/274539255248977920/1405951198548332676/1580251550843150347>.
-The core delivery's feature carries that sentence in its brief. Its
-implementer opens a developer escalation to the owner when the delivery's
-PR merges, with `projectz escalate`, the
-reason "session sandboxes are implemented: ping the Discord thread" and
-the link above. It is the last step of the core delivery. It is a
-reminder, so it blocks no other feature: its target is the delivery
-feature itself, which is already done.
+implemented, to follow up in the conversation thread where it was
+requested. The core delivery's feature carries that sentence, with the
+thread's link, in its brief. Its implementer opens a developer escalation
+to the owner when the delivery's PR merges, with `projectz escalate`,
+saying that session sandboxes are implemented and giving the link. It is
+the last step of the core delivery. It is a reminder, so it blocks no
+other feature: its target is the delivery feature itself, which is
+already done.
 
 ## 11. Decisions
 

@@ -9,6 +9,8 @@ Architecture: https://lucasdicioccio.github.io/agents-exe/docs-architecture.html
 Tools: https://lucasdicioccio.github.io/agents-exe/docs-tools.html
 Parameters, bindings and narrowing: https://lucasdicioccio.github.io/agents-exe/docs-parameters-and-bindings.html
 agents-server (HTTP): https://lucasdicioccio.github.io/agents-exe/docs-agents-server.html
+Session sandboxes (a podman container per session): https://lucasdicioccio.github.io/agents-exe/docs-session-sandboxes.html
+Session sandboxes, the design (article): https://lucasdicioccio.github.io/agents-exe/session-sandboxes-design.html
 Docs index: https://lucasdicioccio.github.io/agents-exe/docs.html
 Specs index (design documents, each with a Status line): https://lucasdicioccio.github.io/agents-exe/specs.html
 

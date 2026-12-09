@@ -23,7 +23,7 @@ Kitchen-Sink assembles them into a static site.
 
 Diagrams are [graphviz](https://graphviz.org/) `.dot` files in `src/`
 (`architecture-layers`, `agent-tree`, `session-lifecycle`, `async-tool-call`,
-`server-overview`, `module-docs-graph`). `kitchen-sink produce`/`serve` renders
+`server-overview`, `module-docs-graph`, `session-sandbox`). `kitchen-sink produce`/`serve` renders
 each to `/gen/images/<name>.dot.png`, which the pages reference. The hand-written
 pages embed theirs directly; `scripts/sync-repo-docs.sh` adds one under the
 title of the mirrored pages it belongs to (`figure_of` there). The PNGs are

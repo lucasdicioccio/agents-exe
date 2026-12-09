@@ -156,6 +156,7 @@ Runs a single prompt through an agent and outputs the result.
 | `--sep4 SEP` | `-s` | Add a short separator (4 repetitions) |
 | `--sep40 SEP` | `-S` | Add a long separator (40 repetitions) |
 | `--session-file FILE` | | Resume from or save to a session file |
+| `--session-sandbox podman` | | Give the run's session the podman container its agent declares in `sessionSandbox` (see [Session Sandboxes](documentation/session-sandboxes.md)) |
 
 **Examples:**
 
@@ -603,6 +604,7 @@ Absent this file, agents load from `~/.config/agents-exe/default`.
 - [TUI Guide](documentation/tui.md) - Terminal UI documentation
 - [MCP Documentation](documentation/mcp.md) - Model Context Protocol integration
 - [agents-server](documentation/agents-server.md) - Agents over HTTP, with sessions in SQLite
+- [Session Sandboxes](documentation/session-sandboxes.md) - A podman container per session, snapshotted when idle, restored on resume, following forks and helpers
 - [Agent Templates](documentation/agent-templates.md) - Write an agent file as a tramaj program: shared sandboxes and toolboxes, values picked by the operator
 - [Parameters, Bindings & Narrowing Sub-Agents](documentation/parameters-and-bindings.md) - Bind tool arguments to declared parameters, keep secrets out of the model, and narrow sub-agents at call time
 

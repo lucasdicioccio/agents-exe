@@ -45,6 +45,7 @@ figure_of() {
     sessions) echo "session-lifecycle.dot|The statuses of a session and what moves it from one to the next." ;;
     async-tool-calls) echo "async-tool-call.dot|One tool call in asynchronous mode: a placeholder while it runs, a notice when it finishes." ;;
     agents-server) echo "server-overview.dot|The standalone server: clients reach one session runner through the HTTP API." ;;
+    session-sandboxes) echo "session-sandbox.dot|The states of a session's sandbox and the session steps that move it: an idle snapshot, a restore, a lost container." ;;
     tools) echo "agent-tree.dot|What an agent can call: helper agents, executable tools, MCP servers and OpenAPI operations all reach the model as functions." ;;
     *) echo "" ;;
   esac

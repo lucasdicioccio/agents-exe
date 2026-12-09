@@ -1,0 +1,22 @@
+// The states of a session's sandbox and the session steps that move it.
+digraph sandbox {
+  rankdir=LR;
+  bgcolor="transparent";
+  node [fontname="Helvetica", fontsize=11, shape=box, style="rounded,filled", fillcolor="#e3f2fd", color="#1565c0"];
+  edge [fontname="Helvetica", fontsize=10, color="#555555"];
+  none [label="none\n(spec recorded,\nnothing started)", fillcolor="#fff3e0", color="#ef6c00"];
+  running [label="running\n(tools exec inside)", fillcolor="#e8f5e9", color="#2e7d32"];
+  stopped [label="stopped\n(disk kept)", fillcolor="#eeeeee", color="#555555"];
+  snapshotted [label="snapshotted\n(no instance;\nnewest snapshot)", fillcolor="#f3e5f5", color="#6a1b9a"];
+  lost [label="lost\n(container gone)", fillcolor="#ffebee", color="#c62828"];
+  none -> running [label="run starts\n(from the image)"];
+  running -> snapshotted [label="idle: snapshot\n(commit, remove)"];
+  running -> stopped [label="idle: stop"];
+  stopped -> running [label="run starts"];
+  snapshotted -> running [label="run starts\n(restore, model told)"];
+  running -> lost [label="container gone\nat a restart"];
+  lost -> running [label="run starts\n(newest snapshot,\nmodel told)"];
+  running -> running [label="compaction, tail call,\ncontinue: carried over,\nsnapshot on the archive"];
+  fork [label="a fork, or a fork\nof an archive", shape=note, fillcolor="#ffffff"];
+  fork -> snapshotted [label="starts from the\nsnapshot of that turn", style=dashed];
+}
