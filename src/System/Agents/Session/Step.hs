@@ -1698,6 +1698,7 @@ buildContext agent sess convId =
             , Ctx.ctxSpawnSession = agent.ctxSpawnSession
             , -- Phase 5 (@todos/os-as-standalone-server.md@ G10): copied the same way.
               Ctx.ctxRunSubagent = agent.ctxRunSubagent
+            , Ctx.ctxSessionSandbox = agent.ctxSessionSandbox
             , -- @todos/helper-call-modes.md@ §5.2, §5.5: the tail-call hook, and
               -- how many calls the turn being answered holds.
               Ctx.ctxContinueAs = agent.ctxContinueAs

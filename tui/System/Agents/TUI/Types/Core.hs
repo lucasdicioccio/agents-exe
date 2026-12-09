@@ -218,6 +218,8 @@ data AppEvent
       agent it had, the one it has now, and why.
       -}
       AppEvent_SessionContinued ConversationId [SessionId] (Maybe Text) (Maybe Text) ContinueReason
+    | -- | A session's sandbox changed state (@todos/session-sandbox.md@ §10); 'Nothing' once removed.
+      AppEvent_SandboxState ConversationId (Maybe Text)
     | AppEvent_AgentTrace Trace
     | AppEvent_ShowStatus StatusSeverity Text
     | AppEvent_ClearStatus

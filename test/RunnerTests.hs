@@ -647,13 +647,13 @@ deleteTest = do
         (blocked, _) <- expectRight =<< awaitRun runner sid 5
         blocked.smStatus @?= StatusWaitingExternal
         plan <- expectRight =<< deleteSession runner sid DryRun
-        plan @?= DeletionPlan [childSid, sid] 1 True
+        plan @?= DeletionPlan [childSid, sid] 1 True 0 0
         stillThere <- mapM (getSession runner) [childSid, sid]
         length [() | Just _ <- stillThere] @?= 2
         rows <- host.hostContinuations.csCountSession sid
         rows @?= 1
         done <- expectRight =<< deleteSession runner sid DeleteForReal
-        done @?= DeletionPlan [childSid, sid] 1 False
+        done @?= DeletionPlan [childSid, sid] 1 False 0 0
         gone <- mapM (getSession runner) [childSid, sid]
         length [() | Just _ <- gone] @?= 0
         host.hostContinuations.csCountSession sid >>= (@?= 0)
@@ -2246,6 +2246,7 @@ testHost nodes complete = do
             , hostTracer = silent
             , hostStreamTokens = False
             , hostProcessParams = mempty
+            , hostSandbox = Nothing
             , hostLiveSessionTtl = 15 * 60
             }
 

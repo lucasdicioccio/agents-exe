@@ -25,6 +25,16 @@ module System.Agents.Host (
     HostStores (..),
     withHostStores,
 
+    -- * Session sandboxes
+    SessionSandboxSetup (..),
+    podmanSandboxSetup,
+    SessionSandboxFlags (..),
+    sessionSandboxSetup,
+    nodeSandboxNeeds,
+    SandboxNeeds (..),
+    checkSandboxNeeds,
+    openSandboxBackend,
+
     -- * Agents
     StoredAgents,
     noStoredAgents,
@@ -42,11 +52,11 @@ module System.Agents.Host (
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO, writeTVar)
 import Control.Exception (Exception, IOException, throwIO, try)
-import Control.Monad (forM_, zipWithM)
+import Control.Monad (forM, forM_, zipWithM)
 import Data.Foldable (toList)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (partition)
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -54,8 +64,8 @@ import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, getCurrentTime)
 import Database.SQLite.Simple (Only (..), query_, withConnection)
 import Prod.Tracer (Tracer, contramap, runTracer)
-import System.Directory (removePathForcibly)
-import System.FilePath ((</>))
+import System.Directory (getCurrentDirectory, removePathForcibly)
+import System.FilePath (isAbsolute, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 
 import System.Agents.AgentFactory (AgentDeps (..), Completion, SessionSink (..), defaultAgentDeps)
@@ -74,7 +84,21 @@ import System.Agents.Session.MailStore (mkSqliteMailStore)
 import System.Agents.Session.Types (IsolationSpec, SessionId)
 import System.Agents.Session.WatchStore (WatchStore, mkSqliteWatchStore)
 import System.Agents.SessionStore (FileSessionStore (..), SessionBackend, backendCatalog, fileSessionBackend, mkCompositeSessionStore, mkSqliteSessionStore)
+import System.Agents.SessionSandbox.Backend (BackendSupport (..), SandboxBackend (..), SandboxHostId (..), singleHost)
+import System.Agents.SessionSandbox.Manager (SandboxConfig (..), SandboxManager (..), defaultSandboxConfig, imageAllowed, newSandboxManager, withProbeInstance)
+import System.Agents.SessionSandbox.Mcp (McpProbe (..), setMcpProbe)
+import System.Agents.SessionSandbox.Podman (defaultPodmanConfig, podmanBackend)
+import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SandboxSpec (..), ToolRuns (..))
+import System.Agents.SessionSandbox.Store (SandboxStore, mkSqliteSandboxStore)
+import System.Agents.ToolRegistration (ToolRegistration (..))
+import System.Agents.Tools.Base (Tool (..), ToolDef (..))
 import System.Agents.Tools.Isolated (toolIsolationFromSpec)
+import System.Agents.Tools.ScriptRuntime (SandboxMechanism (..), ScriptRuntime (..), ToolRuntimeConfig (..), getToolRuntimeConfig)
+import System.Agents.Tools.ScriptTypes (ScriptDescription (..), scriptRuntimeOf)
+import System.Posix.Unistd (getSystemID, nodeName)
+import System.Directory (canonicalizePath)
+import System.FilePath (takeDirectory)
+import Data.List (nub)
 import System.Agents.Tools.Params.Types (ProcessParams)
 
 -- | Loaded agents and the stores sessions live in.
@@ -117,6 +141,10 @@ data Host = Host
     by every agent this host loaded. A 'pinned' one cannot be overridden by
     a session or message value (@todos/tool-partial-application.md@, Phase 4).
     -}
+    , hostSandbox :: Maybe SandboxManager
+    {- ^ Session sandboxes (@todos/session-sandbox.md@), when the operator
+    enabled a backend ('hcSessionSandbox').
+    -}
     }
 
 data HostConfig = HostConfig
@@ -153,6 +181,12 @@ data HostConfig = HostConfig
     outside the process ("System.Agents.Tools.Isolated"). 'Nothing' (the
     default) runs them in-process, as before.
     -}
+    , hcSessionSandbox :: Maybe SessionSandboxSetup
+    {- ^ @--session-sandbox@ (@todos/session-sandbox.md@ §3): the backend
+    that gives each session of an agent with a @sessionSandbox@ its own
+    environment. 'Nothing': such an agent fails to load. Refused together
+    with 'hcToolIsolation', since both claim bash tool calls.
+    -}
     , hcLegacySessionDirs :: [FilePath]
     {- ^ Read-only fallback locations for pre-existing @conv.<uuid>.json@
     session history (@todos/os-as-standalone-server.md@ Design §6). When
@@ -180,6 +214,7 @@ defaultHostConfig files keysFile dbPath =
         , hcTemplateLibraries = standardLibraries
         , hcOwnerApiKeysFiles = []
         , hcToolIsolation = Nothing
+        , hcSessionSandbox = Nothing
         , hcLegacySessionDirs = []
         }
 
@@ -216,6 +251,14 @@ data HostTrace
       HostRunnerTrace !Text !SessionId
     | -- | A stored agent that was not loaded, and why.
       HostStoredAgentSkipped !Text !Text
+    | -- | Session sandboxes reconciled at start (@todos/session-sandbox.md@ §8).
+      HostSandboxReconciled !Text
+    | {- | @todos/session-sandbox.md@ §5, decision 6: a tail call or a
+      continue into an agent whose @sessionSandbox@ differs; the session
+      keeps its sandbox (the session, the agent, the image kept, the image
+      declared).
+      -}
+      HostSandboxDeclarationIgnored !SessionId !Text !Text !Text
     deriving (Show)
 
 data HostError
@@ -225,6 +268,8 @@ data HostError
       OwnerApiKeysFailed Text FilePath String
     | -- | 'hcToolIsolation' names something that cannot run tool calls.
       ToolIsolationRefused Text
+    | -- | 'hcSessionSandbox' cannot be used as configured.
+      SessionSandboxRefused Text
     deriving (Show)
 
 instance Exception HostError
@@ -239,6 +284,8 @@ data HostStores = HostStores
     -- ^ 'Nothing': agents come from files only.
     , hsCoordination :: Coordination
     -- ^ 'noCoordination' unless other processes share the stores.
+    , hsSandboxes :: SandboxStore
+    -- ^ Session sandbox records and snapshots (@todos/session-sandbox.md@ §7).
     }
 
 {- | Load the agents, open and migrate the SQLite database, and run the action.
@@ -257,7 +304,8 @@ withHost cfg tracer action =
         mail <- mkSqliteMailStore conn
         watches <- mkSqliteWatchStore conn
         agents <- mkSqliteAgentStore conn
-        withHostStores cfg (HostStores backend store mail watches (Just agents) noCoordination) tracer action
+        sandboxes <- mkSqliteSandboxStore conn
+        withHostStores cfg (HostStores backend store mail watches (Just agents) noCoordination sandboxes) tracer action
 
 {- | Like 'withHost', with stores the caller opened (e.g. on Postgres, with
 @agents-postgres@).
@@ -273,6 +321,21 @@ withHostStores cfg stores tracer action = do
     isolation <- case traverse toolIsolationFromSpec cfg.hcToolIsolation of
         Left err -> throwIO $ ToolIsolationRefused err
         Right iso -> pure iso
+    sandboxManager <- case (cfg.hcSessionSandbox, cfg.hcToolIsolation) of
+        (Nothing, _) -> pure Nothing
+        (Just _, Just _) -> throwIO $ SessionSandboxRefused "--session-sandbox and --isolate-tools cannot be used together: both claim bash tool calls"
+        (Just setup, Nothing) -> do
+            opened <- openSandboxBackend setup
+            case opened of
+                Left why -> throwIO $ SessionSandboxRefused why
+                Right sbBackend -> do
+                    mgr <- newSandboxManager setup.sssConfig (singleHost sbBackend) stores.hsSandboxes
+                    -- §9.2: per-session MCP servers list their tools from a probe instance
+                    setMcpProbe (McpProbe (withProbeInstance mgr))
+                    pure (Just mgr)
+    toolRuntime <- getToolRuntimeConfig
+    let sandboxRefusals :: OSAgentNode -> IO [Text]
+        sandboxRefusals = checkSandboxNeeds sandboxManager toolRuntime
     let rootDeps =
             (defaultAgentDeps keys)
                 { adContinuationStore = Just store
@@ -304,7 +367,11 @@ withHostStores cfg stores tracer action = do
         loadAll (file : rest) k =
             withAgentTree (props file) $ \case
                 Errors errs -> throwIO $ AgentLoadFailed file (show errs)
-                Initialized tree -> loadAll rest $ \roots -> k (tree.osTreeRoot : roots)
+                Initialized tree -> do
+                    refusals <- sandboxRefusals tree.osTreeRoot
+                    case refusals of
+                        [] -> loadAll rest $ \roots -> k (tree.osTreeRoot : roots)
+                        errs -> throwIO $ AgentLoadFailed file (Text.unpack (Text.intercalate "; " errs))
         -- Each load of a stored agent gets a directory of its own under
         -- 'filesRoot', holding the tool files of the agent and its helpers;
         -- it goes away with the node ('releaseAgentNode').
@@ -324,7 +391,10 @@ withHostStores cfg stores tracer action = do
                 Right (Errors errs) -> discard >> pure (Left $ Text.intercalate "; " (map (`formatLoadingError` Map.empty) (toList errs)))
                 Right (Initialized tree) -> do
                     atomically $ modifyTVar' tree.osTreeRoot.osNodeRelease (++ [discard])
-                    pure $ Right tree.osTreeRoot
+                    refusals <- sandboxRefusals tree.osTreeRoot
+                    case refusals of
+                        [] -> pure $ Right tree.osTreeRoot
+                        errs -> releaseAgentNode tree.osTreeRoot >> pure (Left (Text.intercalate "; " errs))
     loadAll cfg.hcAgentFiles $ \roots -> withSystemTempDirectory "agents-stored" $ \filesRoot -> do
         agents <- indexBySlug roots
         loaded <- newTVarIO Map.empty
@@ -361,6 +431,7 @@ withHostStores cfg stores tracer action = do
                 , hostStreamTokens = cfg.hcStreamTokens
                 , hostLiveSessionTtl = cfg.hcLiveSessionTtl
                 , hostProcessParams = cfg.hcProcessParams
+                , hostSandbox = sandboxManager
                 }
   where
     loadOwnerApiKeys :: [(Text, FilePath)] -> IO (Map Text LoadedApiKeys)
@@ -543,3 +614,144 @@ deleteStoredAgent host slug = case st.stStore of
 
 storedSlug :: StoredAgent -> Text
 storedSlug sa = Base.slug sa.saConfig
+
+-------------------------------------------------------------------------------
+-- Session sandboxes
+-------------------------------------------------------------------------------
+
+-- | How the operator enables session sandboxes (@--session-sandbox@ and its options).
+data SessionSandboxSetup = SessionSandboxSetup
+    { sssBackend :: SandboxHostId -> SandboxBackend
+    -- ^ The backend, for this host's id.
+    , sssHostId :: Maybe Text
+    -- ^ @--session-sandbox-host-id@; the hostname when not given.
+    , sssConfig :: SandboxConfig
+    }
+
+{- | The backend of a setup on this host, under its host id (the hostname
+unless @--session-sandbox-host-id@ says otherwise), once its probe says it
+can run here.
+-}
+openSandboxBackend :: SessionSandboxSetup -> IO (Either Text SandboxBackend)
+openSandboxBackend setup = do
+    hostId <- maybe (SandboxHostId . Text.strip . Text.pack . nodeName <$> getSystemID) (pure . SandboxHostId) setup.sssHostId
+    let sbBackend = setup.sssBackend hostId
+    support <- sbBackend.sbProbe
+    pure $ case support.bsAvailable of
+        Left why -> Left ("--session-sandbox " <> sbBackend.sbName <> ": " <> why)
+        Right () -> Right sbBackend
+
+-- | Rootless podman, the only backend built (@--session-sandbox podman@).
+podmanSandboxSetup :: Maybe Text -> SandboxConfig -> SessionSandboxSetup
+podmanSandboxSetup hostId cfg =
+    SessionSandboxSetup
+        { sssBackend = \h -> podmanBackend (defaultPodmanConfig h cfg.scStoreId)
+        , sssHostId = hostId
+        , sssConfig = cfg
+        }
+
+-- | @--session-sandbox@ and its options (@todos/session-sandbox.md@ §3).
+data SessionSandboxFlags = SessionSandboxFlags
+    { ssfBackend :: Text
+    , ssfImages :: [Text]
+    , ssfIdleSeconds :: Int
+    , ssfKeep :: Int
+    , ssfSnapshotMaxAge :: Maybe Int
+    , ssfMaxRunning :: Int
+    , ssfDiskQuotaMb :: Maybe Int
+    , ssfHostId :: Maybe Text
+    }
+    deriving (Show, Eq)
+
+
+-- | The host's setup for 'SessionSandboxFlags'.
+sessionSandboxSetup :: SessionSandboxFlags -> SessionSandboxSetup
+sessionSandboxSetup f =
+    podmanSandboxSetup
+        f.ssfHostId
+        defaultSandboxConfig
+            { scImages = f.ssfImages
+            , scIdleSeconds = f.ssfIdleSeconds
+            , scKeep = f.ssfKeep
+            , scSnapshotMaxAge = f.ssfSnapshotMaxAge
+            , scMaxRunning = f.ssfMaxRunning
+            , scDiskQuotaMb = f.ssfDiskQuotaMb
+            }
+
+-- | What a session of an agent tree needs inside its sandbox.
+data SandboxNeeds = SandboxNeeds
+    { snToolDirs :: [FilePath]
+    -- ^ Directories of bash tools, mounted read-only at the same path.
+    , snBwrap :: Bool
+    -- ^ A tool asks for @runtime.sandbox@: bwrap runs inside (§9.1).
+    }
+    deriving (Show, Eq)
+
+-- | The needs of a node and its helpers.
+nodeSandboxNeeds :: OSAgentNode -> IO SandboxNeeds
+nodeSandboxNeeds node = do
+    regs <- concat <$> mapM (readTVarIO . (.osNodeTools)) (allNodes node)
+    hostRuns <- concat <$> mapM (hostRunPaths . (.osNodeConfig)) (allNodes node)
+    -- tools marked @"runs": "host"@ (§9) need neither a mount nor bwrap inside
+    let onHost :: ScriptDescription -> Bool
+        onHost sd = any (\p -> sd.scriptPath == p || takeDirectory sd.scriptPath == p) hostRuns
+        scripts = [d | r <- regs, BashTool d <- [r.innerTool.toolDef], not (onHost d)]
+        dirs = nub [takeDirectory sd.scriptPath | sd <- scripts]
+        bwrap = or [isJust rt.runtimeSandbox | sd <- scripts, Just rt <- [scriptRuntimeOf sd.scriptInfo]]
+    canon <- mapM (\d -> either (const d) id <$> (try (canonicalizePath d) :: IO (Either IOException FilePath))) dirs
+    pure (SandboxNeeds (nub canon) bwrap)
+
+
+{- | The bash tool sources of an agent that run on the host
+(@"runs": "host"@): directories and single tools, as absolute paths.
+-}
+hostRunPaths :: Base.Agent -> IO [FilePath]
+hostRunPaths agent = do
+    cwd <- getCurrentDirectory
+    let absolute p = if isAbsolute p then p else cwd </> p
+        descs = fromMaybe [] agent.bashToolboxes
+    pure $
+        [absolute (fromMaybe "" d.fsDirRoot </> d.fsDirPath) | Base.FileSystemDirectory d <- descs, d.fsDirRuns == Just RunsHost]
+            <> [absolute d.singleToolPath | Base.SingleTool d <- descs, d.singleToolRuns == Just RunsHost]
+
+-- | A node and every node below it.
+allNodes :: OSAgentNode -> [OSAgentNode]
+allNodes n = n : concatMap allNodes n.osNodeChildren
+
+{- | Why an agent tree cannot load on this host, for its session sandbox
+(§3, §9.1): a @sessionSandbox@ with no backend here, an image the operator
+does not allow, a tool that needs Landlock inside an instance.
+-}
+checkSandboxNeeds :: Maybe SandboxManager -> ToolRuntimeConfig -> OSAgentNode -> IO [Text]
+checkSandboxNeeds mgr toolRuntime root = do
+    own <- concat <$> mapM check (allNodes root)
+    nones <- if any (isJust . Base.sessionSandbox . (.osNodeConfig)) (allNodes root) then concat <$> mapM helperNone (allNodes root) else pure []
+    pure (own <> nones)
+  where
+    -- §5.2: @sandbox: none@ only for a helper with no tool that needs one
+    helperNone :: OSAgentNode -> IO [Text]
+    helperNone node = do
+        let refs = [r | r <- fromMaybe [] (Base.extraAgents node.osNodeConfig), Base.extraAgentSandbox r == Just HelperNone]
+        fmap concat $ forM refs $ \r -> case [n | n <- allNodes root, Base.slug n.osNodeConfig == Base.extraAgentSlug r] of
+            (h : _) -> do
+                needs <- nodeSandboxNeeds h
+                pure
+                    [ "agent " <> Base.slug node.osNodeConfig <> ": extraAgents " <> Base.extraAgentSlug r <> ": sandbox: none is only for a helper with no tool that needs a sandbox, and this one has bash tools or a sessionSandbox"
+                    | not (null needs.snToolDirs) || isJust (Base.sessionSandbox h.osNodeConfig)
+                    ]
+            [] -> pure []
+    check node = case Base.sessionSandbox node.osNodeConfig of
+        Nothing -> pure []
+        Just spec -> do
+            needs <- nodeSandboxNeeds node
+            let slug = Base.slug node.osNodeConfig
+            pure $ case mgr of
+                Nothing -> ["agent " <> slug <> ": sessionSandbox: this host has no session sandbox backend (start it with --session-sandbox podman)"]
+                Just m ->
+                    [ "agent " <> slug <> ": sessionSandbox.image: " <> spec.specImage <> " is not allowed by --session-sandbox-images"
+                    | not (imageAllowed m.smConfig spec.specImage)
+                    ]
+                        <> [ "agent " <> slug <> ": a tool declares runtime.sandbox and runs inside a session sandbox, where --sandbox landlock cannot confine it (use --sandbox bwrap or auto)"
+                           | needs.snBwrap
+                           , toolRuntime.sandboxMechanism == Just SandboxLandlock
+                           ]

@@ -57,6 +57,11 @@ import System.Agents.Tools.ScriptRuntime (ToolRuntimeConfig (..), getToolRuntime
 import System.Directory (getCurrentDirectory)
 import System.FilePath ((</>))
 import qualified Data.List as List
+import Data.Text (Text)
+import System.Process (readProcessWithExitCode)
+import qualified System.Agents.SessionSandbox.Backend as SandboxBackend
+import qualified System.Agents.SessionSandbox.Podman as Podman
+import qualified System.Agents.SessionSandbox.Spec as SandboxSpec
 
 data Trace
     = AgentTreeTrace !AgentTree.TreeTrace
@@ -106,6 +111,7 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
     loadFailed <- newIORef False
     scripts <- newIORef []
     capabilities <- newIORef []
+    sandboxes <- newIORef []
     let quiet = opts.probe && opts.probeJson
 
     forM_ agentFiles $ \agentFile -> do
@@ -132,6 +138,7 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
                         found <- treeBashScripts tree
                         modifyIORef' scripts (<> found)
                         modifyIORef' capabilities (<> treeCapabilities tree)
+                        modifyIORef' sandboxes (<> treeSandboxes tree)
 
     when opts.probe $ do
         failed <- readIORef loadFailed
@@ -145,8 +152,18 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
         if opts.probeJson
             then LBS8.putStrLn (Aeson.encodePretty reports)
             else printProbeReport binaryReports capReports
+        sandboxReport <- probeSessionSandboxes . List.nub =<< readIORef sandboxes
+        let sandboxLines = [(ok, line) | (ok, line) <- sandboxReport]
+        unless (null sandboxLines) $
+            if opts.probeJson
+                then forM_ sandboxLines $ \(_, line) -> Text.hPutStrLn stderr line
+                else do
+                    Text.putStrLn ""
+                    Text.putStrLn "**Session sandboxes:**"
+                    forM_ sandboxLines $ \(_, line) -> Text.putStrLn ("- " <> line)
         let missing =
-                not (all ScriptCheck.hasActiveBackend binaryReports)
+                not (all fst sandboxLines)
+                    || not (all ScriptCheck.hasActiveBackend binaryReports)
                     || or [Base.capabilityIsRequired c && not (ScriptCheck.hasActiveBackend r) | (c, r) <- capReports]
         if failed
             then exitWith (ExitFailure 1)
@@ -161,6 +178,36 @@ probeCapabilityDescription cap = do
     backends <- Capability.loadBackendsWith cfg Prod.silent paths
     report <- Capability.probeCapability cfg cap.capName (Capability.orderBackends cfg.backendOverrides cap.capName backends)
     pure (cap, report)
+
+-- | The images every agent of the tree declares in @sessionSandbox@, with the agent.
+treeSandboxes :: AgentTree.OSAgentTree -> [(Text, Text)]
+treeSandboxes tree =
+    [ (Base.slug node.osNodeConfig, spec.specImage)
+    | node <- Map.elems (AgentTree.osTreeNodes tree)
+    , Just spec <- [Base.sessionSandbox node.osNodeConfig]
+    ]
+
+{- | @todos/session-sandbox.md@ §10, @check --probe@: the podman backend
+(available, rootless) and each declared image, present in the local store.
+A line per item; 'False' fails the probe (exit 2).
+-}
+probeSessionSandboxes :: [(Text, Text)] -> IO [(Bool, Text)]
+probeSessionSandboxes [] = pure []
+probeSessionSandboxes declared = do
+    let backend = Podman.podmanBackend (Podman.defaultPodmanConfig (SandboxBackend.SandboxHostId "check") "check")
+    support <- SandboxBackend.sbProbe backend
+    let rootless = maybe "" (\r -> if r then ", rootless" else ", rootful") support.bsRootless
+        backendLine = case support.bsAvailable of
+            Right () -> (True, "backend podman: ok" <> rootless <> ", snapshots " <> Text.intercalate "," [Text.toLower (Text.drop (Text.length "Snapshot") (Text.pack (show k))) | k <- support.bsSnapshotKinds])
+            Left why -> (False, "backend podman: unavailable: " <> why)
+    imageLines <- case support.bsAvailable of
+        Left _ -> pure []
+        Right () -> forM declared $ \(agent, image) -> do
+            (code, _, _) <- readProcessWithExitCode "podman" ["image", "exists", Text.unpack image] ""
+            pure $ case code of
+                ExitSuccess -> (True, "agent " <> agent <> ": image " <> image <> " present")
+                ExitFailure _ -> (False, "agent " <> agent <> ": image " <> image <> " not in the local store (podman pull " <> image <> ")")
+    pure (backendLine : imageLines)
 
 -- | Every capability declared by any agent of the tree.
 treeCapabilities :: AgentTree.OSAgentTree -> [Base.CapabilityDescription]

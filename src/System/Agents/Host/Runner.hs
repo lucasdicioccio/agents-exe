@@ -31,6 +31,7 @@ module System.Agents.Host.Runner (
     shutdownSessionRunner,
     withSessionRunner,
     RunnerStats (..),
+    SandboxTotals (..),
     runnerStats,
 
     -- * Operations
@@ -79,6 +80,12 @@ module System.Agents.Host.Runner (
     heartbeat,
     takeOverExpired,
 
+    -- * Session sandboxes (@todos/session-sandbox.md@)
+    sessionSandboxStatus,
+    stopSessionSandbox,
+    snapshotSessionSandbox,
+    sandboxIdleTick,
+
     -- * Deletion
     DeleteMode (..),
     DeletionPlan (..),
@@ -112,6 +119,7 @@ import Data.Aeson ((.=))
 import Control.Applicative ((<|>))
 import Data.Dynamic (fromDynamic)
 import Data.Foldable (for_, toList)
+import Data.Traversable (for)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUIDv4
@@ -152,6 +160,7 @@ import System.Agents.Protocol (
     RunMode (..),
     RunnerError (..),
     RunnerStats (..),
+    SandboxTotals (..),
     SubscribeScope (..),
     ToolDescriptor (..),
     eventKind,
@@ -192,7 +201,11 @@ import System.Agents.SessionStore (
  )
 import System.Agents.ToolRegistration (ToolRegistration (..), registerDeclaredTool)
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
-import System.Agents.Tools.ScriptService (globalProcessRegistry, stopSessionProcesses)
+import System.Agents.Tools.ScriptService (globalProcessRegistry, handleStatus, isFinal, sessionHandles, stopSessionProcesses)
+import qualified System.Agents.SessionSandbox.Manager as Sandbox
+import System.Agents.SessionSandbox.Backend (SandboxError (..), SandboxHosts (..), hostIdText, sandboxErrorText)
+import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SandboxMount (..), SandboxSpec (..), StartPolicy (..))
+import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..))
 import System.Agents.Tools.Params.Types (
     ParamName,
     ParamScope (..),
@@ -372,8 +385,17 @@ newSessionRunnerWith config host = do
         if coordination.coEnabled
             then coordination.coListen $ \sid signal -> atomically $ modifyTVar' signals (Set.insert (sid, signal))
             else pure (pure ())
-    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents background stopListening
+    sandboxLoop <- case host.hostSandbox of
+        Nothing -> pure []
+        Just _ -> fmap pure $ async $ do
+            runner <- atomically $ readTMVar self
+            forever $ do
+                threadDelay 2_000_000
+                guarded runner (void (sandboxIdleTick runner))
+    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (background <> sandboxLoop) stopListening
     atomically $ putTMVar self runner
+    for_ host.hostSandbox $ \mgr ->
+        Sandbox.setSandboxEmitter mgr $ \ev -> emit runner ev.sevSession (SandboxChanged ev.sevKind ev.sevFields)
     setStoredNodeRetirement host (retireWhenUnused runner)
     pure runner
 
@@ -423,6 +445,9 @@ shutdownSessionRunner runner = do
                     void $ cancelRunWith False runner live.lsSessionId
         mAgent <- readTVarIO live.lsAgent
         forM_ (mAgent >>= (.ctxAsyncEngine)) shutdownAsyncEngine
+    -- @todos/session-sandbox.md@ §5: each running instance is treated as
+    -- idle, within a bound; what is left is found again at the next start.
+    for_ runner.srHost.hostSandbox $ \mgr -> Sandbox.shutdownSandboxes mgr 30
   where
     -- Not under the lock while cancelling: the run takes it to store its steps.
     leaveRunning :: LiveSession -> Async () -> IO ()
@@ -443,7 +468,26 @@ runnerStats :: SessionRunner -> IO RunnerStats
 runnerStats runner = do
     lives <- Map.elems <$> readTVarIO runner.srLive
     active <- filterM (fmap isJust . readTVarIO . (.lsRun)) lives
-    pure $ RunnerStats (length lives) (length active)
+    sandboxes <- for runner.srHost.hostSandbox $ \mgr -> do
+        -- @todos/session-sandbox.md@ §6.4: totals next to the limits in force
+        recs <- mgr.smStore.sstList
+        rows <- mgr.smStore.sstSnapshots
+        let here = mgr.smHosts.shLocal
+            cfg = mgr.smConfig
+            mine = [s | s <- rows, s.snapHost == here]
+        pure
+            SandboxTotals
+                { sbtHost = hostIdText here
+                , sbtRunning = length [() | (_, r) <- recs, isNothing r.recSharedFrom, r.recState == SbRunning, r.recHost == here]
+                , sbtMaxRunning = cfg.scMaxRunning
+                , sbtSnapshots = length mine
+                , sbtSnapshotBytes = sum [fromMaybe 0 s.snapSizeBytes | s <- mine]
+                , sbtDiskQuotaMb = cfg.scDiskQuotaMb
+                , sbtKeep = cfg.scKeep
+                , sbtSnapshotMaxAgeSeconds = cfg.scSnapshotMaxAge
+                , sbtIdleSeconds = cfg.scIdleSeconds
+                }
+    pure $ RunnerStats (length lives) (length active) sandboxes
 
 -------------------------------------------------------------------------------
 -- Live sessions
@@ -773,6 +817,7 @@ helperCallInfo narrowing =
         , hciSecretPart =
             any sbSecret (narrowing.snHere <> narrowing.snRest) || any (.pvSecret) (Map.elems narrowing.snWith)
         , hciReport = narrowing.snReport
+        , hciSandbox = narrowing.snSandbox
         }
 
 -- | The narrowing a stored 'HelperCallInfo' gives back: its non-secret part.
@@ -783,6 +828,7 @@ persistedNarrowing call =
         , snRest = call.hciRest
         , snWith = Map.map (\v -> ParamValue v False) call.hciWith
         , snReport = call.hciReport
+        , snSandbox = call.hciSandbox
         }
 
 {- | The helper's node with the bindings addressed at it wrapping a copy of
@@ -872,7 +918,10 @@ newAgent runner live owner sessionTools relation node = do
     -- durable mailbox, hydrated from 'hostMail', so 'postMessage' can always
     -- accept mail (G2) and R1/R2 fold it into the session's turns.
     mailbox <- newDurableMailbox host.hostMail sid
+    let turnCount = maybe 0 (length . (.turns) . fst) <$> getSession runner sid
+        sandboxed a = a{ctxSessionSandbox = (\mgr -> Sandbox.hookFor mgr turnCount sid) <$> host.hostSandbox}
     pure $
+        sandboxed $
         withEmit (emit runner sid . toEventBody) $
             withWatchSession (serverWatchSession runner sid) (serverUnwatchSession runner) $
                 withSpawnSession (serverSpawnSession runner node sid) $
@@ -958,7 +1007,7 @@ serverRunSubagent runner rootNode parentSid slug narrowing prompt = do
                         origin =
                             SessionOrigin
                                 { soRelation = Just (if detached then RelationDetached else RelationCall)
-                                , soHelperCall = if detached || narrowed then Just call else Nothing
+                                , soHelperCall = if detached || narrowed || isJust narrowing.snSandbox then Just call else Nothing
                                 , soAdjust = if narrowed then Just (applyNarrowing narrowing) else Nothing
                                 }
                     result <-
@@ -1322,6 +1371,7 @@ watchedEventPayload event = case event of
     SessionContinued archive fromAgent toAgent reason ->
         Aeson.object ["archive" .= archive, "from_agent" .= fromAgent, "to_agent" .= toAgent, "reason" .= reason]
     CompactionSkipped msg -> Aeson.object ["message" .= msg]
+    SandboxChanged _ fields -> Aeson.Object fields
 
 {- | Whether 'targetSid' is reachable from 'ownSid' under the given
 'MailScope', walking each session's recorded parent up from the target for
@@ -1516,11 +1566,14 @@ lostRequiredParams runner live meta =
 
 -- | Start a run from the given version (call under the session's lock).
 startRun :: SessionRunner -> LiveSession -> RunMode -> Params -> Session -> SessionMeta -> IO (Either RunnerError SessionMeta)
-startRun runner live mode overlay sess meta =
+startRun runner live mode overlay sess0 meta =
     sessionAgent runner live meta >>= \case
         Left err -> pure (Left err)
         Right agent0 ->
-            acquireRun runner live.lsSessionId >>= \case
+          sandboxBeforeRun runner live.lsSessionId >>= \case
+            Left err -> pure (Left err)
+            Right notice -> withNotice notice >>= \sess ->
+             acquireRun runner live.lsSessionId >>= \case
                 False -> pure (Left (RunInProgress live.lsSessionId))
                 True -> do
                     let agent = withParams overlay agent0
@@ -1538,6 +1591,22 @@ startRun runner live mode overlay sess meta =
                             handle <- async $ runLoop runner live mode agent
                             atomically $ writeTVar live.lsRun (Just handle)
                             pure (Right meta')
+
+  where
+    -- §6.3: the model is told on the run where the instance changed. A
+    -- pending user turn carries the line ahead of its text; otherwise it is
+    -- mail, read at the run's next receive point.
+    withNotice :: Maybe Text -> IO Session
+    withNotice = \case
+        Nothing -> pure sess0
+        Just line -> case sess0.turns of
+            UserTurn content usage : rest
+                | null content.userToolResponses ->
+                    let q = case content.userQuery of
+                            Nothing -> UserQuery line []
+                            Just (UserQuery t media) -> UserQuery (line <> "\n\n" <> t) media
+                     in pure sess0{turns = UserTurn content{userQuery = Just q} usage : rest}
+            _ -> sess0 <$ sandboxMail runner live.lsSessionId line
 
 {- | Step a session until it should stop.
 
@@ -1864,10 +1933,14 @@ continueLocked runner live agent sess meta req strict prompt = do
                         , smSecurity = meta.smSecurity
                         }
             void $ backend.sbCompareAndStore archiveMeta (archiveOf archiveId sess)
+            -- @todos/session-sandbox.md@ §5, §7: the instance is carried
+            -- over; a snapshot taken at the swap is recorded on the archive.
+            for_ runner.srHost.hostSandbox $ \mgr -> guarded runner (Sandbox.archiveSnapshot mgr sid archiveId (length sess.turns))
 
     -- The agent of the new frame, and what is stored of the call that made it.
     rebuild :: Text -> OSAgentNode -> SubagentNarrowing -> Params -> IO (RunnerAgent, Maybe HelperCallInfo)
-    rebuild _slug declared narrowing overlay = do
+    rebuild toSlug declared narrowing overlay = do
+        sandboxOnSwap runner sid toSlug declared
         node <- narrowedNode declared narrowing.snHere
         owner <- rootOwner runner meta.smOwner meta.smParent
         -- §5.3: the session keeps the values the called agent declares.
@@ -2114,6 +2187,8 @@ arrived after the run's last receive point.
 -}
 afterRunStopped :: SessionRunner -> SessionId -> Bool -> Bool -> IO ()
 afterRunStopped runner sid cancelled recheckMail = do
+    -- @todos/session-sandbox.md@ §5: the idle timer starts again.
+    for_ runner.srHost.hostSandbox $ \mgr -> guarded runner (Sandbox.armIdle mgr sid)
     reportRunStopped runner sid cancelled
     when recheckMail $ wakeOnMail runner sid
 
@@ -2389,6 +2464,7 @@ createSessionForNodeAt runner sid parent owner slug node origin security tools m
                             , smRelation = origin.soRelation
                             , smHelperCall = origin.soHelperCall
                             }
+                sandboxOnCreate runner sid parent origin.soRelation (origin.soHelperCall >>= (.hciSandbox)) node
                 sessionAgent runner live meta0 >>= \case
                     Left err -> pure (Left err)
                     Right agent -> case missingRequiredParams node agent overlay of
@@ -2964,6 +3040,12 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
                     store runner live meta0 forked status Nothing >>= \case
                         Left conflict -> pure (Left (Conflict conflict))
                         Right meta -> do
+                            -- @todos/session-sandbox.md@ §5, §7: the fork starts
+                            -- from a snapshot of the source's files.
+                            for_ runner.srHost.hostSandbox $ \mgr -> do
+                                let prefix = (\_ -> length keptTurns) <$> atTurn
+                                forked' <- Sandbox.forkRecord mgr sourceSid newSid prefix (length sourceSess.turns) ReasonFork
+                                for_ (forked' >>= snd) $ \note -> sandboxMail runner newSid note
                             emit runner newSid (SessionCreated meta)
                             pure (Right meta)
 
@@ -3171,6 +3253,10 @@ sessions.
 -}
 recoverOnStartup :: SessionRunner -> IO [SessionId]
 recoverOnStartup runner = do
+    -- @todos/session-sandbox.md@ §8: records against what the backend has.
+    for_ runner.srHost.hostSandbox $ \mgr -> do
+        report <- Sandbox.reconcile mgr
+        runTracer runner.srHost.hostTracer $ HostSandboxReconciled (Text.pack (show report))
     recoveredWatches <- recoverWatches runner
     unless (null recoveredWatches) $ runTracer runner.srHost.hostTracer $ HostRecoveredWatches recoveredWatches
     let backend = runner.srHost.hostBackend
@@ -3458,9 +3544,10 @@ deleteSession runner sid mode =
                 [] -> case mode of
                     DryRun -> do
                         counts <- mapM host.hostContinuations.csCountSession tree
-                        pure $ Right $ DeletionPlan tree (sum counts) True
-                    DeleteForReal -> deleteAll tree 0
-                    DeleteCancellingRuns -> deleteAll tree 0
+                        (instances, snaps) <- maybe (pure (0, 0)) (\mgr -> Sandbox.deleteSandboxes mgr True tree) host.hostSandbox
+                        pure $ Right $ DeletionPlan tree (sum counts) True instances snaps
+                    DeleteForReal -> deleteAll tree 0 >>= withSandboxes tree
+                    DeleteCancellingRuns -> deleteAll tree 0 >>= withSandboxes tree
   where
     host = runner.srHost
 
@@ -3479,7 +3566,17 @@ deleteSession runner sid mode =
                     settle (n - 1)
         unless (null running) $ settle 100
 
-    deleteAll [] removed = pure $ Right $ DeletionPlan [] removed False
+    -- @todos/session-sandbox.md@ §5: the instance and the snapshots of each
+    -- deleted session go with it.
+    withSandboxes tree = \case
+        Left err -> pure (Left err)
+        Right plan -> case host.hostSandbox of
+            Nothing -> pure (Right plan)
+            Just mgr -> do
+                (instances, snaps) <- Sandbox.deleteSandboxes mgr False tree
+                pure (Right plan{dpSandboxInstances = instances, dpSandboxSnapshots = snaps})
+
+    deleteAll [] removed = pure $ Right $ DeletionPlan [] removed False 0 0
     deleteAll (s : rest) removed = do
         deleted <- withLive runner s $ \live -> do
             active <- readTVarIO live.lsRun
@@ -3532,3 +3629,163 @@ deleteSession runner sid mode =
     hasActiveRun s = do
         here <- lookupLive runner s >>= maybe (pure False) (fmap isJust . readTVarIO . (.lsRun))
         if here then pure True else heldElsewhere runner s
+
+-------------------------------------------------------------------------------
+-- Session sandboxes (@todos/session-sandbox.md@)
+-------------------------------------------------------------------------------
+
+{- | §5, create: the record of a new session. A helper session of a caller
+with a sandbox gets one by its reference's @sandbox@ (§5.2): @share@ (the
+default) uses the caller's instance, @fork@ starts from a snapshot of the
+caller taken now, @fresh@ from the helper's own @sessionSandbox@ (the
+caller's image when it has none), @none@ gets no sandbox. A session of an
+agent with a @sessionSandbox@ and no such caller gets a record of its own,
+with the agent's tool directories mounted read-only at the same paths;
+@start: create@ starts it now.
+-}
+sandboxOnCreate :: SessionRunner -> SessionId -> Maybe SessionId -> Maybe SessionRelation -> Maybe HelperSandbox -> OSAgentNode -> IO ()
+sandboxOnCreate runner sid parent relation helperMode node = for_ runner.srHost.hostSandbox $ \mgr -> guarded runner $ do
+    caller <- case (parent, relation) of
+        (Just p, rel) | rel /= Just RelationArchive -> fmap (\o -> (p, o)) <$> Sandbox.ownerOf mgr p
+        _ -> pure Nothing
+    case (caller, fromMaybe HelperShare helperMode) of
+        (Just (p, _), HelperShare) -> void (Sandbox.createSharedRecord mgr sid p)
+        (Just (p, _), HelperFork) -> do
+            callerTurns <- maybe 0 (length . (.turns) . fst) <$> getSession runner p
+            forked <- Sandbox.forkRecord mgr p sid Nothing callerTurns ReasonFork
+            for_ (forked >>= snd) (sandboxMail runner sid)
+        (Just (_, (_, callerRec)), HelperFresh) ->
+            ownRecord mgr (Just (fromMaybe callerRec.recSpec (Base.sessionSandbox node.osNodeConfig)))
+        (Just _, HelperNone) -> pure ()
+        (Nothing, _) -> ownRecord mgr (Base.sessionSandbox node.osNodeConfig)
+  where
+    ownRecord mgr = \case
+        Nothing -> pure ()
+        Just spec -> do
+            needs <- nodeSandboxNeeds node
+            let mounts = [SandboxMount d d False | d <- needs.snToolDirs, d `notElem` map (.mountHost) spec.specMounts]
+            _ <- Sandbox.createRecord mgr sid spec{specMounts = spec.specMounts <> mounts} needs.snBwrap
+            when (spec.specStart == StartCreate) $ void (Sandbox.ensureRunning mgr sid)
+
+{- | §5, a tail call or a continue into another agent (decision 6): the
+session keeps its sandbox, and the called agent's @sessionSandbox@ is
+ignored, which a trace says when it differs. A session that had none gets
+the called agent's.
+-}
+sandboxOnSwap :: SessionRunner -> SessionId -> Text -> OSAgentNode -> IO ()
+sandboxOnSwap runner sid slug node = for_ runner.srHost.hostSandbox $ \mgr -> guarded runner $
+    case Base.sessionSandbox node.osNodeConfig of
+        Nothing -> pure ()
+        Just spec ->
+            Sandbox.ownerOf mgr sid >>= \case
+                Just (_, r)
+                    | r.recSpec.specImage /= spec.specImage || r.recSpec.specWorkdir /= spec.specWorkdir ->
+                        runTracer runner.srHost.hostTracer $ HostSandboxDeclarationIgnored sid slug r.recSpec.specImage spec.specImage
+                    | otherwise -> pure ()
+                Nothing -> sandboxOnCreate runner sid Nothing Nothing Nothing node
+
+{- | §5, a run starts: make the instance run before the first step (unless
+the agent starts it at its first tool call), and tell the model when the
+run starts on an instance other than the one its last run ended on (§6.3).
+Fails closed (§8).
+-}
+sandboxBeforeRun :: SessionRunner -> SessionId -> IO (Either RunnerError (Maybe Text))
+sandboxBeforeRun runner sid = case runner.srHost.hostSandbox of
+    Nothing -> pure (Right Nothing)
+    Just mgr ->
+        Sandbox.ownerOf mgr sid >>= \case
+            Nothing -> pure (Right Nothing)
+            Just (_, r)
+                | r.recSpec.specStart == StartFirstCall -> pure (Right Nothing)
+                | otherwise ->
+                    Sandbox.ensureRunning mgr sid >>= \case
+                        Left e -> pure (Left (sandboxRunnerError e))
+                        Right _ -> Right <$> Sandbox.takeNotice mgr sid
+
+sandboxRunnerError :: SandboxError -> RunnerError
+sandboxRunnerError e = case e of
+    SandboxElsewhere _ -> SandboxUnavailable "sandbox_elsewhere" (sandboxErrorText e)
+    _ -> SandboxUnavailable "sandbox_failed" (sandboxErrorText e)
+
+-- | A generated line for the model, as mail from @sandbox@ (§6.3).
+sandboxMail :: SessionRunner -> SessionId -> Text -> IO ()
+sandboxMail runner sid line =
+    (serverMailRouter runner).mrLookup sid >>= \case
+        Nothing -> pure ()
+        Just (_, mb) ->
+            void $
+                mb.mbSend
+                    Outgoing
+                        { outId = Nothing
+                        , outFrom = FromSystem "sandbox"
+                        , outPriority = Normal
+                        , outHops = 0
+                        , outBody = AgentMessage line Nothing False
+                        }
+
+{- | One pass of the idle step (§5.1): a sandbox is idle when no session
+using it runs, has a background call running, or (unless the agent says
+@idle.ignoreServices@) a live service process.
+-}
+sandboxIdleTick :: SessionRunner -> IO [SessionId]
+sandboxIdleTick runner = case runner.srHost.hostSandbox of
+    Nothing -> pure []
+    Just mgr -> Sandbox.idleTick mgr $ \owner r -> do
+        recs <- mgr.smStore.sstList
+        let users = owner : [s | (s, sr) <- recs, sr.recSharedFrom == Just owner]
+        held <- or <$> mapM (holds r) users
+        if held
+            then pure Nothing
+            else Just . maybe 0 (length . (.turns) . fst) <$> getSession runner owner
+  where
+    holds :: SandboxRecord -> SessionId -> IO Bool
+    holds r s = do
+        live <- lookupLive runner s
+        active <- maybe (pure False) (fmap isJust . readTVarIO . (.lsRun)) live
+        elsewhere <- if active then pure False else heldElsewhere runner s
+        calls <- case live of
+            Nothing -> pure False
+            Just l -> maybe False (sessionHasRunningCalls . fst) <$> readTVarIO l.lsLatest
+        services <-
+            if r.recSpec.specIdleIgnoreServices
+                then pure False
+                else do
+                    hs <- sessionHandles globalProcessRegistry s
+                    or <$> mapM (fmap (not . isFinal) . handleStatus) hs
+        pure (active || elsewhere || calls || services)
+    sessionHasRunningCalls :: Session -> Bool
+    sessionHasRunningCalls sess =
+        or [tc.tcState == Running | PartialUserTurn partial _ <- sess.turns, tc <- partial.pTrackedToolCalls]
+
+-- | @GET /v1/sessions/:id/sandbox@.
+sessionSandboxStatus :: SessionRunner -> SessionId -> IO (Either RunnerError (Maybe Aeson.Value))
+sessionSandboxStatus runner sid =
+    runner.srHost.hostBackend.sbLoadMeta sid >>= \case
+        Nothing -> pure (Left (UnknownSession sid))
+        Just _ -> case runner.srHost.hostSandbox of
+            Nothing -> pure (Right Nothing)
+            Just mgr -> Right . fmap Aeson.toJSON <$> Sandbox.sandboxStatus mgr sid
+
+-- | @POST /v1/sessions/:id/sandbox/stop@: the idle step now.
+stopSessionSandbox :: SessionRunner -> SessionId -> IO (Either RunnerError Aeson.Value)
+stopSessionSandbox runner sid = withSandboxOf runner sid $ \mgr -> do
+    turnCount <- fmap (length . (.turns) . fst) <$> getSession runner sid
+    Sandbox.stopNow mgr sid turnCount >>= \case
+        Left why -> pure (Left (SandboxUnavailable "sandbox_failed" why))
+        Right _ -> maybe (Right Aeson.Null) (Right . Aeson.toJSON) <$> Sandbox.sandboxStatus mgr sid
+
+-- | @POST /v1/sessions/:id/sandbox/snapshot@ (@reason: manual@).
+snapshotSessionSandbox :: SessionRunner -> SessionId -> Maybe Text -> IO (Either RunnerError Aeson.Value)
+snapshotSessionSandbox runner sid label = withSandboxOf runner sid $ \mgr -> do
+    turnCount <- maybe 0 (length . (.turns) . fst) <$> getSession runner sid
+    Sandbox.snapshotNow mgr sid ReasonManual label turnCount >>= \case
+        Left e -> pure (Left (sandboxRunnerError e))
+        Right row -> pure (Right (Aeson.toJSON row))
+
+withSandboxOf :: SessionRunner -> SessionId -> (Sandbox.SandboxManager -> IO (Either RunnerError a)) -> IO (Either RunnerError a)
+withSandboxOf runner sid k =
+    runner.srHost.hostBackend.sbLoadMeta sid >>= \case
+        Nothing -> pure (Left (UnknownSession sid))
+        Just _ -> case runner.srHost.hostSandbox of
+            Nothing -> pure (Left (SandboxUnavailable "sandbox_failed" "this host has no session sandbox backend"))
+            Just mgr -> k mgr

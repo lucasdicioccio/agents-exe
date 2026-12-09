@@ -47,6 +47,7 @@ import System.Directory (doesFileExist)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (stderr)
 
+import System.Agents.SessionSandbox.RunFile (readSandboxSection, renderSandboxSection)
 import System.Agents.LLMs.OpenAI (TokenUsage (..))
 import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..))
 import qualified System.Agents.Session.Base as Session
@@ -113,6 +114,8 @@ data SessionPrintOptions = SessionPrintOptions
     {- ^ Also print the session's archives, oldest first: the turns its tail
     calls and compactions replaced (@todos/helper-call-modes.md@ §7.5). They
     are looked for next to the session file, as @conv.\<archive id\>.json@.
+    The sandbox section of a run's session file then lists the archives'
+    snapshots too (@todos/session-sandbox.md@ §7).
     -}
     }
 
@@ -188,6 +191,10 @@ handleSessionPrint opts = do
                         Text.putStrLn $ "_Archive " <> formatSessionId missing <> " was not found next to the session file._\n\n---\n"
             let markdown = formatSessionAsMarkdown opts session
             Text.putStr markdown
+            -- @todos/session-sandbox.md@ §7: the sandbox an @agents-exe run@ recorded
+            readSandboxSection opts.sessionPrintFile >>= \case
+                Right (Just section) -> Text.putStr ("\n" <> renderSandboxSection opts.withArchives session.sessionId section)
+                _ -> pure ()
   where
     -- Newest first: each archive names the one before it.
     loadArchiveChain :: FilePath -> Int -> Maybe Session.SessionId -> IO [Either Session.SessionId Session.Session]

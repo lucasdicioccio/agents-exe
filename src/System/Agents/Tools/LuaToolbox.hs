@@ -150,7 +150,8 @@ import qualified HsLua as Lua
 import Prod.Tracer (Tracer (..), contramap, runTracer)
 
 import System.Agents.Base (LuaToolboxDescription (..), defaultFileSandboxConfig, effectiveFileSandbox, luaToolboxEffectiveDeniedHosts, luaToolboxEffectiveHttpMode)
-import System.Agents.Tools.Context (ToolExecutionContext, ToolPortal)
+import System.Agents.Tools.Context (ToolExecutionContext (..), ToolPortal)
+import System.Agents.Tools.ToolFs (toolFsFor)
 
 -- Import standard library modules
 import qualified System.Agents.Tools.LuaToolbox.Modules.Fs as FsMod
@@ -417,8 +418,12 @@ registerStandardModules moduleTracer lstate desc parentCtx portal = do
     -- Register fs module with unified sandbox
     -- Security: uses the unified FileSandbox with predicate-based access control
     let fsSandboxConfig = effectiveFileSandbox defaultFileSandboxConfig (luaToolboxFileSandbox desc)
+    -- @todos/session-sandbox.md@ §9: the files of the session's sandbox
+    -- when it has one
+    fs <- toolFsFor parentCtx.ctxSessionSandbox
     FsMod.registerFsModule
         fsTracer
+        fs
         lstate
         fsSandboxConfig
 

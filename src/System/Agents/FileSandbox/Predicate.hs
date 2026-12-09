@@ -43,6 +43,8 @@ module System.Agents.FileSandbox.Predicate (
 
     -- * Evaluation
     evaluatePredicate,
+    evaluatePredicate',
+    normalizePredicatePaths,
 
     -- * Smart constructors
     fromPathList,

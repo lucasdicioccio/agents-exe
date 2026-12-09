@@ -145,7 +145,7 @@ defaultOpenAIAgent =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
         }
 
 -- | Mistral AI agent configuration
@@ -185,7 +185,7 @@ mistralAgent =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
         }
 
 -- | Ollama local LLM agent configuration
@@ -225,7 +225,7 @@ ollamaAgent =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
         }
 
 -- | Orchestrator agent that can delegate to other agents
@@ -256,9 +256,9 @@ orchestratorAgent =
         , fileSandboxes = Nothing
         , extraAgents =
             Just
-                [ ExtraAgentRef "openai-assistant" "openai-assistant.json" Nothing Nothing Nothing Nothing
-                , ExtraAgentRef "mistral-assistant" "mistral-assistant.json" Nothing Nothing Nothing Nothing
-                , ExtraAgentRef "ollama-assistant" "ollama-assistant.json" Nothing Nothing Nothing Nothing
+                [ ExtraAgentRef "openai-assistant" "openai-assistant.json" Nothing Nothing Nothing Nothing Nothing
+                , ExtraAgentRef "mistral-assistant" "mistral-assistant.json" Nothing Nothing Nothing Nothing Nothing
+                , ExtraAgentRef "ollama-assistant" "ollama-assistant.json" Nothing Nothing Nothing Nothing Nothing
                 ]
         , skillSources = Nothing
         , autoEnableSkills = Nothing
@@ -274,7 +274,7 @@ orchestratorAgent =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
         }
 
 -- | Ensure the config directory structure exists with default files
@@ -765,6 +765,7 @@ parseTuiOptions argArgs =
                     <> help "Read the --attach bearer token from FILE"
                 )
             )
+        <*> Srv.sessionSandboxFlags
 
 
 parseOneShotOptions :: Parser OneShotCmd.OneShotOptions
@@ -778,6 +779,7 @@ parseOneShotOptions =
                 )
             )
         <*> OneShotCmd.parsePromptScriptOptions
+        <*> Srv.sessionSandboxFlags
 
 parseEchoPromptOptions :: Parser EchoPromptCmd.EchoPromptOptions
 parseEchoPromptOptions =

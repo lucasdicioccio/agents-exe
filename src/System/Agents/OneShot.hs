@@ -42,6 +42,10 @@ module System.Agents.OneShot (
     FrameEnv (..),
     runRootSession,
     agentSetQuery,
+
+    -- * The root session's sandbox (todos/session-sandbox.md §10)
+    runSandboxBefore,
+    runSandboxAfter,
 ) where
 
 import Control.Concurrent.Async (Async, async, cancel)
@@ -97,6 +101,16 @@ import System.Agents.Session.Continue
 import System.Agents.Session.Async.Engine (shutdownAsyncEngine)
 import System.Agents.SessionStore (SessionStore)
 import qualified System.Agents.SessionStore as SessionStore
+import System.Agents.Host (SandboxNeeds (..), checkSandboxNeeds, nodeSandboxNeeds)
+import System.Agents.SessionSandbox.Backend (sandboxErrorText)
+import System.Agents.SessionSandbox.Manager (SandboxManager (..))
+import qualified System.Agents.SessionSandbox.Manager as Sandbox
+import System.Agents.SessionSandbox.RunFile (writeSessionWithSandbox)
+import System.Agents.SessionSandbox.Spec (SandboxMount (..), SandboxSpec (..), StartPolicy (..))
+import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxStore (..))
+import System.Agents.Tools.ScriptRuntime (getToolRuntimeConfig)
+import Control.Monad (void)
+import System.Exit (exitFailure)
 
 -- Re-export session storage combinators
 import System.Agents.Combinators.StoreSessionProgress (
@@ -134,6 +148,10 @@ data OneShotConfig = OneShotConfig
     -- ^ Where to output thinking content (defaults to 'ThinkingNone')
     , mediaAttachments :: [MediaAttachment]
     -- ^ Optional media attachments for multi-modal LLM queries
+    , runSandbox :: Maybe SandboxManager
+    {- ^ @--session-sandbox@ (@todos/session-sandbox.md@ §10): the root
+    session's sandbox, its records in memory and in the session file.
+    -}
     }
 
 -- | Creates a configuration that optionally persists sessions to a file on top of the SessionStore.
@@ -145,6 +163,7 @@ fileStoringConfig store mSession mPath =
         , extraSavePath = mPath
         , thinkingOutput = ThinkingNone
         , mediaAttachments = []
+        , runSandbox = Nothing
         }
 
 -- | Run a one-shot agent with the given configuration.
@@ -161,12 +180,26 @@ runOneShotWithConfig ::
     Text ->
     IO OneShotResult
 runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
-    agent1 <- nodeToAgentWithThinking store config.extraSavePath config.thinkingOutput config.mediaAttachments convId tracer loadedApiKeys node
-
     -- Create or use initial session with media support (version 1)
     session0 <- case config.initialSession of
         Just s -> pure s
         Nothing -> Session [] <$> newSessionId <*> pure Nothing <*> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0 <*> pure Nothing
+    let sid = session0.sessionId
+
+    -- @todos/session-sandbox.md@ §10: the root session's sandbox. Its file
+    -- carries the records, so it is written here rather than by the agent.
+    latest <- newIORef session0
+    notice <- maybe (pure Nothing) (\mgr -> runSandboxBefore mgr sid node) config.runSandbox
+    let sandboxFile = (,) <$> config.runSandbox <*> config.extraSavePath
+        agentPath = maybe config.extraSavePath (const Nothing) sandboxFile
+        track progress = do
+            for_ (progressSession progress) (writeIORef latest)
+            for_ sandboxFile $ \(mgr, path) -> for_ (progressSession progress) (writeSessionWithSandbox mgr.smStore path)
+        hook = (\mgr -> Sandbox.hookFor mgr (length . (.turns) <$> readIORef latest) sid) <$> config.runSandbox
+        build node' = do
+            built <- nodeToAgentWithThinking store agentPath config.thinkingOutput config.mediaAttachments convId tracer loadedApiKeys node'
+            pure (agentWithSessionProgress track built){ctxSessionSandbox = hook}
+    agent1 <- build node
 
     -- Phase 4 (@todos/session-mailbox.md@, D12): one 'MailRouter' for this
     -- run, so a spawned session (and, through it, further descendants) can
@@ -175,8 +208,9 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
     -- be cancelled together with the root, the same way background calls
     -- already are via 'withEngineShutdown' inside 'runUntilBlocked'.
     spawnEnv <- newSpawnEnv store tracer loadedApiKeys
+    let query' = maybe query (\line -> line <> "\n\n" <> query) notice
     agentWithQuery <-
-        agentSetQuery (UserQuery query []) $
+        agentSetQuery (UserQuery query' []) $
             agentWithSessionProgress (config.onSessionProgress convId) $
                 agent1
     -- @todos/helper-call-modes.md@ §7.6: the root session of a run can be
@@ -185,18 +219,18 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
     let frameEnv =
             FrameEnv
                 { feStore = store
-                , feBuildAgent = \node' ->
-                    nodeToAgentWithThinking store config.extraSavePath config.thinkingOutput config.mediaAttachments convId tracer loadedApiKeys node'
+                , feBuildAgent = build
                 , feBuildHelper = \helperConv helperNode -> nodeToAgent store Nothing helperConv tracer loadedApiKeys helperNode
                 , feProgress = config.onSessionProgress convId
                 , feConvId = convId
                 , feSpawn = spawnEnv
                 , feFrame = frame
+                , feOnArchive = \archiveId n -> for_ config.runSandbox $ \mgr -> Sandbox.archiveSnapshot mgr sid archiveId n
                 }
 
     config.onSessionProgress convId (SessionStarted session0)
     -- The agent returns the final session as part of its stop result.
-    result <- runRootSession frameEnv agentWithQuery session0
+    result <- runRootSession frameEnv agentWithQuery session0 `finally` for_ config.runSandbox (\mgr -> runSandboxAfter mgr sid latest config.extraSavePath)
     case result of
         Left (llmTurn, finalSession) -> do
             config.onSessionProgress convId (SessionCompleted finalSession)
@@ -207,6 +241,61 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
             -- commands use to find it.
             SessionStore.storeSession store (SessionStore.sessionIdToConversationId pausedSession.sessionId) pausedSession
             pure $ OneShotResult $ pausedReport pausedSession
+
+-- | The session a progress report carries.
+progressSession :: SessionProgress -> Maybe Session
+progressSession = \case
+    SessionStarted s -> Just s
+    SessionUpdated s -> Just s
+    SessionCompleted s -> Just s
+    SessionFailed s _ -> Just s
+
+-- | A sandbox that cannot start fails the run (@todos/session-sandbox.md@ §8, fail closed).
+newtype RunSandboxFailed = RunSandboxFailed Text
+    deriving (Show)
+
+instance Exception RunSandboxFailed
+
+{- | Before the run (§5, §10): the root session gets a record when its agent
+declares a @sessionSandbox@ and it has none (a resumed session keeps the
+one its file carries), its instance starts unless the agent starts it at
+its first tool call, and the line telling the model that the run starts on
+another instance (§6.3) is returned. Helpers run in-tool under @run@ and
+share the root's instance.
+-}
+runSandboxBefore :: SandboxManager -> SessionId -> OSAgentNode -> IO (Maybe Text)
+runSandboxBefore mgr sid node = do
+    existing <- Sandbox.recordOf mgr sid
+    case (existing, Base.sessionSandbox node.osNodeConfig) of
+        (Nothing, Just spec) -> do
+            needs <- nodeSandboxNeeds node
+            let mounts = [SandboxMount d d False | d <- needs.snToolDirs, d `notElem` map (.mountHost) spec.specMounts]
+            void (Sandbox.createRecord mgr sid spec{specMounts = spec.specMounts <> mounts} needs.snBwrap)
+        _ -> pure ()
+    Sandbox.recordOf mgr sid >>= \case
+        Nothing -> pure Nothing
+        Just r
+            | r.recSpec.specStart == StartFirstCall -> pure Nothing
+            | otherwise ->
+                Sandbox.ensureRunning mgr sid >>= \case
+                    Left e -> throwIO (RunSandboxFailed (sandboxErrorText e))
+                    Right _ -> Sandbox.takeNotice mgr sid
+
+{- | At the end of a run (§10): with a session file, the agent's
+@idle.then@ now (a snapshot and the instance removed, by default; @keep@
+stops it), and the records written into the file for the next @run
+--session-file@; without one, nothing can resume the session, so its
+instance and snapshots are removed.
+-}
+runSandboxAfter :: SandboxManager -> SessionId -> IORef Session -> Maybe FilePath -> IO ()
+runSandboxAfter mgr sid latest = \case
+    Just path -> do
+        sess <- readIORef latest
+        _ <- Sandbox.stopNow mgr sid (Just (length sess.turns))
+        writeSessionWithSandbox mgr.smStore path sess
+    Nothing -> do
+        recs <- mgr.smStore.sstList
+        void (Sandbox.deleteSandboxes mgr False (map fst recs))
 
 -------------------------------------------------------------------------------
 -- Tail calls and compaction of the root session (todos/helper-call-modes.md §7.6)
@@ -238,6 +327,10 @@ data FrameEnv = FrameEnv
     , feConvId :: ConversationId
     , feSpawn :: SpawnEnv
     , feFrame :: RunFrame
+    , feOnArchive :: SessionId -> Int -> IO ()
+    {- ^ An archive was stored (its id, and how many turns it has): the
+    session's sandbox records a snapshot on it (@todos/session-sandbox.md@ §7).
+    -}
     }
 
 {- | Run the root session of @agents-exe run@: the agent gets the hooks of
@@ -348,6 +441,7 @@ oneShotFrameSwitch env = FrameSwitch{fsContinue = continue, fsCompact = compact}
     newFrame agent' fromNode sess req prompt = do
         let archiveId = archiveSessionId sess.sessionId req.crId
         SessionStore.storeSession env.feStore (SessionStore.sessionIdToConversationId archiveId) (archiveOf archiveId sess)
+        env.feOnArchive archiveId (length sess.turns)
         (sess1, envelopes) <- receiveMailForTurn agent' False sess
         sPrompt <- agent'.sysPrompt
         sTools <- agent'.sysTools
@@ -453,7 +547,7 @@ mainOneShotText ::
     Text ->
     IO ()
 mainOneShotText tracer store mPath mSession props query = do
-    mainOneShotTextWithThinking tracer store mPath mSession ThinkingNone [] props query
+    mainOneShotTextWithThinking tracer store mPath mSession ThinkingNone [] Nothing props query
 
 -- | Run a one-shot agent with configurable thinking output and media attachments.
 mainOneShotTextWithThinking ::
@@ -464,10 +558,12 @@ mainOneShotTextWithThinking ::
     ThinkingOutput ->
     -- | Media attachments for multi-modal queries
     [MediaAttachment] ->
+    -- | @--session-sandbox@: the root session's sandbox
+    Maybe SandboxManager ->
     Props ->
     Text ->
     IO ()
-mainOneShotTextWithThinking tracer store mPath mSession thinkingOut mediaAttachs props query = do
+mainOneShotTextWithThinking tracer store mPath mSession thinkingOut mediaAttachs mSandbox props query = do
     convId <- newConversationId
     withAgentTree props $ \x -> do
         case x of
@@ -477,10 +573,22 @@ mainOneShotTextWithThinking tracer store mPath mSession thinkingOut mediaAttachs
                         (fileStoringConfig store mSession mPath)
                             { thinkingOutput = thinkingOut
                             , mediaAttachments = mediaAttachs
+                            , runSandbox = mSandbox
                             }
                 let node = osTreeRoot tree
-                OneShotResult result <- runOneShotWithConfig store config convId tracer (apiKeys props) node query
-                Text.putStrLn result
+                -- @todos/session-sandbox.md@ §3: an agent with a sessionSandbox
+                -- needs --session-sandbox, and an image the operator allows
+                toolRuntime <- getToolRuntimeConfig
+                refusals <- checkSandboxNeeds mSandbox toolRuntime node
+                if not (null refusals)
+                    then do
+                        mapM_ (Text.hPutStrLn stderr) refusals
+                        exitFailure
+                    else do
+                        outcome <- try (runOneShotWithConfig store config convId tracer (apiKeys props) node query)
+                        case outcome of
+                            Left (RunSandboxFailed why) -> Text.hPutStrLn stderr why >> exitFailure
+                            Right (OneShotResult result) -> Text.putStrLn result
 
 data SessionLoadingFailed = SessionLoadingFailed FilePath
     deriving (Show)

@@ -32,6 +32,7 @@ module System.Agents.ToolRegistration (
     registerBashToolInLLM,
     registerBashToolInLLMWith,
     registerBashToolsInLLMWith,
+    runOnHost,
     registerCapabilityToolInLLMWith,
     tagBackendResult,
     registerProcessesTool,
@@ -130,6 +131,8 @@ import System.Agents.Tools.ScriptTypes (scriptBackgroundOf, scriptProcessOf)
 import System.Agents.Tools.Context (ToolCall, ToolExecutionContext)
 import qualified System.Agents.Tools.Context as Context
 import qualified System.Agents.Tools.DeveloperToolbox as DeveloperTools
+import qualified System.Agents.Tools.ToolFs as ToolFs
+import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..))
 import System.Agents.Tools.IO (IOScript (..), IOScriptDescription (..))
 import qualified System.Agents.Tools.IO as IOTools
 import qualified System.Agents.Tools.LuaToolbox as LuaTools
@@ -1472,6 +1475,22 @@ buildSystemToolParams box =
                         <> "Your conversation is replaced by it, so call compact alone in its turn"
                 , propertyRequired = False
                 }
+        sandboxOpParam =
+            ParamProperty
+                { propertyKey = "sandbox_op"
+                , propertyType = EnumParamType ["status", "snapshot"]
+                , propertyDescription =
+                    "For sandbox: status (the state of your session's sandbox, its snapshots and limits) or snapshot "
+                        <> "(a restore point of its files before a risky step; forking the session at it is the undo)"
+                , propertyRequired = False
+                }
+        sandboxLabelParam =
+            ParamProperty
+                { propertyKey = "label"
+                , propertyType = StringParamType
+                , propertyDescription = "For sandbox snapshot: a short label for the restore point"
+                , propertyRequired = False
+                }
         compactAbandonParam =
             ParamProperty
                 { propertyKey = "abandon_calls"
@@ -1613,6 +1632,7 @@ buildSystemToolParams box =
                         else []
                    )
                 ++ (if hasCapability SystemToolCompact then [compactSummaryParam, compactAbandonParam] else [])
+                ++ (if hasCapability SystemToolSandbox then [sandboxOpParam, sandboxLabelParam] else [])
                 ++ ( if hasCapability SystemToolWatchSession
                         then [watchSessionSessionParam, watchSessionEventsParam, watchSessionToolParam, watchSessionTtlParam]
                         else []
@@ -1648,6 +1668,7 @@ capabilityToText SystemToolSpawnSession = "spawn-session"
 capabilityToText SystemToolWatchSession = "watch-session"
 capabilityToText SystemToolUnwatchSession = "unwatch-session"
 capabilityToText SystemToolCompact = "compact"
+capabilityToText SystemToolSandbox = "sandbox"
 
 {- | Register all tools from a System toolbox.
 
@@ -2294,10 +2315,18 @@ mcpTool toolbox desc =
   where
     call = ()
     run _tracer ctx (Aeson.Object v) = do
-        ret <- McpTools.callTool toolbox desc (Just v) (Context.ctxProgressCallback ctx)
-        case ret of
-            (Just (Right rsp)) -> pure $ extractContentsFromToolCall rsp
-            err -> pure $ McpToolError call (mconcat ["calling error: ", show err])
+        -- @todos/session-sandbox.md@ §9.2: a per-session server is the
+        -- session's own, started inside its sandbox at its first call.
+        target <- case toolbox.sessionResolver of
+            Nothing -> pure (Right toolbox)
+            Just resolve -> resolve (Context.ctxSessionSandbox ctx) (Context.ctxSessionId ctx)
+        case target of
+            Left why -> pure $ McpToolError call (Text.unpack why)
+            Right box -> do
+                ret <- McpTools.callTool box desc (Just v) (Context.ctxProgressCallback ctx)
+                case ret of
+                    (Just (Right rsp)) -> pure $ extractContentsFromToolCall rsp
+                    err -> pure $ McpToolError call (mconcat ["calling error: ", show err])
     run _tracer _ctx _ = do
         pure $ McpToolError call ("can only call McpTools with Aeson.Object")
     extractContentsFromToolCall :: McpClient.CallToolResultRsp -> CallResult ()
@@ -2461,6 +2490,8 @@ systemTool box =
                                                             then handleUnwatchSession ctx v
                                                           else if cap == "compact"
                                                             then handleCompact ctx v
+                                                          else if cap == "sandbox"
+                                                            then handleSandbox ctx v
                                                             else if cap == "list-sessions"
                                                                 then handleListSessions tracer ctx
                                                                 else do
@@ -2593,6 +2624,27 @@ systemTool box =
                     Right requestId ->
                         pure $ SystemToolResult call $ SystemTools.QueryResult "compact" (TailCall.compactResult requestId) 0
             _ -> pure $ SystemToolError call (SystemTools.SystemInfoError "compact needs a non-empty \"summary\"")
+
+    -- Handle the sandbox capability (todos/session-sandbox.md §10): the
+    -- session's sandbox status, or a snapshot with a label.
+    handleSandbox :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
+    handleSandbox ctx params = case ctx.ctxSessionSandbox of
+        Nothing -> pure $ SystemToolError call (SystemTools.SystemInfoError "this session has no sandbox")
+        Just hook -> case KeyMap.lookup "sandbox_op" params of
+            Just (Aeson.String "snapshot") -> do
+                let label = case KeyMap.lookup "label" params of
+                        Just (Aeson.String l) | not (Text.null (Text.strip l)) -> Just l
+                        _ -> Nothing
+                r <- hook.sshSnapshot label
+                case r of
+                    Left err -> pure $ SystemToolError call (SystemTools.SystemInfoError err)
+                    Right row -> pure $ SystemToolResult call $ SystemTools.QueryResult "sandbox" row 0
+            op
+                | op `elem` [Nothing, Just (Aeson.String "status")] ->
+                    hook.sshStatus >>= \mst -> case mst of
+                        Nothing -> pure $ SystemToolError call (SystemTools.SystemInfoError "this session has no sandbox")
+                        Just st -> pure $ SystemToolResult call $ SystemTools.QueryResult "sandbox" st 0
+                | otherwise -> pure $ SystemToolError call (SystemTools.SystemInfoError "sandbox_op is status or snapshot")
 
     -- Handle the unwatch-session capability (todos/session-mailbox.md, Phase 6)
     handleUnwatchSession :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
@@ -2727,9 +2779,37 @@ systemTool box =
             _ -> False
 
 
+{- | A tool whose processes run on the host even in a session with a
+sandbox (@"runs": "host"@, @todos/session-sandbox.md@ §9): its calls do not
+see the session's sandbox.
+-}
+runOnHost :: ToolRegistration -> ToolRegistration
+runOnHost reg =
+    reg
+        { innerTool = onHost reg.innerTool
+        , findTool = fmap onHost . reg.findTool
+        }
+  where
+    onHost :: Tool a -> Tool a
+    onHost t = t{ToolBase.toolRun = \tr ctx v -> ToolBase.toolRun t tr ctx{Context.ctxSessionSandbox = Nothing} v}
+
 -- | Builder for a DeveloperToolbox-based tool.
 developerTool :: DeveloperTools.Toolbox -> Tool ()
 developerTool box =
+    developerToolWith sessionToolbox box
+  where
+    sessionToolbox ctx = do
+        fs <- contextToolFs ctx
+        pure box{DeveloperTools.toolboxFs = fs}
+
+{- | The filesystem a tool call works on (@todos/session-sandbox.md@ §9):
+its session's sandbox when it has one, the host otherwise.
+-}
+contextToolFs :: ToolExecutionContext -> IO ToolFs.ToolFs
+contextToolFs ctx = ToolFs.toolFsFor ctx.ctxSessionSandbox
+
+developerToolWith :: (ToolExecutionContext -> IO DeveloperTools.Toolbox) -> DeveloperTools.Toolbox -> Tool ()
+developerToolWith sessionToolbox box =
     ToolBase.Tool
         { ToolBase.toolDef = DeveloperTool toolDesc
         , ToolBase.toolRun = run
@@ -2743,9 +2823,13 @@ developerTool box =
             , DeveloperTools.toolDescriptionToolboxName = box.toolboxName
             }
     run :: Tracer IO Trace -> ToolExecutionContext -> Aeson.Value -> IO (CallResult ())
-    run tracer _ctx (Aeson.Object v) = do
+    run tracer ctx (Aeson.Object v) = do
         case KeyMap.lookup (AesonKey.fromText "capability") v of
-            Just (Aeson.String cap) -> executeDeveloperCapability tracer box cap v
+            Just (Aeson.String cap) -> do
+                -- @todos/session-sandbox.md@ §9: in a session with a sandbox,
+                -- the files are the instance's.
+                box' <- sessionToolbox ctx
+                executeDeveloperCapability tracer box' cap v
             _ -> pure $ DeveloperToolError call (DeveloperTools.ValidationError "Missing 'capability' parameter or invalid type")
     run _tracer _ctx _ = do
         pure $ DeveloperToolError call (DeveloperTools.ValidationError "Arguments must be a JSON object")

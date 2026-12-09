@@ -3,6 +3,10 @@
 
 -- | Defines tools as bash script (or programs) according to a simple convention.
 module System.Agents.Tools.Bash (
+    -- * Session sandboxes
+    inSessionSandbox,
+    prepareSandboxedLaunch,
+
     -- * Re-exports from ScriptTypes
     ScriptArg (..),
     ScriptArgArity (..),
@@ -123,6 +127,7 @@ import System.Agents.Tools.ScriptProcess (
     renderStreamResult,
     ringEvents,
  )
+import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..), insideRuntimeConfig)
 import System.Agents.Tools.ScriptRuntime (
     Launch (..),
     RuntimeTimeout (..),
@@ -704,19 +709,23 @@ runValueWithOptions opts cfg tracer script mCtx val = do
                    Nothing -> do
                        -- Create the process with the modified environment
                        let toolEnv = envArgs ++ buildToolEnvironment mCtx baseEnv
-                           process = (proc path args){env = Just toolEnv}
-                       fmap Right $ case mCtx >>= ctxProgressCallback of
-                           Nothing -> readCreateProcessWithExitCode process input
-                           Just report -> case mProcess of
-                               Nothing -> runProcessReportingOutput report process input
-                               Just p -> do
-                                   counter <- newMVar (0 :: Int)
-                                   let onLine = reportEventLine report counter p.processOutput
-                                   runProcessReportingEvents report (Just onLine) process input
+                       wrapped <- inSessionSandbox mCtx path (Launch path args toolEnv Nothing)
+                       case wrapped of
+                         Left problem -> pure (Left problem)
+                         Right launch -> do
+                           let process = (proc launch.launchCommand launch.launchArgs){env = Just launch.launchEnv, cwd = launch.launchCwd}
+                           fmap Right $ case mCtx >>= ctxProgressCallback of
+                               Nothing -> readCreateProcessWithExitCode process input
+                               Just report -> case mProcess of
+                                   Nothing -> runProcessReportingOutput report process input
+                                   Just p -> do
+                                       counter <- newMVar (0 :: Int)
+                                       let onLine = reportEventLine report counter p.processOutput
+                                       runProcessReportingEvents report (Just onLine) process input
                    Just rt -> do
-                       prepared <- prepareLaunch cfg path rt args (buildToolEnvironment mCtx baseEnv) envArgs
+                       prepared <- prepareSandboxedLaunch cfg mCtx path rt args (buildToolEnvironment mCtx baseEnv) envArgs
                        case prepared of
-                           Left problem -> pure (Left (ScriptRuntimeError path problem))
+                           Left problem -> pure (Left problem)
                            Right launch -> do
                                let process = (proc launch.launchCommand launch.launchArgs){env = Just launch.launchEnv, cwd = launch.launchCwd}
                                    report = maybe (const (pure ())) id (mCtx >>= ctxProgressCallback)
@@ -752,6 +761,43 @@ runValueWithOptions opts cfg tracer script mCtx val = do
                                            | otherwise -> renderOutput p.processOutput out
                                 in
                                    pure $ Right framed
+
+{- | A launch as the session's sandbox runs it (@todos/session-sandbox.md@
+§9), when the call's session has one; unchanged otherwise. Fails closed: a
+sandbox that cannot run the tool is the call's error.
+-}
+inSessionSandbox :: Maybe ToolExecutionContext -> FilePath -> Launch -> IO (Either RunScriptError Launch)
+inSessionSandbox mCtx path launch = case mCtx >>= ctxSessionSandbox of
+    Nothing -> pure (Right launch)
+    Just hook -> do
+        active <- hook.sshActive
+        if not active
+            then pure (Right launch)
+            else either (Left . ScriptRuntimeError path . Text.unpack) Right <$> hook.sshWrap launch
+
+{- | 'prepareLaunch', then 'inSessionSandbox'. Inside a sandbox,
+@runtime.sandbox@ is enforced by bwrap in the instance, and Landlock is
+refused (§9.1).
+-}
+prepareSandboxedLaunch ::
+    ToolRuntimeConfig ->
+    Maybe ToolExecutionContext ->
+    FilePath ->
+    ScriptRuntime ->
+    [String] ->
+    [(String, String)] ->
+    [(String, String)] ->
+    IO (Either RunScriptError Launch)
+prepareSandboxedLaunch cfg0 mCtx path rt args baseEnv argEnv = do
+    active <- maybe (pure False) (.sshActive) (mCtx >>= ctxSessionSandbox)
+    let cfgE = if active then insideRuntimeConfig cfg0 else Right cfg0
+    case cfgE of
+        Left problem -> pure (Left (ScriptRuntimeError path (Text.unpack problem)))
+        Right cfg -> do
+            prepared <- prepareLaunch cfg path rt args baseEnv argEnv
+            case prepared of
+                Left problem -> pure (Left (ScriptRuntimeError path problem))
+                Right launch -> inSessionSandbox mCtx path launch
 
 {- | Reports one stdout line of a v2 tool as a progress payload
 @{"stream": "stdout", "event": <event>, "events": n}@ (an invalid event is
@@ -800,12 +846,15 @@ runStreamValue ::
     IO (Either RunScriptError ByteString)
 runStreamValue opts cfg tracer script mCtx p path args toolEnv envArgs input = do
     prepared <- case scriptRuntimeOf script.scriptInfo of
-        Nothing ->
-            pure (Right ((proc path args){env = Just (envArgs ++ toolEnv)}, (sigTERM, killGraceMicros), Nothing))
+        Nothing -> do
+            wrapped <- inSessionSandbox mCtx path (Launch path args (envArgs ++ toolEnv) Nothing)
+            pure $ case wrapped of
+                Left problem -> Left problem
+                Right launch -> Right ((proc launch.launchCommand launch.launchArgs){env = Just launch.launchEnv, cwd = launch.launchCwd}, (sigTERM, killGraceMicros), Nothing)
         Just rt -> do
-            launched <- prepareLaunch cfg path rt args toolEnv envArgs
+            launched <- prepareSandboxedLaunch cfg mCtx path rt args toolEnv envArgs
             pure $ case launched of
-                Left problem -> Left (ScriptRuntimeError path problem)
+                Left problem -> Left problem
                 Right launch ->
                     Right
                         ( (proc launch.launchCommand launch.launchArgs){env = Just launch.launchEnv, cwd = launch.launchCwd}

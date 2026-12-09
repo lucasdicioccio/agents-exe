@@ -34,19 +34,18 @@ module System.Agents.Tools.DeveloperToolbox.Patch (
 import Control.Concurrent.STM (atomically, modifyTVar')
 import Control.Exception (SomeException, try)
 import Control.Monad (when)
-import qualified Data.ByteString as BS
 import Data.Char (isDigit)
 import Data.List (find, isPrefixOf, sortOn, tails)
 import Data.Maybe (mapMaybe)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
-import qualified Data.Text.IO as Text
-import System.Directory (doesFileExist)
+import qualified Data.Text.Encoding as Text
 
 import Prod.Tracer (Tracer (..))
 
-import System.Agents.FileSandbox (AccessResult (..), validateFileWrite)
+import System.Agents.FileSandbox (AccessResult (..))
+import System.Agents.Tools.ToolFs (ToolFs (..), fsErrorText, fsFileExists, fsReadOrThrow, fsValidateWrite)
 import System.Agents.Tools.DeveloperToolbox.Types (
     DeveloperToolCapability (..),
     DeveloperToolError (..),
@@ -126,7 +125,7 @@ executePatchFile tracer toolbox filePath patchText mExpectedSnapshotRef = do
             -- Validate against file sandbox if configured
             case toolboxFileSandbox toolbox of
                 Just sandbox -> do
-                    accessResult <- validateFileWrite sandbox filePath
+                    accessResult <- fsValidateWrite (toolboxFs toolbox) sandbox filePath
                     case accessResult of
                         AccessDenied err -> do
                             let errMsg = FileAccessDeniedError filePath (Text.pack $ show err)
@@ -147,7 +146,7 @@ proceedWithPatch ::
     IO (Either DeveloperToolError PatchResult)
 proceedWithPatch tracer toolbox filePath patchText mExpectedSnapshotRef = do
     -- Check if file exists
-    fileExists <- doesFileExist filePath
+    fileExists <- fsFileExists (toolboxFs toolbox) filePath
     if not fileExists
         then do
             let err = PatchFileNotFound filePath
@@ -157,7 +156,7 @@ proceedWithPatch tracer toolbox filePath patchText mExpectedSnapshotRef = do
             -- Handle optimistic locking if expectedSnapshotRef is provided
             case mExpectedSnapshotRef of
                 Just expectedRef -> do
-                    checkResult <- checkSnapshotMatch tracer filePath expectedRef
+                    checkResult <- checkSnapshotMatch tracer (toolboxFs toolbox) filePath expectedRef
                     case checkResult of
                         Left err -> pure $ Left err
                         Right () -> proceedWithPatchApplication tracer toolbox filePath patchText
@@ -166,11 +165,12 @@ proceedWithPatch tracer toolbox filePath patchText mExpectedSnapshotRef = do
 -- | Check if current file content matches expected snapshot (optimistic locking).
 checkSnapshotMatch ::
     Tracer IO Trace ->
+    ToolFs ->
     FilePath ->
     SnapshotRef ->
     IO (Either DeveloperToolError ())
-checkSnapshotMatch tracer filePath expectedRef = do
-    content <- BS.readFile filePath
+checkSnapshotMatch tracer fs filePath expectedRef = do
+    content <- fsReadOrThrow fs filePath
     let actualSnapshot = makeSnapshot content
     let actualRef = snapshotRef actualSnapshot
     if actualRef == expectedRef
@@ -195,7 +195,7 @@ proceedWithPatchApplication tracer toolbox filePath patchText = do
             pure $ Left $ PatchValidationError err
         Right hunks -> do
             -- Read current file content
-            content <- Text.readFile filePath
+            content <- Text.decodeUtf8 <$> fsReadOrThrow (toolboxFs toolbox) filePath
             let lines' = Text.lines content
 
             -- Locate and validate ALL hunks before applying any. A hunk whose
@@ -221,8 +221,9 @@ proceedWithPatchApplication tracer toolbox filePath patchText = do
                     let linesChanged = sum $ map hunkChangeCount validHunks
 
                     -- Write result
-                    writeResult <- try $ do
-                        Text.writeFile filePath (Text.unlines newLines)
+                    writeResult <- try $
+                        (toolboxFs toolbox).fsWrite filePath (Text.encodeUtf8 (Text.unlines newLines))
+                            >>= either (ioError . userError . Text.unpack . fsErrorText) pure
 
                     case writeResult of
                         Left (e :: SomeException) -> do
@@ -265,11 +266,11 @@ takeSnapshotBeforePatch tracer toolbox filePath =
     case toolboxSnapshotStore toolbox of
         Just store -> do
             -- Check if file exists
-            fileExists <- doesFileExist filePath
+            fileExists <- fsFileExists (toolboxFs toolbox) filePath
             if fileExists
                 then do
                     -- Read file content and create snapshot
-                    content <- BS.readFile filePath
+                    content <- fsReadOrThrow (toolboxFs toolbox) filePath
                     let snapshot = makeSnapshot content
                     let ref = snapshotRef snapshot
                     -- Store snapshot in the store
@@ -285,7 +286,7 @@ takeSnapshotAfterPatch _tracer toolbox filePath =
     case toolboxSnapshotStore toolbox of
         Just store -> do
             -- Read file content and create snapshot
-            content <- BS.readFile filePath
+            content <- fsReadOrThrow (toolboxFs toolbox) filePath
             let snapshot = makeSnapshot content
             let ref = snapshotRef snapshot
             -- Store snapshot in the store

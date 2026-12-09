@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -66,6 +67,12 @@ import System.Agents.ToolRegistration (ToolRegistration)
 import qualified System.Agents.Tools.Params.Types as Params
 import System.Exit (exitFailure)
 import System.IO (stderr)
+import System.Agents.Host (SessionSandboxFlags, SessionSandboxSetup (..), openSandboxBackend, sessionSandboxSetup)
+import System.Agents.SessionSandbox.Backend (singleHost)
+import System.Agents.SessionSandbox.Manager (SandboxConfig (..), SandboxManager, newSandboxManager, withProbeInstance)
+import System.Agents.SessionSandbox.Mcp (McpProbe (..), setMcpProbe)
+import System.Agents.SessionSandbox.RunFile (loadSandboxSection, readSandboxSection)
+import System.Agents.SessionSandbox.Store (mkMemorySandboxStore)
 
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Base64 as Base64
@@ -90,6 +97,10 @@ data PromptScriptOptions = PromptScriptOptions
 data OneShotOptions = OneShotOptions
     { sessionFile :: Maybe FilePath
     , promptScriptOptions :: PromptScriptOptions
+    , sessionSandbox :: Maybe SessionSandboxFlags
+    {- ^ @--session-sandbox@ (@todos/session-sandbox.md@ §10): the root
+    session runs in its own sandbox, recorded in the session file.
+    -}
     }
     deriving (Show)
 
@@ -366,6 +377,7 @@ handleOneShot tracer sessionStore apiKeysFile processParams templateLibraries ag
     (promptContents, mediaAttachments) <-
         loadPromptScriptOptions aliases opts.sessionFile opts.promptScriptOptions
     apiKeys <- AgentTree.readOpenApiKeysFile apiKeysFile
+    mSandbox <- traverse (openRunSandbox opts.sessionFile) opts.sessionSandbox
     forM_ (take 1 agentFiles) $ \agentFilePath -> do
         mSession <- maybe (pure Nothing) SessionStore.readSessionFromFile opts.sessionFile
         -- Use OS-native agent loading (no registry needed)
@@ -377,6 +389,7 @@ handleOneShot tracer sessionStore apiKeysFile processParams templateLibraries ag
                     mSession
                     (psoThinkingOutput opts.promptScriptOptions)
                     mediaAttachments -- Pass media to the one-shot handler
+                    mSandbox
                     props
                     text
         oneShot promptContents $
@@ -391,3 +404,25 @@ handleOneShot tracer sessionStore apiKeysFile processParams templateLibraries ag
                 , AgentTree.templateLibraries = templateLibraries
                 }
 
+
+{- | The sandbox manager of a run (@todos/session-sandbox.md@ §10): the
+operator's backend, the records of the session file (when it has some) in
+memory, and a store id of its own, so a server's reconciliation never
+takes a run's containers for its orphans. Exits when the backend cannot
+run here.
+-}
+openRunSandbox :: Maybe FilePath -> SessionSandboxFlags -> IO SandboxManager
+openRunSandbox mFile flags = do
+    let setup0 = sessionSandboxSetup flags
+        setup = setup0{sssConfig = setup0.sssConfig{scStoreId = "agents-exe-run"}}
+    opened <- openSandboxBackend setup
+    backend <- either (\why -> Text.IO.hPutStrLn stderr why >> exitFailure) pure opened
+    st <- mkMemorySandboxStore
+    forM_ mFile $ \path ->
+        readSandboxSection path >>= \case
+            Left err -> Text.IO.hPutStrLn stderr ("the sandbox section of " <> Text.pack path <> " is unreadable: " <> Text.pack err) >> exitFailure
+            Right section -> forM_ section (loadSandboxSection st)
+    mgr <- newSandboxManager setup.sssConfig (singleHost backend) st
+    -- per-session MCP servers list their tools from a probe instance (§9.2)
+    setMcpProbe (McpProbe (withProbeInstance mgr))
+    pure mgr

@@ -33,6 +33,8 @@ import qualified System.Agents.MCP.Base as Mcp
 import System.Agents.MCP.Client (LoopProps (..), LoopTrace (..))
 import qualified System.Agents.MCP.Client as McpClient
 import qualified System.Agents.MCP.Client.Runtime as McpClient
+import System.Agents.Session.Types (SessionId)
+import System.Agents.SessionSandbox.Hook (SessionSandboxHook)
 import System.Agents.Tools.Activation (Activation)
 
 -------------------------------------------------------------------------------
@@ -59,6 +61,12 @@ data Toolbox = Toolbox
     -}
     , stopToolbox :: IO ()
     -- ^ Ends the client loop and the server's process; see 'stopMcpToolbox'.
+    , sessionResolver :: Maybe (Maybe SessionSandboxHook -> SessionId -> IO (Either Text Toolbox))
+    {- ^ A server that runs per session, inside its sandbox
+    (@todos/session-sandbox.md@ §9.2): this value only names and lists the
+    tools, and each call goes to the session's own server, which this
+    gives (starting it if needed).
+    -}
     }
 
 {- | Stop the client loop and the server's child process. Calls still waiting
@@ -119,7 +127,7 @@ initializeMcpToolbox ttracer tname proc mbActivation = do
     let props = LoopProps loopTracer nextToolCall
     ajob <- async (McpClient.runClient clientTracer mcpRt (McpClient.defaultLoop props))
     let stop = cancel ajob >> cancel mcpRt.processAsync
-    pure $ Toolbox tname ajob discoveredTools doCallTool initialDiscoveryMVar mbActivation stop
+    pure $ Toolbox tname ajob discoveredTools doCallTool initialDiscoveryMVar mbActivation stop Nothing
 
 {- | Tracer that stores discovered tools in the TVar and signals completion
 via the MVar on the first 'ToolsRefreshed' event.

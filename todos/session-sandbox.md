@@ -1,7 +1,9 @@
 # Spec: sessions that carry a sandbox (podman, later a VM) in lockstep
 
-Status: proposal, 2026-12-09, from an owner request in the project chat
-(projectz feature fbea7ad2). Nothing here is built. The code references were
+Status: built by the core delivery (projectz feature 6a5feef2,
+https://github.com/lucasdicioccio/agents-exe/pull/670); proposal of
+2026-12-09, from an owner request in the project chat (projectz feature
+fbea7ad2). The code references were
 checked against `main` at `06e9656`; functions are named rather than line
 numbers.
 
@@ -23,6 +25,72 @@ development machine has podman 5.7.0 (rootless, overlay, `crun`) and a
 checkpoint, layer depth) is stated from its documentation and marked "to
 verify" where the design depends on it. The core delivery (§10) starts
 by verifying them.
+
+### Verified in the core delivery (2026-12-09)
+
+Measured on the development machine (podman 5.7.0, rootless, overlay,
+`crun`), with `debian:bookworm-slim`:
+
+* `podman create` 0.07 s, `podman start` 0.1 s, one `podman exec` 0.11 to
+  0.14 s, `podman commit --pause` of a small container 0.16 s; a
+  snapshot, a remove, a restore and three forks from one snapshot take
+  about 4 s in all. `sandboxFs` (§9) will cost one exec, about 0.12 s, per
+  file operation.
+* `podman create --workdir W` refuses to start when `W` is missing from
+  the image, so the backend creates the workdir from the container's
+  command and names it on each exec instead.
+* A container whose command is `sleep` ignores `SIGTERM` and takes the
+  10 s stop timeout; `--init` (catatonit) makes the stop immediate.
+* **bwrap inside a rootless container (§9.1):** with the default
+  options, bwrap fails ("Creating new namespace failed: Operation not
+  permitted"); `--security-opt seccomp=unconfined` and
+  `apparmor=unconfined` do not help. `--cap-add SYS_ADMIN,NET_ADMIN`
+  (capabilities in the container's own user namespace, nothing on the
+  host) is enough, with the default seccomp profile and the default masked
+  paths: bwrap then builds its mount, pid and network namespaces, a write
+  outside `fs.write` stays in bwrap's tmpfs and the network is cut. The
+  backend adds these two capabilities only for sessions whose agent has a
+  tool with `runtime.sandbox`. Decision 7 holds as decided.
+* **The MCP probe instance (§9.2):** create and start 0.2 s, remove 0.26 s
+  (measured again on 2026-12-09, a busier machine where one exec took
+  0.2 s), plus the server's `initialize` and `tools/list` inside: under a
+  second per `runs: sandbox` server at load, once per process thanks to a
+  cache keyed by image, command, arguments and variable names. The
+  runner test of a per-session server, two sessions and a restart, takes
+  about 6 s against real podman.
+* **ToolFs:** each file operation of the developer toolbox and the Lua
+  `fs` module is one exec (0.12 to 0.2 s); the search tool reads files in
+  batches of 200 per exec.
+* **End to end** (agents-server with a Qwen model on the LAN): a session
+  ran `apt-get install -y jq` in `debian:bookworm-slim` with `net: host`,
+  went idle, was snapshotted (100 MB image) and its container removed; the
+  next message restored it, the model was told so in the message, and
+  `jq` worked without being installed again.
+* **Layer chains:** each commit of an instance started from a snapshot
+  adds one layer. A chain of 300 commits (301 layers) of
+  `debian:bookworm-slim` was created, committed and started without error
+  on rootless overlay, so no hard limit was reached; `podman commit
+  --squash` flattens the whole image into one layer. The backend squashes
+  a snapshot whose image would reach 100 layers (§6.4).
+* **Cancel:** `podman exec` does **not** forward a signal to the process
+  inside: a `SIGTERM` or `SIGKILL` to the client ends the client, and the
+  process goes on running in the container (with `-i`, its stdin gets
+  EOF). The process an exec starts leads its own session and process group
+  inside. The backend therefore runs each exec under a host shell that
+  records that process group's leader in `/dev/shm` inside and, when
+  signalled, kills the group from a second exec started in a session of
+  its own (so the tool runner's `SIGKILL` after its grace does not stop
+  it). Verified with a cancelled `sleep 300 & sleep 301`: both gone within
+  a second.
+* **`agents-exe run`** keeps the records of its root session and archives,
+  and their snapshot rows, in the session file under a `sandbox` key, and
+  its containers carry a store label of their own (`agents-exe-run`), so a
+  server's reconciliation leaves them alone. Two limits of this front-end,
+  for the owner to know: helpers run in-tool under `run` and share the
+  root's instance (a reference's `sandbox` mode applies under the server
+  only); and `run --session-file` on a finished session prints its last
+  answer without a new run (unchanged behaviour), so a restore is seen by
+  the model when the file holds an unfinished session.
 
 ## Goal
 
@@ -519,8 +587,14 @@ anywhere: the only snapshot store built is the local one (§4.1).
 
 Two stored things, on SQLite and Postgres, in one migration per database.
 
-**A column `sandbox` on the session row** (JSON, next to `relation` and
-`helper_call` in `SessionMeta`):
+**A table `session_sandboxes`**: one row per session that has a record,
+`session_id` (the primary key), `record` (the JSON below) and
+`updated_at`. The record is kept apart from the session row and its
+`SessionMeta` (owner decision, 2026-12-09): the sandbox manager reads and
+writes it on its own, with no compare-and-store against the session's
+version, and a session without a sandbox has no row at all. Deleting a
+session deletes its row; an archive gets a row of its own.
+
 
 ```json
 { "backend": "podman", "state": "snapshotted",
@@ -549,8 +623,8 @@ How each lineage link gets its environment:
 
 | link | what points at a snapshot |
 |---|---|
-| a live session | `sandbox.snapshot`, its newest |
-| an archive (`continuedFrom`) | its own `sandbox` column: state `snapshotted`, the snapshot taken at the swap, no instance ever. Forking the archive, the undo of a compaction, restores the files of that moment too (closes S4) |
+| a live session | the `snapshot` of its record, its newest |
+| an archive (`continuedFrom`) | its own `session_sandboxes` row: state `snapshotted`, the snapshot taken at the swap, no instance ever. Forking the archive, the undo of a compaction, restores the files of that moment too (closes S4) |
 | a fork (`forkedFromSessionId`) | starts `snapshotted` from the snapshot chosen in §5; that snapshot's `parent` chain goes back into the source's history |
 | a `share` child | `sharedFrom`, no snapshot of its own |
 | a `fork` child | starts from the `helper-fork` snapshot |
@@ -560,8 +634,8 @@ one with `turn_count` at most the prefix length. It is exact only when a
 snapshot was taken at that boundary, and the fork's first turn says which
 turn the files are from.
 
-The session JSON served to clients shows `sandbox` without the spec's
-mounts (host paths). `session-print` prints the state and the snapshot
+Clients read the record from `GET /v1/sessions/:id/sandbox` (§10), without
+the spec's mounts (host paths); the session JSON does not carry it. `session-print` prints the state and the snapshot
 chain with `--with-archives`.
 
 ## 8. Failures and restarts
@@ -844,7 +918,7 @@ Ships, first:
 * per-session MCP servers (§9.2): `"runs": "sandbox"` as the default for
   an agent with a sandbox, the probe instance for the tool list, start at
   first call through `sbExec`, ownership and stop;
-* the `sandbox` column and record; the lifecycle rows of §5 that need no
+* the `session_sandboxes` table and record; the lifecycle rows of §5 that need no
   snapshot: create, `ensureRunning`, the idle timer with `stop` and
   `keep`, cancel, delete with the `DeletionPlan` counts, shutdown,
   reconciliation at start;

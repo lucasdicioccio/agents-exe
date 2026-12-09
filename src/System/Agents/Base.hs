@@ -30,6 +30,7 @@ import System.Agents.Session.Types (AsyncYieldStrategy, CallMode (..), Decorator
 
 -- Import FileSandbox types for unified sandboxing
 import System.Agents.FileSandbox.Predicate (PathPredicate (..))
+import System.Agents.SessionSandbox.Spec (HelperSandbox, SandboxSpec, ToolRuns)
 
 -- Note: FileSandboxConfig is defined here to avoid circular dependencies
 -- The full implementation is in System.Agents.FileSandbox
@@ -193,6 +194,10 @@ data ExtraAgentRef
     {- ^ @report@ (§4.5): whether this helper, called @detached@, mails its
     parent each time one of its runs stops. Default @"final"@.
     -}
+    , extraAgentSandbox :: Maybe HelperSandbox
+    {- ^ @sandbox@ (@todos/session-sandbox.md@ §5.2): which session sandbox
+    the helper's session uses when the caller has one. Default @"share"@.
+    -}
     }
     deriving (Show, Ord, Eq, Generic)
 
@@ -219,12 +224,14 @@ data HelperRef = HelperRef
     -- ^ The allowed call modes, default first; never empty ('resolveCallModes').
     , hrReport :: HelperReportMode
     -- ^ Whether the helper, called detached, reports its run ends to its parent.
+    , hrSandbox :: Maybe HelperSandbox
+    -- ^ @sandbox@ (@todos/session-sandbox.md@ §5.2); 'Nothing' is @share@.
     }
     deriving (Show, Eq)
 
 -- | A helper called the way every helper was before call modes: for its answer.
 plainHelperRef :: Maybe (Map ParamName BindingValue) -> Bool -> HelperRef
-plainHelperRef with narrowable = HelperRef with narrowable [CallReturn] ReportFinal
+plainHelperRef with narrowable = HelperRef with narrowable [CallReturn] ReportFinal Nothing
 
 -- | How many live detached helpers one session may have, by default (§4.6).
 defaultMaxDetachedHelpers :: Int
@@ -316,6 +323,10 @@ data FileSystemDirectoryDescription
     , fsDirActivation :: Maybe Activation
     -- ^ Optional activation mode (default: AlwaysActivated)
     , fsDirBindings :: Maybe [Binding]
+    , fsDirRuns :: Maybe ToolRuns
+    {- ^ @runs@ (@todos/session-sandbox.md@ §9): @"host"@ keeps these tools
+    on the host in a session with a sandbox.
+    -}
     -- ^ Optional partial application of tool arguments (see @todos/tool-partial-application.md@)
     }
     deriving (Show, Ord, Eq, Generic)
@@ -324,7 +335,7 @@ data FileSystemDirectoryDescription
 fsDirOptions :: Aeson.Options
 fsDirOptions =
     Aeson.defaultOptions
-        { Aeson.fieldLabelModifier = dropPrefix "fsDir"
+        { Aeson.fieldLabelModifier = runsKey . dropPrefix "fsDir"
         , Aeson.omitNothingFields = True
         }
   where
@@ -367,6 +378,8 @@ data SingleToolDescription = SingleToolDescription
     , singleToolActivation :: Maybe Activation
     -- ^ Optional activation mode (default: AlwaysActivated)
     , singleToolBindings :: Maybe [Binding]
+    , singleToolRuns :: Maybe ToolRuns
+    -- ^ @runs@, as for 'fsDirRuns'.
     -- ^ Optional partial application of tool arguments (see @todos/tool-partial-application.md@)
     }
     deriving (Show, Ord, Eq, Generic)
@@ -375,7 +388,7 @@ data SingleToolDescription = SingleToolDescription
 singleToolOptions :: Aeson.Options
 singleToolOptions =
     Aeson.defaultOptions
-        { Aeson.fieldLabelModifier = dropPrefix "singleTool"
+        { Aeson.fieldLabelModifier = runsKey . dropPrefix "singleTool"
         , Aeson.omitNothingFields = True
         }
   where
@@ -1170,6 +1183,9 @@ data SystemToolCapability
     | -- | Replace the session's conversation by a summary the model writes
       -- (@todos/helper-call-modes.md@ §6)
       SystemToolCompact
+    | -- | The session's sandbox: its status, or a snapshot with a label
+      -- (@todos/session-sandbox.md@ §10)
+      SystemToolSandbox
     deriving (Show, Ord, Eq, Generic)
 
 -- | Serialize SystemToolCapability as kebab-case strings.
@@ -1199,6 +1215,7 @@ instance ToJSON SystemToolCapability where
     toJSON SystemToolWatchSession = Aeson.String "watch-session"
     toJSON SystemToolUnwatchSession = Aeson.String "unwatch-session"
     toJSON SystemToolCompact = Aeson.String "compact"
+    toJSON SystemToolSandbox = Aeson.String "sandbox"
 
 -- | Parse SystemToolCapability from kebab-case strings.
 instance FromJSON SystemToolCapability where
@@ -1229,7 +1246,8 @@ instance FromJSON SystemToolCapability where
             "watch-session" -> return SystemToolWatchSession
             "unwatch-session" -> return SystemToolUnwatchSession
             "compact" -> return SystemToolCompact
-            other -> fail $ "Invalid SystemToolCapability: " ++ Text.unpack other ++ ". Expected one of: date, operating-system, env-vars, running-user, hostname, working-directory, process-info, uptime, attach-file, list-sessions, search-sessions, read-session, get-session-stats, list-directory, execute-command, get-tool-call-status, list-running-tool-calls, cancel-tool-call, wait, send-message, send-to-tool-call, spawn-session, watch-session, unwatch-session, compact."
+            "sandbox" -> return SystemToolSandbox
+            other -> fail $ "Invalid SystemToolCapability: " ++ Text.unpack other ++ ". Expected one of: date, operating-system, env-vars, running-user, hostname, working-directory, process-info, uptime, attach-file, list-sessions, search-sessions, read-session, get-session-stats, list-directory, execute-command, get-tool-call-status, list-running-tool-calls, cancel-tool-call, wait, send-message, send-to-tool-call, spawn-session, watch-session, unwatch-session, compact, sandbox."
 
 {- | Scope of accessible sessions for session introspection capabilities.
 
@@ -2067,6 +2085,11 @@ data McpSimpleBinaryConfiguration
     -- ^ Command-line arguments for the executable
     , mcpActivation :: Maybe Activation
     -- ^ Optional activation mode (default: AlwaysActivated)
+    , mcpRuns :: Maybe ToolRuns
+    {- ^ @runs@ (@todos/session-sandbox.md@ §9.2): @"sandbox"@ starts one
+    server per session inside its sandbox (the default for an agent with a
+    @sessionSandbox@); @"host"@ one per agent tree on the host, as always.
+    -}
     , env :: Maybe (Map Text BindingValue)
     {- ^ Extra environment variables for the server process, added to (and
     overriding) the inherited environment. Values are 'Literal's or
@@ -2077,11 +2100,16 @@ data McpSimpleBinaryConfiguration
     }
     deriving (Show, Ord, Eq, Generic)
 
+-- | The JSON key of a @runs@ field is @runs@, whatever the record's other keys look like.
+runsKey :: String -> String
+runsKey "Runs" = "runs"
+runsKey k = k
+
 -- | Custom JSON options for McpSimpleBinaryConfiguration
 mcpSimpleBinaryOptions :: Aeson.Options
 mcpSimpleBinaryOptions =
     Aeson.defaultOptions
-        { Aeson.fieldLabelModifier = dropPrefix "mcp"
+        { Aeson.fieldLabelModifier = runsKey . dropPrefix "mcp"
         , Aeson.omitNothingFields = True
         }
   where
@@ -2444,6 +2472,12 @@ data Agent
     {- ^ @todos/helper-call-modes.md@ §6: when and how the runner compacts a
     session of this agent by itself. Unset: never by itself (the model's
     @compact@ capability and the user's request still work).
+    -}
+    , sessionSandbox :: Maybe SandboxSpec
+    {- ^ @todos/session-sandbox.md@ §3: the execution environment each
+    session of this agent carries (a podman container), whose life follows
+    the session's. An agent that declares one fails to load on a host
+    without a session sandbox backend (@--session-sandbox@).
     -}
     }
     deriving (Show, Eq, Generic)

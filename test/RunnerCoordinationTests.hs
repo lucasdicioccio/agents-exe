@@ -10,6 +10,7 @@ leases and signals of Postgres are tested in @agents-postgres-tests@.
 -}
 module RunnerCoordinationTests (tests) where
 
+import System.Agents.SessionSandbox.Store (mkMemorySandboxStore)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, tryPutMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, stateTVar)
@@ -239,7 +240,8 @@ newCluster = do
     continuations <- mkSqliteContinuationStore conn
     mail <- mkSqliteMailStore conn
     watches <- mkSqliteWatchStore conn
-    Cluster (HostStores backend continuations mail watches Nothing noCoordination)
+    sandboxes <- mkMemorySandboxStore
+    Cluster (HostStores backend continuations mail watches Nothing noCoordination sandboxes)
         <$> newTVarIO Map.empty
         <*> newTVarIO 0
         <*> newTVarIO []
@@ -316,5 +318,6 @@ clusterHost cluster me complete = do
             , hostTracer = silent
             , hostStreamTokens = False
             , hostProcessParams = mempty
+            , hostSandbox = Nothing
             , hostLiveSessionTtl = 15 * 60
             }

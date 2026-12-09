@@ -72,6 +72,7 @@ import System.Agents.Base (
     PostgRESTToolboxDescription,
  )
 import System.Agents.FileSandbox (FileSandbox)
+import System.Agents.Tools.ToolFs (ToolFs)
 import System.Agents.Tools.Skills.Types (SkillName, SkillSource)
 
 -------------------------------------------------------------------------------
@@ -324,6 +325,11 @@ data Toolbox = Toolbox
     -- ^ Optional snapshot store for snapshot-enabled file operations
     , toolboxEditSessionStore :: Maybe EditSessionStore
     -- ^ Optional store of in-progress multi-turn write-file-range sessions
+    , toolboxFs :: ToolFs
+    {- ^ The filesystem the file capabilities and the build command work on:
+    'hostFs', or a session's sandbox (@todos/session-sandbox.md@ §9),
+    swapped in per call.
+    -}
     }
 
 -------------------------------------------------------------------------------

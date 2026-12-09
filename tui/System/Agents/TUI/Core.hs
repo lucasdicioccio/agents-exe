@@ -133,6 +133,7 @@ import Control.Exception (SomeException, try)
 import Control.Lens ((^.))
 import Control.Monad (forever, void)
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Map.Strict (Map)
 import Data.Maybe (fromMaybe)
 import Prod.Tracer (Tracer)
@@ -349,6 +350,19 @@ bridgeRunnerEvents client chan sub = loop
             archives <- archiveChain (8 :: Int) archive
             writeBChan chan (AppEvent_SessionContinued (sessionIdToConversationId sid) archives fromAgent toAgent reason)
         Protocol.CompactionSkipped msg -> writeBChan chan (AppEvent_ShowStatus StatusWarning ("Not continued: " <> msg))
+        -- @todos/session-sandbox.md@ §10: the sandbox's state changes.
+        Protocol.SandboxChanged kind fields ->
+            let detail = case KeyMap.lookup "detail" fields of
+                    Just (Aeson.String d) -> ": " <> d
+                    _ -> ""
+                level = if kind == "failed" then StatusWarning else StatusInfo
+                state = case kind of
+                    "started" -> Just "running"
+                    "removed" -> Nothing
+                    other -> Just other
+             in do
+                    withConvId ev (\c -> AppEvent_SandboxState c state)
+                    writeBChan chan (AppEvent_ShowStatus level ("Sandbox " <> kind <> detail))
         Protocol.TextDelta _ -> pure ()
         Protocol.ToolCallStarted{} -> pure ()
         Protocol.ToolCallCompleted{} -> pure ()

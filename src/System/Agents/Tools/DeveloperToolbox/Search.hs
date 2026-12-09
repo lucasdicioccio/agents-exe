@@ -35,12 +35,14 @@ import Data.Maybe (fromMaybe)
 import qualified Data.Scientific as Scientific
 import Text.Read (readMaybe)
 import qualified Data.ByteString as BS
+import Control.Monad (join)
 import Data.List (sortOn)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Text.Encoding.Error as Text
-import System.Directory (doesDirectoryExist, doesFileExist, getFileSize)
 import Text.Regex.TDFA (
     CompOption (..),
     ExecOption (..),
@@ -54,14 +56,14 @@ import Text.Regex.TDFA.Text ()
 
 import Prod.Tracer (Tracer (..))
 
-import System.Agents.FileSandbox (AccessResult (..), validateFileRead)
+import System.Agents.FileSandbox (AccessResult (..))
+import System.Agents.Tools.ToolFs (FileStat (..), ToolFs (..), fsDirExists, fsFileExists, fsIsHost, fsReadOrThrow, fsValidateRead)
 import System.Agents.Tools.DeveloperToolbox.Types
 import System.Agents.Tools.DirectoryListing (
     FileEntry (..),
     FileFilter (NameFilter),
     FileType (File),
     ListDirectoryOp (..),
-    listDirectory,
  )
 
 -- | What a search looks for and how much it returns.
@@ -195,8 +197,8 @@ executeSearchFiles tracer toolbox path pat opts0
                 if not allowed
                     then pure $ Left $ FileAccessDeniedError path "Access denied by file sandbox"
                     else do
-                        isFile <- doesFileExist path
-                        isDir <- doesDirectoryExist path
+                        isFile <- fsFileExists fs path
+                        isDir <- fsDirExists fs path
                         result <-
                             if isFile
                                 then Right <$> searchFile matcher
@@ -210,16 +212,17 @@ executeSearchFiles tracer toolbox path pat opts0
                         pure result
   where
     opts = opts0{searchMaxResults = max 1 (min maxSearchMaxResults (searchMaxResults opts0))}
+    fs = toolboxFs toolbox
 
     searchFile matcher = do
-        found <- matchesIn matcher path
+        found <- matchesIn fs matcher path
         pure $ case found of
             Nothing -> buildResult path pat opts False 1 1 []
             Just ms -> buildResult path pat opts False 1 0 [(path, ms)]
 
     searchDirectory matcher = do
         listed <-
-            listDirectory
+            fs.fsListTree
                 ListDirectoryOp
                     { targetPath = path
                     , filters = map NameFilter (searchNamePatterns opts)
@@ -230,7 +233,10 @@ executeSearchFiles tracer toolbox path pat opts0
             Left err -> pure $ Left $ DirectoryScopeError $ Text.pack $ show err
             Right entries -> do
                 let files = take maxFilesSearched $ sortOn fileEntryPath [e | e <- entries, fileEntryType e == File]
-                results <- mapM (\e -> searchOne matcher (fileEntryPath e)) files
+                results <-
+                    if fsIsHost fs
+                        then mapM (\e -> searchOne matcher (fileEntryPath e)) files
+                        else searchInSandbox matcher files
                 let searched = [r | Just r <- results]
                     skipped = length files - length searched
                     hits = [(f, ms) | (f, ms) <- searched, not (null ms)]
@@ -241,25 +247,39 @@ executeSearchFiles tracer toolbox path pat opts0
         ok <- sandboxAllows toolbox f
         if not ok
             then pure Nothing
-            else fmap (\ms -> (f, ms)) <$> matchesIn matcher f
+            else fmap (\ms -> (f, ms)) <$> matchesIn fs matcher f
+
+    -- In a session sandbox (@todos/session-sandbox.md@ §9): the sizes come
+    -- with the listing and the files are read in batches, one exec each.
+    searchInSandbox matcher files = do
+        allowed <- mapM (\e -> (,) e <$> sandboxAllows toolbox (fileEntryPath e)) files
+        let small = [e | (e, True) <- allowed, maybe False (<= maxFileBytes) (fileEntrySize e)]
+            ok = Set.fromList (map fileEntryPath small)
+        contents <- fmap concat $ mapM (\chunk -> zip (map fileEntryPath chunk) <$> fs.fsReadMany (map fileEntryPath chunk)) (chunksOf 200 small)
+        let found = Map.fromList [(f, matchesInBytes matcher b) | (f, Right b) <- contents]
+        pure [if Set.member (fileEntryPath e) ok then fmap (\ms -> (fileEntryPath e, ms)) (join (Map.lookup (fileEntryPath e) found)) else Nothing | e <- files]
+    chunksOf n xs = case splitAt n xs of
+        (a, []) -> [a | not (null a)]
+        (a, rest) -> a : chunksOf n rest
 
 -- | The matching lines of one file, or Nothing for a file that cannot be
 -- searched (unreadable, binary, too large).
-matchesIn :: (Text -> Bool) -> FilePath -> IO (Maybe [(Int, Text)])
-matchesIn matcher f = do
+matchesIn :: ToolFs -> (Text -> Bool) -> FilePath -> IO (Maybe [(Int, Text)])
+matchesIn fs matcher f = do
     r <- try $ do
-        size <- getFileSize f
+        size <- fs.fsStat f >>= either (ioError . userError . show) (pure . maybe 0 fstSize)
         if size > maxFileBytes
             then pure Nothing
-            else do
-                bytes <- BS.readFile f
-                pure $
-                    if BS.elem 0 (BS.take 8192 bytes)
-                        then Nothing
-                        else Just (searchLines matcher (Text.lines (Text.decodeUtf8With Text.lenientDecode bytes)))
+            else matchesInBytes matcher <$> fsReadOrThrow fs f
     pure $ case r of
         Left (_ :: SomeException) -> Nothing
         Right x -> x
+
+-- | The matching lines of a file's bytes, or Nothing for a binary file.
+matchesInBytes :: (Text -> Bool) -> BS.ByteString -> Maybe [(Int, Text)]
+matchesInBytes matcher bytes
+    | BS.elem 0 (BS.take 8192 bytes) = Nothing
+    | otherwise = Just (searchLines matcher (Text.lines (Text.decodeUtf8With Text.lenientDecode bytes)))
 
 -- | Validate a path against the toolbox's file sandbox, if configured.
 sandboxAllows :: Toolbox -> FilePath -> IO Bool
@@ -267,7 +287,7 @@ sandboxAllows toolbox p =
     case toolboxFileSandbox toolbox of
         Nothing -> pure True
         Just sandbox -> do
-            res <- validateFileRead sandbox p
+            res <- fsValidateRead (toolboxFs toolbox) sandbox p
             pure $ case res of
                 AccessGranted -> True
                 AccessDenied _ -> False

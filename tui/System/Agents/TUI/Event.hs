@@ -287,6 +287,7 @@ handleTurnNavigationEventWithSubcalls tracer navState ev = do
         AppEvent (AppEvent_CallsDeferred convId calls) -> handleCallsDeferred convId calls
         AppEvent (AppEvent_SessionCreated meta) -> handleSessionCreated meta >> markHistoryDirty
         AppEvent (AppEvent_SessionContinued convId archives fromAgent toAgent reason) -> handleSessionContinued convId archives fromAgent toAgent reason
+        AppEvent (AppEvent_SandboxState convId state) -> handleSandboxChanged convId state
         AppEvent (AppEvent_SessionDeleted convId) -> handleSessionDeletedEvent convId
         AppEvent (AppEvent_AgentTrace _) -> pure ()
         AppEvent (AppEvent_ShowStatus severity text) -> handleShowStatus severity text
@@ -338,6 +339,7 @@ handleNormalEvent tracer ev = do
         AppEvent (AppEvent_CallsDeferred convId calls) -> handleCallsDeferred convId calls
         AppEvent (AppEvent_SessionCreated meta) -> handleSessionCreated meta
         AppEvent (AppEvent_SessionContinued convId archives fromAgent toAgent reason) -> handleSessionContinued convId archives fromAgent toAgent reason
+        AppEvent (AppEvent_SandboxState convId state) -> handleSandboxChanged convId state
         AppEvent (AppEvent_SessionDeleted _convId) -> pure ()
         AppEvent (AppEvent_AgentTrace _) -> pure ()
         AppEvent (AppEvent_ShowStatus severity text) -> handleShowStatus severity text

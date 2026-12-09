@@ -28,6 +28,8 @@ module System.Agents.Tools.ScriptService (
     globalProcessRegistry,
     newProcessRegistry,
     handleId,
+    sessionHandles,
+    isFinal,
     handleStatus,
     handleToJSON,
 
@@ -44,6 +46,7 @@ module System.Agents.Tools.ScriptService (
 
     -- * Session lifecycle
     stopSessionProcesses,
+    finalizeSessionProcesses,
 
     -- * Naming
     sendToolSuffix,
@@ -53,7 +56,7 @@ import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM
 import Control.Exception (IOException, SomeException, handle, onException, try)
-import Control.Monad (forM_, unless, void, when)
+import Control.Monad (forM, forM_, unless, void, when)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Types as Aeson
@@ -90,8 +93,10 @@ import System.Agents.Tools.Bash (
     ScriptDescription (..),
     ScriptInfo (..),
     buildToolEnvironment,
+    inSessionSandbox,
     parseArgsForValue,
     parseEnvForValue,
+    prepareSandboxedLaunch,
  )
 import System.Agents.Tools.Context (ToolExecutionContext (..))
 import System.Agents.Tools.ScriptProcess (
@@ -122,7 +127,6 @@ import System.Agents.Tools.ScriptRuntime (
     ScriptRuntime (..),
     ToolRuntimeConfig,
     cancelSignal,
-    prepareLaunch,
     startTimeoutMicros,
     stopGraceMicros,
  )
@@ -201,7 +205,8 @@ handleStatus h = readTVarIO h.svcStatus
 handleToJSON :: ServiceHandle -> IO Aeson.Value
 handleToJSON h = do
     st <- readTVarIO h.svcStatus
-    pure $ Aeson.object (["process" .= h.svcId, "tool" .= h.svcTool, "since" .= h.svcSince] <> statusFields st)
+    why <- readTVarIO h.svcStopReason
+    pure $ Aeson.object (["process" .= h.svcId, "tool" .= h.svcTool, "since" .= h.svcSince] <> statusFields st <> [("stopped" .= r) | Just r <- [why], isFinal st])
 
 -- | Every service process of this agents-exe, by handle id.
 newtype ProcessRegistry = ProcessRegistry (TVar (Map.Map Text ServiceHandle))
@@ -295,13 +300,13 @@ startService opts cfg registry@(ProcessRegistry regVar) toolName script ctx val 
                 envArgs = either (const []) id (parseEnvForValue script val)
                 mRuntime = scriptRuntimeOf script.scriptInfo
             baseEnv <- buildToolEnvironment (Just ctx) <$> getEnvironment
+            let toProcess :: Launch -> CreateProcess
+                toProcess l = (proc l.launchCommand l.launchArgs){env = Just l.launchEnv, cwd = l.launchCwd}
             prepared <- case mRuntime of
-                Nothing -> pure (Right ((proc path args){env = Just (envArgs ++ baseEnv)}))
-                Just rt -> do
-                    launched <- prepareLaunch cfg path rt args baseEnv envArgs
-                    pure $ case launched of
-                        Left problem -> Left (ScriptRuntimeError path problem)
-                        Right l -> Right ((proc l.launchCommand l.launchArgs){env = Just l.launchEnv, cwd = l.launchCwd})
+                Nothing -> do
+                    wrapped <- inSessionSandbox (Just ctx) path (Launch path args (envArgs ++ baseEnv) Nothing)
+                    pure (toProcess <$> wrapped)
+                Just rt -> fmap toProcess <$> prepareSandboxedLaunch cfg (Just ctx) path rt args baseEnv envArgs
             case prepared of
                 Left err -> pure (Left err)
                 Right process -> do
@@ -772,6 +777,24 @@ stopSessionProcesses registry@(ProcessRegistry regVar) sid = do
             atomically $ writeTVar h.svcStopReason (Just "session deleted")
             void (stopHandle False h)
         atomically $ modifyTVar' regVar (Map.delete h.svcId)
+
+{- | Stops the live processes of a session for a reason, and keeps their
+handles, final with @stopped: <reason>@, so @processes list@ says what
+happened (@todos/session-sandbox.md@ §6.3: a sandbox stopped or
+snapshotted at idle takes its processes with it). Returns the tool and the
+handle id of each process stopped.
+-}
+finalizeSessionProcesses :: ProcessRegistry -> Text -> SessionId -> IO [(Text, Text)]
+finalizeSessionProcesses registry reason sid = do
+    hs <- sessionHandles registry sid
+    fmap concat $ forM hs $ \h -> do
+        st <- readTVarIO h.svcStatus
+        if isFinal st
+            then pure []
+            else do
+                atomically $ writeTVar h.svcStopReason (Just reason)
+                void (stopHandle False h)
+                pure [(h.svcTool, h.svcId)]
 
 -------------------------------------------------------------------------------
 -- The processes tool

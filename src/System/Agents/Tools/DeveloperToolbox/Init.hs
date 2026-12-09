@@ -11,6 +11,7 @@ module System.Agents.Tools.DeveloperToolbox.Init (
 ) where
 
 import Data.Time (getCurrentTime)
+import System.Agents.Tools.ToolFs (hostFs)
 import Prod.Tracer (Tracer (..))
 
 import System.Agents.Base (DeveloperToolCapability (..), DeveloperToolboxDescription (..), defaultDeveloperFileSandbox, effectiveFileSandbox)
@@ -88,5 +89,6 @@ initializeToolbox _tracer desc = do
                         , toolboxFileSandbox = mFileSandbox
                         , toolboxSnapshotStore = mSnapshotStore
                         , toolboxEditSessionStore = mEditSessionStore
+                        , toolboxFs = hostFs
                         }
             pure $ Right toolbox

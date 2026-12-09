@@ -1,3 +1,4 @@
+{-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
@@ -27,25 +28,16 @@ import qualified Data.ByteString as BS
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import qualified Data.Text.IO as TextIO
 import qualified HsLua as Lua
 import Prod.Tracer (Tracer (..), runTracer)
-import System.Directory (
-    createDirectoryIfMissing,
-    doesDirectoryExist,
-    doesFileExist,
-    listDirectory,
- )
 import System.FilePath (takeDirectory)
 
 import System.Agents.Base (FileSandboxConfig (..))
 import System.Agents.FileSandbox (
     AccessResult (..),
     FileSandbox (..),
-    validateFileAccess,
-    validateFileRead,
-    validateFileWrite,
  )
+import System.Agents.Tools.ToolFs (FsError, ToolFs (..), fsDirExists, fsErrorText, fsFileExists, fsReadOrThrow, fsValidateAccess, fsValidateRead, fsValidateWrite)
 
 stackIdxToInt :: Lua.StackIndex -> Int
 stackIdxToInt (Lua.StackIndex n) = fromIntegral n
@@ -90,43 +82,47 @@ data PathError
     deriving (Show, Eq)
 
 -- | Register the fs module in the Lua state.
-registerFsModule :: Tracer IO FsTrace -> Lua.State -> FileSandboxConfig -> IO ()
-registerFsModule tracer lstate config = Lua.runWith lstate $ do
+registerFsModule :: Tracer IO FsTrace -> ToolFs -> Lua.State -> FileSandboxConfig -> IO ()
+registerFsModule tracer fs lstate config = Lua.runWith lstate $ do
     Lua.newtable
 
     Lua.pushName "read"
-    Lua.pushHaskellFunction (luaRead tracer config)
+    Lua.pushHaskellFunction (luaRead tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "write"
-    Lua.pushHaskellFunction (luaWrite tracer config)
+    Lua.pushHaskellFunction (luaWrite tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "exists"
-    Lua.pushHaskellFunction (luaExists tracer config)
+    Lua.pushHaskellFunction (luaExists tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "list"
-    Lua.pushHaskellFunction (luaList tracer config)
+    Lua.pushHaskellFunction (luaList tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "mkdir"
-    Lua.pushHaskellFunction (luaMkdir tracer config)
+    Lua.pushHaskellFunction (luaMkdir tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "isdir"
-    Lua.pushHaskellFunction (luaIsDir tracer config)
+    Lua.pushHaskellFunction (luaIsDir tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "isfile"
-    Lua.pushHaskellFunction (luaIsFile tracer config)
+    Lua.pushHaskellFunction (luaIsFile tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "patch"
-    Lua.pushHaskellFunction (luaPatch tracer config)
+    Lua.pushHaskellFunction (luaPatch tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.setglobal (Lua.Name "fs")
+
+-- | A failed operation as an 'IOException', for the handlers below.
+orThrow :: IO (Either FsError a) -> IO a
+orThrow act = act >>= either (ioError . userError . Text.unpack . fsErrorText) pure
 
 -- | Create a FileSandbox from config (lightweight, no resource registration).
 createSandbox :: FileSandboxConfig -> FileSandbox
@@ -138,8 +134,8 @@ createSandbox config =
         }
 
 -- | Read file contents with enhanced error handling.
-luaRead :: Tracer IO FsTrace -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
-luaRead tracer config = do
+luaRead :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
+luaRead tracer fs config = do
     -- Get path from top of stack
     pathBytes <- Lua.tostring' (Lua.nthTop 1)
     Lua.pop 1
@@ -148,7 +144,7 @@ luaRead tracer config = do
     let sandbox = createSandbox config
 
     -- Validate using unified sandbox
-    accessResult <- liftIO $ validateFileRead sandbox path
+    accessResult <- liftIO $ fsValidateRead fs sandbox path
     case accessResult of
         AccessDenied _ -> do
             let err = PathNotAllowed path
@@ -157,7 +153,7 @@ luaRead tracer config = do
             Lua.pushstring (Text.encodeUtf8 $ Text.pack $ show err)
             pure 2
         AccessGranted -> do
-            result <- liftIO $ try $ BS.readFile path
+            result <- liftIO $ try $ fsReadOrThrow fs path
             case result of
                 Left (e :: IOException) -> do
                     let err = PathIOError path (show e)
@@ -171,8 +167,8 @@ luaRead tracer config = do
                     pure 1
 
 -- | Write file contents with enhanced error handling.
-luaWrite :: Tracer IO FsTrace -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
-luaWrite tracer config = do
+luaWrite :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
+luaWrite tracer fs config = do
     top <- Lua.gettop
     let topInt = getStackInt top
     if topInt < 2
@@ -192,7 +188,7 @@ luaWrite tracer config = do
             let sandbox = createSandbox config
 
             -- Validate using unified sandbox
-            accessResult <- liftIO $ validateFileWrite sandbox path
+            accessResult <- liftIO $ fsValidateWrite fs sandbox path
             case accessResult of
                 AccessDenied _ -> do
                     let errMsg = show $ PathNotAllowed path
@@ -202,7 +198,7 @@ luaWrite tracer config = do
                     pure 2
                 AccessGranted -> do
                     let parentDir = takeDirectory path
-                    parentResult <- liftIO $ try $ createDirectoryIfMissing True parentDir
+                    parentResult <- liftIO $ try $ orThrow (fs.fsMkdir parentDir)
                     case parentResult of
                         Left (e :: IOException) -> do
                             liftIO $ runTracer tracer (FsWriteTrace path False (Just $ show e))
@@ -210,7 +206,7 @@ luaWrite tracer config = do
                             Lua.pushstring (Text.encodeUtf8 $ Text.pack $ show e)
                             pure 2
                         Right () -> do
-                            result <- liftIO $ try $ BS.writeFile path content
+                            result <- liftIO $ try $ orThrow (fs.fsWrite path content)
                             case result of
                                 Left (e :: IOException) -> do
                                     liftIO $ runTracer tracer (FsWriteTrace path False (Just $ show e))
@@ -223,8 +219,8 @@ luaWrite tracer config = do
                                     pure 1
 
 -- | Check if path exists.
-luaExists :: Tracer IO FsTrace -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
-luaExists tracer config = do
+luaExists :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
+luaExists tracer fs config = do
     -- Get path from top of stack
     pathBytes <- Lua.tostring' (Lua.nthTop 1)
     Lua.pop 1
@@ -233,23 +229,23 @@ luaExists tracer config = do
     let sandbox = createSandbox config
 
     -- Validate using unified sandbox
-    accessResult <- liftIO $ validateFileAccess sandbox path
+    accessResult <- liftIO $ fsValidateAccess fs sandbox path
     case accessResult of
         AccessDenied _ -> do
             liftIO $ runTracer tracer (FsExistsTrace path False)
             Lua.pushboolean False
             pure 1
         AccessGranted -> do
-            fileExists <- liftIO $ doesFileExist path
-            dirExists <- liftIO $ doesDirectoryExist path
+            fileExists <- liftIO $ fsFileExists fs path
+            dirExists <- liftIO $ fsDirExists fs path
             let exists = fileExists || dirExists
             liftIO $ runTracer tracer (FsExistsTrace path exists)
             Lua.pushboolean exists
             pure 1
 
 -- | List directory contents.
-luaList :: Tracer IO FsTrace -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
-luaList tracer config = do
+luaList :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
+luaList tracer fs config = do
     -- Get path from top of stack
     pathBytes <- Lua.tostring' (Lua.nthTop 1)
     Lua.pop 1
@@ -258,7 +254,7 @@ luaList tracer config = do
     let sandbox = createSandbox config
 
     -- Validate using unified sandbox
-    accessResult <- liftIO $ validateFileAccess sandbox path
+    accessResult <- liftIO $ fsValidateAccess fs sandbox path
     case accessResult of
         AccessDenied _ -> do
             let err = PathNotAllowed path
@@ -267,7 +263,7 @@ luaList tracer config = do
             Lua.pushstring (Text.encodeUtf8 $ Text.pack $ show err)
             pure 2
         AccessGranted -> do
-            isDir <- liftIO $ doesDirectoryExist path
+            isDir <- liftIO $ fsDirExists fs path
             if not isDir
                 then do
                     liftIO $ runTracer tracer (FsListTrace path (Left $ PathIOError path "Not a directory"))
@@ -275,7 +271,7 @@ luaList tracer config = do
                     Lua.pushstring "Not a directory"
                     pure 2
                 else do
-                    result <- liftIO $ try $ listDirectory path
+                    result <- liftIO $ try $ orThrow (fs.fsListNames path)
                     case result of
                         Left (e :: IOException) -> do
                             liftIO $ runTracer tracer (FsListTrace path (Left $ PathIOError path (show e)))
@@ -288,8 +284,8 @@ luaList tracer config = do
                             pure 1
 
 -- | Create directory.
-luaMkdir :: Tracer IO FsTrace -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
-luaMkdir tracer config = do
+luaMkdir :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
+luaMkdir tracer fs config = do
     -- Get path from top of stack
     pathBytes <- Lua.tostring' (Lua.nthTop 1)
     Lua.pop 1
@@ -298,7 +294,7 @@ luaMkdir tracer config = do
     let sandbox = createSandbox config
 
     -- Validate using unified sandbox
-    accessResult <- liftIO $ validateFileWrite sandbox path
+    accessResult <- liftIO $ fsValidateWrite fs sandbox path
     case accessResult of
         AccessDenied _ -> do
             let errMsg = show $ PathNotAllowed path
@@ -307,7 +303,7 @@ luaMkdir tracer config = do
             Lua.pushstring (Text.encodeUtf8 $ Text.pack errMsg)
             pure 2
         AccessGranted -> do
-            result <- liftIO $ try $ createDirectoryIfMissing True path
+            result <- liftIO $ try $ orThrow (fs.fsMkdir path)
             case result of
                 Left (e :: IOException) -> do
                     liftIO $ runTracer tracer (FsMkdirTrace path False (Just $ show e))
@@ -320,8 +316,8 @@ luaMkdir tracer config = do
                     pure 1
 
 -- | Check if path is a directory.
-luaIsDir :: Tracer IO FsTrace -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
-luaIsDir tracer config = do
+luaIsDir :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
+luaIsDir tracer fs config = do
     -- Get path from top of stack
     pathBytes <- Lua.tostring' (Lua.nthTop 1)
     Lua.pop 1
@@ -330,21 +326,21 @@ luaIsDir tracer config = do
     let sandbox = createSandbox config
 
     -- Validate using unified sandbox
-    accessResult <- liftIO $ validateFileAccess sandbox path
+    accessResult <- liftIO $ fsValidateAccess fs sandbox path
     case accessResult of
         AccessDenied _ -> do
             liftIO $ runTracer tracer (FsIsDirTrace path False)
             Lua.pushboolean False
             pure 1
         AccessGranted -> do
-            isDir <- liftIO $ doesDirectoryExist path
+            isDir <- liftIO $ fsDirExists fs path
             liftIO $ runTracer tracer (FsIsDirTrace path isDir)
             Lua.pushboolean isDir
             pure 1
 
 -- | Check if path is a file.
-luaIsFile :: Tracer IO FsTrace -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
-luaIsFile tracer config = do
+luaIsFile :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
+luaIsFile tracer fs config = do
     -- Get path from top of stack
     pathBytes <- Lua.tostring' (Lua.nthTop 1)
     Lua.pop 1
@@ -353,14 +349,14 @@ luaIsFile tracer config = do
     let sandbox = createSandbox config
 
     -- Validate using unified sandbox
-    accessResult <- liftIO $ validateFileAccess sandbox path
+    accessResult <- liftIO $ fsValidateAccess fs sandbox path
     case accessResult of
         AccessDenied _ -> do
             liftIO $ runTracer tracer (FsIsFileTrace path False)
             Lua.pushboolean False
             pure 1
         AccessGranted -> do
-            isFile <- liftIO $ doesFileExist path
+            isFile <- liftIO $ fsFileExists fs path
             liftIO $ runTracer tracer (FsIsFileTrace path isFile)
             Lua.pushboolean isFile
             pure 1
@@ -374,8 +370,8 @@ Returns:
 * error: empty string on success, error message on failure
 * diff: unified diff of changes (or nil if no changes)
 -}
-luaPatch :: Tracer IO FsTrace -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
-luaPatch tracer config = do
+luaPatch :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
+luaPatch tracer fs config = do
     top <- Lua.gettop
     let topInt = getStackInt top
 
@@ -398,7 +394,7 @@ luaPatch tracer config = do
             let replace = Text.decodeUtf8 replaceBytes
 
             let sandbox = createSandbox config
-            accessResult <- liftIO $ validateFileWrite sandbox path
+            accessResult <- liftIO $ fsValidateWrite fs sandbox path
             case accessResult of
                 AccessDenied _ -> do
                     let errMsg = show $ PathNotAllowed path
@@ -409,12 +405,12 @@ luaPatch tracer config = do
                     pure 3
                 AccessGranted -> do
                     result <- liftIO $ try $ do
-                        content <- TextIO.readFile path
+                        content <- Text.decodeUtf8 <$> fsReadOrThrow fs path
                         let newContent = Text.replace search replace content
                         let count = Text.count search content
                         if count > 0
                             then do
-                                TextIO.writeFile path newContent
+                                orThrow (fs.fsWrite path (Text.encodeUtf8 newContent))
                                 let diff = generateDiff search replace content newContent count
                                 pure (True, count, diff)
                             else

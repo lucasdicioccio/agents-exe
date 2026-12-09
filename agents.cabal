@@ -99,6 +99,15 @@ library agents-lib
                     , System.Agents.OS.Resources.Sqlite
                     , System.Agents.OS.Resources.Types
                     , System.Agents.OS.Security.FileScope
+                    , System.Agents.SessionSandbox.Backend
+                    , System.Agents.SessionSandbox.Fake
+                    , System.Agents.SessionSandbox.Hook
+                    , System.Agents.SessionSandbox.Manager
+                    , System.Agents.SessionSandbox.Mcp
+                    , System.Agents.SessionSandbox.Podman
+                    , System.Agents.SessionSandbox.RunFile
+                    , System.Agents.SessionSandbox.Spec
+                    , System.Agents.SessionSandbox.Store
                     , System.Agents.Tools
                     , System.Agents.Tools.Activation
                     , System.Agents.Tools.Activation.Session
@@ -154,6 +163,7 @@ library agents-lib
                     , System.Agents.Tools.ScriptRuntime
                     , System.Agents.Tools.ScriptRuntime.Options
                     , System.Agents.Tools.ScriptService
+                    , System.Agents.Tools.ToolFs
                     , System.Agents.Tools.ScriptCheck
                     , System.Agents.Tools.Capability
                     , System.Agents.Tools.Landlock
@@ -637,6 +647,8 @@ test-suite agents-tests
                     , ProtocolTests
                     , RunnerTests
                     , HelperCallModesTests
+                    , SessionSandboxTests
+                    , SessionSandboxRunnerTests
                     , TailCallTests
                     , RunnerCoordinationTests
                     , HostClientTests

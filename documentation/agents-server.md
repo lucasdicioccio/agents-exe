@@ -1499,6 +1499,180 @@ read before the first agent file is loaded, so load-time checks see them.
 
 ---
 
+## Session sandboxes
+
+An agent can ask for each of its sessions to carry a whole execution
+environment: a podman container whose life follows the session's
+(`todos/session-sandbox.md`). The agent file says what it needs; the
+operator says how it is provided.
+
+```json
+{ "sessionSandbox": {
+    "image": "docker.io/library/debian:13",
+    "workdir": "/work",
+    "net": "private",
+    "resources": { "cpus": 2, "memoryMb": 4096 },
+    "mounts": [ { "host": "./seed", "at": "/seed", "mode": "ro" } ],
+    "start": "first-run",
+    "idle": { "afterSeconds": 300, "then": "snapshot" },
+    "snapshot": { "kind": "filesystem", "keep": 3 } } }
+```
+
+```bash
+agents-server --agent-file ./workbench.json --session-sandbox podman \
+  --session-sandbox-images 'docker.io/library/*'
+```
+
+| key | values | default |
+|---|---|---|
+| `image` | the OCI image a new instance starts from | required |
+| `workdir` | where tools run (created if missing) | `/work` |
+| `net` | `host`, `none`, `private` (podman's own network, outgoing only) | `private` |
+| `resources` | `cpus`, `memoryMb` | none |
+| `mounts` | host directories (relative to the agent file), read-only unless `"mode": "rw"`; a `rw` mount is outside every snapshot | none |
+| `start` | `create` (with the session), `first-run`, `first-call` | `first-run` |
+| `idle.afterSeconds`, `idle.then` | how long after a run stops, then `snapshot` (snapshot and remove the instance), `stop` (stop it, its disk kept) or `keep` | the operator's default, `snapshot` |
+| `idle.ignoreServices` | whether live `service` processes stop holding the sandbox up | `false` |
+| `snapshot.kind` | `filesystem`. `memory` is not supported and fails to load | `filesystem` |
+| `snapshot.keep`, `snapshot.maxAgeSeconds` | retention, see below | the operator's defaults |
+
+**What follows the session.** A run starts the instance (from the image, a
+stopped instance, or the newest snapshot) before its first step; a run
+that cannot get it fails with `503 sandbox_failed`, and its tools never
+run on the host instead. When a run stops, the idle timer starts; when it
+fires and nothing holds the sandbox (a run of the session or of a helper
+sharing it, a background call, a live `service` process), `idle.then`
+applies. A compaction, a tail call and a client's `continue` keep the
+instance, and record a snapshot taken at the swap on the archive, so
+forking the archive brings back the files of that moment. A fork starts
+from a snapshot of its source: taken now for a fork at the head, the
+newest one at or before the turn for a fork of a prefix. A helper session
+shares its caller's instance. Deleting a session removes its instance and
+its snapshots. When a run starts on an instance other than the one the
+last run ended on, the model is told: the line leads the message that
+starts the run (`[sandbox restored from a filesystem snapshot taken after
+turn 41. ...]`), or comes as mail from `sandbox` when the run has no new
+message.
+
+**Helpers.** A helper reference in `extraAgents` takes `"sandbox"`:
+`share` (the default: the helper's session uses its caller's instance),
+`fork` (its own instance, from a snapshot of the caller's taken at the
+call; its writes do not reach the caller), `fresh` (its own instance from
+its own `sessionSandbox`, or the caller's spec) or `none` (no sandbox;
+refused at load for a helper with bash tools or a `sessionSandbox` of its
+own, when the tree has any). A tail call or a continue into another agent
+keeps the session's sandbox; when that agent declares a different one, the
+server logs `sandbox.declaration_ignored`.
+
+**What runs inside.** Bash tools (v1 and v2 `oneshot`, `stream` and
+`service`) run through `podman exec` in the instance, in `workdir`. The
+directories of the agent's bash tools are mounted read-only at the same
+paths. Only the variables a tool's call sets on top of the server's
+environment (its envdir, `environment`, arguments, the session variables)
+are passed, through the exec, never at create: a snapshot keeps the
+container's configuration, and no secret is in it. Two variables are
+added: `AGENT_SANDBOX=1` and `AGENT_SANDBOX_WORKDIR`. A tool with
+`runtime.sandbox` is confined by bwrap inside the instance: the image has
+to provide `bwrap`, the container gets `CAP_SYS_ADMIN` and `CAP_NET_ADMIN`
+in its own user namespace so that bwrap can build its namespaces, and a
+missing `bwrap` fails the run. `--sandbox landlock` cannot confine a tool
+inside an instance and fails such an agent's load. The developer toolbox
+(read, write, patch, search, directory, the build command) and the Lua `fs`
+module work on the instance's files through `podman exec`. MCP servers of
+an agent with a sandbox run one per session inside the instance
+(`"runs": "sandbox"`, the default): their tool list is read at load from a
+short-lived probe container of the same image, the server starts at the
+session's first call to it, stops with the instance and starts again after.
+`"runs": "host"` on an MCP server or a bash tools entry keeps it on the
+host (an MCP server then shared by every session, as without a sandbox).
+System, SQLite, OpenAPI and PostgREST tools run on the host.
+
+**For the model.** The System Toolbox capability `sandbox` gives `status`
+(the record, snapshots and limits) and `snapshot` with a `label`, a restore
+point before a risky step; forking the session is the undo.
+
+**Operator options.**
+
+| option | what it sets | default |
+|---|---|---|
+| `--session-sandbox podman` | enables the backend; without it an agent with `sessionSandbox` fails to load | off |
+| `--session-sandbox-images PATTERN` | glob an image must match (repeatable) | any |
+| `--session-sandbox-idle-seconds N` | `idle.afterSeconds` for agents that do not say | 300 |
+| `--session-sandbox-keep N` | `snapshot.keep` for agents that do not say | 3 |
+| `--session-sandbox-snapshot-max-age S` | `snapshot.maxAgeSeconds` for agents that do not say | no limit |
+| `--session-sandbox-max-running N` | instances running at once on this host; a start beyond is refused | 8 |
+| `--session-sandbox-disk-quota-mb N` | disk used by all snapshots; a snapshot beyond fails and leaves the instance | reported, not limited |
+| `--session-sandbox-host-id ID` | this machine's sandbox host id, stable across restarts | the hostname |
+
+`--session-sandbox` and `--isolate-tools` are refused together. Retention:
+a snapshot a session, an archive or a fork points at is never dropped;
+beyond that, a session keeps its `keep` newest and drops those older than
+the age limit. Each restore and snapshot adds a layer to the image chain;
+a snapshot whose image would reach 100 layers is committed with `podman
+commit --squash`, into one layer (a chain of 300 commits worked on
+rootless overlay with podman 5.7, so this bounds the cost of a deep chain
+rather than avoiding a hard limit). `GET /healthz` and the runner's stats
+report, under `sandboxes`, the instances running on this host, the
+snapshots and the bytes they use, and the limits in force (`max_running`,
+`disk_quota_mb`, and the defaults `keep`, `snapshot_max_age_seconds`,
+`idle_seconds`).
+
+**Processes.** A cancelled tool call (a timeout, a stop, a cancelled run)
+stops the process inside the instance and its children: `podman exec`
+does not forward a signal to the process it started, so each exec runs
+under a small host shell that, when signalled, kills the exec's process
+group inside. The image needs `/bin/sh`. `service` processes die when
+their instance stops or is snapshotted: their handles become final with
+`stopped: sandbox stopped` (or `sandbox snapshotted`), `processes list`
+says so, and the next restore line names them (`2 service processes
+stopped (bash_dev_server p_3f2a, ...)`).
+
+**Restarts.** A container does not die with the server. At start the
+server compares its records with the containers labelled with its host id:
+a running one is adopted, a stopped one marked `stopped`, a missing one
+`lost` (the next run restores from the newest snapshot, or the image, and
+tells the model), and a container no record knows is removed. Containers of
+another host id are never touched; a run taken over by a server with
+another host id fails with `409 sandbox_elsewhere`. At shutdown, running
+instances are treated as idle, within 30 seconds.
+
+**API.** `GET /v1/sessions/:id/sandbox` answers the record (without host
+paths), its snapshots, the disk they use and the limits in force (404
+`no_sandbox` when the session has none). `POST
+/v1/sessions/:id/sandbox/stop` applies the idle step now; `POST
+/v1/sessions/:id/sandbox/snapshot {"label"?}` takes a snapshot
+(`reason: manual`). A delete's plan counts `sandbox_instances` and
+`sandbox_snapshots`. Events on the session's feed: `sandbox.started`
+(`from`: `image`, `stopped` or a snapshot id), `sandbox.snapshotted`
+(`snapshot`, `kind`, `reason`, `size_bytes`, `seconds`), `sandbox.stopped`,
+`sandbox.removed`, `sandbox.failed` (`step`, `detail`), each with `host`.
+The TUI shows them in its status bar and as a `[sandbox running]` (stopped,
+snapshotted, failed) badge on the conversation; the serve web UI shows the
+state as a badge in the header and, in the history view, the snapshot each
+archive holds. `agents-exe tui --session-sandbox podman` (and the same
+options) gives the TUI's embedded runner the backend. `agents-exe check
+--probe` reports whether podman is usable and each declared image is in the
+local store (exit 2 when not).
+
+**`agents-exe run`.** `agents-exe run --session-sandbox podman` (and the
+same options) gives the root session of a run its own instance; without
+the flag, an agent with a `sessionSandbox` fails to load, as under the
+server. Helpers run in-tool under `run` and share the root's instance
+(their reference's `sandbox` mode applies under the server only). With
+`--session-file`, the records of the session and of its archives, and
+their snapshot rows, are kept in the file under a `sandbox` key; at the
+end of the run, `idle.then` applies at once (a snapshot and the instance
+removed, by default; `stop` and `keep` stop it), and the next `run
+--session-file` on that file restores the instance, the restore line
+going with the run's prompt. Without `--session-file` nothing can resume the
+session, so its instance and snapshots are removed at the end of the run.
+The containers of a run carry the store label `agents-exe-run`, which a
+server's reconciliation never takes for its own. `agents-exe session-print`
+prints a file's sandbox state and snapshot chain, and those of its
+archives with `--with-archives`.
+
+---
+
 ## MCP over HTTP
 
 `POST /mcp` serves the agents to MCP clients over the

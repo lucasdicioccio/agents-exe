@@ -217,10 +217,10 @@ slugOf :: OSAgentNode -> Text
 slugOf node = Base.slug node.osNodeConfig
 
 tailRef :: HelperRef
-tailRef = HelperRef Nothing True [CallTail] ReportFinal
+tailRef = HelperRef Nothing True [CallTail] ReportFinal Nothing
 
 detachedRef :: HelperRef
-detachedRef = HelperRef Nothing True [CallDetached] ReportFinal
+detachedRef = HelperRef Nothing True [CallDetached] ReportFinal Nothing
 
 -- | The @prompt_agent_\<helper\>@ tool of a caller, with the given reference.
 helperTool :: Host -> Text -> OSAgentNode -> HelperRef -> IO ToolRegistration
@@ -732,6 +732,7 @@ runRoot root deps query check = withSystemTempDirectory "agents-run-tail" $ \dir
                 , feConvId = convId
                 , feSpawn = spawnEnv
                 , feFrame = frame
+                , feOnArchive = \_ _ -> pure ()
                 }
     agent <- build root >>= agentSetQuery (UserQuery query [])
     session0 <- Session [] <$> newSessionId <*> pure Nothing <*> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0 <*> pure Nothing

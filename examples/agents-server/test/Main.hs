@@ -982,6 +982,7 @@ corsWildcardStartupTest = withSystemTempDirectory "agents-server-cors" $ \dir ->
                 , soSocket = Nothing
                 , soOwnerApiKeys = []
                 , soIsolateTools = Nothing
+                , soSessionSandbox = Nothing
                 , soLegacySessionDirs = []
                 , soProcessParams = mempty
                 , soTemplateLibraries = standardLibraries
@@ -1104,6 +1105,7 @@ ownerApiKeysStartupTest = withSystemTempDirectory "agents-server-owner-keys" $ \
                 , soSocket = Nothing
                 , soOwnerApiKeys = [("alice", dir </> "alice.json")]
                 , soIsolateTools = Nothing
+                , soSessionSandbox = Nothing
                 , soLegacySessionDirs = []
                 , soProcessParams = mempty
                 , soTemplateLibraries = standardLibraries
@@ -1456,6 +1458,10 @@ uiPageTest = do
             , -- compact and continue with agent: POST continue
               "id='compact'"
             , "id='continue'"
+            , -- the session sandbox's state, as a badge, kept current by its events
+              "id='sandbox'"
+            , "'/v1/sessions/' + id + '/sandbox'"
+            , "'sandbox.stopped'"
             , "JSON.stringify({compact: true})"
             , "JSON.stringify({agent, prompt: text, params: paramValues(['session', 'message'])})"
             , -- live: the session's feed redraws on a new frame, and says why
@@ -1849,6 +1855,7 @@ socketHealthzTest = withSystemTempDirectory "agents-server-socket" $ \dir -> do
                 , soSocket = Just sockPath
                 , soOwnerApiKeys = []
                 , soIsolateTools = Nothing
+                , soSessionSandbox = Nothing
                 , soLegacySessionDirs = []
                 , soProcessParams = mempty
                 , soTemplateLibraries = standardLibraries

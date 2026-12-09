@@ -181,6 +181,11 @@ data Conversation = Conversation
     -- ^ Subcall nesting depth (0 = root, 1+ = nested)
     , conversationDraft :: Draft
     -- ^ The unsent draft (§5); never posted until the session's turn.
+    , conversationSandbox :: Maybe Text
+    {- ^ The state of the session's sandbox as its last @sandbox.*@ event
+    said (@todos/session-sandbox.md@ §10): running, stopped, snapshotted,
+    failed; 'Nothing' before any, and after its removal.
+    -}
     , conversationArchives :: [SessionId]
     {- ^ The archives of this session, newest first: the turns its tail calls
     and compactions replaced (@todos/helper-call-modes.md@ §7.3). Refreshed

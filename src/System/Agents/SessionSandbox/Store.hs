@@ -1,0 +1,352 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE QuasiQuotes #-}
+
+{- | Where a session's sandbox record and its snapshots are kept
+(@todos/session-sandbox.md@ §7), on SQLite here and on Postgres in
+"System.Agents.Postgres".
+
+The record is kept in a table of its own, @session_sandboxes@, one row per
+session, rather than in a column of @sessions@: its transitions (an idle
+stop, a snapshot, a reconciliation) happen outside the session's runs, and a
+row of its own never races the session's versioned writes. The runner joins
+it into the session it serves.
+-}
+module System.Agents.SessionSandbox.Store (
+    SandboxState (..),
+    sandboxStateText,
+    SandboxRecord (..),
+    SnapshotRow (..),
+    SnapshotReason (..),
+    snapshotReasonText,
+    SandboxStore (..),
+    mkSqliteSandboxStore,
+    mkMemorySandboxStore,
+    initializeSandboxSchema,
+    encodeRecord,
+    decodeRecord,
+    redactRecord,
+) where
+
+import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO)
+import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
+import qualified Data.Aeson as Aeson
+import qualified Data.ByteString.Lazy as LBS
+import Data.List (sortOn)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (mapMaybe)
+import Data.Text (Text)
+import qualified Data.Text.Encoding as TextEnc
+import Data.Time (UTCTime)
+import qualified Data.UUID as UUID
+import Database.SQLite.Simple (Connection, Only (..), execute, execute_, query, query_, (:.) (..))
+import Database.SQLite.Simple.QQ (sql)
+
+import System.Agents.Session.Types (SessionId (..))
+import System.Agents.SessionSandbox.Backend
+import System.Agents.SessionSandbox.Spec
+import System.Agents.SessionStore (Migration (..), runMigrations)
+
+-- | The sandbox's own state, next to the session's status (§2).
+data SandboxState
+    = -- | The session has a spec and nothing was started yet.
+      SbNone
+    | -- | The instance is up.
+      SbRunning
+    | -- | The instance exists and is not running; its disk is kept.
+      SbStopped
+    | -- | No instance; the newest snapshot is what a restore starts from.
+      SbSnapshotted
+    | -- | The record says running or stopped and the backend does not know the instance.
+      SbLost
+    | -- | A start, a restore or a snapshot failed.
+      SbFailed
+    deriving (Show, Eq, Ord)
+
+sandboxStateText :: SandboxState -> Text
+sandboxStateText = \case
+    SbNone -> "none"
+    SbRunning -> "running"
+    SbStopped -> "stopped"
+    SbSnapshotted -> "snapshotted"
+    SbLost -> "lost"
+    SbFailed -> "failed"
+
+instance ToJSON SandboxState where
+    toJSON = Aeson.String . sandboxStateText
+
+instance FromJSON SandboxState where
+    parseJSON = Aeson.withText "SandboxState" $ \case
+        "none" -> pure SbNone
+        "running" -> pure SbRunning
+        "stopped" -> pure SbStopped
+        "snapshotted" -> pure SbSnapshotted
+        "lost" -> pure SbLost
+        "failed" -> pure SbFailed
+        other -> fail ("unknown sandbox state " <> show other)
+
+-- | A session's sandbox record (§2, §7).
+data SandboxRecord = SandboxRecord
+    { recBackend :: Text
+    , recState :: SandboxState
+    , recDetail :: Maybe Text
+    -- ^ For 'SbFailed': which step, and the backend's message.
+    , recSpec :: SandboxSpec
+    -- ^ Copied at creation: a changed agent file applies to new sessions.
+    , recInstance :: Maybe InstanceRef
+    , recHost :: SandboxHostId
+    , recSnapshot :: Maybe Text
+    -- ^ The id of the newest snapshot ('SnapshotRow').
+    , recSharedFrom :: Maybe SessionId
+    -- ^ A @share@ helper: the session that owns the instance.
+    , recBwrap :: Bool
+    -- ^ Whether an agent of the session has a tool confined by bwrap inside (§9.1).
+    , recLastRunEnded :: Maybe UTCTime
+    -- ^ When the idle timer was last armed.
+    , recLostSince :: Maybe Text
+    {- ^ Set when a run will start on an instance that is not the one the
+    previous run ended on; the next run tells the model (§6.3) and clears it.
+    -}
+    , recStoppedProcesses :: [Text]
+    {- ^ The service processes (@tool id@) the last stop or snapshot took
+    with it, final with @stopped: sandbox ...@; named by the next restore
+    line (§6.3), then cleared.
+    -}
+    }
+    deriving (Show, Eq)
+
+instance ToJSON SandboxRecord where
+    toJSON r =
+        Aeson.object
+            [ "backend" .= r.recBackend
+            , "state" .= r.recState
+            , "detail" .= r.recDetail
+            , "spec" .= r.recSpec
+            , "instance" .= r.recInstance
+            , "host" .= r.recHost
+            , "snapshot" .= r.recSnapshot
+            , "sharedFrom" .= r.recSharedFrom
+            , "bwrap" .= r.recBwrap
+            , "lastRunEnded" .= r.recLastRunEnded
+            , "notice" .= r.recLostSince
+            , "stoppedProcesses" .= r.recStoppedProcesses
+            ]
+
+instance FromJSON SandboxRecord where
+    parseJSON = Aeson.withObject "SandboxRecord" $ \o ->
+        SandboxRecord
+            <$> o .: "backend"
+            <*> o .: "state"
+            <*> o .:? "detail"
+            <*> o .: "spec"
+            <*> o .:? "instance"
+            <*> o .: "host"
+            <*> o .:? "snapshot"
+            <*> o .:? "sharedFrom"
+            <*> (maybe False id <$> o .:? "bwrap")
+            <*> o .:? "lastRunEnded"
+            <*> o .:? "notice"
+            <*> (maybe [] id <$> o .:? "stoppedProcesses")
+
+{- | The record as a client sees it: without the spec's mounts, which are
+host paths (§7).
+-}
+redactRecord :: SandboxRecord -> Aeson.Value
+redactRecord r = toJSON r{recSpec = r.recSpec{specMounts = []}}
+
+encodeRecord :: SandboxRecord -> Text
+encodeRecord = TextEnc.decodeUtf8 . LBS.toStrict . Aeson.encode
+
+decodeRecord :: Text -> Maybe SandboxRecord
+decodeRecord = Aeson.decodeStrict' . TextEnc.encodeUtf8
+
+-- | Why a snapshot was taken (§7).
+data SnapshotReason = ReasonIdle | ReasonContinue | ReasonFork | ReasonHelperFork | ReasonShutdown | ReasonManual
+    deriving (Show, Eq, Ord)
+
+snapshotReasonText :: SnapshotReason -> Text
+snapshotReasonText = \case
+    ReasonIdle -> "idle"
+    ReasonContinue -> "continue"
+    ReasonFork -> "fork"
+    ReasonHelperFork -> "helper-fork"
+    ReasonShutdown -> "shutdown"
+    ReasonManual -> "manual"
+
+instance ToJSON SnapshotReason where
+    toJSON = Aeson.String . snapshotReasonText
+
+instance FromJSON SnapshotReason where
+    parseJSON = Aeson.withText "SnapshotReason" $ \case
+        "idle" -> pure ReasonIdle
+        "continue" -> pure ReasonContinue
+        "fork" -> pure ReasonFork
+        "helper-fork" -> pure ReasonHelperFork
+        "shutdown" -> pure ReasonShutdown
+        "manual" -> pure ReasonManual
+        other -> fail ("unknown snapshot reason " <> show other)
+
+-- | One row of @sandbox_snapshots@ (§7).
+data SnapshotRow = SnapshotRow
+    { snapId :: Text
+    , snapSession :: SessionId
+    -- ^ The owner at the time.
+    , snapBackend :: Text
+    , snapHost :: SandboxHostId
+    , snapStore :: Text
+    , snapLocation :: Text
+    , snapKind :: SnapshotKind
+    , snapRef :: Text
+    -- ^ The backend's opaque name.
+    , snapParent :: Maybe Text
+    , snapTurnCount :: Int
+    , snapReason :: SnapshotReason
+    , snapLabel :: Maybe Text
+    , snapCreatedAt :: UTCTime
+    , snapSizeBytes :: Maybe Integer
+    }
+    deriving (Show, Eq)
+
+instance ToJSON SnapshotRow where
+    toJSON s =
+        Aeson.object
+            [ "id" .= s.snapId
+            , "session_id" .= s.snapSession
+            , "backend" .= s.snapBackend
+            , "host" .= s.snapHost
+            , "store" .= s.snapStore
+            , "location" .= s.snapLocation
+            , "kind" .= s.snapKind
+            , "ref" .= s.snapRef
+            , "parent" .= s.snapParent
+            , "turn_count" .= s.snapTurnCount
+            , "reason" .= s.snapReason
+            , "label" .= s.snapLabel
+            , "created_at" .= s.snapCreatedAt
+            , "size_bytes" .= s.snapSizeBytes
+            ]
+
+instance FromJSON SnapshotRow where
+    parseJSON = Aeson.withObject "SnapshotRow" $ \o ->
+        SnapshotRow
+            <$> o .: "id"
+            <*> o .: "session_id"
+            <*> o .: "backend"
+            <*> o .: "host"
+            <*> o .: "store"
+            <*> o .: "location"
+            <*> o .: "kind"
+            <*> o .: "ref"
+            <*> o .:? "parent"
+            <*> o .: "turn_count"
+            <*> o .: "reason"
+            <*> o .:? "label"
+            <*> o .: "created_at"
+            <*> o .:? "size_bytes"
+
+-- | Durable storage of records and snapshot rows.
+data SandboxStore = SandboxStore
+    { sstGet :: SessionId -> IO (Maybe SandboxRecord)
+    , sstPut :: SessionId -> SandboxRecord -> IO ()
+    , sstDelete :: SessionId -> IO ()
+    , sstList :: IO [(SessionId, SandboxRecord)]
+    , sstPutSnapshot :: SnapshotRow -> IO ()
+    , sstSnapshots :: IO [SnapshotRow]
+    -- ^ Every row, oldest first.
+    , sstDeleteSnapshot :: Text -> IO ()
+    }
+
+-- | In memory, for tests and hosts without a database.
+mkMemorySandboxStore :: IO SandboxStore
+mkMemorySandboxStore = do
+    recs <- newTVarIO Map.empty
+    snaps <- newTVarIO Map.empty
+    pure
+        SandboxStore
+            { sstGet = \sid -> Map.lookup sid <$> readTVarIO recs
+            , sstPut = \sid r -> atomically $ modifyTVar' recs (Map.insert sid r)
+            , sstDelete = \sid -> atomically $ modifyTVar' recs (Map.delete sid)
+            , sstList = Map.toList <$> readTVarIO recs
+            , sstPutSnapshot = \row -> atomically $ modifyTVar' snaps (Map.insert row.snapId row)
+            , sstSnapshots = sortOn (.snapCreatedAt) . Map.elems <$> readTVarIO snaps
+            , sstDeleteSnapshot = \i -> atomically $ modifyTVar' snaps (Map.delete i)
+            }
+
+initializeSandboxSchema :: Connection -> IO ()
+initializeSandboxSchema conn =
+    runMigrations
+        conn
+        "session_sandboxes"
+        [ Migration 1 $ \c -> do
+            execute_
+                c
+                [sql| CREATE TABLE IF NOT EXISTS session_sandboxes (
+                    session_id TEXT PRIMARY KEY,
+                    record TEXT NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                ) |]
+            execute_
+                c
+                [sql| CREATE TABLE IF NOT EXISTS sandbox_snapshots (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    backend TEXT NOT NULL,
+                    host TEXT NOT NULL,
+                    store TEXT NOT NULL,
+                    location TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    ref TEXT NOT NULL,
+                    parent TEXT,
+                    turn_count INTEGER NOT NULL,
+                    reason TEXT NOT NULL,
+                    label TEXT,
+                    created_at TIMESTAMP NOT NULL,
+                    size_bytes INTEGER
+                ) |]
+            execute_ c [sql| CREATE INDEX IF NOT EXISTS idx_sandbox_snapshots_session ON sandbox_snapshots(session_id) |]
+        ]
+
+mkSqliteSandboxStore :: Connection -> IO SandboxStore
+mkSqliteSandboxStore conn = do
+    initializeSandboxSchema conn
+    pure
+        SandboxStore
+            { sstGet = \sid -> do
+                rows <- query conn [sql| SELECT record FROM session_sandboxes WHERE session_id = ? |] (Only (sidText sid))
+                pure $ case rows of
+                    (Only t : _) -> decodeRecord t
+                    [] -> Nothing
+            , sstPut = \sid r ->
+                execute
+                    conn
+                    [sql| INSERT INTO session_sandboxes (session_id, record, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+                          ON CONFLICT(session_id) DO UPDATE SET record = excluded.record, updated_at = excluded.updated_at |]
+                    (sidText sid, encodeRecord r)
+            , sstDelete = \sid -> execute conn [sql| DELETE FROM session_sandboxes WHERE session_id = ? |] (Only (sidText sid))
+            , sstList = do
+                rows <- query_ conn [sql| SELECT session_id, record FROM session_sandboxes |] :: IO [(Text, Text)]
+                pure [(SessionId u, r) | (s, t) <- rows, Just u <- [UUID.fromText s], Just r <- [decodeRecord t]]
+            , sstPutSnapshot = \s ->
+                execute
+                    conn
+                    [sql| INSERT OR REPLACE INTO sandbox_snapshots
+                          (id, session_id, backend, host, store, location, kind, ref, parent, turn_count, reason, label, created_at, size_bytes)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) |]
+                    ( (s.snapId, sidText s.snapSession, s.snapBackend, hostIdText s.snapHost, s.snapStore, s.snapLocation, snapshotKindText s.snapKind)
+                        :. (s.snapRef, s.snapParent, s.snapTurnCount, snapshotReasonText s.snapReason, s.snapLabel, s.snapCreatedAt, s.snapSizeBytes)
+                    )
+            , sstSnapshots = do
+                rows <-
+                    query_
+                        conn
+                        [sql| SELECT id, session_id, backend, host, store, location, kind, ref, parent, turn_count, reason, label, created_at, size_bytes
+                              FROM sandbox_snapshots ORDER BY created_at |]
+                pure (mapMaybe decodeSnapshotRow rows)
+            , sstDeleteSnapshot = \i -> execute conn [sql| DELETE FROM sandbox_snapshots WHERE id = ? |] (Only i)
+            }
+  where
+    sidText (SessionId u) = UUID.toText u
+    decodeSnapshotRow ((i, s, b, h, st, loc, k) :. (ref, parent, tc, reason, label, created, size)) = do
+        u <- UUID.fromText s
+        kind <- Aeson.decodeStrict' (TextEnc.encodeUtf8 ("\"" <> k <> "\""))
+        rsn <- Aeson.decodeStrict' (TextEnc.encodeUtf8 ("\"" <> reason <> "\""))
+        pure (SnapshotRow i (SessionId u) b (SandboxHostId h) st loc kind ref parent tc rsn label created size)

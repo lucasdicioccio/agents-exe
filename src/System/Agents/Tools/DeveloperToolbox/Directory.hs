@@ -17,13 +17,12 @@ import qualified Data.Aeson as Aeson
 import Data.Text (Text)
 import qualified Data.Text as Text
 
-import System.Agents.FileSandbox (AccessResult (..), validateFileRead)
+import System.Agents.FileSandbox (AccessResult (..))
+import System.Agents.Tools.ToolFs (ToolFs (..), fsValidateRead)
 import System.Agents.Tools.DeveloperToolbox.Types
 import System.Agents.Tools.DirectoryListing (
     FileFilter (NameFilter),
     ListDirectoryOp (..),
-    listDirectory,
-    traverseDirectory,
  )
 
 -- | List directory contents with optional filtering and recursive traversal.
@@ -46,7 +45,7 @@ executeListDirectory toolbox path doRecurse doHidden namePatterns = do
                         , recursive = doRecurse
                         , includeHidden = doHidden
                         }
-            result <- listDirectory op
+            result <- (toolboxFs toolbox).fsListTree op
             case result of
                 Left err ->
                     pure $ Left $ DirectoryScopeError $ Text.pack $ show err
@@ -68,7 +67,7 @@ executeTraverseDirectory toolbox path = do
     if not accessGranted
         then pure $ Left $ DirectoryScopeError "Access denied by file sandbox"
         else do
-            result <- traverseDirectory path
+            result <- (toolboxFs toolbox).fsListTree (ListDirectoryOp path [] True False)
             case result of
                 Left err ->
                     pure $ Left $ DirectoryScopeError $ Text.pack $ show err
@@ -86,7 +85,7 @@ checkSandbox toolbox path =
     case toolboxFileSandbox toolbox of
         Nothing -> pure True
         Just sandbox -> do
-            accessResult <- validateFileRead sandbox path
+            accessResult <- fsValidateRead (toolboxFs toolbox) sandbox path
             pure $ case accessResult of
                 AccessGranted -> True
                 AccessDenied _ -> False

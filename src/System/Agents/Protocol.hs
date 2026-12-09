@@ -45,6 +45,7 @@ module System.Agents.Protocol (
 
     -- * Runner stats
     RunnerStats (..),
+    SandboxTotals (..),
 
     -- * Agent descriptors (G6, Phase 3a)
     AgentDescriptor (..),
@@ -148,6 +149,7 @@ eventKind = \case
     HookFailed{} -> "hook.failed"
     SessionContinued{} -> "session.continued"
     CompactionSkipped{} -> "compaction.skipped"
+    SandboxChanged k _ -> "sandbox." <> k
 
 {- | The body of an 'Event'. Every constructor that used to carry a
 'SessionId' (the old @SessionEvent@) no longer does: it is 'evSession'
@@ -211,6 +213,12 @@ data EventBody
       is gone): the run goes on in the frame it had.
       -}
       CompactionSkipped Text
+    | {- | The session's sandbox changed (@todos/session-sandbox.md@ §10): the
+      event's name after @sandbox.@ (@started@, @snapshotted@, @stopped@,
+      @removed@, @failed@) and its fields, which always hold the sandbox
+      host id (@host@).
+      -}
+      SandboxChanged Text Aeson.Object
     deriving (Show, Eq)
 
 instance Aeson.ToJSON Event where
@@ -265,6 +273,7 @@ bodyPairs = \case
     SessionContinued archive fromAgent toAgent reason ->
         ["archive" .= archive, "from_agent" .= fromAgent, "to_agent" .= toAgent, "reason" .= reason]
     CompactionSkipped msg -> ["message" .= msg]
+    SandboxChanged _ fields -> [(k, v) | (k, v) <- KeyMap.toList fields]
   where
     metaPairs meta = case Aeson.toJSON meta of
         Aeson.Object o -> KeyMap.toList o
@@ -292,6 +301,7 @@ bodyFromKindAndObject kind o = case kind of
     "hook.failed" -> HookFailed <$> o .: "message"
     "session.continued" -> SessionContinued <$> o .: "archive" <*> o .:? "from_agent" <*> o .:? "to_agent" <*> o .: "reason"
     "compaction.skipped" -> CompactionSkipped <$> o .: "message"
+    _ | Just k <- Text.stripPrefix "sandbox." kind -> pure (SandboxChanged k (KeyMap.filterWithKey (\key _ -> key `notElem` ["kind", "seq", "session_id", "owner"]) o))
     other -> fail ("unknown event kind: " <> Text.unpack other)
 
 -------------------------------------------------------------------------------
@@ -424,6 +434,12 @@ data RunnerError
       SessionArchived SessionId
     | -- | A @continue@ request that cannot be done, with the reason.
       ContinueRefused Text
+    | {- | The session's sandbox (@todos/session-sandbox.md@ §8) could not be
+      started or restored (@sandbox_failed@), or lives on another host
+      (@sandbox_elsewhere@): the code and the message. Fail closed: the run
+      does not happen on the host instead.
+      -}
+      SandboxUnavailable Text Text
     | {- | A 'RunnerClient' helper ('System.Agents.Host.Client') got a
       'Reply' of the wrong shape for the 'Command' it sent -- a bug in the
       dispatch table ('inProcessClient'\/a future @httpClient@), not
@@ -461,6 +477,7 @@ runnerErrorCode = \case
     NarrowingLost _ -> "narrowing_lost"
     SessionArchived _ -> "archived"
     ContinueRefused _ -> "continue_refused"
+    SandboxUnavailable code _ -> code
     UnexpectedReply -> "unexpected_reply"
     TransportError _ -> "transport_error"
 
@@ -487,6 +504,7 @@ runnerErrorMessage = \case
     SessionArchived sid ->
         "session " <> showId sid <> " is an archive (the turns a tail call or a compaction replaced): it is read-only, fork it to continue from it"
     ContinueRefused why -> why
+    SandboxUnavailable _ msg -> msg
     UnexpectedReply -> "the runner answered with a reply of the wrong shape for this command"
     TransportError msg -> msg
   where
@@ -537,6 +555,8 @@ runnerErrorFromKnownCode code msg = case code of
     "narrowing_lost" -> Just (NarrowingLost placeholderSessionId)
     "archived" -> Just (SessionArchived placeholderSessionId)
     "continue_refused" -> Just (ContinueRefused msg)
+    "sandbox_failed" -> Just (SandboxUnavailable code msg)
+    "sandbox_elsewhere" -> Just (SandboxUnavailable code msg)
     "unexpected_reply" -> Just UnexpectedReply
     "transport_error" -> Just (TransportError msg)
     _ -> Nothing
@@ -575,6 +595,10 @@ data DeletionPlan = DeletionPlan
     , dpContinuations :: Int
     -- ^ Continuation rows removed, or that would be.
     , dpDryRun :: Bool
+    , dpSandboxInstances :: Int
+    -- ^ Session sandbox instances removed, or that would be.
+    , dpSandboxSnapshots :: Int
+    -- ^ Session sandbox snapshots dropped, or that would be.
     }
     deriving (Show, Eq)
 
@@ -584,6 +608,8 @@ instance Aeson.ToJSON DeletionPlan where
             [ "sessions" .= p.dpSessions
             , "continuations" .= p.dpContinuations
             , "dry_run" .= p.dpDryRun
+            , "sandbox_instances" .= p.dpSandboxInstances
+            , "sandbox_snapshots" .= p.dpSandboxSnapshots
             ]
 
 instance Aeson.FromJSON DeletionPlan where
@@ -592,6 +618,8 @@ instance Aeson.FromJSON DeletionPlan where
             <$> o .: "sessions"
             <*> o .: "continuations"
             <*> o .: "dry_run"
+            <*> (fromMaybe 0 <$> o .:? "sandbox_instances")
+            <*> (fromMaybe 0 <$> o .:? "sandbox_snapshots")
 
 -------------------------------------------------------------------------------
 -- Subscriptions
@@ -631,15 +659,61 @@ instance Aeson.FromJSON SubscribeScope where
 data RunnerStats = RunnerStats
     { rsLiveSessions :: Int
     , rsActiveRuns :: Int
+    , rsSandboxes :: Maybe SandboxTotals
+    -- ^ With @--session-sandbox@: this host's sandboxes and the limits in force.
     }
     deriving (Show, Eq)
 
 instance Aeson.ToJSON RunnerStats where
-    toJSON s = Aeson.object ["live_sessions" .= s.rsLiveSessions, "active_runs" .= s.rsActiveRuns]
+    toJSON s = Aeson.object (["live_sessions" .= s.rsLiveSessions, "active_runs" .= s.rsActiveRuns] <> ["sandboxes" .= t | Just t <- [s.rsSandboxes]])
 
 instance Aeson.FromJSON RunnerStats where
     parseJSON = Aeson.withObject "RunnerStats" $ \o ->
-        RunnerStats <$> o .: "live_sessions" <*> o .: "active_runs"
+        RunnerStats <$> o .: "live_sessions" <*> o .: "active_runs" <*> o .:? "sandboxes"
+
+{- | The session sandboxes of this host (@todos/session-sandbox.md@ §6.4):
+what runs and what snapshots use, next to the operator's limits and
+defaults (an agent file may set its own @keep@, age limit and idle time).
+-}
+data SandboxTotals = SandboxTotals
+    { sbtHost :: Text
+    , sbtRunning :: Int
+    , sbtMaxRunning :: Int
+    , sbtSnapshots :: Int
+    , sbtSnapshotBytes :: Integer
+    , sbtDiskQuotaMb :: Maybe Int
+    , sbtKeep :: Int
+    , sbtSnapshotMaxAgeSeconds :: Maybe Int
+    , sbtIdleSeconds :: Int
+    }
+    deriving (Show, Eq)
+
+instance Aeson.ToJSON SandboxTotals where
+    toJSON t =
+        Aeson.object
+            [ "host" .= t.sbtHost
+            , "running" .= t.sbtRunning
+            , "max_running" .= t.sbtMaxRunning
+            , "snapshots" .= t.sbtSnapshots
+            , "snapshot_bytes" .= t.sbtSnapshotBytes
+            , "disk_quota_mb" .= t.sbtDiskQuotaMb
+            , "keep" .= t.sbtKeep
+            , "snapshot_max_age_seconds" .= t.sbtSnapshotMaxAgeSeconds
+            , "idle_seconds" .= t.sbtIdleSeconds
+            ]
+
+instance Aeson.FromJSON SandboxTotals where
+    parseJSON = Aeson.withObject "SandboxTotals" $ \o ->
+        SandboxTotals
+            <$> o .: "host"
+            <*> o .: "running"
+            <*> o .: "max_running"
+            <*> o .: "snapshots"
+            <*> o .: "snapshot_bytes"
+            <*> o .:? "disk_quota_mb"
+            <*> o .: "keep"
+            <*> o .:? "snapshot_max_age_seconds"
+            <*> o .: "idle_seconds"
 
 -------------------------------------------------------------------------------
 -- Agent descriptors (G6)

@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -22,6 +23,9 @@ import System.Timeout (timeout)
 
 import System.Agents.Base (DeveloperToolboxDescription (..))
 import System.Agents.Tools.DeveloperToolbox.Types
+import System.Agents.Tools.ToolFs (ExecOutput (..), ToolFs (..), fsErrorText, fsIsHost)
+import qualified Data.Text.Encoding as Text
+import qualified Data.Text.Encoding.Error as Text
 
 -- | Seconds before a running build is abandoned.
 buildTimeoutSeconds :: Int
@@ -38,7 +42,12 @@ executeBuildCommand toolbox =
             r <-
                 try $
                     timeout (buildTimeoutSeconds * 1000000) $
-                        readProcessWithExitCode (Text.unpack prog) (map Text.unpack args) ""
+                        if fsIsHost toolbox.toolboxFs
+                            then readProcessWithExitCode (Text.unpack prog) (map Text.unpack args) ""
+                            else -- @todos/session-sandbox.md@ §9: inside the session's instance
+                                toolbox.toolboxFs.fsExec (map Text.unpack (prog : args)) >>= \case
+                                    Left e -> ioError (userError (Text.unpack (fsErrorText e)))
+                                    Right o -> pure (o.eoExit, decodeLenient o.eoStdout, decodeLenient o.eoStderr)
             pure $ case r of
                 Left (e :: IOException) ->
                     Left $ ValidationError $ "Failed to run build command: " <> Text.pack (show e)
@@ -54,6 +63,7 @@ executeBuildCommand toolbox =
                             ]
         _ -> pure $ Left $ ValidationError "No buildCommand configured for this toolbox"
   where
+    decodeLenient = Text.unpack . Text.decodeUtf8With Text.lenientDecode
     renderCode ExitSuccess = "0"
     renderCode (ExitFailure n) = Text.pack (show n)
     tailChars t
