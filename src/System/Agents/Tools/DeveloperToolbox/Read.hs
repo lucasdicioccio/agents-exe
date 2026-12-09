@@ -32,12 +32,12 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import System.Directory (doesFileExist)
 
 import Prod.Tracer (Tracer (..))
 
 import System.Agents.Base (DeveloperToolboxDescription (..))
-import System.Agents.FileSandbox (AccessResult (..), validateFileRead)
+import System.Agents.FileSandbox (AccessResult (..))
+import System.Agents.Tools.ToolFs (fsFileExists, fsReadOrThrow, fsValidateRead)
 import System.Agents.Tools.DeveloperToolbox.Range (parseRanges)
 import System.Agents.Tools.DeveloperToolbox.Types (
     DeveloperToolCapability (..),
@@ -118,7 +118,7 @@ executeReadFileRangeWith tracer toolbox filePath rangesTxt mSessionIdTxt metadat
             -- Validate against file sandbox if configured
             case toolboxFileSandbox toolbox of
                 Just sandbox -> do
-                    accessResult <- validateFileRead sandbox filePath
+                    accessResult <- fsValidateRead (toolboxFs toolbox) sandbox filePath
                     case accessResult of
                         AccessDenied err -> do
                             let errMsg = FileAccessDeniedError filePath (Text.pack $ show err)
@@ -155,14 +155,14 @@ proceedWithRead tracer toolbox filePath rangesTxt mSessionIdTxt metadataOnly = d
                             buildReadResult tracer toolbox (editSessionFilePath session) rangesTxt allLines (Just sidTxt) metadataOnly
         Nothing -> do
             -- Check if file exists
-            fileExists <- doesFileExist filePath
+            fileExists <- fsFileExists (toolboxFs toolbox) filePath
             if not fileExists
                 then do
                     let err = FileNotFoundError filePath
                     runTracer tracer (DeveloperToolErrorTrace "read-file-range" $ Text.pack $ show err)
                     pure $ Left err
                 else do
-                    result <- try $ BS.readFile filePath
+                    result <- try $ fsReadOrThrow (toolboxFs toolbox) filePath
                     case result of
                         Left (e :: SomeException) -> do
                             let err = PermissionError $ Text.pack $ show e

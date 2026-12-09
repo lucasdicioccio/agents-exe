@@ -160,6 +160,7 @@ library agents-lib
                     , System.Agents.Tools.ScriptRuntime
                     , System.Agents.Tools.ScriptRuntime.Options
                     , System.Agents.Tools.ScriptService
+                    , System.Agents.Tools.ToolFs
                     , System.Agents.Tools.ScriptCheck
                     , System.Agents.Tools.Capability
                     , System.Agents.Tools.Landlock

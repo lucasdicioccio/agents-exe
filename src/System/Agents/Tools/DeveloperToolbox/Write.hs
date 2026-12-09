@@ -29,17 +29,15 @@ import Data.List (sortOn)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import qualified Data.Text.IO as Text
+import qualified Data.Text.Encoding as Text
 import Data.Time (diffUTCTime, getCurrentTime)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUID
-import System.Directory (createDirectoryIfMissing, doesFileExist)
-import System.FilePath (takeDirectory)
 
 import Prod.Tracer (Tracer (..))
 
-import System.Agents.FileSandbox (AccessResult (..), validateFileWrite)
-import System.Agents.Tools.DeveloperToolbox.IO (writeFileAtomic)
+import System.Agents.FileSandbox (AccessResult (..))
+import System.Agents.Tools.ToolFs (ToolFs, fsFileExists, fsReadOrThrow, fsValidateWrite, fsWriteOrThrow)
 import System.Agents.Tools.DeveloperToolbox.Range (parseRanges)
 import System.Agents.Tools.DeveloperToolbox.Types (
     DeveloperToolCapability (..),
@@ -61,7 +59,6 @@ import System.Agents.Tools.DeveloperToolbox.Types (
  )
 
 import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO, writeTVar)
-import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as Map
 
 {- | Execute write file range operation.
@@ -202,7 +199,7 @@ withSandboxCheck ::
 withSandboxCheck tracer toolbox filePath action =
     case toolboxFileSandbox toolbox of
         Just sandbox -> do
-            accessResult <- validateFileWrite sandbox filePath
+            accessResult <- fsValidateWrite (toolboxFs toolbox) sandbox filePath
             case accessResult of
                 AccessDenied err -> do
                     let errMsg = FileAccessDeniedError filePath (Text.pack $ show err)
@@ -247,7 +244,7 @@ proceedWithWrite tracer toolbox filePath rangesTxt contentBlocks mExpectedSnapsh
                                             <> ")"
                         else do
                             -- Check if file exists
-                            fileExists <- doesFileExist filePath
+                            fileExists <- fsFileExists (toolboxFs toolbox) filePath
 
                             if not fileExists && not (any isSpecialRange ranges)
                                 then do
@@ -258,7 +255,7 @@ proceedWithWrite tracer toolbox filePath rangesTxt contentBlocks mExpectedSnapsh
                                     -- Handle optimistic locking if expectedSnapshotRef is provided
                                     case mExpectedSnapshotRef of
                                         Just expectedRef -> do
-                                            checkResult <- checkSnapshotMatch tracer filePath expectedRef
+                                            checkResult <- checkSnapshotMatch tracer (toolboxFs toolbox) filePath expectedRef
                                             case checkResult of
                                                 Left err -> pure $ Left err
                                                 Right () -> proceedWithEdits tracer toolbox filePath ranges contentBlocks
@@ -300,11 +297,12 @@ validateSpecialRanges ranges =
 -- | Check if current file content matches expected snapshot (optimistic locking).
 checkSnapshotMatch ::
     Tracer IO Trace ->
+    ToolFs ->
     FilePath ->
     SnapshotRef ->
     IO (Either DeveloperToolError ())
-checkSnapshotMatch tracer filePath expectedRef = do
-    fileExists <- doesFileExist filePath
+checkSnapshotMatch tracer fs filePath expectedRef = do
+    fileExists <- fsFileExists fs filePath
     if not fileExists
         then do
             -- File doesn't exist, treat as mismatch
@@ -313,7 +311,7 @@ checkSnapshotMatch tracer filePath expectedRef = do
             runTracer tracer (SnapshotMismatchTrace filePath expectedRef actualRef)
             pure $ Left err
         else do
-            content <- BS.readFile filePath
+            content <- fsReadOrThrow fs filePath
             let actualSnapshot = makeSnapshot content
             let actualRef = snapshotRef actualSnapshot
             if actualRef == expectedRef
@@ -341,8 +339,7 @@ proceedWithEdits tracer toolbox filePath ranges contentBlocks = do
             -- Take snapshot before write if snapshot enabled
             mBeforeSnapshotRef <- takeSnapshotBeforeEdit tracer toolbox filePath
             writeResult <- try $ do
-                createDirectoryIfMissing True (takeDirectory filePath)
-                writeFileAtomic filePath content
+                fsWriteOrThrow (toolboxFs toolbox) filePath (Text.encodeUtf8 content)
             case writeResult of
                 Left (e :: SomeException) -> do
                     let err = PermissionError $ Text.pack $ show e
@@ -382,10 +379,10 @@ proceedWithEdits tracer toolbox filePath ranges contentBlocks = do
                                 }
         _ -> do
             -- Read existing file or start empty
-            fileExists <- doesFileExist filePath
+            fileExists <- fsFileExists (toolboxFs toolbox) filePath
             existingContent <-
                 if fileExists
-                    then Text.readFile filePath
+                    then Text.decodeUtf8 <$> fsReadOrThrow (toolboxFs toolbox) filePath
                     else pure ""
 
             let originalLines = Text.lines existingContent
@@ -415,8 +412,7 @@ proceedWithEdits tracer toolbox filePath ranges contentBlocks = do
 
             -- Write result atomically using a temp file
             writeResult <- try $ do
-                createDirectoryIfMissing True (takeDirectory filePath)
-                writeFileAtomic filePath output
+                fsWriteOrThrow (toolboxFs toolbox) filePath (Text.encodeUtf8 output)
 
             case writeResult of
                 Left (e :: SomeException) -> do
@@ -589,11 +585,11 @@ takeSnapshotBeforeEdit tracer toolbox filePath =
     case toolboxSnapshotStore toolbox of
         Just store -> do
             -- Check if file exists
-            fileExists <- doesFileExist filePath
+            fileExists <- fsFileExists (toolboxFs toolbox) filePath
             if fileExists
                 then do
                     -- Read file content and create snapshot
-                    content <- BS.readFile filePath
+                    content <- fsReadOrThrow (toolboxFs toolbox) filePath
                     let snapshot = makeSnapshot content
                     let ref = snapshotRef snapshot
                     -- Store snapshot in the store
@@ -609,7 +605,7 @@ takeSnapshotAfterEdit toolbox filePath =
     case toolboxSnapshotStore toolbox of
         Just store -> do
             -- Read file content and create snapshot
-            content <- BS.readFile filePath
+            content <- fsReadOrThrow (toolboxFs toolbox) filePath
             let snapshot = makeSnapshot content
             let ref = snapshotRef snapshot
             -- Store snapshot in the store
@@ -670,12 +666,12 @@ startSession tracer store toolbox filePath rangesTxt contentBlocks mExpectedSnap
             case mExpectedSnapshotRef of
                 Nothing -> pure $ Left $ ValidationError "expected_snapshot_ref is required to start an edit session"
                 Just expectedRef -> do
-                    checkResult <- checkSnapshotMatch tracer filePath expectedRef
+                    checkResult <- checkSnapshotMatch tracer (toolboxFs toolbox) filePath expectedRef
                     case checkResult of
                         Left err -> pure $ Left err
                         Right () -> do
-                            fileExists <- doesFileExist filePath
-                            existingContent <- if fileExists then Text.readFile filePath else pure ""
+                            fileExists <- fsFileExists (toolboxFs toolbox) filePath
+                            existingContent <- if fileExists then Text.decodeUtf8 <$> fsReadOrThrow (toolboxFs toolbox) filePath else pure ""
                             let baseLines = Text.lines existingContent
                                 hasTrailingNewline = not (Text.null existingContent) && Text.last existingContent == '\n'
                             now <- getCurrentTime
@@ -745,7 +741,7 @@ applyAndMaybeCommit tracer store toolbox sid session rangesTxt contentBlocks doC
                         then do
                             -- Re-verify the file on disk hasn't changed since the session
                             -- started, before applying this turn's edit and writing.
-                            recheck <- checkSnapshotMatch tracer (editSessionFilePath session) (editSessionBaseSnapshotRef session)
+                            recheck <- checkSnapshotMatch tracer (toolboxFs toolbox) (editSessionFilePath session) (editSessionBaseSnapshotRef session)
                             case recheck of
                                 Left err -> pure $ Left err
                                 Right () -> applyThenWrite tracer store toolbox sid session pairs
@@ -836,15 +832,14 @@ applyThenWrite tracer store toolbox sid session pairs =
                 let filePath = editSessionFilePath session
                     output = Text.unlines finalLines
                 writeResult <- try $ do
-                    createDirectoryIfMissing True (takeDirectory filePath)
-                    writeFileAtomic filePath output
+                    fsWriteOrThrow (toolboxFs toolbox) filePath (Text.encodeUtf8 output)
                 case writeResult of
                     Left (e :: SomeException) -> do
                         let err = PermissionError $ Text.pack $ show e
                         runTracer tracer (DeveloperToolErrorTrace "write-file-range" $ Text.pack $ show e)
                         pure $ Left err
                     Right () -> do
-                        writtenContent <- BS.readFile filePath
+                        writtenContent <- fsReadOrThrow (toolboxFs toolbox) filePath
                         let newSnapshot = makeSnapshot writtenContent
                             newRef = snapshotRef newSnapshot
                         case toolboxSnapshotStore toolbox of

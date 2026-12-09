@@ -44,8 +44,16 @@ import System.Agents.Session.Types (TurnId (..))
 import qualified Data.Text.Encoding as TextEnc
 import Data.UUID (nil)
 import Prod.Tracer (Tracer (..))
-import System.Directory (doesFileExist, getPermissions, setOwnerExecutable, setPermissions)
+import System.Directory (doesFileExist, executable, getPermissions, setOwnerExecutable, setPermissions)
 import System.IO.Temp (withSystemTempDirectory)
+import qualified Data.ByteString.Char8 as BS8
+import Data.List (sort)
+import System.FilePath (takeFileName)
+import System.Agents.Base (DeveloperToolCapability (..), DeveloperToolboxDescription (..), FileSandboxConfig (..), FileSandboxSpec (..))
+import System.Agents.FileSandbox.Predicate (PathPredicate (..))
+import qualified System.Agents.Tools.DeveloperToolbox as Dev
+import System.Agents.Tools.DirectoryListing (FileEntry (..), ListDirectoryOp (..))
+import System.Agents.Tools.ToolFs
 
 tests :: TestTree
 tests =
@@ -55,6 +63,7 @@ tests =
         , placementTests
         , limitsTests
         , lifecycleTests
+        , toolFsTests
         , podmanTests
         ]
 
@@ -444,6 +453,118 @@ lifecycleTests =
     isSuffixOfList suffix xs = reverse suffix == take (length suffix) (reverse xs)
 
 -------------------------------------------------------------------------------
+-- ToolFs
+-------------------------------------------------------------------------------
+
+{- | The laws every 'ToolFs' keeps, run against 'hostFs' and 'sandboxFs'
+(the latter with its commands run on this machine, and again inside a
+real instance below). The directory is absolute and empty.
+-}
+toolFsLaws :: ToolFs -> FilePath -> Assertion
+toolFsLaws fs dir = do
+    let f = dir <> "/a/b/file.txt"
+    -- a missing file reads as missing and stats as nothing
+    fs.fsRead f >>= (@?= Left (FsNotFound f))
+    fs.fsStat f >>= (@?= Right Nothing)
+    -- an atomic write creates the parents; a read gives the bytes back
+    fs.fsWriteAtomic f "hello\nworld\n" >>= (@?= Right ())
+    fs.fsRead f >>= (@?= Right "hello\nworld\n")
+    fs.fsStat f >>= \case
+        Right (Just st) -> (st.fstKind, st.fstSize) @?= (KindFile, 12)
+        other -> assertFailure (show other)
+    fsDirExists fs (dir <> "/a/b") >>= (@?= True)
+    fsFileExists fs (dir <> "/a/b") >>= (@?= False)
+    -- an in-place write replaces the content
+    fs.fsWrite f "x" >>= (@?= Right ())
+    fs.fsRead f >>= (@?= Right "x")
+    -- a directory is not read as a file
+    fs.fsRead (dir <> "/a") >>= assertBool "a directory read fails" . isLeft
+    -- reading many is reading each, in order
+    fs.fsWriteAtomic (dir <> "/a/.hidden") "h" >>= (@?= Right ())
+    many <- fs.fsReadMany [f, dir <> "/missing", dir <> "/a/.hidden"]
+    many @?= [Right "x", Left (FsNotFound (dir <> "/missing")), Right "h"]
+    -- canonical paths need not exist
+    fs.fsCanonical (dir <> "/a/./b/../b/new") >>= (@?= Right (dir <> "/a/b/new"))
+    -- names include hidden ones; listings filter them unless asked
+    fs.fsMkdir (dir <> "/a/c/d") >>= (@?= Right ())
+    fs.fsListNames (dir <> "/a") >>= fmap sort . either (assertFailure . show) pure >>= (@?= [".hidden", "b", "c"])
+    let names = fmap (sort . map (drop (length dir + 1) . fileEntryPath))
+    fs.fsListTree (ListDirectoryOp (dir <> "/a") [] False False) >>= either (assertFailure . show) pure . names >>= (@?= ["a/b", "a/c"])
+    fs.fsListTree (ListDirectoryOp (dir <> "/a") [] True True) >>= either (assertFailure . show) pure . names >>= (@?= ["a/.hidden", "a/b", "a/b/file.txt", "a/c", "a/c/d"])
+    fs.fsListTree (ListDirectoryOp (dir <> "/nope") [] False False) >>= assertBool "a missing directory fails" . isLeft
+    -- remove takes a file or a tree
+    fs.fsRemove (dir <> "/a/c") >>= (@?= Right ())
+    fsDirExists fs (dir <> "/a/c") >>= (@?= False)
+    -- a command runs and reports its output
+    fs.fsExec ["sh", "-c", "echo out; echo err >&2; exit 3"] >>= \case
+        Right o -> (o.eoExit, o.eoStdout, o.eoStderr) @?= (ExitFailure 3, "out\n", "err\n")
+        Left e -> assertFailure (show e)
+
+-- | A developer toolbox with the file capabilities, allowed under @root@.
+devToolbox :: FilePath -> IO Dev.Toolbox
+devToolbox root = do
+    let desc =
+            DeveloperToolboxDescription
+                { developerToolboxName = "dev"
+                , developerToolboxDescription = "d"
+                , developerToolboxCapabilities = [DevToolReadFileRange, DevToolWriteFileRange, DevToolPatchFile, DevToolSearchFiles, DevToolListDirectory, DevToolBuildCommand]
+                , developerToolboxBuildCommand = Just ["sh", "-c", "cat /work/f.txt | wc -l"]
+                , developerToolboxWholeReadMaxLines = Nothing
+                , developerToolboxWholeReadMaxBytes = Nothing
+                , developerToolboxFileSandbox = Just (InlineFileSandbox (FileSandboxConfig (DirectoryRecursive root) Nothing Nothing))
+                , developerToolboxActivation = Nothing
+                }
+    Dev.initializeToolbox nullTracer desc >>= either assertFailure' pure
+  where
+    assertFailure' e = assertFailure e >> fail e
+
+-- | The developer toolbox's file capabilities against a filesystem whose @/work@ is @root@'s view.
+devToolboxOn :: ToolFs -> FilePath -> Assertion
+devToolboxOn fs root = do
+    box0 <- devToolbox root
+    let box = box0{Dev.toolboxFs = fs}
+        f = root <> "/f.txt"
+    Dev.executeWriteFileRange nullTracer box f "whole" ["one\ntwo\nthree\n"] Nothing >>= assertBool "write" . isRight
+    Dev.executeReadFileRange nullTracer box f "2" >>= \case
+        Right r -> Dev.readFileContent r @?= "2\ttwo\n"
+        Left e -> assertFailure (show e)
+    Dev.executePatchFile nullTracer box f "@@ -2,1 +2,1 @@\n-two\n+TWO\n" Nothing >>= assertBool "patch" . isRight
+    fs.fsRead f >>= (@?= Right "one\nTWO\nthree\n")
+    Dev.executeSearchFiles nullTracer box root "TWO" Dev.defaultSearchOptions >>= \case
+        Right r -> Dev.searchTotalMatches r @?= 1
+        Left e -> assertFailure (show e)
+    Dev.executeListDirectory box root False False [] >>= \case
+        Right r -> Dev.listingEntryCount r @?= 1
+        Left e -> assertFailure (show e)
+    -- the file sandbox reads paths of this filesystem
+    Dev.executeReadFileRange nullTracer box "/etc/hostname" "1" >>= assertBool "outside the file sandbox" . isLeft
+
+toolFsTests :: TestTree
+toolFsTests =
+    testGroup
+        "ToolFs (§9)"
+        [ testCase "the laws hold on the host" $
+            withSystemTempDirectory "toolfs" $ \dir -> toolFsLaws hostFs dir
+        , testCase "the laws hold for the sandbox commands, run here" $
+            withSystemTempDirectory "toolfs" $ \dir -> toolFsLaws (sandboxFs (localExecRunner dir)) dir
+        , testCase "sandbox paths are relative to the workdir; writes keep a file's mode" $
+            withSystemTempDirectory "toolfs" $ \dir -> do
+                let fs = sandboxFs (localExecRunner dir)
+                fs.fsWriteAtomic "rel.txt" "r" >>= (@?= Right ())
+                BS8.readFile (dir <> "/rel.txt") >>= (@?= "r")
+                writeTool (dir <> "/x.sh") "#!/bin/sh\n"
+                fs.fsWriteAtomic (dir <> "/x.sh") "#!/bin/sh\necho\n" >>= (@?= Right ())
+                p <- getPermissions (dir <> "/x.sh")
+                assertBool "still executable" (executable p)
+        , testCase "the developer toolbox works the same on both" $ do
+            withSystemTempDirectory "toolfs" $ \dir -> devToolboxOn hostFs dir
+            withSystemTempDirectory "toolfs" $ \dir -> devToolboxOn (sandboxFs (localExecRunner dir)) dir
+        , testCase "a session without a sandbox gets the host" $ do
+            fs <- toolFsFor Nothing
+            fsIsHost fs @?= True
+        ]
+
+-------------------------------------------------------------------------------
 -- Real podman
 -------------------------------------------------------------------------------
 
@@ -603,6 +724,21 @@ podmanTests =
             case r of
                 Left e -> assertBool (show e) ("bwrap" `Text.isInfixOf` sandboxErrorText e)
                 Right _ -> assertFailure "started without bwrap"
+        , testCase "the file interface and the developer toolbox work inside the instance" $ withPodman $ \mgr _ -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
+            let fs = sandboxFs (hookExecRunner (hookFor mgr sid))
+            void (execIn mgr sid ["mkdir", "-p", "/work/laws"])
+            toolFsLaws fs "/work/laws"
+            void (execIn mgr sid ["rm", "-rf", "/work/laws"])
+            devToolboxOn fs "/work"
+            -- the build command runs inside too
+            box0 <- devToolbox "/work"
+            Dev.executeBuildCommand box0{Dev.toolboxFs = fs} >>= \case
+                Right out -> assertBool (Text.unpack out) ("exit code: 0" `Text.isInfixOf` out && "\n3\n" `Text.isInfixOf` out)
+                Left e -> assertFailure (show e)
+            -- and none of it reached the host
+            doesFileExist "/work/f.txt" >>= (@?= False)
         , testCase "reconciliation finds a stopped container" $ withPodman $ \mgr b -> do
             sid <- newSid
             _ <- createRecord mgr sid (defaultSandboxSpec testImage) False

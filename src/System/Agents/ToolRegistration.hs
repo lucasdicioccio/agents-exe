@@ -130,6 +130,7 @@ import System.Agents.Tools.ScriptTypes (scriptBackgroundOf, scriptProcessOf)
 import System.Agents.Tools.Context (ToolCall, ToolExecutionContext)
 import qualified System.Agents.Tools.Context as Context
 import qualified System.Agents.Tools.DeveloperToolbox as DeveloperTools
+import qualified System.Agents.Tools.ToolFs as ToolFs
 import System.Agents.Tools.IO (IOScript (..), IOScriptDescription (..))
 import qualified System.Agents.Tools.IO as IOTools
 import qualified System.Agents.Tools.LuaToolbox as LuaTools
@@ -2730,6 +2731,20 @@ systemTool box =
 -- | Builder for a DeveloperToolbox-based tool.
 developerTool :: DeveloperTools.Toolbox -> Tool ()
 developerTool box =
+    developerToolWith sessionToolbox box
+  where
+    sessionToolbox ctx = do
+        fs <- contextToolFs ctx
+        pure box{DeveloperTools.toolboxFs = fs}
+
+{- | The filesystem a tool call works on (@todos/session-sandbox.md@ §9):
+its session's sandbox when it has one, the host otherwise.
+-}
+contextToolFs :: ToolExecutionContext -> IO ToolFs.ToolFs
+contextToolFs ctx = ToolFs.toolFsFor ctx.ctxSessionSandbox
+
+developerToolWith :: (ToolExecutionContext -> IO DeveloperTools.Toolbox) -> DeveloperTools.Toolbox -> Tool ()
+developerToolWith sessionToolbox box =
     ToolBase.Tool
         { ToolBase.toolDef = DeveloperTool toolDesc
         , ToolBase.toolRun = run
@@ -2743,9 +2758,13 @@ developerTool box =
             , DeveloperTools.toolDescriptionToolboxName = box.toolboxName
             }
     run :: Tracer IO Trace -> ToolExecutionContext -> Aeson.Value -> IO (CallResult ())
-    run tracer _ctx (Aeson.Object v) = do
+    run tracer ctx (Aeson.Object v) = do
         case KeyMap.lookup (AesonKey.fromText "capability") v of
-            Just (Aeson.String cap) -> executeDeveloperCapability tracer box cap v
+            Just (Aeson.String cap) -> do
+                -- @todos/session-sandbox.md@ §9: in a session with a sandbox,
+                -- the files are the instance's.
+                box' <- sessionToolbox ctx
+                executeDeveloperCapability tracer box' cap v
             _ -> pure $ DeveloperToolError call (DeveloperTools.ValidationError "Missing 'capability' parameter or invalid type")
     run _tracer _ctx _ = do
         pure $ DeveloperToolError call (DeveloperTools.ValidationError "Arguments must be a JSON object")

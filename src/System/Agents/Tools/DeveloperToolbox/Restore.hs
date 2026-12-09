@@ -15,14 +15,11 @@ import Control.Concurrent.STM (atomically, readTVar)
 import Control.Exception (SomeException, try)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
-import qualified Data.Text.Encoding as Text
-import System.Directory (createDirectoryIfMissing)
-import System.FilePath (takeDirectory)
 
 import Prod.Tracer (Tracer (..))
 
-import System.Agents.FileSandbox (AccessResult (..), validateFileWrite)
-import System.Agents.Tools.DeveloperToolbox.IO (writeFileAtomic)
+import System.Agents.FileSandbox (AccessResult (..))
+import System.Agents.Tools.ToolFs (fsValidateWrite, fsWriteOrThrow)
 import System.Agents.Tools.DeveloperToolbox.Types (
     DeveloperToolCapability (..),
     DeveloperToolError (..),
@@ -64,7 +61,7 @@ executeRestoreFile tracer toolbox filePath ref = do
             -- Validate against file sandbox if configured
             case toolboxFileSandbox toolbox of
                 Just sandbox -> do
-                    accessResult <- validateFileWrite sandbox filePath
+                    accessResult <- fsValidateWrite (toolboxFs toolbox) sandbox filePath
                     case accessResult of
                         AccessDenied err -> do
                             let errMsg = FileAccessDeniedError filePath (Text.pack $ show err)
@@ -98,9 +95,8 @@ proceedWithRestore tracer toolbox filePath ref = do
                     pure $ Left $ SnapshotNotFoundError ref
                 Just snapshot -> do
                     -- Restore the file from the snapshot
-                    restoreResult <- try $ do
-                        createDirectoryIfMissing True (takeDirectory filePath)
-                        writeFileAtomic filePath (Text.decodeUtf8 $ snapshotContent snapshot)
+                    restoreResult <- try $
+                        fsWriteOrThrow (toolboxFs toolbox) filePath (snapshotContent snapshot)
 
                     case restoreResult of
                         Left (e :: SomeException) -> do
