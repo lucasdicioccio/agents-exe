@@ -24,6 +24,35 @@ checkpoint, layer depth) is stated from its documentation and marked "to
 verify" where the design depends on it. The core delivery (§10) starts
 by verifying them.
 
+### Verified in the core delivery (2026-12-09)
+
+Measured on the development machine (podman 5.7.0, rootless, overlay,
+`crun`), with `debian:bookworm-slim`:
+
+* `podman create` 0.07 s, `podman start` 0.1 s, one `podman exec` 0.11 to
+  0.14 s, `podman commit --pause` of a small container 0.16 s; a
+  snapshot, a remove, a restore and three forks from one snapshot take
+  about 4 s in all. `sandboxFs` (§9) will cost one exec, about 0.12 s, per
+  file operation.
+* `podman create --workdir W` refuses to start when `W` is missing from
+  the image, so the backend creates the workdir from the container's
+  command and names it on each exec instead.
+* A container whose command is `sleep` ignores `SIGTERM` and takes the
+  10 s stop timeout; `--init` (catatonit) makes the stop immediate.
+* **bwrap inside a rootless container (§9.1):** with the default
+  options, bwrap fails ("Creating new namespace failed: Operation not
+  permitted"); `--security-opt seccomp=unconfined` and
+  `apparmor=unconfined` do not help. `--cap-add SYS_ADMIN,NET_ADMIN`
+  (capabilities in the container's own user namespace, nothing on the
+  host) is enough, with the default seccomp profile and the default masked
+  paths: bwrap then builds its mount, pid and network namespaces, a write
+  outside `fs.write` stays in bwrap's tmpfs and the network is cut. The
+  backend adds these two capabilities only for sessions whose agent has a
+  tool with `runtime.sandbox`. Decision 7 holds as decided.
+* Not measured yet: the layer limit of a long commit chain (squashing),
+  the cost of the MCP probe instance (§9.2), and whether `podman exec`
+  forwards the cancel signal to the process inside.
+
 ## Goal
 
 A session today is a conversation: turns, mail, parameters, a lineage. What

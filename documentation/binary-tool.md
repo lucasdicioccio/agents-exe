@@ -555,6 +555,15 @@ When a tool is executed within a session, `agents-exe` passes session context vi
 | `AGENT_TURN_ID` | UUID of the current turn | `7c8b9d20-beef-22e2-91c5-11d15fe541d9` |
 | `AGENT_AGENT_ID` | UUID of the executing agent (if available) | `a1b2c3d4-e5f6-7890-abcd-ef1234567890` |
 | `AGENT_SESSION_JSON` | Full session serialized as JSON (when requested) | `{...}` |
+| `AGENT_SANDBOX` | `1` when the tool runs inside its session's sandbox (a podman container, see `documentation/agents-server.md`, Session sandboxes) | `1` |
+| `AGENT_SANDBOX_WORKDIR` | The sandbox's working directory, where the tool runs | `/work` |
+
+Inside a session sandbox the tool runs through `podman exec` in the
+session's container, at the same path (its directory is mounted
+read-only), and receives only the variables its call sets (the context
+variables above, its envdir, `environment` and `env`-mode arguments), not
+the server's own environment. `runtime.sandbox` is enforced by bwrap inside
+the container, which the image has to provide.
 
 ### Use Cases for Context
 
