@@ -170,6 +170,7 @@ mkDemoAgent convId = do
             , ctxMailRouter = Nothing
             , ctxSpawnSession = Nothing
             , ctxRunSubagent = Nothing
+            , ctxSessionSandbox = Nothing
             , ctxContinueAs = Nothing
             , ctxWatchSession = Nothing
             , ctxUnwatchSession = Nothing

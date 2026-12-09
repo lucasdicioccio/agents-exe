@@ -148,6 +148,7 @@ eventKind = \case
     HookFailed{} -> "hook.failed"
     SessionContinued{} -> "session.continued"
     CompactionSkipped{} -> "compaction.skipped"
+    SandboxChanged k _ -> "sandbox." <> k
 
 {- | The body of an 'Event'. Every constructor that used to carry a
 'SessionId' (the old @SessionEvent@) no longer does: it is 'evSession'
@@ -211,6 +212,12 @@ data EventBody
       is gone): the run goes on in the frame it had.
       -}
       CompactionSkipped Text
+    | {- | The session's sandbox changed (@todos/session-sandbox.md@ §10): the
+      event's name after @sandbox.@ (@started@, @snapshotted@, @stopped@,
+      @removed@, @failed@) and its fields, which always hold the sandbox
+      host id (@host@).
+      -}
+      SandboxChanged Text Aeson.Object
     deriving (Show, Eq)
 
 instance Aeson.ToJSON Event where
@@ -265,6 +272,7 @@ bodyPairs = \case
     SessionContinued archive fromAgent toAgent reason ->
         ["archive" .= archive, "from_agent" .= fromAgent, "to_agent" .= toAgent, "reason" .= reason]
     CompactionSkipped msg -> ["message" .= msg]
+    SandboxChanged _ fields -> [(k, v) | (k, v) <- KeyMap.toList fields]
   where
     metaPairs meta = case Aeson.toJSON meta of
         Aeson.Object o -> KeyMap.toList o
@@ -292,6 +300,7 @@ bodyFromKindAndObject kind o = case kind of
     "hook.failed" -> HookFailed <$> o .: "message"
     "session.continued" -> SessionContinued <$> o .: "archive" <*> o .:? "from_agent" <*> o .:? "to_agent" <*> o .: "reason"
     "compaction.skipped" -> CompactionSkipped <$> o .: "message"
+    _ | Just k <- Text.stripPrefix "sandbox." kind -> pure (SandboxChanged k (KeyMap.filterWithKey (\key _ -> key `notElem` ["kind", "seq", "session_id", "owner"]) o))
     other -> fail ("unknown event kind: " <> Text.unpack other)
 
 -------------------------------------------------------------------------------

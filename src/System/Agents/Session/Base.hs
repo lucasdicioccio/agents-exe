@@ -290,6 +290,7 @@ import System.Agents.Session.Durable (
     parseIsolationResultEnvelopeLBS,
     yieldingExecutor,
  )
+import System.Agents.SessionSandbox.Hook (SessionSandboxHook)
 import System.Agents.SessionStore (SessionBackend (..))
 import System.Agents.Tools.Cache (ToolCache (..))
 import System.Agents.Tools.Context (CallStackEntry, ToolExecutionContext, ToolPortal)
@@ -516,6 +517,11 @@ data Agent r = Agent
     runs a sub-agent call that has no per-call narrowing as a real, durable,
     cancellable child session instead of in-tool. Handed down to sub-agents
     the same way 'ctxSpawnSession' is.
+    -}
+    , ctxSessionSandbox :: Maybe SessionSandboxHook
+    {- ^ The session's sandbox (@todos/session-sandbox.md@ §9), installed by
+    the runner for a session that has one; copied into each tool call's
+    context, and handed down to sub-agents that run in-tool (they share it).
     -}
     , ctxWatchSession :: Maybe WatchSession
     -- ^ Optional @watch-session@ hook (@todos/session-mailbox.md@, Phase 6,

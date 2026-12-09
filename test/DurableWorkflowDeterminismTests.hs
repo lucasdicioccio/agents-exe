@@ -115,6 +115,7 @@ mkAsyncAgent policy =
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
         , ctxRunSubagent = Nothing
+        , ctxSessionSandbox = Nothing
         , ctxContinueAs = Nothing
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False

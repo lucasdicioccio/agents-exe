@@ -70,6 +70,7 @@ import System.Agents.Base (AgentId, ConversationId)
 import System.Agents.OS.Core.World (World)
 import System.Agents.OS.Events (OSEmission)
 import System.Agents.Session.Mailbox (ContinueAs, MailRouter, RunSubagent, SpawnSession, UnwatchSession, WatchSession)
+import System.Agents.SessionSandbox.Hook (SessionSandboxHook)
 import System.Agents.Session.Types (Envelope, Session, SessionId, ToolCallId, TrackedToolCall, TurnId)
 import System.Agents.Tools.Bindings.Types (DerivedNarrowing (..), ScopedBinding (..))
 import System.Agents.Tools.Params.Types (ParamValue (..), Params)
@@ -363,6 +364,11 @@ data ToolExecutionContext = ToolExecutionContext
     one (@agents-exe run@, the durable @session@ CLI, tests that build
     agents directly), in which case a sub-agent call keeps running in-tool.
     -}
+    , ctxSessionSandbox :: Maybe SessionSandboxHook
+    {- ^ @todos/session-sandbox.md@ §9: the session's sandbox, when it has
+    one. A tool that runs a process or touches files for the model goes
+    through it; 'Nothing' runs on the host, as before.
+    -}
     , ctxWatchSession :: Maybe WatchSession
     {- ^ Phase 6 (@todos/session-mailbox.md@ §7): optional @watch-session@
     hook. Copied straight from 'Agent.ctxWatchSession'.
@@ -521,6 +527,7 @@ instance FromJSON ToolExecutionContext where
             <*> pure Nothing
             <*> pure Nothing
             <*> pure Nothing
+            <*> pure Nothing
             <*> pure []
             <*> pure Map.empty
             <*> pure []
@@ -601,6 +608,7 @@ hydrateContextSnapshot portal mWorld snap =
         , ctxContinueAs = Nothing
         , ctxTurnToolCalls = 0
         , ctxRunSubagent = Nothing
+        , ctxSessionSandbox = Nothing
         , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
         , ctxUnwatchSession = Nothing
@@ -646,6 +654,7 @@ mkToolExecutionContext sessId convId tId mAgentId mSession portal stack maxDepth
         , ctxContinueAs = Nothing
         , ctxTurnToolCalls = 0
         , ctxRunSubagent = Nothing
+        , ctxSessionSandbox = Nothing
         , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
         , ctxUnwatchSession = Nothing
@@ -699,6 +708,7 @@ mkMinimalContext sessId convId tId portal =
         , ctxContinueAs = Nothing
         , ctxTurnToolCalls = 0
         , ctxRunSubagent = Nothing
+        , ctxSessionSandbox = Nothing
         , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
         , ctxUnwatchSession = Nothing
@@ -760,6 +770,7 @@ mkRootContext sessId convId tId mAgentId mSession portal maxDepth =
         , ctxContinueAs = Nothing
         , ctxTurnToolCalls = 0
         , ctxRunSubagent = Nothing
+        , ctxSessionSandbox = Nothing
         , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
         , ctxUnwatchSession = Nothing
@@ -823,6 +834,7 @@ mkPortalContext sessId convId tId mAgentId mSession stack maxDepth portal allowe
         , ctxContinueAs = Nothing
         , ctxTurnToolCalls = 0
         , ctxRunSubagent = Nothing
+        , ctxSessionSandbox = Nothing
         , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
         , ctxUnwatchSession = Nothing
@@ -875,6 +887,7 @@ mkSubcallContext baseCtx mWorld parentConvId =
         , ctxContinueAs = Nothing
         , ctxTurnToolCalls = 0
         , ctxRunSubagent = Nothing
+        , ctxSessionSandbox = Nothing
         , ctxRunMailHops = 0
         , ctxWatchSession = Nothing
         , ctxUnwatchSession = Nothing

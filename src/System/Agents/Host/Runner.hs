@@ -1322,6 +1322,7 @@ watchedEventPayload event = case event of
     SessionContinued archive fromAgent toAgent reason ->
         Aeson.object ["archive" .= archive, "from_agent" .= fromAgent, "to_agent" .= toAgent, "reason" .= reason]
     CompactionSkipped msg -> Aeson.object ["message" .= msg]
+    SandboxChanged _ fields -> Aeson.Object fields
 
 {- | Whether 'targetSid' is reachable from 'ownSid' under the given
 'MailScope', walking each session's recorded parent up from the target for

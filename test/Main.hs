@@ -248,20 +248,20 @@ extraAgentRefTests =
     testGroup
         "ExtraAgentRef JSON serialization"
         [ testCase "serialize to JSON" $ do
-            let ref = Base.ExtraAgentRef { Base.extraAgentSlug = "helper-bot", Base.extraAgentPath = "./helpers/bot.json", Base.extraAgentWith = Nothing, Base.extraAgentNarrowable = Nothing, Base.extraAgentCallModes = Nothing, Base.extraAgentReport = Nothing }
+            let ref = Base.ExtraAgentRef { Base.extraAgentSlug = "helper-bot", Base.extraAgentPath = "./helpers/bot.json", Base.extraAgentWith = Nothing, Base.extraAgentNarrowable = Nothing, Base.extraAgentCallModes = Nothing, Base.extraAgentReport = Nothing, Base.extraAgentSandbox = Nothing }
             let json = encode ref
             Text.unpack (decodeUtf8 json) @?= "{\"slug\":\"helper-bot\",\"path\":\"./helpers/bot.json\"}"
         , testCase "deserialize from JSON" $ do
             let json = "{\"slug\":\"helper-bot\",\"path\":\"./helpers/bot.json\"}"
             let mRef = decode (encodeUtf8 json) :: Maybe Base.ExtraAgentRef
-            mRef @?= Just (Base.ExtraAgentRef { Base.extraAgentSlug = "helper-bot", Base.extraAgentPath = "./helpers/bot.json", Base.extraAgentWith = Nothing, Base.extraAgentNarrowable = Nothing, Base.extraAgentCallModes = Nothing, Base.extraAgentReport = Nothing })
+            mRef @?= Just (Base.ExtraAgentRef { Base.extraAgentSlug = "helper-bot", Base.extraAgentPath = "./helpers/bot.json", Base.extraAgentWith = Nothing, Base.extraAgentNarrowable = Nothing, Base.extraAgentCallModes = Nothing, Base.extraAgentReport = Nothing, Base.extraAgentSandbox = Nothing })
         , testCase "round-trip" $ do
-            let ref = Base.ExtraAgentRef { Base.extraAgentSlug = "superb-agent", Base.extraAgentPath = "../superb/agent.json", Base.extraAgentWith = Nothing, Base.extraAgentNarrowable = Nothing, Base.extraAgentCallModes = Nothing, Base.extraAgentReport = Nothing }
+            let ref = Base.ExtraAgentRef { Base.extraAgentSlug = "superb-agent", Base.extraAgentPath = "../superb/agent.json", Base.extraAgentWith = Nothing, Base.extraAgentNarrowable = Nothing, Base.extraAgentCallModes = Nothing, Base.extraAgentReport = Nothing, Base.extraAgentSandbox = Nothing }
             let json = encode ref
             let mRef = decode json :: Maybe Base.ExtraAgentRef
             mRef @?= Just ref
         , testCase "narrowable: false round-trips (§8, Phase 6)" $ do
-            let ref = Base.ExtraAgentRef { Base.extraAgentSlug = "diff-reviewer", Base.extraAgentPath = "./diff-reviewer.json", Base.extraAgentWith = Nothing, Base.extraAgentNarrowable = Just False, Base.extraAgentCallModes = Nothing, Base.extraAgentReport = Nothing }
+            let ref = Base.ExtraAgentRef { Base.extraAgentSlug = "diff-reviewer", Base.extraAgentPath = "./diff-reviewer.json", Base.extraAgentWith = Nothing, Base.extraAgentNarrowable = Just False, Base.extraAgentCallModes = Nothing, Base.extraAgentReport = Nothing, Base.extraAgentSandbox = Nothing }
             let json = encode ref
             Text.unpack (decodeUtf8 json) @?= "{\"slug\":\"diff-reviewer\",\"path\":\"./diff-reviewer.json\",\"narrowable\":false}"
             let mRef = decode json :: Maybe Base.ExtraAgentRef
@@ -357,7 +357,7 @@ agentSerializationTests =
                     , Base.builtinToolboxes = Nothing
                     , Base.fileSandboxes = Nothing
                     , Base.extraAgents = Just
-                        [ Base.ExtraAgentRef { Base.extraAgentSlug = "helper", Base.extraAgentPath = "./helper.json", Base.extraAgentWith = Nothing, Base.extraAgentNarrowable = Nothing, Base.extraAgentCallModes = Nothing, Base.extraAgentReport = Nothing }
+                        [ Base.ExtraAgentRef { Base.extraAgentSlug = "helper", Base.extraAgentPath = "./helper.json", Base.extraAgentWith = Nothing, Base.extraAgentNarrowable = Nothing, Base.extraAgentCallModes = Nothing, Base.extraAgentReport = Nothing, Base.extraAgentSandbox = Nothing }
                         ]
                     , Base.skillSources = Nothing
                     , Base.autoEnableSkills = Nothing
@@ -373,7 +373,7 @@ agentSerializationTests =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
                     }
             let json = encode agent
             let mAgent = decode json :: Maybe Base.Agent
@@ -409,7 +409,7 @@ agentSerializationTests =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
                     }
             let json = encode agent
             let mAgent = decode json :: Maybe Base.Agent
@@ -431,7 +431,7 @@ agentSerializationTests =
                     , Base.builtinToolboxes = Nothing
                     , Base.fileSandboxes = Nothing
                     , Base.extraAgents = Just
-                        [ Base.ExtraAgentRef { Base.extraAgentSlug = "helper", Base.extraAgentPath = "./helper.json", Base.extraAgentWith = Nothing, Base.extraAgentNarrowable = Nothing, Base.extraAgentCallModes = Nothing, Base.extraAgentReport = Nothing }
+                        [ Base.ExtraAgentRef { Base.extraAgentSlug = "helper", Base.extraAgentPath = "./helper.json", Base.extraAgentWith = Nothing, Base.extraAgentNarrowable = Nothing, Base.extraAgentCallModes = Nothing, Base.extraAgentReport = Nothing, Base.extraAgentSandbox = Nothing }
                         ]
                     , Base.skillSources = Nothing
                     , Base.autoEnableSkills = Nothing
@@ -447,7 +447,7 @@ agentSerializationTests =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
                     }
             let desc = Base.AgentDescription agent
             let json = encode desc
@@ -491,7 +491,7 @@ agentSerializationTests =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
                     }
             let json = encode agent
             let mAgent = decode json :: Maybe Base.Agent
@@ -540,7 +540,7 @@ agentSerializationTests =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
                     }
             let json = encode agent
             let mAgent = decode json :: Maybe Base.Agent
@@ -588,7 +588,7 @@ agentSerializationTests =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
                     , Base.extraAgents = Nothing
                     }
             let json = encode agent
@@ -730,7 +730,7 @@ bashToolboxTests =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
                     }
             let json = encode agent
             let mAgent = decode json :: Maybe Base.Agent
@@ -767,7 +767,7 @@ bashToolboxTests =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
                     }
             let json = encode agent
             let mAgent = decode json :: Maybe Base.Agent

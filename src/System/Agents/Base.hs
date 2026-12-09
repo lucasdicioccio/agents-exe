@@ -30,6 +30,7 @@ import System.Agents.Session.Types (AsyncYieldStrategy, CallMode (..), Decorator
 
 -- Import FileSandbox types for unified sandboxing
 import System.Agents.FileSandbox.Predicate (PathPredicate (..))
+import System.Agents.SessionSandbox.Spec (HelperSandbox, SandboxSpec)
 
 -- Note: FileSandboxConfig is defined here to avoid circular dependencies
 -- The full implementation is in System.Agents.FileSandbox
@@ -192,6 +193,10 @@ data ExtraAgentRef
     , extraAgentReport :: Maybe HelperReportMode
     {- ^ @report@ (§4.5): whether this helper, called @detached@, mails its
     parent each time one of its runs stops. Default @"final"@.
+    -}
+    , extraAgentSandbox :: Maybe HelperSandbox
+    {- ^ @sandbox@ (@todos/session-sandbox.md@ §5.2): which session sandbox
+    the helper's session uses when the caller has one. Default @"share"@.
     -}
     }
     deriving (Show, Ord, Eq, Generic)
@@ -2444,6 +2449,12 @@ data Agent
     {- ^ @todos/helper-call-modes.md@ §6: when and how the runner compacts a
     session of this agent by itself. Unset: never by itself (the model's
     @compact@ capability and the user's request still work).
+    -}
+    , sessionSandbox :: Maybe SandboxSpec
+    {- ^ @todos/session-sandbox.md@ §3: the execution environment each
+    session of this agent carries (a podman container), whose life follows
+    the session's. An agent that declares one fails to load on a host
+    without a session sandbox backend (@--session-sandbox@).
     -}
     }
     deriving (Show, Eq, Generic)

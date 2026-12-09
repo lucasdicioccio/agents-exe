@@ -1,0 +1,230 @@
+{-# LANGUAGE LambdaCase #-}
+
+{- | The backend interface of session sandboxes (@todos/session-sandbox.md@
+§4) and the shapes that keep it ready for several hosts (§4.1).
+
+Nothing above this interface knows what an image or a container is:
+'InstanceRef' and 'SnapshotRef' carry the backend's name, the host's id and a
+text only the backend reads. 'sbExec' returns the host command that runs an
+argv inside an instance, a 'Launch' as 'System.Agents.Tools.ScriptRuntime.prepareLaunch'
+produces, so a session sandbox is one more wrapper around a tool's command.
+-}
+module System.Agents.SessionSandbox.Backend (
+    -- * Hosts
+    SandboxHostId (..),
+    hostIdText,
+
+    -- * References
+    InstanceRef (..),
+    SnapshotRef (..),
+    InstanceName,
+    SnapshotName,
+    InstanceStatus (..),
+    InstanceLabels (..),
+
+    -- * The interface
+    SandboxBackend (..),
+    BackendSupport (..),
+    ExecRequest (..),
+    plainExec,
+    SandboxError (..),
+    sandboxErrorText,
+
+    -- * Several hosts (§4.1)
+    SandboxHosts (..),
+    singleHost,
+    Placement (..),
+    SnapshotLocation (..),
+    SnapshotStore (..),
+    localSnapshots,
+) where
+
+import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.=))
+import qualified Data.Aeson as Aeson
+import Data.Text (Text)
+import qualified Data.Text as Text
+
+import System.Agents.SessionSandbox.Spec (SandboxSpec, SnapshotKind)
+import System.Agents.Tools.ScriptRuntime (Launch)
+
+{- | A machine on which a backend runs. Set by @--session-sandbox-host-id@
+(the hostname by default) and stable across restarts.
+-}
+newtype SandboxHostId = SandboxHostId Text
+    deriving (Show, Eq, Ord)
+
+hostIdText :: SandboxHostId -> Text
+hostIdText (SandboxHostId t) = t
+
+instance ToJSON SandboxHostId where
+    toJSON = Aeson.String . hostIdText
+
+instance FromJSON SandboxHostId where
+    parseJSON = Aeson.withText "SandboxHostId" (pure . SandboxHostId)
+
+-- | The name a backend gives a new instance (e.g. @agents-<session>@).
+type InstanceName = Text
+
+-- | The name a backend gives a new snapshot.
+type SnapshotName = Text
+
+-- | One live environment of one backend on one host.
+data InstanceRef = InstanceRef
+    { irBackend :: Text
+    , irHost :: SandboxHostId
+    , irName :: Text
+    -- ^ Only the backend reads it.
+    }
+    deriving (Show, Eq, Ord)
+
+instance ToJSON InstanceRef where
+    toJSON r = Aeson.object ["backend" .= r.irBackend, "host" .= r.irHost, "name" .= r.irName]
+
+instance FromJSON InstanceRef where
+    parseJSON = Aeson.withObject "InstanceRef" $ \o -> InstanceRef <$> o .: "backend" <*> o .: "host" <*> o .: "name"
+
+-- | An immutable copy of an instance, from which instances can be created.
+data SnapshotRef = SnapshotRef
+    { snBackend :: Text
+    , snHost :: SandboxHostId
+    , snName :: Text
+    -- ^ Only the backend reads it.
+    }
+    deriving (Show, Eq, Ord)
+
+instance ToJSON SnapshotRef where
+    toJSON r = Aeson.object ["backend" .= r.snBackend, "host" .= r.snHost, "name" .= r.snName]
+
+instance FromJSON SnapshotRef where
+    parseJSON = Aeson.withObject "SnapshotRef" $ \o -> SnapshotRef <$> o .: "backend" <*> o .: "host" <*> o .: "name"
+
+-- | What a backend says of an instance.
+data InstanceStatus = InstanceRunning | InstanceStopped | InstanceUnknown
+    deriving (Show, Eq)
+
+-- | The labels a backend put on an instance, for reconciliation (§8).
+data InstanceLabels = InstanceLabels
+    { ilSession :: Maybe Text
+    , ilStore :: Maybe Text
+    , ilHost :: Maybe Text
+    }
+    deriving (Show, Eq)
+
+-- | What a backend can do here, and why not when something is missing.
+data BackendSupport = BackendSupport
+    { bsAvailable :: Either Text ()
+    , bsSnapshotKinds :: [SnapshotKind]
+    , bsRootless :: Maybe Bool
+    , bsDetails :: [(Text, Text)]
+    }
+    deriving (Show, Eq)
+
+-- | One command to run inside an instance.
+data ExecRequest = ExecRequest
+    { erArgv :: [String]
+    , erEnv :: [(String, String)]
+    -- ^ Passed for this exec only (@podman exec --env@), never at create.
+    , erWorkdir :: Maybe FilePath
+    , erUser :: Maybe String
+    , erInteractive :: Bool
+    -- ^ Keep stdin open.
+    }
+    deriving (Show, Eq)
+
+plainExec :: [String] -> ExecRequest
+plainExec argv = ExecRequest argv [] Nothing Nothing True
+
+data SandboxError
+    = -- | The backend failed; the step and its message.
+      SandboxFailed Text Text
+    | -- | The cap on running instances is reached.
+      SandboxCapReached Int
+    | -- | The sandbox lives on another host (§4.1, §8).
+      SandboxElsewhere SandboxHostId
+    | -- | The disk quota of snapshots is reached.
+      SandboxQuotaReached Int
+    deriving (Show, Eq)
+
+sandboxErrorText :: SandboxError -> Text
+sandboxErrorText = \case
+    SandboxFailed step msg -> "sandbox_failed: " <> step <> ": " <> msg
+    SandboxCapReached n -> "sandbox_failed: the cap of " <> Text.pack (show n) <> " running session sandboxes on this host is reached (--session-sandbox-max-running)"
+    SandboxElsewhere h -> "sandbox_elsewhere: this session's sandbox lives on host " <> hostIdText h
+    SandboxQuotaReached n -> "sandbox_failed: snapshot: the disk quota of " <> Text.pack (show n) <> " MB for snapshots is reached (--session-sandbox-disk-quota-mb)"
+
+-- | A backend on one host (§4).
+data SandboxBackend = SandboxBackend
+    { sbName :: Text
+    , sbHost :: SandboxHostId
+    -- ^ The host this value drives. Always the local one for now.
+    , sbProbe :: IO BackendSupport
+    , sbCreate :: InstanceName -> SandboxSpec -> [(Text, Text)] -> Maybe SnapshotRef -> IO (Either SandboxError InstanceRef)
+    {- ^ From the spec's image, or from a snapshot, with these extra labels.
+    Does not start it.
+    -}
+    , sbStart :: InstanceRef -> IO (Either SandboxError ())
+    , sbStop :: InstanceRef -> IO (Either SandboxError ())
+    , sbRemove :: InstanceRef -> IO (Either SandboxError ())
+    , sbStatus :: InstanceRef -> IO InstanceStatus
+    , sbList :: IO [(InstanceRef, InstanceLabels)]
+    -- ^ Every instance this host created, for reconciliation (§8).
+    , sbSnapshot :: InstanceRef -> SnapshotKind -> SnapshotName -> IO (Either SandboxError (SnapshotRef, Maybe Integer))
+    -- ^ The snapshot and its size in bytes, when known.
+    , sbDropSnapshot :: SnapshotRef -> IO (Either SandboxError ())
+    , sbListSnapshots :: IO [SnapshotRef]
+    -- ^ Every snapshot this host took, for reconciliation.
+    , sbExec :: InstanceRef -> ExecRequest -> Launch
+    -- ^ The host command that runs this argv inside.
+    }
+
+{- | Backends by host (§4.1). Today the map has one entry: the machine the
+server runs on.
+-}
+data SandboxHosts = SandboxHosts
+    { shLocal :: SandboxHostId
+    , shBackend :: SandboxHostId -> Maybe SandboxBackend
+    }
+
+singleHost :: SandboxBackend -> SandboxHosts
+singleHost b = SandboxHosts b.sbHost (\h -> if h == b.sbHost then Just b else Nothing)
+
+{- | Where a session's run may happen. Only 'Here' and 'Elsewhere' are ever
+answered; 'Movable' is the room left for a snapshot store that can bring a
+snapshot to another host.
+-}
+data Placement = Here | Elsewhere SandboxHostId | Movable SnapshotRef
+    deriving (Show, Eq)
+
+-- | Where a snapshot store keeps a snapshot.
+data SnapshotLocation = SnapshotLocation
+    { slStore :: Text
+    , slWhere :: Text
+    }
+    deriving (Show, Eq)
+
+-- | Moving snapshots between hosts (§4.1). Only 'localSnapshots' is built.
+data SnapshotStore = SnapshotStore
+    { ssName :: Text
+    , ssPut :: SnapshotRef -> IO (Either SandboxError SnapshotLocation)
+    -- ^ Make a host's snapshot reachable from other hosts.
+    , ssFetch :: SnapshotLocation -> SnapshotRef -> SandboxHostId -> IO (Either SandboxError SnapshotRef)
+    -- ^ Bring it to a host, as a snapshot that host can start from.
+    , ssDrop :: SnapshotLocation -> IO (Either SandboxError ())
+    }
+
+{- | Snapshots stay on the host that took them: 'ssPut' does nothing,
+'ssFetch' succeeds on that host and fails with 'SandboxElsewhere' on any
+other.
+-}
+localSnapshots :: SnapshotStore
+localSnapshots =
+    SnapshotStore
+        { ssName = "local"
+        , ssPut = \ref -> pure (Right (SnapshotLocation "local" (hostIdText ref.snHost)))
+        , ssFetch = \loc ref h ->
+            pure $
+                if loc.slWhere == hostIdText h
+                    then Right ref
+                    else Left (SandboxElsewhere (SandboxHostId loc.slWhere))
+        , ssDrop = \_ -> pure (Right ())
+        }

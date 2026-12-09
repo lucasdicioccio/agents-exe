@@ -576,6 +576,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                       -- prompt_agent_* calls also run as real sessions when
                       -- the whole tree is under the runner.
                       SessionBase.ctxRunSubagent = Ctx.ctxRunSubagent ctx
+                    , SessionBase.ctxSessionSandbox = Ctx.ctxSessionSandbox ctx
                     , -- Phase 6 (@todos/session-mailbox.md@ §7): handed down the same way.
                       SessionBase.ctxWatchSession = Ctx.ctxWatchSession ctx
                     , SessionBase.ctxUnwatchSession = Ctx.ctxUnwatchSession ctx

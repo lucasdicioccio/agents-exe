@@ -251,6 +251,7 @@ buildAgent tracer deps role convId node = do
                 , ctxMailRouter = Nothing
                 , ctxSpawnSession = Nothing
                 , ctxRunSubagent = Nothing
+                , ctxSessionSandbox = Nothing
                 , ctxContinueAs = Nothing
                 , ctxWatchSession = Nothing
                 , ctxUnwatchSession = Nothing

@@ -90,8 +90,10 @@ import System.Agents.Tools.Bash (
     ScriptDescription (..),
     ScriptInfo (..),
     buildToolEnvironment,
+    inSessionSandbox,
     parseArgsForValue,
     parseEnvForValue,
+    prepareSandboxedLaunch,
  )
 import System.Agents.Tools.Context (ToolExecutionContext (..))
 import System.Agents.Tools.ScriptProcess (
@@ -122,7 +124,6 @@ import System.Agents.Tools.ScriptRuntime (
     ScriptRuntime (..),
     ToolRuntimeConfig,
     cancelSignal,
-    prepareLaunch,
     startTimeoutMicros,
     stopGraceMicros,
  )
@@ -295,13 +296,13 @@ startService opts cfg registry@(ProcessRegistry regVar) toolName script ctx val 
                 envArgs = either (const []) id (parseEnvForValue script val)
                 mRuntime = scriptRuntimeOf script.scriptInfo
             baseEnv <- buildToolEnvironment (Just ctx) <$> getEnvironment
+            let toProcess :: Launch -> CreateProcess
+                toProcess l = (proc l.launchCommand l.launchArgs){env = Just l.launchEnv, cwd = l.launchCwd}
             prepared <- case mRuntime of
-                Nothing -> pure (Right ((proc path args){env = Just (envArgs ++ baseEnv)}))
-                Just rt -> do
-                    launched <- prepareLaunch cfg path rt args baseEnv envArgs
-                    pure $ case launched of
-                        Left problem -> Left (ScriptRuntimeError path problem)
-                        Right l -> Right ((proc l.launchCommand l.launchArgs){env = Just l.launchEnv, cwd = l.launchCwd})
+                Nothing -> do
+                    wrapped <- inSessionSandbox (Just ctx) path (Launch path args (envArgs ++ baseEnv) Nothing)
+                    pure (toProcess <$> wrapped)
+                Just rt -> fmap toProcess <$> prepareSandboxedLaunch cfg (Just ctx) path rt args baseEnv envArgs
             case prepared of
                 Left err -> pure (Left err)
                 Right process -> do
