@@ -318,5 +318,6 @@ clusterHost cluster me complete = do
             , hostTracer = silent
             , hostStreamTokens = False
             , hostProcessParams = mempty
+            , hostSandbox = Nothing
             , hostLiveSessionTtl = 15 * 60
             }
