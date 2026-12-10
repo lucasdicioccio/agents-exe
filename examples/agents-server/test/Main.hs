@@ -48,6 +48,7 @@ import AgentsServer.Api
 import AgentsServer.Auth (authTokensFromList, authenticate, bearerToken, loadAuthTokens, tokenDigest)
 import AgentsServer.Log (silentLogger)
 import AgentsServer.Server (ServerOptions (..), agentsServerOptions, runServer)
+import MarkdownTests (markdownTests)
 import Control.Exception (IOException, SomeException, finally, try)
 import qualified Options.Applicative as Options
 import qualified System.Agents.Tools.ScriptRuntime as ScriptRuntime
@@ -106,6 +107,7 @@ main =
             , testCase "POST /v1/sessions/:id/continue: a new frame in place, the archive hidden, read-only and forkable" continueRouteTest
             , testCase "named sessions: named on create, renamed and cleared, kept by runs, refused when invalid" renameRouteTest
             , testCase "named sessions: only the owner renames, never a session token, never an archive" renameAuthTest
+            , markdownTests
             ]
 
 -------------------------------------------------------------------------------
@@ -1699,11 +1701,17 @@ uiPageTest = do
             , "function growPrompt()"
             , -- an agent's markdown: pipe tables and code blocks, drawn from
               -- nodes and scrolling sideways when wide
-              "function markdown(text)"
+              "function markdown(text, depth)"
             , "d.appendChild(markdown(r.responseText || ''))"
             , "box.className = 'md-table'"
             , ".md-table{margin:8px 0;max-width:100%;overflow-x:auto}"
             , ".msg pre{margin:8px 0;padding:10px 12px;overflow-x:auto;"
+            , -- and lists, headings, quotes, rules and links (drawn by the
+              -- renderer MarkdownTests runs)
+              "function mdList(lines, i, depth)"
+            , ".msg blockquote{"
+            , ".msg ul,.msg ol{padding-left:1.25em}"
+            , "a.setAttribute('rel', 'noopener noreferrer');"
             ]
         -- The script's statements are balanced: a cheap guard against a
         -- literal cut short in the Haskell source.

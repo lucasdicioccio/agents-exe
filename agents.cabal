@@ -584,6 +584,7 @@ test-suite agents-server-tests
     type:             exitcode-stdio-1.0
     hs-source-dirs:   examples/agents-server/test
     main-is:          Main.hs
+    other-modules:    MarkdownTests
     ghc-options:      -threaded
     build-depends:    base >=4.20,
                       agents-lib,
@@ -598,6 +599,7 @@ test-suite agents-server-tests
                       http-types,
                       network,
                       optparse-applicative,
+                      process,
                       tasty,
                       tasty-hunit,
                       temporary,
