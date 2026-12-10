@@ -421,6 +421,14 @@ handleNormalEvent tracer ev = do
                 resetQuitConfirmation
                 handleOpenArchive
         VtyEvent vtyEv
+            | matchesEvent keymap EventBudgetRetry vtyEv -> do
+                resetQuitConfirmation
+                handleBudgetDecision False
+        VtyEvent vtyEv
+            | matchesEvent keymap EventBudgetUnreserved vtyEv -> do
+                resetQuitConfirmation
+                handleBudgetDecision True
+        VtyEvent vtyEv
             | matchesEvent keymap EventAttachFile vtyEv -> do
                 resetQuitConfirmation
                 openFilePathDialog

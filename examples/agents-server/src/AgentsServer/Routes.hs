@@ -207,6 +207,16 @@ type SessionsAPI =
                                 :> "continue"
                                 :> ReqBody '[JSON] ContinueBody
                                 :> Post '[JSON] SessionMetaBody
+                            :<|> Summary "Decide about a run the budget paused"
+                                :> Description
+                                    "The answer to a budget.refused event with needs_decision, for a run its agent's \
+                                    \budget paused under onRefused ask: retry asks the budget again (a run starts), \
+                                    \unreserved runs the next turns completions unreserved (reporting only, the caller \
+                                    \recorded as the author), stop leaves the session paused. 409 \
+                                    \budget_not_configured on a server without buckette."
+                                :> "budget-decision"
+                                :> ReqBody '[JSON] BudgetDecisionBody
+                                :> Post '[JSON] SessionMetaBody
                        )
            )
 

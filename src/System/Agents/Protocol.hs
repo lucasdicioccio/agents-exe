@@ -59,6 +59,7 @@ module System.Agents.Protocol (
     Reply (..),
 ) where
 
+import System.Agents.Budget.Types (Decision (..))
 import Data.Aeson ((.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -150,6 +151,7 @@ eventKind = \case
     SessionContinued{} -> "session.continued"
     CompactionSkipped{} -> "compaction.skipped"
     SandboxChanged k _ -> "sandbox." <> k
+    BudgetEvent k _ -> "budget." <> k
 
 {- | The body of an 'Event'. Every constructor that used to carry a
 'SessionId' (the old @SessionEvent@) no longer does: it is 'evSession'
@@ -219,6 +221,13 @@ data EventBody
       host id (@host@).
       -}
       SandboxChanged Text Aeson.Object
+    | {- | The session's budget did something a client should know
+      (@todos/buckette-integration.md@ §4.4): the event's name after
+      @budget.@ (@refused@: a run was stopped or paused by the budget, with
+      @reason@, @message@ and, for @ask@, @needs_decision@; @decision@: a
+      decision was taken) and its fields.
+      -}
+      BudgetEvent Text Aeson.Object
     deriving (Show, Eq)
 
 instance Aeson.ToJSON Event where
@@ -274,6 +283,7 @@ bodyPairs = \case
         ["archive" .= archive, "from_agent" .= fromAgent, "to_agent" .= toAgent, "reason" .= reason]
     CompactionSkipped msg -> ["message" .= msg]
     SandboxChanged _ fields -> [(k, v) | (k, v) <- KeyMap.toList fields]
+    BudgetEvent _ fields -> [(k, v) | (k, v) <- KeyMap.toList fields]
   where
     metaPairs meta = case Aeson.toJSON meta of
         Aeson.Object o -> KeyMap.toList o
@@ -302,6 +312,7 @@ bodyFromKindAndObject kind o = case kind of
     "session.continued" -> SessionContinued <$> o .: "archive" <*> o .:? "from_agent" <*> o .:? "to_agent" <*> o .: "reason"
     "compaction.skipped" -> CompactionSkipped <$> o .: "message"
     _ | Just k <- Text.stripPrefix "sandbox." kind -> pure (SandboxChanged k (KeyMap.filterWithKey (\key _ -> key `notElem` ["kind", "seq", "session_id", "owner"]) o))
+    _ | Just k <- Text.stripPrefix "budget." kind -> pure (BudgetEvent k (KeyMap.filterWithKey (\key _ -> key `notElem` ["kind", "seq", "session_id", "owner"]) o))
     other -> fail ("unknown event kind: " <> Text.unpack other)
 
 -------------------------------------------------------------------------------
@@ -440,6 +451,8 @@ data RunnerError
       does not happen on the host instead.
       -}
       SandboxUnavailable Text Text
+    | -- | A budget decision for a process without buckette configuration.
+      BudgetNotConfigured SessionId
     | {- | A 'RunnerClient' helper ('System.Agents.Host.Client') got a
       'Reply' of the wrong shape for the 'Command' it sent -- a bug in the
       dispatch table ('inProcessClient'\/a future @httpClient@), not
@@ -478,6 +491,7 @@ runnerErrorCode = \case
     SessionArchived _ -> "archived"
     ContinueRefused _ -> "continue_refused"
     SandboxUnavailable code _ -> code
+    BudgetNotConfigured _ -> "budget_not_configured"
     UnexpectedReply -> "unexpected_reply"
     TransportError _ -> "transport_error"
 
@@ -505,6 +519,7 @@ runnerErrorMessage = \case
         "session " <> showId sid <> " is an archive (the turns a tail call or a compaction replaced): it is read-only, fork it to continue from it"
     ContinueRefused why -> why
     SandboxUnavailable _ msg -> msg
+    BudgetNotConfigured sid -> "session " <> showId sid <> ": this server has no buckette configuration, so there is no budget to decide about"
     UnexpectedReply -> "the runner answered with a reply of the wrong shape for this command"
     TransportError msg -> msg
   where
@@ -557,6 +572,7 @@ runnerErrorFromKnownCode code msg = case code of
     "continue_refused" -> Just (ContinueRefused msg)
     "sandbox_failed" -> Just (SandboxUnavailable code msg)
     "sandbox_elsewhere" -> Just (SandboxUnavailable code msg)
+    "budget_not_configured" -> Just (BudgetNotConfigured placeholderSessionId)
     "unexpected_reply" -> Just UnexpectedReply
     "transport_error" -> Just (TransportError msg)
     _ -> Nothing
@@ -896,6 +912,10 @@ data Command
       compacted.
       -}
       ContinueSession SessionId ContinueParams
+    | {- | A decision about a run the budget paused under @onRefused: ask@
+      (@todos/buckette-integration.md@ §4.4).
+      -}
+      DecideBudget SessionId Decision
     | ListSessions SessionQuery
     | GetSession SessionId
     | ListAgents
@@ -934,6 +954,7 @@ commandTag = \case
     ListMail{} -> "list_mail"
     ForkSession{} -> "fork_session"
     ContinueSession{} -> "continue_session"
+    DecideBudget{} -> "decide_budget"
     ListSessions{} -> "list_sessions"
     GetSession{} -> "get_session"
     ListAgents -> "list_agents"
@@ -965,6 +986,7 @@ commandPairs = \case
     ForkSession sid atTurn newAgent -> ["session_id" .= sid, "at_turn" .= atTurn, "agent" .= newAgent]
     ContinueSession sid params ->
         ["session_id" .= sid, "agent" .= params.cnAgent, "prompt" .= params.cnPrompt, "params" .= params.cnParams, "compact" .= params.cnCompact]
+    DecideBudget sid decision -> ["session_id" .= sid, "decision" .= decision]
     ListSessions query -> ["query" .= query]
     GetSession sid -> ["session_id" .= sid]
     ListAgents -> []
@@ -993,6 +1015,7 @@ instance Aeson.FromJSON Command where
                 ContinueSession
                     <$> o .: "session_id"
                     <*> (ContinueParams <$> o .:? "agent" <*> o .:? "prompt" <*> paramsField o <*> (maybe False id <$> o .:? "compact"))
+            "decide_budget" -> DecideBudget <$> o .: "session_id" <*> o .: "decision"
             "list_sessions" -> ListSessions <$> o .: "query"
             "get_session" -> GetSession <$> o .: "session_id"
             "list_agents" -> pure ListAgents

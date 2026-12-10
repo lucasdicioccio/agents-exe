@@ -51,7 +51,7 @@ module System.Agents.OneShot (
 import Control.Concurrent.Async (Async, async, cancel)
 import qualified Control.Applicative as Applicative
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, retry)
-import Control.Exception (Exception, SomeAsyncException, SomeException, displayException, finally, fromException, throwIO, try)
+import Control.Exception (Exception, SomeAsyncException, SomeException, catch, displayException, finally, fromException, onException, throwIO, try)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUIDv4
@@ -101,6 +101,10 @@ import System.Agents.Session.Continue
 import System.Agents.Session.Async.Engine (shutdownAsyncEngine)
 import System.Agents.SessionStore (SessionStore)
 import qualified System.Agents.SessionStore as SessionStore
+import System.Agents.Budget.Agents (checkBudgetNeeds)
+import System.Agents.AgentFactory (budgetSessionKey)
+import System.Agents.Budget.Run (BudgetRefused (..), getBudgetEnv)
+import qualified System.Agents.Budget.Run as Budget
 import System.Agents.Host (SandboxNeeds (..), checkSandboxNeeds, nodeSandboxNeeds)
 import System.Agents.SessionSandbox.Backend (sandboxErrorText)
 import System.Agents.SessionSandbox.Manager (SandboxManager (..))
@@ -110,7 +114,7 @@ import System.Agents.SessionSandbox.Spec (SandboxMount (..), SandboxSpec (..), S
 import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxStore (..))
 import System.Agents.Tools.ScriptRuntime (getToolRuntimeConfig)
 import Control.Monad (void)
-import System.Exit (exitFailure)
+import System.Exit (ExitCode (..), exitFailure, exitWith)
 
 -- Re-export session storage combinators
 import System.Agents.Combinators.StoreSessionProgress (
@@ -230,17 +234,25 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
 
     config.onSessionProgress convId (SessionStarted session0)
     -- The agent returns the final session as part of its stop result.
-    result <- runRootSession frameEnv agentWithQuery session0 `finally` for_ config.runSandbox (\mgr -> runSandboxAfter mgr sid latest config.extraSavePath)
+    -- @todos/buckette-integration.md@ §4.3: the run's hold is settled
+    -- however the run ends; a refusal that stopped it is rethrown after.
+    let settleBudget why = getBudgetEnv >>= maybe (pure Nothing) (\env -> Budget.endRun env (budgetSessionKey convId) why)
+    result <-
+        ( runRootSession frameEnv agentWithQuery session0 `finally` for_ config.runSandbox (\mgr -> runSandboxAfter mgr sid latest config.extraSavePath)
+        )
+            `catch` (\(e :: BudgetRefused) -> settleBudget "refused" >> throwIO e)
+            `onException` settleBudget "failed"
+    stopped <- settleBudget "idle"
     case result of
         Left (llmTurn, finalSession) -> do
             config.onSessionProgress convId (SessionCompleted finalSession)
-            pure $ OneShotResult $ extractResponseText llmTurn.llmResponse
+            pure $ OneShotResult (extractResponseText llmTurn.llmResponse) stopped
         Right pausedSession -> do
             config.onSessionProgress convId (SessionUpdated pausedSession)
             -- Also store under the session id, which the durable 'session'
             -- commands use to find it.
             SessionStore.storeSession store (SessionStore.sessionIdToConversationId pausedSession.sessionId) pausedSession
-            pure $ OneShotResult $ pausedReport pausedSession
+            pure $ OneShotResult (pausedReport pausedSession) stopped
 
 -- | The session a progress report carries.
 progressSession :: SessionProgress -> Maybe Session
@@ -579,23 +591,38 @@ mainOneShotTextWithThinking tracer store mPath mSession thinkingOut mediaAttachs
                 -- @todos/session-sandbox.md@ §3: an agent with a sessionSandbox
                 -- needs --session-sandbox, and an image the operator allows
                 toolRuntime <- getToolRuntimeConfig
-                refusals <- checkSandboxNeeds mSandbox toolRuntime node
+                refusals <- (<>) <$> checkSandboxNeeds mSandbox toolRuntime node <*> checkBudgetNeeds node
                 if not (null refusals)
                     then do
                         mapM_ (Text.hPutStrLn stderr) refusals
                         exitFailure
                     else do
-                        outcome <- try (runOneShotWithConfig store config convId tracer (apiKeys props) node query)
+                        outcome <- try (try (runOneShotWithConfig store config convId tracer (apiKeys props) node query))
                         case outcome of
                             Left (RunSandboxFailed why) -> Text.hPutStrLn stderr why >> exitFailure
-                            Right (OneShotResult result) -> Text.putStrLn result
+                            -- §4.4: a run the budget refused exits 75
+                            -- (EX_TEMPFAIL) with the reason and the ETA, so a
+                            -- cron job or a workflow engine can reschedule.
+                            Right (Left (BudgetRefused refusal)) -> budgetExit refusal
+                            Right (Right (OneShotResult result stopped)) -> do
+                                Text.putStrLn result
+                                for_ stopped budgetExit
 
 data SessionLoadingFailed = SessionLoadingFailed FilePath
     deriving (Show)
 instance Exception SessionLoadingFailed
 
 -- | Stopping result type that carries the final response text.
-newtype OneShotResult = OneShotResult Text
+data OneShotResult = OneShotResult Text (Maybe Budget.Refusal)
+    -- ^ The answer, and the budget refusal that ended the run, if one did (a @degrade@ wrap-up).
+
+{- | The end of a one-shot run the budget stopped
+(@todos/buckette-integration.md@ §4.4, Q7): the reason on stderr, exit 75.
+-}
+budgetExit :: Budget.Refusal -> IO ()
+budgetExit refusal = do
+    Text.hPutStrLn stderr (Budget.refusalMessage refusal)
+    exitWith (ExitFailure 75)
 
 -- | Extract text from an LLM response.
 extractResponseText :: LlmResponse -> Text

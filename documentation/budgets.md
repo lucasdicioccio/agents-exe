@@ -1,0 +1,226 @@
+# Budgets (buckette)
+
+A fleet of agents can spend from one budget held by
+[buckette](https://buckette.co): every LLM completion is reported to a
+bucket, and a run can be made to **reserve** what it may spend before it
+starts, so a fleet is paced by its allowance instead of finding out at the
+end of the month.
+
+Everything here is **optional and off by default**. Without a `buckette`
+configuration no budget code runs, and nothing changes for agents without a
+`budget` field. The design is `todos/buckette-integration.md`; this page is
+how to use what is built (delivery 1: configuration, reporting, run
+reservations, waiting, `ask` and `degrade`, `check --probe`). Tool budgets,
+sub-agent delegation and the `budget` command are later deliveries.
+
+## Setting up (once per fleet)
+
+1. **A tenant.** On buckette's console, with a person approving: create a
+   tenant on a plan. Keep its URL (`https://<...>.api.buckette.co`): it is
+   `buckette.url` below. The admin key it gives is for setup only.
+2. **The fleet bucket**, with the admin key: `POST /buckets` with its
+   dimensions (`tokens`, `usd`, ...). Start them in `Reporting` mode, which
+   never refuses, to watch a fleet before pacing it; switch the dimensions
+   you want to pace to `Locking` later. Give the bucket a reservation policy
+   (`PATCH /buckets/:id` `{"pbrReservationPolicy": {"default_ttl_seconds":
+   900, "max_ttl_seconds": 3600}}`) so a crashed run's hold frees itself,
+   and, when runs of different importance share it, its classes
+   (`PUT /buckets/:id/class-config`, see "Classes" below).
+3. **The run-time key**: `POST /api-keys` with `ScopeConsume` and
+   `ScopeRead` only, confined to the bucket (`cakreBucketId`), and limited
+   to the classes this machine may spend as (`cakreClasses`). Put it in the
+   `--api-keys` file under an id of your choice; never give agents-exe the
+   admin key.
+4. Point agents-exe at it (next section) and run `agents-exe check --probe`.
+
+## The process: `buckette`
+
+In `agents-exe.cfg.json`:
+
+```json
+{
+  "buckette": {
+    "url": "https://euw1-xxxx.api.buckette.co",
+    "key": {"tag": "ApiKey", "contents": "buckette"},
+    "bucket": "5f0c...",
+    "class": "batch",
+    "agentClasses": {"re-index": "backfill"},
+    "labels": {"fleet": "nightly"},
+    "onUnreachable": "closed",
+    "timeoutMs": 5000,
+    "retries": 2
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `url` | The tenant's URL. With `key`, it turns budgets on. |
+| `key` | Where the key is: `{"tag": "ApiKey", "contents": "<id in the --api-keys file>"}` (the usual way), `FileSystem`, `EnvVar` or `Command`. An inline value (`Given`) is refused. |
+| `bucket` | The bucket of agents whose `budget` names none. |
+| `class` | The class this process's runs spend as. |
+| `agentClasses` | A class per agent slug, for the agents that differ. |
+| `labels` | Added to the metadata of every request (who spent it). |
+| `onUnreachable` | `closed` (default): a run that must reserve does not start while buckette cannot be reached. `open`: it runs unreserved, and its usage is reported when buckette is back. |
+| `timeoutMs`, `retries` | Per request (5000 and 2 by default). Only unreachable answers are retried. |
+
+The same as flags, which win over the file, global to the process (before
+the command) and accepted by `agents-server` too: `--buckette-url URL`,
+`--buckette-key ID`, `--budget-bucket BUCKET`, `--budget-class CLASS`,
+`--agent-class SLUG=CLASS` (repeatable), `--budget-on-unreachable
+open|closed`, `--budget-dry-run`, `--no-budget`.
+
+* `--no-budget` runs agents that have a `budget` without it: nothing is
+  reported or reserved (traced as `budget.disabled`). Without it, an agent
+  with a `budget` on a process with no buckette configuration **does not
+  load**.
+* `--budget-dry-run` reports as usual but reserves nothing and refuses
+  nothing: each run asks `/check` for its hold and traces
+  `budget.would_refuse` when it would have been refused. Use it before
+  switching a fleet to `reserve`.
+
+The key never appears in logs, traces, session files or tool environments.
+
+## The agent: `budget`
+
+```json
+{
+  "slug": "nightly-digest",
+  "budget": {
+    "mode": "reserve",
+    "bucket": {"id": "5f0c..."},
+    "report": {
+      "turns": "turns",
+      "tokens": {"total": "tokens"},
+      "cost": {"dimension": "usd", "perMillion": {"prompt": 3, "completion": 15}},
+      "metadata": {"team": "search"}
+    },
+    "run": {
+      "hold": {"tokens": 200000},
+      "grow": {"tokens": 100000},
+      "max": {"tokens": 1000000},
+      "ttlSeconds": 900,
+      "wrapUp": {"tokens": 20000},
+      "onRefused": {"atStart": "stop", "midRun": "degrade", "waitSeconds": 600}
+    }
+  }
+}
+```
+
+An agent file carries **no class**: a `class` key is a load error. The
+class is the process's choice (`class`, `agentClasses`, `--agent-class`).
+
+### `mode: "report"` (the default)
+
+After each completion, what the provider says it used is reported to the
+bucket (`consume`, `Partial`), in the background: a run never waits for it
+and is never refused. `report` maps usage to the bucket's dimensions:
+
+* `turns`: a dimension counting one per completion.
+* `tokens`: provider usage fields (`prompt`, `completion`, `total`,
+  `cached`, `thinking`) to dimensions.
+* `cost`: money, per million tokens of each field, into one dimension.
+* `metadata`: added to each report, with `agent`, `session`, `model` and
+  the process's `labels`.
+
+A provider that returns no usage is counted from the bytes (four to a
+token) and the report is flagged `estimated`. What a `Locking` dimension
+cannot take is traced `budget.overrun`.
+
+### `mode: "reserve"`
+
+A run (from a message to the model's final answer) **holds** `run.hold`
+before its first completion. Completions are counted against the hold
+locally; when the next one would not fit (the last one plus a quarter), the
+hold **grows** by at least `grow`, never beyond `max`. The hold is
+refreshed at half its `ttlSeconds`. When the run ends, however it ends, the
+hold is **settled**: what was used is committed, the rest goes back.
+Dimensions the report maps but the hold does not are reported per
+completion as in `report` mode.
+
+After a restart, a session's run finds its hold again (by the hold's
+`session` metadata) instead of taking another.
+
+### When the budget says no
+
+A refusal is either **`budget_exhausted`** (the allowance does not have it)
+or **`budget_protected`** (it has it, but a class floor keeps it for more
+important work: the system working as meant). First, `waitSeconds`: the
+run retries until then, sleeping until buckette's ETA when it gives one.
+Then:
+
+| `onRefused` | At the start (`atStart`) | During the run (`midRun`) |
+|---|---|---|
+| `stop` (default) | The run does not start. | The run stops before its next completion. |
+| `ask` | As `stop`, and the client is asked to decide (below). | Same. |
+| `degrade` | Not allowed. | One last completion with no tools and a note asking for a final answer, paid by `wrapUp`; then the run stops. Needs `wrapUp`. |
+
+A stopped run leaves its session **paused** with the reason as its status
+detail (`budget_exhausted: ... (tokens short by 1200); retry possible in
+3600s`); resuming it asks again. `agents-exe run` prints the reason and
+exits **75** (`EX_TEMPFAIL`): a cron job can reschedule on it.
+
+When buckette cannot be reached, `onUnreachable` decides (per agent with
+`run.onUnreachable`, else the process's): `closed` waits up to
+`waitSeconds` then stops with `budget_unreachable`; `open` runs unreserved.
+A bad key, a missing bucket or a class the key may not use is a
+configuration error (`budget_config_error`), never a shortfall.
+
+### Deciding (`ask`)
+
+The server emits `budget.refused` with `needs_decision: true` (and
+`reason`, `message`, `shortfall`, `eta_seconds`). Answer with:
+
+```
+POST /v1/sessions/:id/budget-decision
+{"decision": "retry"}                     # ask the budget again (a run starts)
+{"decision": "unreserved", "turns": 5}    # the next 5 completions run unreserved, reported only
+{"decision": "stop"}                      # stay paused
+```
+
+The decision and its author are traced (`budget.decision`) and emitted as
+an event. In the TUI the status bar shows the refusal; `M-g` retries and
+`M-u` runs unreserved for the number of completions written in the editor
+(1 by default). A one-shot run has nobody to ask: `ask` is `stop` there.
+
+## Classes
+
+Runs of different importance share a bucket through **classes** declared
+on it: a class with a floor may only spend what leaves the bucket above
+that floor, so interactive work keeps a reserve that batch work cannot
+take.
+
+```
+PUT /buckets/:id/class-config
+{"classes": {"interactive": {}, "batch": {"tokens": {"floor": 400000, "release": "none"}}},
+ "default_class": "interactive"}
+```
+
+The process names its class (`class`, `agentClasses`, `--agent-class`) on
+every request. A key limited to classes (`cakreClasses`) is the one source
+of truth: buckette refuses a class the key does not allow. A refusal a
+floor caused is `budget_protected`, not `budget_exhausted`.
+
+## Checking
+
+`agents-exe check` validates every `budget` (a reserve budget needs a
+hold; held dimensions must be reported; `wrapUp` is less than the hold;
+`max` is at least the hold; ...) and fails when budgeted agents load on a
+process without buckette configuration.
+
+`agents-exe check --probe` asks the tenant, spending nothing: reachable,
+the key's scopes (a warning for an admin key, for a key not confined to a
+bucket, for a key with no class limit), each configured class, and each
+agent's bucket: its dimensions, `reserve` on a `Reporting` dimension or
+`report` on a `Locking` one, the classes it declares, floors without a
+schedule, a missing reservation policy. An error exits 2. With `--json`
+the output is `{"tools": [...], "budgets": [...]}`.
+
+## Traces
+
+With `--log-json-file`, each budget action is a JSON line with an `event`:
+`budget.reported`, `budget.overrun`, `budget.reserved`, `budget.grown`,
+`budget.refreshed`, `budget.refused`, `budget.waiting`, `budget.settled`,
+`budget.unreserved`, `budget.unreachable`, `budget.config_error`,
+`budget.report_dropped`, `budget.would_refuse`, `budget.decision`,
+`budget.disabled`. `agents-server` logs them as log lines of that kind.

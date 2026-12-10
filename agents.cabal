@@ -44,6 +44,15 @@ library agents-lib
                     , System.Agents.AgentTree.Trace
                     , System.Agents.ApiKeys
                     , System.Agents.Base
+                    , System.Agents.Budget.Agents
+                    , System.Agents.Budget.Http
+                    , System.Agents.Budget.Ledger
+                    , System.Agents.Budget.Memory
+                    , System.Agents.Budget.Options
+                    , System.Agents.Budget.Probe
+                    , System.Agents.Budget.Run
+                    , System.Agents.Budget.Trace
+                    , System.Agents.Budget.Types
                     , System.Agents.CLI.Aliases
                     , System.Agents.CLI.Base
                     , System.Agents.CLI.Check
@@ -560,6 +569,7 @@ executable agents-server
                       agents-lib,
                       agents-server-internal,
                       aeson,
+                      prodapi,
                       optparse-applicative
     hs-source-dirs:   examples/agents-server/app
     default-language: Haskell2010
@@ -660,6 +670,7 @@ test-suite agents-tests
                     , SessionMetadataTests
                     , SessionPrintTests
                     , SkillsTests
+                    , BudgetTests
                     , SpectateTests
                     , ToolNotFoundTests
                     , ToolPortalTests

@@ -49,6 +49,7 @@ module System.Agents.Host (
     setStoredNodeRetirement,
 ) where
 
+import System.Agents.Budget.Agents (checkBudgetNeeds)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO, writeTVar)
 import Control.Exception (Exception, IOException, throwIO, try)
@@ -335,7 +336,7 @@ withHostStores cfg stores tracer action = do
                     pure (Just mgr)
     toolRuntime <- getToolRuntimeConfig
     let sandboxRefusals :: OSAgentNode -> IO [Text]
-        sandboxRefusals = checkSandboxNeeds sandboxManager toolRuntime
+        sandboxRefusals node = (<>) <$> checkSandboxNeeds sandboxManager toolRuntime node <*> checkBudgetNeeds node
     let rootDeps =
             (defaultAgentDeps keys)
                 { adContinuationStore = Just store

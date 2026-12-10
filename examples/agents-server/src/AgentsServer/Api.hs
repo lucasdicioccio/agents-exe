@@ -154,6 +154,7 @@ fromRunnerError e = ApiError (statusFor (runnerErrorCode e)) (runnerErrorCode e)
         "continue_refused" -> status422
         "sandbox_failed" -> status503
         "sandbox_elsewhere" -> status409
+        "budget_not_configured" -> status409
         _ -> status500
 
 {- | On an existing session a missing required parameter is a conflict with
@@ -269,6 +270,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
     ("PUT", ["v1", "sessions", sid, "params"]) -> withSession sid (paramsPutH env req)
     ("POST", ["v1", "sessions", sid, "fork"]) -> withSession sid (forkH env req caller)
     ("POST", ["v1", "sessions", sid, "continue"]) -> withSession sid (continueH env req)
+    ("POST", ["v1", "sessions", sid, "budget-decision"]) -> withSession sid (budgetDecisionH env req caller)
     ("GET", ["v1", "sessions", sid, "sandbox"]) -> withSession sid (sandboxGetH env)
     ("POST", ["v1", "sessions", sid, "sandbox", "stop"]) -> withSession sid (sandboxStopH env)
     ("POST", ["v1", "sessions", sid, "sandbox", "snapshot"]) -> withSession sid (sandboxSnapshotH env req)
@@ -294,7 +296,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
         ["v1", "sessions"] -> True
         ["v1", "sessions", _, "name"] -> True
         ["v1", "sessions", _] -> True
-        ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "events", "params", "token", "sandbox"]
+        ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "budget-decision", "events", "params", "token", "sandbox"]
         ["v1", "sessions", _, "sandbox", action] -> action `elem` ["stop", "snapshot"]
         ["v1", "events"] -> True
         ["v1", "continuations", _] -> True
@@ -707,6 +709,21 @@ continueH env req sid = do
     request <- parseBody body $ \o ->
         ContinueParams <$> o .:? "agent" <*> o .:? "prompt" <*> paramsField o <*> (fromMaybe False <$> o .:? "compact")
     json status200 <$> orThrow (continueSession env.envRunner sid request)
+
+{- | @POST /v1/sessions/:id/budget-decision@ (@todos/buckette-integration.md@
+§4.4): the answer to a @budget.refused@ event with @needs_decision@, for a
+run the budget paused under @onRefused: ask@. @{"decision": "retry"}@ asks
+the budget again (a run starts), @{"decision": "unreserved", "turns": N}@
+runs the next N completions unreserved (reporting only, the caller recorded
+as the author), @{"decision": "stop"}@ leaves the session paused. Answers
+the session's metadata; 409 @budget_not_configured@ on a server without
+buckette.
+-}
+budgetDecisionH :: ServerEnv -> Request -> Caller -> SessionId -> IO Response
+budgetDecisionH env req (Caller owner) sid = do
+    body <- jsonBodyOrEmpty req
+    decision <- parseBody body (Aeson.parseJSON . Aeson.Object)
+    json status200 <$> orThrow (decideBudget env.envRunner sid owner decision)
 
 {- | @GET /v1/sessions/:id/sandbox@ (@todos/session-sandbox.md@ §10): the
 session's sandbox record (without host paths), its snapshots, disk use and

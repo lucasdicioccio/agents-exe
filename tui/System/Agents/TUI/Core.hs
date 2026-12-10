@@ -363,6 +363,20 @@ bridgeRunnerEvents client chan sub = loop
              in do
                     withConvId ev (\c -> AppEvent_SandboxState c state)
                     writeBChan chan (AppEvent_ShowStatus level ("Sandbox " <> kind <> detail))
+        -- @todos/buckette-integration.md@ §4.4: the budget stopped or paused a run.
+        Protocol.BudgetEvent kind fields ->
+            let textField k = case KeyMap.lookup k fields of
+                    Just (Aeson.String t) -> Just t
+                    _ -> Nothing
+                asks = KeyMap.lookup "needs_decision" fields == Just (Aeson.Bool True)
+             in case kind of
+                    "refused" ->
+                        writeBChan chan $
+                            AppEvent_ShowStatus StatusWarning $
+                                "Budget: "
+                                    <> fromMaybe "refused" (textField "message")
+                                    <> (if asks then " (M-g: ask again, M-u: run unreserved)" else "")
+                    _ -> pure ()
         Protocol.TextDelta _ -> pure ()
         Protocol.ToolCallStarted{} -> pure ()
         Protocol.ToolCallCompleted{} -> pure ()

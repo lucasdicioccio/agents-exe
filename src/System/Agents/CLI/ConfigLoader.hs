@@ -41,6 +41,7 @@ module System.Agents.CLI.ConfigLoader (
     defaultServerDatabasePath,
 ) where
 
+import System.Agents.Budget.Types (BucketteConfig)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Aeson.Key
 import qualified Data.Aeson.KeyMap as Aeson.KeyMap
@@ -164,6 +165,9 @@ data AgentsExeConfig = AgentsExeConfig
     , cfgTramajLibraries :: [FilePath]
     -- ^ Directories of @.tramaj@ libraries for agent templates, each file a
     -- library named after it.
+    , cfgBuckette :: Maybe BucketteConfig
+    -- ^ @todos/buckette-integration.md@ §2.2: where buckette is, the key, the
+    -- default bucket and the classes. Absent: no budget code runs.
     }
     deriving (Show, Generic)
 
@@ -180,6 +184,7 @@ instance Aeson.FromJSON AgentsExeConfig where
             <*> v Aeson..:? "keymap"
             <*> v Aeson..:? "sessions"
             <*> v Aeson..:? "tramajLibraries" Aeson..!= []
+            <*> v Aeson..:? "buckette"
 
 -- | Locate the agents-exe.cfg.json by traversing up the directory tree
 locateAgentsExeConfig :: IO (Maybe FilePath)
@@ -218,6 +223,8 @@ data ResolvedConfig = ResolvedConfig
     , rcTemplateLibraries :: FileLoader.TemplateLibraries
     -- ^ The libraries a @.tramaj@ agent file may import: the files under
     -- each @tramajLibraries@ directory, over the standard library.
+    , rcBuckette :: Maybe BucketteConfig
+    -- ^ The @buckette@ block, before the flags are laid over it.
     }
 
 {- | Locate and load @agents-exe.cfg.json@ (see 'locateAgentsExeConfig'), or
@@ -267,6 +274,7 @@ loadAgentsExeConfig defaultConfigDir = do
                         obj.cfgSelfDescribeDescription
                         obj.cfgKeymapPath
                         libraries
+                        obj.cfgBuckette
 
     initWithoutAgentsExeConfig :: FilePath -> IO ResolvedConfig
     initWithoutAgentsExeConfig pconfigdir = do
@@ -291,6 +299,7 @@ loadAgentsExeConfig defaultConfigDir = do
                 Nothing
                 Nothing
                 FileLoader.standardLibraries
+                Nothing
 
 -------------------------------------------------------------------------------
 -- Agent file resolution

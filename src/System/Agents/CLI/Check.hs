@@ -28,6 +28,11 @@ module System.Agents.CLI.Check (
 
 import Control.Concurrent.STM (readTVarIO)
 import Control.Monad (forM, forM_, unless, when)
+import Data.Foldable (for_)
+import System.Agents.Budget.Agents (checkBudgetNeeds, probeAgents)
+import System.Agents.Budget.Probe (ProbeAgent (..))
+import qualified System.Agents.Budget.Probe as Budget
+import qualified System.Agents.Budget.Run as Budget
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import qualified Data.Map.Strict as Map
 import System.Exit (ExitCode (..), exitWith)
@@ -112,6 +117,8 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
     scripts <- newIORef []
     capabilities <- newIORef []
     sandboxes <- newIORef []
+    budgets <- newIORef []
+    budgetSetting <- Budget.getBudgetSetting
     let quiet = opts.probe && opts.probeJson
 
     forM_ agentFiles $ \agentFile -> do
@@ -132,6 +139,12 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
                     modifyIORef' loadFailed (const True)
                     if quiet then mapM_ (Text.hPutStrLn stderr . Text.pack . show) errs else mapM_ print errs
                 AgentTree.Initialized tree -> do
+                    -- @todos/buckette-integration.md@ §8.1: a budget that
+                    -- cannot work on this process is a load error.
+                    budgetErrors <- checkBudgetNeeds (AgentTree.osTreeRoot tree)
+                    unless (null budgetErrors) $ do
+                        modifyIORef' loadFailed (const True)
+                        mapM_ (\e -> (if quiet then Text.hPutStrLn stderr else Text.putStrLn) ("budget: " <> e)) budgetErrors
                     -- Print agent check information
                     unless quiet $ printAgentCheckOS opts tree
                     when opts.probe $ do
@@ -139,6 +152,11 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
                         modifyIORef' scripts (<> found)
                         modifyIORef' capabilities (<> treeCapabilities tree)
                         modifyIORef' sandboxes (<> treeSandboxes tree)
+                        case budgetSetting of
+                            Budget.BudgetOn env -> do
+                                found' <- probeAgents env (AgentTree.osTreeRoot tree)
+                                modifyIORef' budgets (<> found')
+                            _ -> pure ()
 
     when opts.probe $ do
         failed <- readIORef loadFailed
@@ -149,9 +167,22 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
             pure (ScriptCheck.capabilityReport r.probeName [r])
         capReports <- forM caps probeCapabilityDescription
         let reports = binaryReports <> map snd capReports
+        -- §8.2: the budgets, asked of buckette (only when it is configured).
+        budgetFindings <- case budgetSetting of
+            Budget.BudgetOn env -> do
+                agents <- List.nubBy (\a b -> a.paSlug == b.paSlug) <$> readIORef budgets
+                Just <$> Budget.probe env.beLedger env.beConfig agents
+            _ -> pure Nothing
         if opts.probeJson
-            then LBS8.putStrLn (Aeson.encodePretty reports)
-            else printProbeReport binaryReports capReports
+            then case budgetFindings of
+                Nothing -> LBS8.putStrLn (Aeson.encodePretty reports)
+                Just fs -> LBS8.putStrLn (Aeson.encodePretty (Aeson.object ["tools" Aeson..= reports, "budgets" Aeson..= fs]))
+            else do
+                printProbeReport binaryReports capReports
+                for_ budgetFindings $ \fs -> do
+                    Text.putStrLn ""
+                    Text.putStrLn "**Budgets:**"
+                    Text.putStr (Budget.renderFindings fs)
         sandboxReport <- probeSessionSandboxes . List.nub =<< readIORef sandboxes
         let sandboxLines = [(ok, line) | (ok, line) <- sandboxReport]
         unless (null sandboxLines) $
@@ -165,6 +196,7 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
                 not (all fst sandboxLines)
                     || not (all ScriptCheck.hasActiveBackend binaryReports)
                     || or [Base.capabilityIsRequired c && not (ScriptCheck.hasActiveBackend r) | (c, r) <- capReports]
+                    || maybe False Budget.probeFailed budgetFindings
         if failed
             then exitWith (ExitFailure 1)
             else when missing $ exitWith (ExitFailure 2)

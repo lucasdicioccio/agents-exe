@@ -39,6 +39,7 @@ module AgentsServer.Types (
     MailListBody (..),
     ForkBody (..),
     ContinueBody (..),
+    BudgetDecisionBody (..),
     RawJson (..),
 
     -- * Encoding shared by the two
@@ -514,6 +515,27 @@ instance ToSchema ContinueBody where
             , ("prompt", says "The first message of the new frame. Required unless compact is set.")
             , ("params", paramsDoc)
             , ("compact", says "Replace the conversation by a summary of it (agent and prompt are then not used).")
+            ]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
+
+-- | @POST \/v1\/sessions\/:id\/budget-decision@ (@todos/buckette-integration.md@ §4.4).
+data BudgetDecisionBody = BudgetDecisionBody
+    { bdDecision :: Text
+    , bdTurns :: Maybe Int
+    }
+    deriving (Show, Eq, Generic)
+
+instance Aeson.ToJSON BudgetDecisionBody where
+    toJSON = Aeson.genericToJSON (bodyOptions 2)
+
+instance Aeson.FromJSON BudgetDecisionBody where
+    parseJSON = Aeson.genericParseJSON (bodyOptions 2)
+
+instance ToSchema BudgetDecisionBody where
+    declareNamedSchema p =
+        withFieldDocs
+            [ ("decision", says "retry (ask the budget again: a run starts), unreserved (run the next turns completions unreserved, reporting only) or stop (stay paused).")
+            , ("turns", says "With unreserved: how many completions run unreserved. Positive.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
