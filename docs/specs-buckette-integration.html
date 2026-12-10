@@ -1,4 +1,4 @@
-<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html"><meta property="og:description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="article:published_time" content="2026-12-09T23:10:56Z"><meta name="article:modified_time" content="2026-12-09T23:10:56Z"><meta name="ks:article_json" content="/agents-exe/json/specs-buckette-integration.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/specs-buckette-integration.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-09T23:10:56Z","datePublished":"2026-12-09T23:10:56Z","description":"Status: proposal, 2026-11-23, asked for by the owner in the project chat;","headline":"Spec: optional buckette integration (a fleet of agents under one budget)","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="search-box" data-base-path="/agents-exe"><script type="text/javascript" src="/agents-exe/js/search-box.js" async></script></div></nav><div class="main"><article><header class="heading"><h1>Spec: optional buckette integration (a fleet of agents under one budget)</h1><p>On <span>Wed, 09 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 5575 words, 11 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/specs-async-tool-calls-progress.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">7/18</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/specs-os-as-standalone-server.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/buckette-integration.md"><code>todos/buckette-integration.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html"><meta property="og:description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="article:published_time" content="2026-12-10T12:37:56Z"><meta name="article:modified_time" content="2026-12-10T12:37:56Z"><meta name="ks:article_json" content="/agents-exe/json/specs-buckette-integration.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/specs-buckette-integration.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-10T12:37:56Z","datePublished":"2026-12-10T12:37:56Z","description":"Status: proposal, 2026-11-23, asked for by the owner in the project chat;","headline":"Spec: optional buckette integration (a fleet of agents under one budget)","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="search-box" data-base-path="/agents-exe"><script type="text/javascript" src="/agents-exe/js/search-box.js" async></script></div></nav><div class="main"><article><header class="heading"><h1>Spec: optional buckette integration (a fleet of agents under one budget)</h1><p>On <span>Thu, 10 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 6467 words, 11 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/specs-async-tool-calls-progress.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">7/18</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/specs-os-as-standalone-server.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/buckette-integration.md"><code>todos/buckette-integration.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
 <h2 id="spec-optional-buckette-integration-a-fleet-of-agents-under-one-budget">Spec: optional buckette integration (a fleet of agents under one budget)</h2>
 <p>Status: proposal, 2026-11-23, asked for by the owner in the project chat;
 revised 2026-11-24 with the owner’s answers (see “Decisions (2026-11-24)”).
@@ -147,7 +147,7 @@ allowance, per customer); an agent names the one it spends from.</p>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;agentsDirectories&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;./agents/&quot;</span><span class="ot">]</span><span class="fu">,</span></span>
 <span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;buckette&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
 <span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;url&quot;</span><span class="fu">:</span> <span class="st">&quot;https://euw1-tpm52cdn-tomme.api.buckette.co&quot;</span><span class="fu">,</span></span>
-<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;key&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;ApiKeySource&quot;</span><span class="fu">,</span> <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="st">&quot;buckette&quot;</span><span class="fu">},</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;key&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;ApiKey&quot;</span><span class="fu">,</span> <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="st">&quot;buckette&quot;</span><span class="fu">},</span></span>
 <span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;bucket&quot;</span><span class="fu">:</span> <span class="st">&quot;5f0c...&quot;</span><span class="fu">,</span></span>
 <span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;class&quot;</span><span class="fu">:</span> <span class="st">&quot;batch&quot;</span><span class="fu">,</span></span>
 <span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;agentClasses&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;re-index&quot;</span><span class="fu">:</span> <span class="st">&quot;backfill&quot;</span><span class="fu">,</span> <span class="dt">&quot;web-search&quot;</span><span class="fu">:</span> <span class="st">&quot;batch&quot;</span><span class="fu">},</span></span>
@@ -326,8 +326,9 @@ until it next idles (final answer, pause, stop, failure).</p>
 <code>rrvAmounts = hold</code>, <code>rrvClass</code>, <code>rrvExpiresAt = now + ttlSeconds</code>,
 <code>rrvTransactionId = &quot;&lt;sessionId&gt;:run:&lt;n&gt;&quot;</code> and the metadata of §3.</p>
 <ul>
-<li><code>ReserveSuccess</code>: the run starts. The reservation id is stored in the
-session (a new optional <code>budget</code> object in the session file), so a
+<li><code>ReserveSuccess</code>: the run starts. The reservation is tied to the
+session (as built: found again by the hold’s <code>session</code> metadata, see
+“Delivery 1 as built”), so a
 restarted process settles the same hold instead of taking another.
 </li>
 <li><code>ReserveShortfall</code>: the run does not start, and nothing was spent
@@ -864,6 +865,137 @@ key). → 3
 </ol>
 <p>Slices 1 to 4 put a fleet under monitoring; 5 and 6 pace it; 7 to 11 are
 the tool and sub-agent halves and can go in parallel after 5.</p>
+<h3 id="delivery-1-as-built-2026-12-10">Delivery 1 as built (2026-12-10)</h3>
+<p>Slices 1 to 6 shipped together (feature <code>d4b7de7e</code>). What differs from the
+text above, and why, and how the features that landed since this spec was
+written (<code>todos/helper-call-modes.md</code>, <code>todos/session-sandbox.md</code>) meet it.</p>
+<p><strong>Changes to the design</strong></p>
+<ul>
+<li><strong>Holds are found again by session metadata, not by a <code>budget</code> object
+in the session file</strong> (§4.1, slice 5). Every reserve carries
+<code>metadata.session</code>; a run that finds no open run in memory first lists
+<code>GET /buckets/:id/reservations?status=active&amp;metadata=session:&lt;id&gt;</code> and
+adopts (and refreshes) a hold it finds. This covers a restart and a
+reserve whose answer was lost, works the same for file sessions, SQLite
+and Postgres, and adds nothing to the session formats. The session file
+carries no <code>budget</code> object.
+</li>
+<li><strong>An <code>ask</code> decision is recorded in the event stream and the trace</strong>
+(<code>budget.decision</code> with the author), not in the session (§4.4). The
+event field is <code>needs_decision</code> (the protocol’s events are snake case).
+The decision is <code>POST /v1/sessions/:id/budget-decision</code>
+<code>{&quot;decision&quot;: &quot;retry&quot; | &quot;unreserved&quot; | &quot;stop&quot;, &quot;turns&quot;: N}</code>, the
+<code>DecideBudget</code> command of the runner protocol, and in the TUI <code>M-g</code>
+(retry) and <code>M-u</code> (unreserved, N from the editor, default 1). A one-shot
+run has nobody to ask: <code>ask</code> is <code>stop</code> there (exit 75).
+</li>
+<li><strong><code>atStart: &quot;degrade&quot;</code> is refused at load</strong> instead of acting as <code>stop</code>,
+and <code>midRun: &quot;degrade&quot;</code> needs a <code>wrapUp</code>: a configuration that cannot do
+what it says fails <code>check</code>.
+</li>
+<li><strong>The key’s JSON tag is <code>&quot;ApiKey&quot;</code></strong> (<code>{&quot;tag&quot;: &quot;ApiKey&quot;, &quot;contents&quot;: &quot;&lt;id&gt;&quot;}</code>), the existing <code>SecretSource</code> encoding; <code>Given</code> and <code>ParamSource</code>
+are refused.
+</li>
+<li><strong><code>check --probe --json</code></strong> prints <code>{&quot;tools&quot;: [...], &quot;budgets&quot;: [...]}</code>
+when buckette is configured, the former array otherwise.
+</li>
+<li><strong>The probe tells a class-limited key</strong> by asking <code>/check</code> for a class
+no bucket declares: <code>class_not_allowed</code> means the key is limited,
+<code>unknown_class</code> that it is not (§2.4’s <code>akiClasses</code> is not readable with
+a run-time key).
+</li>
+</ul>
+<p><strong>Helper call modes</strong> (<code>todos/helper-call-modes.md</code>)</p>
+<ul>
+<li>A <strong>tail call</strong> (§5.6 there) keeps the session and so its run: the hold
+stays while the new frame’s agent spends from the same bucket and class;
+otherwise the next completion settles it and the new frame reserves its
+own (<code>&quot;frame changed&quot;</code>). An agent without <code>budget</code> in the new frame
+spends nothing from it.
+</li>
+<li><strong>Compaction</strong> by the agent itself goes through its <code>complete</code>, so the
+summary is paid by the run like any completion. A summariser that is a
+helper is a child (slice 10).
+</li>
+<li>A <strong>detached helper</strong> (mode b) is a session of its own: under its own
+<code>budget</code> it reserves its own run under its own class. An <strong>archive</strong>
+holds nothing.
+</li>
+<li>Until slice 10, an <strong>in-tool helper</strong> is budgeted only by its own
+<code>budget</code>; D7 (“absent <code>delegation</code> means <code>inherit</code>”) applies from
+slice 10. <em>Open question for the owner</em>: whether D7 also covers a
+detached helper without a <code>budget</code> of its own, which outlives its
+caller’s run and so cannot be carved from its hold.
+</li>
+</ul>
+<p><strong>Session sandboxes</strong> (<code>todos/session-sandbox.md</code>): no interaction. A
+sandbox is not a budget dimension; a later slice may declare instance time
+as a resource of the session.</p>
+<h3 id="delivery-2-as-built-2026-12-10">Delivery 2 as built (2026-12-10)</h3>
+<p>Slices 7, 8, 9 and 12 shipped together (feature <code>6c7071d9</code>). What differs
+from §6 and §10, and why.</p>
+<ul>
+<li><strong>Where the budget acts.</strong> A call’s <code>budget</code> decorators (the agent’s
+wrappers, plus one made from the tool’s own <code>describe</code> or <code>_meta</code>
+declaration, placed first so the agent’s wrappers override it) are
+merged into one before the call runs: per resource name, the last one
+wins; the last <code>onRefused</code> wins; the longest <code>WithTimeout</code> sets the hold’s
+expiry. The merged budget acts once, right after the last before hook and
+cache decorator, outside <code>WithRetries</code> and <code>WithTimeout</code>. It is an agent
+field (<code>Session.Base.Agent.ctxToolBudget</code>), set by the agent factory only
+for an agent with a <code>budget</code> on a process with buckette; without it the
+decorator is a no-op, as before.
+</li>
+<li><strong>Transaction ids</strong> are <code>&lt;session&gt;:tool:&lt;call id&gt;:&lt;uuid&gt;</code>, not
+<code>&lt;session&gt;:&lt;call id&gt;</code> (§6.4): buckette keeps a transaction id unique, and
+a call run again after its hold was given back needs a new one. The
+<code>:tool:</code> tells a tool hold from a run hold (delivery 1’s adoption of a
+run’s hold skips tool holds). The hold is found again by its
+<strong>metadata</strong> <code>toolCall=&lt;session&gt;:&lt;call id&gt;</code>, not by an id kept on the
+tracked call: like delivery 1, nothing is added to the session formats.
+A call run again after a restart adopts its own hold; holds of a
+session that no call of this process owns are given back
+(<code>budget.released</code>) at the session’s first completion in reserve mode,
+once per process.
+</li>
+<li><strong><code>tools.unmapped: &quot;error&quot;</code> is checked at the first call, not at load</strong>
+(§6.3): loading does not talk to buckette. The bucket’s dimensions are
+read once per bucket; a resource on a missing dimension is then ignored
+with <code>budget.unmapped</code> (once per agent and dimension) or refuses the call
+under <code>&quot;error&quot;</code>. <code>check --probe</code> reports both ahead of time (an error
+under <code>&quot;error&quot;</code>).
+</li>
+<li><strong><code>tools.waitSeconds</code></strong> (default 60) bounds <code>onRefused: &quot;wait&quot;</code>; §6.5
+named <code>waitSeconds</code> without saying where it lives.
+</li>
+<li><strong><code>stop</code></strong> tells the model and stops the run at its next completion,
+with the refusal (<code>midRun</code> stage), as §4.4 does.
+</li>
+<li><strong>A <code>budget</code> decorator on an agent without <code>budget</code></strong> fails <code>check</code>
+(<code>resources</code> are validated there too), rather than being ignored.
+</li>
+<li><strong>Measured names</strong>: <code>calls</code> and <code>wall_seconds</code> for every tool,
+<code>stdout_bytes</code> and <code>stdin_bytes</code> for <code>oneshot</code> bash tools. A <code>measured</code>
+resource of another name is a load error.
+</li>
+<li><strong>Reports that come late.</strong> A <code>service</code> event’s <code>&quot;resources&quot;</code> after its
+call settled are reported (<code>Partial</code>) as they come.
+</li>
+<li><strong>Where a report cannot come from.</strong> A call run by an isolation worker
+(<code>--tool-isolation</code>) or as another user (<code>run_as</code>) is given no
+<code>AGENT_RESOURCE_REPORT</code> and cannot report: its <code>reported</code> resources
+fall back (§6.1). In a session sandbox the report file is made, read and
+removed inside the instance (<code>/tmp/agents-exe-report-&lt;uuid&gt;</code>).
+</li>
+<li><strong><code>settleEvery</code></strong> (slice 12): after N completions the run’s hold is
+committed and a new one is taken before the next completion; a refusal
+there is a <code>midRun</code> refusal.
+</li>
+<li><strong>Server events.</strong> Tool budget actions are traces (<code>budget.reserved</code>,
+<code>budget.settled</code>, …), logged by <code>agents-server</code> like delivery 1’s; a
+<code>resources</code> field on stream events is slice 13’s fleet surface.
+</li>
+</ul>
 <h3 id="design-principles">Design principles</h3>
 <ul>
 <li><strong>D1. Three mechanisms, nothing else:</strong> reporting (<code>consume</code>, <code>Partial</code>),

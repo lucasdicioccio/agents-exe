@@ -6,6 +6,10 @@ Usage: agents-exe [--api-keys AGENTS-KEY] [--log-file LOGFILE]
                   [--pin-json NAME=JSON] [--params-file FILE] 
                   [--envdir-root DIR] [--run-as-mechanism setpriv|sudo|runuser] 
                   [--sandbox bwrap|landlock|auto] [--backend CAPABILITY=BACKEND]
+                  [--buckette-url URL] [--buckette-key KEY-ID] 
+                  [--budget-bucket BUCKET] [--budget-class CLASS] 
+                  [--budget-on-unreachable open|closed] [--budget-dry-run] 
+                  [--no-budget] [--agent-class SLUG=CLASS]
 
   Your favorite agent framework.
 
@@ -40,6 +44,18 @@ Available options:
                            Try this backend of a capability first (its file
                            name, e.g. web_read=read-curl); repeatable; an
                            unknown name is ignored
+  --buckette-url URL       The buckette tenant's URL (overrides buckette.url)
+  --buckette-key KEY-ID    The id of the buckette key in the --api-keys file
+                           (overrides buckette.key)
+  --budget-bucket BUCKET   The default bucket of agents whose budget names none
+  --budget-class CLASS     The process's buckette class
+  --budget-on-unreachable open|closed
+                           What runs do when buckette cannot be reached
+  --budget-dry-run         Check and report budgets but reserve nothing and
+                           refuse nothing; traces what would have been refused
+  --no-budget              Run agents with a budget without it (nothing is
+                           reported or reserved)
+  --agent-class SLUG=CLASS The buckette class of one agent; repeatable
   -h,--help                Show this help text
 
 Available commands:

@@ -89,6 +89,8 @@ The interfaces are thin: the terminal UI and the HTTP server are both clients of
 
 - [**Session sandboxes**](/docs-session-sandboxes.html ): a podman container per session that follows it through idle periods, restarts, forks and helpers; [**the design behind it**](/session-sandboxes-design.html ).
 
+- [**Budgets**](/docs-budgets.html ): a fleet that reports and reserves what it spends on [buckette](https://buckette.co ); [**the dev fleet's budget, live**](/budget-monitor.html ).
+
 - [**About**](/about.html ): the author ([dicioccio.fr](https://dicioccio.fr/ )) and the network of connected websites this site belongs to.
 
 - [**Docs**](/docs.html ) and [**Specs**](/specs.html ): every guide and reference, and the design documents with what of each has shipped.

@@ -1,0 +1,348 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Budgets (buckette)</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/docs-budgets.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="A fleet of agents can spend from one budget held by [buckette](https://buckette.co): every LLM completion is reported to a bucket, and a run can be made to **reserve** what it may spend before it starts, so a fleet is paced by its allowance"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Budgets (buckette)"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="A fleet of agents can spend from one budget held by [buckette](https://buckette.co): every LLM completion is reported to a bucket, and a run can be made to **reserve** what it may spend before it starts, so a fleet is paced by its allowance"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Budgets (buckette)"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/docs-budgets.html"><meta property="og:description" content="A fleet of agents can spend from one budget held by [buckette](https://buckette.co): every LLM completion is reported to a bucket, and a run can be made to **reserve** what it may spend before it starts, so a fleet is paced by its allowance"><meta name="article:published_time" content="2026-12-10T12:37:56Z"><meta name="article:modified_time" content="2026-12-10T12:37:56Z"><meta name="ks:article_json" content="/agents-exe/json/docs-budgets.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/docs-budgets.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-10T12:37:56Z","datePublished":"2026-12-10T12:37:56Z","description":"A fleet of agents can spend from one budget held by [buckette](https://buckette.co): every LLM completion is reported to a bucket, and a run can be made to **reserve** what it may spend before it starts, so a fleet is paced by its allowance","headline":"Budgets (buckette)","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/docs-budgets.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Guides and references</p><ul><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li><li><a href="/agents-exe/docs-ai-assistant-guidelines.html">AI Assistant Guidelines - Agents Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-binary-tool.html">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-advanced-configuration.html">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-budgets.html" class="doc-nav-current" aria-current="page">Budgets (buckette)</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-CHANGELOG-OS-MIGRATION.html">Changelog: OS Model Migration</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-MIGRATION-OS.html">OS Model Migration Guide</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-session-sandboxes.html">Session sandboxes</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-tools.html">Tool System</a></li><li><a href="/agents-exe/docs-agents-server.html">agents-server: agents over HTTP</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#budgets-buckette">Budgets (buckette)</a></li><li class="doc-toc-level-3"><a href="#setting-up-once-per-fleet">Setting up (once per fleet)</a></li><li class="doc-toc-level-3"><a href="#the-process-buckette">The process: buckette</a></li><li class="doc-toc-level-3"><a href="#the-agent-budget">The agent: budget</a></li><li class="doc-toc-level-3"><a href="#tools">Tools</a></li><li class="doc-toc-level-3"><a href="#classes">Classes</a></li><li class="doc-toc-level-3"><a href="#checking">Checking</a></li><li class="doc-toc-level-3"><a href="#traces">Traces</a></li><li class="doc-toc-level-3"><a href="#a-public-monitor">A public monitor</a></li></ul></nav><article><header class="heading"><h1>Budgets (buckette)</h1><p>On <span>Thu, 10 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 1798 words, 8 code snippets, 2 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/about.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">2/31</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/budget-monitor.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/budgets.md"><code>documentation/budgets.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<h2 id="budgets-buckette">Budgets (buckette)</h2>
+<p>A fleet of agents can spend from one budget held by
+<a href="https://buckette.co">buckette</a>: every LLM completion is reported to a
+bucket, and a run can be made to <strong>reserve</strong> what it may spend before it
+starts, so a fleet is paced by its allowance instead of finding out at the
+end of the month.</p>
+<p>Everything here is <strong>optional and off by default</strong>. Without a <code>buckette</code>
+configuration no budget code runs, and nothing changes for agents without a
+<code>budget</code> field. The design is <code>todos/buckette-integration.md</code>; this page is
+how to use what is built (delivery 1: configuration, reporting, run
+reservations, waiting, <code>ask</code> and <code>degrade</code>, <code>check --probe</code>; delivery 2:
+tool budgets). Sub-agent delegation and the <code>budget</code> command are later
+deliveries.</p>
+<h3 id="setting-up-once-per-fleet">Setting up (once per fleet)</h3>
+<ol>
+<li><strong>A tenant.</strong> On buckette’s console, with a person approving: create a
+tenant on a plan. Keep its URL (<code>https://&lt;...&gt;.api.buckette.co</code>): it is
+<code>buckette.url</code> below. The admin key it gives is for setup only.
+</li>
+<li><strong>The fleet bucket</strong>, with the admin key: <code>POST /buckets</code> with its
+dimensions (<code>tokens</code>, <code>usd</code>, …). Start them in <code>Reporting</code> mode, which
+never refuses, to watch a fleet before pacing it; switch the dimensions
+you want to pace to <code>Locking</code> later. Give the bucket a reservation policy
+(<code>PATCH /buckets/:id</code> <code>{&quot;pbrReservationPolicy&quot;: {&quot;default_ttl_seconds&quot;: 900, &quot;max_ttl_seconds&quot;: 3600}}</code>) so a crashed run’s hold frees itself,
+and, when runs of different importance share it, its classes
+(<code>PUT /buckets/:id/class-config</code>, see “Classes” below).
+</li>
+<li><strong>The run-time key</strong>: <code>POST /api-keys</code> with <code>ScopeConsume</code> and
+<code>ScopeRead</code> only, confined to the bucket (<code>cakreBucketId</code>), and limited
+to the classes this machine may spend as (<code>cakreClasses</code>). Put it in the
+<code>--api-keys</code> file under an id of your choice; never give agents-exe the
+admin key.
+</li>
+<li>Point agents-exe at it (next section) and run <code>agents-exe check --probe</code>.
+</li>
+</ol>
+<h3 id="the-process-buckette">The process: <code>buckette</code></h3>
+<p>In <code>agents-exe.cfg.json</code>:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;buckette&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;url&quot;</span><span class="fu">:</span> <span class="st">&quot;https://euw1-xxxx.api.buckette.co&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;key&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;ApiKey&quot;</span><span class="fu">,</span> <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="st">&quot;buckette&quot;</span><span class="fu">},</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;bucket&quot;</span><span class="fu">:</span> <span class="st">&quot;5f0c...&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;class&quot;</span><span class="fu">:</span> <span class="st">&quot;batch&quot;</span><span class="fu">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;agentClasses&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;re-index&quot;</span><span class="fu">:</span> <span class="st">&quot;backfill&quot;</span><span class="fu">},</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;labels&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;fleet&quot;</span><span class="fu">:</span> <span class="st">&quot;nightly&quot;</span><span class="fu">},</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;onUnreachable&quot;</span><span class="fu">:</span> <span class="st">&quot;closed&quot;</span><span class="fu">,</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;timeoutMs&quot;</span><span class="fu">:</span> <span class="dv">5000</span><span class="fu">,</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;retries&quot;</span><span class="fu">:</span> <span class="dv">2</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>  <span class="fu">}</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><table>
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>url</code></td><td>The tenant's URL. With <code>key</code>, it turns budgets on.</td></tr>
+<tr><td><code>key</code></td><td>Where the key is: <code>{"tag": "ApiKey", "contents": "&lt;id in the --api-keys file&gt;"}</code> (the usual way), <code>FileSystem</code>, <code>EnvVar</code> or <code>Command</code>. An inline value (<code>Given</code>) is refused.</td></tr>
+<tr><td><code>bucket</code></td><td>The bucket of agents whose <code>budget</code> names none.</td></tr>
+<tr><td><code>class</code></td><td>The class this process's runs spend as.</td></tr>
+<tr><td><code>agentClasses</code></td><td>A class per agent slug, for the agents that differ.</td></tr>
+<tr><td><code>labels</code></td><td>Added to the metadata of every request (who spent it).</td></tr>
+<tr><td><code>onUnreachable</code></td><td><code>closed</code> (default): a run that must reserve does not start while buckette cannot be reached. <code>open</code>: it runs unreserved, and its usage is reported when buckette is back.</td></tr>
+<tr><td><code>timeoutMs</code>, <code>retries</code></td><td>Per request (5000 and 2 by default). Only unreachable answers are retried.</td></tr>
+</table>
+<p>The same as flags, which win over the file, global to the process (before
+the command) and accepted by <code>agents-server</code> too: <code>--buckette-url URL</code>,
+<code>--buckette-key ID</code>, <code>--budget-bucket BUCKET</code>, <code>--budget-class CLASS</code>,
+<code>--agent-class SLUG=CLASS</code> (repeatable), <code>--budget-on-unreachable open|closed</code>, <code>--budget-dry-run</code>, <code>--no-budget</code>.</p>
+<ul>
+<li><code>--no-budget</code> runs agents that have a <code>budget</code> without it: nothing is
+reported or reserved (traced as <code>budget.disabled</code>). Without it, an agent
+with a <code>budget</code> on a process with no buckette configuration <strong>does not
+load</strong>.
+</li>
+<li><code>--budget-dry-run</code> reports as usual but reserves nothing and refuses
+nothing: each run asks <code>/check</code> for its hold and traces
+<code>budget.would_refuse</code> when it would have been refused. Use it before
+switching a fleet to <code>reserve</code>.
+</li>
+</ul>
+<p>The key never appears in logs, traces, session files or tool environments.</p>
+<h3 id="the-agent-budget">The agent: <code>budget</code></h3>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;nightly-digest&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;budget&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;reserve&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;bucket&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;id&quot;</span><span class="fu">:</span> <span class="st">&quot;5f0c...&quot;</span><span class="fu">},</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;report&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;turns&quot;</span><span class="fu">:</span> <span class="st">&quot;turns&quot;</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;total&quot;</span><span class="fu">:</span> <span class="st">&quot;tokens&quot;</span><span class="fu">},</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;cost&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;dimension&quot;</span><span class="fu">:</span> <span class="st">&quot;usd&quot;</span><span class="fu">,</span> <span class="dt">&quot;perMillion&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;prompt&quot;</span><span class="fu">:</span> <span class="dv">3</span><span class="fu">,</span> <span class="dt">&quot;completion&quot;</span><span class="fu">:</span> <span class="dv">15</span><span class="fu">}},</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;metadata&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;team&quot;</span><span class="fu">:</span> <span class="st">&quot;search&quot;</span><span class="fu">}</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>    <span class="fu">},</span></span>
+<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;run&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;hold&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">200000</span><span class="fu">},</span></span>
+<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;grow&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">100000</span><span class="fu">},</span></span>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;max&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">1000000</span><span class="fu">},</span></span>
+<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;ttlSeconds&quot;</span><span class="fu">:</span> <span class="dv">900</span><span class="fu">,</span></span>
+<span id="17"><a href="#17" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;wrapUp&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">20000</span><span class="fu">},</span></span>
+<span id="18"><a href="#18" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;onRefused&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;atStart&quot;</span><span class="fu">:</span> <span class="st">&quot;stop&quot;</span><span class="fu">,</span> <span class="dt">&quot;midRun&quot;</span><span class="fu">:</span> <span class="st">&quot;degrade&quot;</span><span class="fu">,</span> <span class="dt">&quot;waitSeconds&quot;</span><span class="fu">:</span> <span class="dv">600</span><span class="fu">}</span></span>
+<span id="19"><a href="#19" aria-hidden="true" tabindex="-1"></a>    <span class="fu">}</span></span>
+<span id="20"><a href="#20" aria-hidden="true" tabindex="-1"></a>  <span class="fu">}</span></span>
+<span id="21"><a href="#21" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p>An agent file carries <strong>no class</strong>: a <code>class</code> key is a load error. The
+class is the process’s choice (<code>class</code>, <code>agentClasses</code>, <code>--agent-class</code>).</p>
+<h4 id="mode-report-the-default"><code>mode: &quot;report&quot;</code> (the default)</h4>
+<p>After each completion, what the provider says it used is reported to the
+bucket (<code>consume</code>, <code>Partial</code>), in the background: a run never waits for it
+and is never refused. <code>report</code> maps usage to the bucket’s dimensions:</p>
+<ul>
+<li><code>turns</code>: a dimension counting one per completion.
+</li>
+<li><code>tokens</code>: provider usage fields (<code>prompt</code>, <code>completion</code>, <code>total</code>,
+<code>cached</code>, <code>thinking</code>) to dimensions.
+</li>
+<li><code>cost</code>: money, per million tokens of each field, into one dimension.
+</li>
+<li><code>metadata</code>: added to each report, with <code>agent</code>, <code>session</code>, <code>model</code> and
+the process’s <code>labels</code>.
+</li>
+</ul>
+<p>A provider that returns no usage is counted from the bytes (four to a
+token) and the report is flagged <code>estimated</code>. What a <code>Locking</code> dimension
+cannot take is traced <code>budget.overrun</code>.</p>
+<h4 id="mode-reserve"><code>mode: &quot;reserve&quot;</code></h4>
+<p>A run (from a message to the model’s final answer) <strong>holds</strong> <code>run.hold</code>
+before its first completion. Completions are counted against the hold
+locally; when the next one would not fit (the last one plus a quarter), the
+hold <strong>grows</strong> by at least <code>grow</code>, never beyond <code>max</code>. The hold is
+refreshed at half its <code>ttlSeconds</code>. When the run ends, however it ends, the
+hold is <strong>settled</strong>: what was used is committed, the rest goes back.
+Dimensions the report maps but the hold does not are reported per
+completion as in <code>report</code> mode.</p>
+<p>After a restart, a session’s run finds its hold again (by the hold’s
+<code>session</code> metadata) instead of taking another.</p>
+<p><code>run.settleEvery: N</code> settles a long run on the way: after N completions
+the hold is committed (what was used) and a new one is taken before the
+next completion, so a crash loses at most N completions’ usage. A refusal
+of that new hold is a mid-run refusal (<code>midRun</code>).</p>
+<h4 id="when-the-budget-says-no">When the budget says no</h4>
+<p>A refusal is either <strong><code>budget_exhausted</code></strong> (the allowance does not have it)
+or <strong><code>budget_protected</code></strong> (it has it, but a class floor keeps it for more
+important work: the system working as meant). First, <code>waitSeconds</code>: the
+run retries until then, sleeping until buckette’s ETA when it gives one.
+Then:</p>
+<table>
+<tr><th><code>onRefused</code></th><th>At the start (<code>atStart</code>)</th><th>During the run (<code>midRun</code>)</th></tr>
+<tr><td><code>stop</code> (default)</td><td>The run does not start.</td><td>The run stops before its next completion.</td></tr>
+<tr><td><code>ask</code></td><td>As <code>stop</code>, and the client is asked to decide (below).</td><td>Same.</td></tr>
+<tr><td><code>degrade</code></td><td>Not allowed.</td><td>One last completion with no tools and a note asking for a final answer, paid by <code>wrapUp</code>; then the run stops. Needs <code>wrapUp</code>.</td></tr>
+</table>
+<p>A stopped run leaves its session <strong>paused</strong> with the reason as its status
+detail (<code>budget_exhausted: ... (tokens short by 1200); retry possible in 3600s</code>); resuming it asks again. <code>agents-exe run</code> prints the reason and
+exits <strong>75</strong> (<code>EX_TEMPFAIL</code>): a cron job can reschedule on it.</p>
+<p>When buckette cannot be reached, <code>onUnreachable</code> decides (per agent with
+<code>run.onUnreachable</code>, else the process’s): <code>closed</code> waits up to
+<code>waitSeconds</code> then stops with <code>budget_unreachable</code>; <code>open</code> runs unreserved.
+A bad key, a missing bucket or a class the key may not use is a
+configuration error (<code>budget_config_error</code>), never a shortfall.</p>
+<h4 id="deciding-ask">Deciding (<code>ask</code>)</h4>
+<p>The server emits <code>budget.refused</code> with <code>needs_decision: true</code> (and
+<code>reason</code>, <code>message</code>, <code>shortfall</code>, <code>eta_seconds</code>). Answer with:</p>
+<pre><code>POST /v1/sessions/:id/budget-decision
+{&quot;decision&quot;: &quot;retry&quot;}                     # ask the budget again (a run starts)
+{&quot;decision&quot;: &quot;unreserved&quot;, &quot;turns&quot;: 5}    # the next 5 completions run unreserved, reported only
+{&quot;decision&quot;: &quot;stop&quot;}                      # stay paused
+</code></pre>
+<p>The decision and its author are traced (<code>budget.decision</code>) and emitted as
+an event. In the TUI the status bar shows the refusal; <code>M-g</code> retries and
+<code>M-u</code> runs unreserved for the number of completions written in the editor
+(1 by default). A one-shot run has nobody to ask: <code>ask</code> is <code>stop</code> there.</p>
+<h3 id="tools">Tools</h3>
+<p>An agent with a <code>budget</code> also pays for what its <strong>tool calls</strong> use: page
+loads, money spent by an API, a licence seat, a slot. Nothing changes for an
+agent without <code>budget</code>, nor on a process without buckette.</p>
+<h4 id="what-a-call-declares">What a call declares</h4>
+<p>A call’s resources come from three places, merged per name (the last one
+wins; <code>&quot;kind&quot;: &quot;none&quot;</code> silences one):</p>
+<ol>
+<li>A bash tool’s <code>describe</code> (protocol 2): <code>resources</code> (see
+<code>documentation/binary-tool.md</code>, Protocol v2: resources).
+</li>
+<li>An MCP tool’s <code>_meta[&quot;buckette/resources&quot;]</code> in <code>tools/list</code>: the same
+list. One that does not parse is ignored for that tool, with a
+<code>budget.meta_ignored</code> trace when the agent is built.
+</li>
+<li>The agent’s own <code>budget</code> decorators, for any tool (builtin toolboxes,
+OpenAPI, PostgREST, Lua, helper agents…), in
+<code>toolCallPolicyConfig.wrappers</code>:
+</li>
+</ol>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="st">&quot;toolCallPolicyConfig&quot;</span><span class="er">:</span> <span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;default&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;runSync&quot;</span><span class="fu">},</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;rules&quot;</span><span class="fu">:</span> <span class="ot">[]</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;wrappers&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span> <span class="dt">&quot;match&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tool&quot;</span><span class="fu">:</span> <span class="st">&quot;http_*&quot;</span><span class="fu">},</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;decorators&quot;</span><span class="fu">:</span> <span class="ot">[</span> <span class="fu">{</span><span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;budget&quot;</span><span class="fu">,</span> <span class="dt">&quot;resources&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>          <span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;api_calls&quot;</span><span class="fu">,</span> <span class="dt">&quot;kind&quot;</span><span class="fu">:</span> <span class="st">&quot;consume&quot;</span><span class="fu">,</span> <span class="dt">&quot;amount&quot;</span><span class="fu">:</span> <span class="dv">1</span><span class="fu">}</span> <span class="ot">]</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>        <span class="dt">&quot;onRefused&quot;</span><span class="fu">:</span> <span class="st">&quot;defer&quot;</span><span class="fu">}</span> <span class="ot">]</span> <span class="fu">}</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><table>
+<tr><th><code>kind</code></th><th>Before the call</th><th>After the call</th></tr>
+<tr><td><code>report</code></td><td>nothing</td><td>the actual amount is reported (<code>Partial</code>); never refuses</td></tr>
+<tr><td><code>reserve</code></td><td>the declared amount (an upper bound) is held</td><td>the actual amount is committed, at most the bound; the rest goes back. <code>on_failure</code>: <code>release</code> (default) or <code>commit</code></td></tr>
+<tr><td><code>consume</code></td><td>the declared amount is held</td><td>all of it is committed, whatever the outcome</td></tr>
+<tr><td><code>hold</code></td><td>the declared amount is held</td><td>all of it goes back (a slot, a seat)</td></tr>
+</table>
+<p><code>amount</code> is a number or <code>{&quot;arg&quot;: &quot;max_pages&quot;, &quot;scale&quot;: 2, &quot;default&quot;: 1}</code>,
+read from the call’s arguments; a missing argument without <code>default</code>, or a
+negative value, fails the call before anything is asked. <code>actual</code> is
+<code>declared</code> (the amount), <code>measured</code> (<code>calls</code>, <code>wall_seconds</code>, and for bash
+tools <code>stdout_bytes</code>, <code>stdin_bytes</code>) or <code>reported</code> by the tool (a bash
+tool’s <code>AGENT_RESOURCE_REPORT</code> file or <code>&quot;resources&quot;</code> in its <code>stream</code> or
+<code>service</code> events; an MCP result’s <code>_meta[&quot;buckette/resources&quot;]</code>). A
+<code>reported</code> resource the tool did not report costs its bound (<code>reserve</code>) or
+nothing (<code>report</code>), traced <code>budget.report_missing</code>.</p>
+<h4 id="the-agents-rules-budgettools">The agent’s rules: <code>budget.tools</code></h4>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="st">&quot;budget&quot;</span><span class="er">:</span> <span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;reserve&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;tools&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;map&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;page_loads&quot;</span><span class="fu">:</span> <span class="st">&quot;api_calls&quot;</span><span class="fu">,</span> <span class="dt">&quot;wall_seconds&quot;</span><span class="fu">:</span> <span class="kw">null</span><span class="fu">},</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;unmapped&quot;</span><span class="fu">:</span> <span class="st">&quot;ignore&quot;</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;onRefused&quot;</span><span class="fu">:</span> <span class="st">&quot;tell&quot;</span><span class="fu">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;waitSeconds&quot;</span><span class="fu">:</span> <span class="dv">60</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;holdTtlSeconds&quot;</span><span class="fu">:</span> <span class="dv">600</span><span class="fu">,</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;onUnreachable&quot;</span><span class="fu">:</span> <span class="st">&quot;closed&quot;</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>  <span class="fu">}</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><ul>
+<li><code>map</code> sends a tool’s resource name to a dimension of the bucket (absent:
+the same name; <code>null</code>: dropped).
+</li>
+<li><code>unmapped</code>: a resource whose dimension the bucket lacks is ignored
+(<code>budget.unmapped</code>, once per agent and dimension), or under <code>&quot;error&quot;</code> the
+call is refused. Dimensions are read from the bucket at the first call;
+<code>check --probe</code> reports both cases ahead of time.
+</li>
+<li>Under <code>mode: &quot;report&quot;</code> every kind is reported after the call: nothing is
+held or refused.
+</li>
+</ul>
+<h4 id="one-call">One call</h4>
+<p>All the held amounts of a call go in <strong>one</strong> reservation, after before
+hooks (a denied call costs nothing) and the cache (a hit costs nothing),
+outside retries. It expires after <code>holdTtlSeconds</code> or the call’s timeout,
+whichever is longer, and is refreshed at half that while the call runs.
+After the call: one commit, then one <code>Partial</code> report of the <code>report</code>
+resources. A cancelled call, an exception or a timeout settles as a
+failure.</p>
+<p>A resource on a dimension the <strong>run</strong> holds (a tool that spends <code>tokens</code>)
+is taken from the run’s hold instead, growing it if needed.</p>
+<p>When buckette says no, the call does not run. <code>tools.onRefused</code>, or the
+decorator’s <code>onRefused</code>:</p>
+<table>
+<tr><th>Value</th><th>Effect</th></tr>
+<tr><td><code>tell</code> (default)</td><td>The model gets <code>budget refused: api_calls short by 1 (0 available); retry possible after ...</code>. Amounts only: never a bucket, a class or the key.</td></tr>
+<tr><td><code>wait</code></td><td>Sleeps until buckette's ETA and asks again, for up to <code>waitSeconds</code>, then <code>tell</code>.</td></tr>
+<tr><td><code>defer</code></td><td>The call is deferred, with the refusal as its reason.</td></tr>
+<tr><td><code>stop</code></td><td>The model is told, and the run stops at its next completion as with <code>midRun: "stop"</code>.</td></tr>
+</table>
+<p>A tool hold carries the metadata <code>session</code>, <code>toolCall</code>
+(<code>&lt;session&gt;:&lt;call id&gt;</code>), <code>tool</code> and <code>kind: &quot;tool&quot;</code>. A call that is run
+again after a restart adopts its own hold; holds of calls a previous
+process left are given back at the session’s next completion.</p>
+<p><strong>Where a tool runs.</strong> The report file works on the host, under a
+<code>runtime.sandbox</code> (bubblewrap or Landlock: its directory is writable) and
+inside a session sandbox (the file is made and read inside the instance).
+A call run by an isolation worker (<code>--tool-isolation</code>) or as another user
+cannot report: its <code>reported</code> resources fall back as above.</p>
+<h3 id="classes">Classes</h3>
+<p>Runs of different importance share a bucket through <strong>classes</strong> declared
+on it: a class with a floor may only spend what leaves the bucket above
+that floor, so interactive work keeps a reserve that batch work cannot
+take.</p>
+<pre><code>PUT /buckets/:id/class-config
+{&quot;classes&quot;: {&quot;interactive&quot;: {}, &quot;batch&quot;: {&quot;tokens&quot;: {&quot;floor&quot;: 400000, &quot;release&quot;: &quot;none&quot;}}},
+ &quot;default_class&quot;: &quot;interactive&quot;}
+</code></pre>
+<p>The process names its class (<code>class</code>, <code>agentClasses</code>, <code>--agent-class</code>) on
+every request. A key limited to classes (<code>cakreClasses</code>) is the one source
+of truth: buckette refuses a class the key does not allow. A refusal a
+floor caused is <code>budget_protected</code>, not <code>budget_exhausted</code>.</p>
+<h3 id="checking">Checking</h3>
+<p><code>agents-exe check</code> validates every <code>budget</code> (a reserve budget needs a
+hold; held dimensions must be reported; <code>wrapUp</code> is less than the hold;
+<code>max</code> is at least the hold; …) and fails when budgeted agents load on a
+process without buckette configuration.</p>
+<p><code>agents-exe check --probe</code> asks the tenant, spending nothing: reachable,
+the key’s scopes (a warning for an admin key, for a key not confined to a
+bucket, for a key with no class limit), each configured class, and each
+agent’s bucket: its dimensions, <code>reserve</code> on a <code>Reporting</code> dimension or
+<code>report</code> on a <code>Locking</code> one, the classes it declares, floors without a
+schedule, a missing reservation policy, and tool resources (<code>describe</code>,
+MCP <code>_meta</code>, <code>budget</code> decorators) whose dimension the bucket lacks (an
+error under <code>tools.unmapped: &quot;error&quot;</code>). An error exits 2. With <code>--json</code>
+the output is <code>{&quot;tools&quot;: [...], &quot;budgets&quot;: [...]}</code>.</p>
+<h3 id="traces">Traces</h3>
+<p>With <code>--log-json-file</code>, each budget action is a JSON line with an <code>event</code>:
+<code>budget.reported</code>, <code>budget.overrun</code>, <code>budget.reserved</code>, <code>budget.grown</code>,
+<code>budget.refreshed</code>, <code>budget.refused</code>, <code>budget.waiting</code>, <code>budget.settled</code>,
+<code>budget.unreserved</code>, <code>budget.unreachable</code>, <code>budget.config_error</code>,
+<code>budget.report_dropped</code>, <code>budget.would_refuse</code>, <code>budget.decision</code>,
+<code>budget.disabled</code>; for tool calls <code>budget.reserved</code> and <code>budget.settled</code>
+(with <code>tool</code> and <code>tool_call</code>), <code>budget.refused</code>, <code>budget.released</code> (a hold
+a previous process left), <code>budget.report_missing</code>, <code>budget.meta_ignored</code>
+and <code>budget.unmapped</code>. <code>agents-server</code> logs them as log lines of that
+kind.</p>
+<h3 id="a-public-monitor">A public monitor</h3>
+<p>buckette can show a bucket on a public page without any key in it: store a
+<strong>dashboard</strong> on the tenant (<code>PUT /dashboards/:slug</code>), then <strong>publish</strong> it
+over one or more buckets (<code>POST /embed-publications</code>). The publication key
+(<code>bp_...</code>) is public by design: anyone who has it reads those buckets’
+amounts, names and metadata and the dashboard’s definition, until it is
+unpublished (<code>DELETE /embed-publications/:id</code>). So publish only buckets whose
+titles and metadata hold nothing private. The page frames buckette’s embed
+page, which exchanges the key for short-lived read-only tokens:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="dt">&lt;</span><span class="kw">div</span><span class="ot"> id</span><span class="op">=</span><span class="st">&quot;usage&quot;</span><span class="dt">&gt;&lt;/</span><span class="kw">div</span><span class="dt">&gt;</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="dt">&lt;</span><span class="kw">script</span><span class="ot"> src</span><span class="op">=</span><span class="st">&quot;https://embed.buckette.co/embed/v1/loader.js&quot;</span><span class="dt">&gt;&lt;/</span><span class="kw">script</span><span class="dt">&gt;</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a><span class="dt">&lt;</span><span class="kw">script</span><span class="dt">&gt;</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  Buckette<span class="op">.</span><span class="fu">embed</span>(<span class="bu">document</span><span class="op">.</span><span class="fu">getElementById</span>(<span class="st">&quot;usage&quot;</span>)<span class="op">,</span> {</span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">core</span><span class="op">:</span> <span class="st">&quot;https://&lt;your tenant&gt;.api.buckette.co&quot;</span><span class="op">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">publication</span><span class="op">:</span> <span class="st">&quot;bp_...&quot;</span><span class="op">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">theme</span><span class="op">:</span> <span class="st">&quot;auto&quot;</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>  })<span class="op">;</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a><span class="dt">&lt;/</span><span class="kw">script</span><span class="dt">&gt;</span></span></code></pre></div></div><p>The development fleet of agents-exe has one, live on the website:
+<a href="https://lucasdicioccio.github.io/agents-exe/budget-monitor.html">the dev fleet’s budget</a>.
+It shows balances and running reservations, tokens and usd per day, turns
+and tokens per day by class, today’s pacing per class against the <code>batch</code>
+floor, and what was credited, consumed and refused over 30 days.
+Everything it is made of is in <code>examples/buckette-public-monitor/</code>:</p>
+<table>
+<tr><th>File</th><th>What it is</th></tr>
+<tr><td><code>dashboard.json</code></td><td>The dashboard, in buckette's monitor export format (<code>name</code>, <code>comment</code>, <code>widgets</code> on a 12-column grid). It names no bucket id: its widgets read whatever the publication opens, narrowed by label.</td></tr>
+<tr><td><code>now.tramaj</code></td><td>The template of the "Balances now" table.</td></tr>
+<tr><td><code>setup.py</code></td><td>Idempotent setup: the fleet bucket (<code>turns</code> and <code>usd</code> counted, <code>tokens</code> a daily Locking allowance, a reservation policy, classes <code>interactive</code> and <code>batch</code>), the dashboard and the publication. Run again after changing a file.</td></tr>
+<tr><td><code>publication.json</code></td><td>What was published: the core address, the publication key, its id and its buckets. All public.</td></tr>
+</table>
+<pre><code class="language-sh">python3 examples/buckette-public-monitor/setup.py \
+    --env ~/.config/agents-exe/buckette-dev.env \
+    --extra-root &lt;another bucket to show&gt; --update-page
+</code></pre>
+<p>It reads <code>BUCKETTE_ENDPOINT</code> and <code>BUCKETTE_API_KEY</code> (an admin key, which it
+never prints) from the env file or the environment, skips cleanly when they
+are missing or <code>BUCKETTE_EXPIRES_AT</code> has passed, and with <code>--update-page</code>
+writes the embed snippet into <code>website/src/budget-monitor.cmark</code>. Agents then
+report into the bucket like any other (<code>buckette.bucket</code> or
+<code>--budget-bucket</code>, with a run-time key as in “Setting up” above).</p>
+<p>What the embed cannot show yet: a breakdown by a key sent with each consume
+(<code>agent</code>, <code>model</code>) is drawn by buckette’s hosted Console only, and a refused
+<strong>reservation</strong> is not a refused consume, so it is not among the refusals
+(agents-exe traces it as <code>budget.refused</code>).</p>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

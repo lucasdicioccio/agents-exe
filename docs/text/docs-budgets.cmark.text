@@ -1,0 +1,289 @@
+_Generated from [`documentation/budgets.md`](https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/budgets.md ), the repository is the canonical source and may be ahead of this page._
+
+# Budgets (buckette)
+
+A fleet of agents can spend from one budget held by [buckette](https://buckette.co ): every LLM completion is reported to a bucket, and a run can be made to **reserve** what it may spend before it starts, so a fleet is paced by its allowance instead of finding out at the end of the month.
+
+Everything here is **optional and off by default**. Without a `buckette` configuration no budget code runs, and nothing changes for agents without a `budget` field. The design is `todos/buckette-integration.md`; this page is how to use what is built (delivery 1: configuration, reporting, run reservations, waiting, `ask` and `degrade`, `check --probe`; delivery 2: tool budgets). Sub-agent delegation and the `budget` command are later deliveries.
+
+## Setting up (once per fleet)
+
+- .1 **A tenant.** On buckette's console, with a person approving: create a tenant on a plan. Keep its URL (`https://<...>.api.buckette.co`): it is `buckette.url` below. The admin key it gives is for setup only.
+
+- .1 **The fleet bucket**, with the admin key: `POST /buckets` with its dimensions (`tokens`, `usd`, ...). Start them in `Reporting` mode, which never refuses, to watch a fleet before pacing it; switch the dimensions you want to pace to `Locking` later. Give the bucket a reservation policy (`PATCH /buckets/:id` `{"pbrReservationPolicy": {"default_ttl_seconds": 900, "max_ttl_seconds": 3600}}`) so a crashed run's hold frees itself, and, when runs of different importance share it, its classes (`PUT /buckets/:id/class-config`, see "Classes" below).
+
+- .1 **The run-time key**: `POST /api-keys` with `ScopeConsume` and `ScopeRead` only, confined to the bucket (`cakreBucketId`), and limited to the classes this machine may spend as (`cakreClasses`). Put it in the `--api-keys` file under an id of your choice; never give agents-exe the admin key.
+
+- .1 Point agents-exe at it (next section) and run `agents-exe check --probe`.
+
+
+## The process: `buckette`
+
+In `agents-exe.cfg.json`:
+
+```json
+{
+  "buckette": {
+    "url": "https://euw1-xxxx.api.buckette.co",
+    "key": {"tag": "ApiKey", "contents": "buckette"},
+    "bucket": "5f0c...",
+    "class": "batch",
+    "agentClasses": {"re-index": "backfill"},
+    "labels": {"fleet": "nightly"},
+    "onUnreachable": "closed",
+    "timeoutMs": 5000,
+    "retries": 2
+  }
+}
+```
+
+```html
+<table>
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>url</code></td><td>The tenant's URL. With <code>key</code>, it turns budgets on.</td></tr>
+<tr><td><code>key</code></td><td>Where the key is: <code>{"tag": "ApiKey", "contents": "&lt;id in the --api-keys file&gt;"}</code> (the usual way), <code>FileSystem</code>, <code>EnvVar</code> or <code>Command</code>. An inline value (<code>Given</code>) is refused.</td></tr>
+<tr><td><code>bucket</code></td><td>The bucket of agents whose <code>budget</code> names none.</td></tr>
+<tr><td><code>class</code></td><td>The class this process's runs spend as.</td></tr>
+<tr><td><code>agentClasses</code></td><td>A class per agent slug, for the agents that differ.</td></tr>
+<tr><td><code>labels</code></td><td>Added to the metadata of every request (who spent it).</td></tr>
+<tr><td><code>onUnreachable</code></td><td><code>closed</code> (default): a run that must reserve does not start while buckette cannot be reached. <code>open</code>: it runs unreserved, and its usage is reported when buckette is back.</td></tr>
+<tr><td><code>timeoutMs</code>, <code>retries</code></td><td>Per request (5000 and 2 by default). Only unreachable answers are retried.</td></tr>
+</table>
+```
+
+The same as flags, which win over the file, global to the process (before the command) and accepted by `agents-server` too: `--buckette-url URL`, `--buckette-key ID`, `--budget-bucket BUCKET`, `--budget-class CLASS`, `--agent-class SLUG=CLASS` (repeatable), `--budget-on-unreachable open|closed`, `--budget-dry-run`, `--no-budget`.
+
+- `--no-budget` runs agents that have a `budget` without it: nothing is reported or reserved (traced as `budget.disabled`). Without it, an agent with a `budget` on a process with no buckette configuration **does not load**.
+
+- `--budget-dry-run` reports as usual but reserves nothing and refuses nothing: each run asks `/check` for its hold and traces `budget.would_refuse` when it would have been refused. Use it before switching a fleet to `reserve`.
+
+
+The key never appears in logs, traces, session files or tool environments.
+
+## The agent: `budget`
+
+```json
+{
+  "slug": "nightly-digest",
+  "budget": {
+    "mode": "reserve",
+    "bucket": {"id": "5f0c..."},
+    "report": {
+      "turns": "turns",
+      "tokens": {"total": "tokens"},
+      "cost": {"dimension": "usd", "perMillion": {"prompt": 3, "completion": 15}},
+      "metadata": {"team": "search"}
+    },
+    "run": {
+      "hold": {"tokens": 200000},
+      "grow": {"tokens": 100000},
+      "max": {"tokens": 1000000},
+      "ttlSeconds": 900,
+      "wrapUp": {"tokens": 20000},
+      "onRefused": {"atStart": "stop", "midRun": "degrade", "waitSeconds": 600}
+    }
+  }
+}
+```
+
+An agent file carries **no class**: a `class` key is a load error. The class is the process's choice (`class`, `agentClasses`, `--agent-class`).
+
+### `mode: "report"` (the default)
+
+After each completion, what the provider says it used is reported to the bucket (`consume`, `Partial`), in the background: a run never waits for it and is never refused. `report` maps usage to the bucket's dimensions:
+
+- `turns`: a dimension counting one per completion.
+
+- `tokens`: provider usage fields (`prompt`, `completion`, `total`, `cached`, `thinking`) to dimensions.
+
+- `cost`: money, per million tokens of each field, into one dimension.
+
+- `metadata`: added to each report, with `agent`, `session`, `model` and the process's `labels`.
+
+
+A provider that returns no usage is counted from the bytes (four to a token) and the report is flagged `estimated`. What a `Locking` dimension cannot take is traced `budget.overrun`.
+
+### `mode: "reserve"`
+
+A run (from a message to the model's final answer) **holds** `run.hold` before its first completion. Completions are counted against the hold locally; when the next one would not fit (the last one plus a quarter), the hold **grows** by at least `grow`, never beyond `max`. The hold is refreshed at half its `ttlSeconds`. When the run ends, however it ends, the hold is **settled**: what was used is committed, the rest goes back. Dimensions the report maps but the hold does not are reported per completion as in `report` mode.
+
+After a restart, a session's run finds its hold again (by the hold's `session` metadata) instead of taking another.
+
+`run.settleEvery: N` settles a long run on the way: after N completions the hold is committed (what was used) and a new one is taken before the next completion, so a crash loses at most N completions' usage. A refusal of that new hold is a mid-run refusal (`midRun`).
+
+### When the budget says no
+
+A refusal is either **`budget_exhausted`** (the allowance does not have it) or **`budget_protected`** (it has it, but a class floor keeps it for more important work: the system working as meant). First, `waitSeconds`: the run retries until then, sleeping until buckette's ETA when it gives one. Then:
+
+```html
+<table>
+<tr><th><code>onRefused</code></th><th>At the start (<code>atStart</code>)</th><th>During the run (<code>midRun</code>)</th></tr>
+<tr><td><code>stop</code> (default)</td><td>The run does not start.</td><td>The run stops before its next completion.</td></tr>
+<tr><td><code>ask</code></td><td>As <code>stop</code>, and the client is asked to decide (below).</td><td>Same.</td></tr>
+<tr><td><code>degrade</code></td><td>Not allowed.</td><td>One last completion with no tools and a note asking for a final answer, paid by <code>wrapUp</code>; then the run stops. Needs <code>wrapUp</code>.</td></tr>
+</table>
+```
+
+A stopped run leaves its session **paused** with the reason as its status detail (`budget_exhausted: ... (tokens short by 1200); retry possible in 3600s`); resuming it asks again. `agents-exe run` prints the reason and exits **75** (`EX_TEMPFAIL`): a cron job can reschedule on it.
+
+When buckette cannot be reached, `onUnreachable` decides (per agent with `run.onUnreachable`, else the process's): `closed` waits up to `waitSeconds` then stops with `budget_unreachable`; `open` runs unreserved. A bad key, a missing bucket or a class the key may not use is a configuration error (`budget_config_error`), never a shortfall.
+
+### Deciding (`ask`)
+
+The server emits `budget.refused` with `needs_decision: true` (and `reason`, `message`, `shortfall`, `eta_seconds`). Answer with:
+
+```
+POST /v1/sessions/:id/budget-decision
+{"decision": "retry"}                     # ask the budget again (a run starts)
+{"decision": "unreserved", "turns": 5}    # the next 5 completions run unreserved, reported only
+{"decision": "stop"}                      # stay paused
+```
+
+The decision and its author are traced (`budget.decision`) and emitted as an event. In the TUI the status bar shows the refusal; `M-g` retries and `M-u` runs unreserved for the number of completions written in the editor (1 by default). A one-shot run has nobody to ask: `ask` is `stop` there.
+
+## Tools
+
+An agent with a `budget` also pays for what its **tool calls** use: page loads, money spent by an API, a licence seat, a slot. Nothing changes for an agent without `budget`, nor on a process without buckette.
+
+### What a call declares
+
+A call's resources come from three places, merged per name (the last one wins; `"kind": "none"` silences one):
+
+- .1 A bash tool's `describe` (protocol 2): `resources` (see `documentation/binary-tool.md`, Protocol v2: resources).
+
+- .1 An MCP tool's `_meta["buckette/resources"]` in `tools/list`: the same list. One that does not parse is ignored for that tool, with a `budget.meta_ignored` trace when the agent is built.
+
+- .1 The agent's own `budget` decorators, for any tool (builtin toolboxes, OpenAPI, PostgREST, Lua, helper agents...), in `toolCallPolicyConfig.wrappers`:
+
+
+```json
+"toolCallPolicyConfig": {
+  "default": {"tag": "runSync"},
+  "rules": [],
+  "wrappers": [
+    { "match": {"tool": "http_*"},
+      "decorators": [ {"tag": "budget", "resources": [
+          {"name": "api_calls", "kind": "consume", "amount": 1} ],
+        "onRefused": "defer"} ] }
+  ]
+}
+```
+
+```html
+<table>
+<tr><th><code>kind</code></th><th>Before the call</th><th>After the call</th></tr>
+<tr><td><code>report</code></td><td>nothing</td><td>the actual amount is reported (<code>Partial</code>); never refuses</td></tr>
+<tr><td><code>reserve</code></td><td>the declared amount (an upper bound) is held</td><td>the actual amount is committed, at most the bound; the rest goes back. <code>on_failure</code>: <code>release</code> (default) or <code>commit</code></td></tr>
+<tr><td><code>consume</code></td><td>the declared amount is held</td><td>all of it is committed, whatever the outcome</td></tr>
+<tr><td><code>hold</code></td><td>the declared amount is held</td><td>all of it goes back (a slot, a seat)</td></tr>
+</table>
+```
+
+`amount` is a number or `{"arg": "max_pages", "scale": 2, "default": 1}`, read from the call's arguments; a missing argument without `default`, or a negative value, fails the call before anything is asked. `actual` is `declared` (the amount), `measured` (`calls`, `wall_seconds`, and for bash tools `stdout_bytes`, `stdin_bytes`) or `reported` by the tool (a bash tool's `AGENT_RESOURCE_REPORT` file or `"resources"` in its `stream` or `service` events; an MCP result's `_meta["buckette/resources"]`). A `reported` resource the tool did not report costs its bound (`reserve`) or nothing (`report`), traced `budget.report_missing`.
+
+### The agent's rules: `budget.tools`
+
+```json
+"budget": {
+  "mode": "reserve",
+  "tools": {
+    "map": {"page_loads": "api_calls", "wall_seconds": null},
+    "unmapped": "ignore",
+    "onRefused": "tell",
+    "waitSeconds": 60,
+    "holdTtlSeconds": 600,
+    "onUnreachable": "closed"
+  }
+}
+```
+
+- `map` sends a tool's resource name to a dimension of the bucket (absent: the same name; `null`: dropped).
+
+- `unmapped`: a resource whose dimension the bucket lacks is ignored (`budget.unmapped`, once per agent and dimension), or under `"error"` the call is refused. Dimensions are read from the bucket at the first call; `check --probe` reports both cases ahead of time.
+
+- Under `mode: "report"` every kind is reported after the call: nothing is held or refused.
+
+
+### One call
+
+All the held amounts of a call go in **one** reservation, after before hooks (a denied call costs nothing) and the cache (a hit costs nothing), outside retries. It expires after `holdTtlSeconds` or the call's timeout, whichever is longer, and is refreshed at half that while the call runs. After the call: one commit, then one `Partial` report of the `report` resources. A cancelled call, an exception or a timeout settles as a failure.
+
+A resource on a dimension the **run** holds (a tool that spends `tokens`) is taken from the run's hold instead, growing it if needed.
+
+When buckette says no, the call does not run. `tools.onRefused`, or the decorator's `onRefused`:
+
+```html
+<table>
+<tr><th>Value</th><th>Effect</th></tr>
+<tr><td><code>tell</code> (default)</td><td>The model gets <code>budget refused: api_calls short by 1 (0 available); retry possible after ...</code>. Amounts only: never a bucket, a class or the key.</td></tr>
+<tr><td><code>wait</code></td><td>Sleeps until buckette's ETA and asks again, for up to <code>waitSeconds</code>, then <code>tell</code>.</td></tr>
+<tr><td><code>defer</code></td><td>The call is deferred, with the refusal as its reason.</td></tr>
+<tr><td><code>stop</code></td><td>The model is told, and the run stops at its next completion as with <code>midRun: "stop"</code>.</td></tr>
+</table>
+```
+
+A tool hold carries the metadata `session`, `toolCall` (`<session>:<call id>`), `tool` and `kind: "tool"`. A call that is run again after a restart adopts its own hold; holds of calls a previous process left are given back at the session's next completion.
+
+**Where a tool runs.** The report file works on the host, under a `runtime.sandbox` (bubblewrap or Landlock: its directory is writable) and inside a session sandbox (the file is made and read inside the instance). A call run by an isolation worker (`--tool-isolation`) or as another user cannot report: its `reported` resources fall back as above.
+
+## Classes
+
+Runs of different importance share a bucket through **classes** declared on it: a class with a floor may only spend what leaves the bucket above that floor, so interactive work keeps a reserve that batch work cannot take.
+
+```
+PUT /buckets/:id/class-config
+{"classes": {"interactive": {}, "batch": {"tokens": {"floor": 400000, "release": "none"}}},
+ "default_class": "interactive"}
+```
+
+The process names its class (`class`, `agentClasses`, `--agent-class`) on every request. A key limited to classes (`cakreClasses`) is the one source of truth: buckette refuses a class the key does not allow. A refusal a floor caused is `budget_protected`, not `budget_exhausted`.
+
+## Checking
+
+`agents-exe check` validates every `budget` (a reserve budget needs a hold; held dimensions must be reported; `wrapUp` is less than the hold; `max` is at least the hold; ...) and fails when budgeted agents load on a process without buckette configuration.
+
+`agents-exe check --probe` asks the tenant, spending nothing: reachable, the key's scopes (a warning for an admin key, for a key not confined to a bucket, for a key with no class limit), each configured class, and each agent's bucket: its dimensions, `reserve` on a `Reporting` dimension or `report` on a `Locking` one, the classes it declares, floors without a schedule, a missing reservation policy, and tool resources (`describe`, MCP `_meta`, `budget` decorators) whose dimension the bucket lacks (an error under `tools.unmapped: "error"`). An error exits 2. With `--json` the output is `{"tools": [...], "budgets": [...]}`.
+
+## Traces
+
+With `--log-json-file`, each budget action is a JSON line with an `event`: `budget.reported`, `budget.overrun`, `budget.reserved`, `budget.grown`, `budget.refreshed`, `budget.refused`, `budget.waiting`, `budget.settled`, `budget.unreserved`, `budget.unreachable`, `budget.config_error`, `budget.report_dropped`, `budget.would_refuse`, `budget.decision`, `budget.disabled`; for tool calls `budget.reserved` and `budget.settled` (with `tool` and `tool_call`), `budget.refused`, `budget.released` (a hold a previous process left), `budget.report_missing`, `budget.meta_ignored` and `budget.unmapped`. `agents-server` logs them as log lines of that kind.
+
+## A public monitor
+
+buckette can show a bucket on a public page without any key in it: store a **dashboard** on the tenant (`PUT /dashboards/:slug`), then **publish** it over one or more buckets (`POST /embed-publications`). The publication key (`bp_...`) is public by design: anyone who has it reads those buckets' amounts, names and metadata and the dashboard's definition, until it is unpublished (`DELETE /embed-publications/:id`). So publish only buckets whose titles and metadata hold nothing private. The page frames buckette's embed page, which exchanges the key for short-lived read-only tokens:
+
+```html
+<div id="usage"></div>
+<script src="https://embed.buckette.co/embed/v1/loader.js"></script>
+<script>
+  Buckette.embed(document.getElementById("usage"), {
+    core: "https://<your tenant>.api.buckette.co",
+    publication: "bp_...",
+    theme: "auto"
+  });
+</script>
+```
+
+The development fleet of agents-exe has one, live on the website: [the dev fleet's budget](https://lucasdicioccio.github.io/agents-exe/budget-monitor.html ). It shows balances and running reservations, tokens and usd per day, turns and tokens per day by class, today's pacing per class against the `batch` floor, and what was credited, consumed and refused over 30 days. Everything it is made of is in `examples/buckette-public-monitor/`:
+
+```html
+<table>
+<tr><th>File</th><th>What it is</th></tr>
+<tr><td><code>dashboard.json</code></td><td>The dashboard, in buckette's monitor export format (<code>name</code>, <code>comment</code>, <code>widgets</code> on a 12-column grid). It names no bucket id: its widgets read whatever the publication opens, narrowed by label.</td></tr>
+<tr><td><code>now.tramaj</code></td><td>The template of the "Balances now" table.</td></tr>
+<tr><td><code>setup.py</code></td><td>Idempotent setup: the fleet bucket (<code>turns</code> and <code>usd</code> counted, <code>tokens</code> a daily Locking allowance, a reservation policy, classes <code>interactive</code> and <code>batch</code>), the dashboard and the publication. Run again after changing a file.</td></tr>
+<tr><td><code>publication.json</code></td><td>What was published: the core address, the publication key, its id and its buckets. All public.</td></tr>
+</table>
+```
+
+```sh
+python3 examples/buckette-public-monitor/setup.py \
+    --env ~/.config/agents-exe/buckette-dev.env \
+    --extra-root <another bucket to show> --update-page
+```
+
+It reads `BUCKETTE_ENDPOINT` and `BUCKETTE_API_KEY` (an admin key, which it never prints) from the env file or the environment, skips cleanly when they are missing or `BUCKETTE_EXPIRES_AT` has passed, and with `--update-page` writes the embed snippet into `website/src/budget-monitor.cmark`. Agents then report into the bucket like any other (`buckette.bucket` or `--budget-bucket`, with a run-time key as in "Setting up" above).
+
+What the embed cannot show yet: a breakdown by a key sent with each consume (`agent`, `model`) is drawn by buckette's hosted Console only, and a refused **reservation** is not a refused consume, so it is not among the refusals (agents-exe traces it as `budget.refused`).
+
+

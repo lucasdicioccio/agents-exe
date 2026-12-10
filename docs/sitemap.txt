@@ -45,6 +45,8 @@ https://lucasdicioccio.github.io/agents-exe/docs-async-tool-calls.html
 https://lucasdicioccio.github.io/agents-exe/index.html
 https://lucasdicioccio.github.io/agents-exe/docs-tools.html
 https://lucasdicioccio.github.io/agents-exe/docs-sqq-dag.html
+https://lucasdicioccio.github.io/agents-exe/budget-monitor.html
+https://lucasdicioccio.github.io/agents-exe/docs-budgets.html
 https://lucasdicioccio.github.io/agents-exe/specs.html
 https://lucasdicioccio.github.io/agents-exe/demo.html
 https://lucasdicioccio.github.io/agents-exe/about.html
