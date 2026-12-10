@@ -4,6 +4,11 @@
 
 ### New Features
 
+#### Serve web UI: more markdown in agent replies
+- The chat page (`agents-exe serve`, `agents-server`) now draws headings, bullet and numbered lists (nested, and keeping their first number), blockquotes, horizontal rules, `*italics*`, and links (`[text](url)`, `<url>`, bare `http(s)://` addresses), besides the pipe tables, code blocks, `**bold**` and `` `code` `` it already drew. A link opens in a new tab with `rel="noopener noreferrer"`, and only for `http`, `https` and `mailto` targets; any other target (`javascript:`, `data:`, relative) is drawn as its text
+- The reply is still built from DOM nodes and never parsed as HTML, so HTML in a reply shows as text. Nesting past a dozen levels of quotes or lists is drawn as text. Lists indent less at phone widths
+- Library: `AgentsServer.UI.markdownSource` (the renderer, which the server's tests run under node when it is on the PATH)
+
 #### Session mailbox: see pending mail, cancel or purge it
 - `agents-server`/`serve`: `GET /v1/sessions/:id/mail` also answers `unread` and `lanes` (`{normal, interrupt}`, each `{unread, limit}`); `DELETE /v1/sessions/:id/mail` purges a session's pending mail and `DELETE /v1/sessions/:id/mail/:mail` cancels one envelope (owner only, like the other session routes; `404 unknown_mail`). Each dropped envelope is a `mail.dropped` event, on the recipient's stream and on the sending session's
 - The mailbox bound counts unread mail only (it used to count every envelope a session ever received, so a long session ended up refusing all mail), and `interrupt` mail has its own lane of 16, so a session whose normal lane (256) is full can still be interrupted; control mail and finished calls stay unbounded and are never dropped

@@ -133,6 +133,14 @@ example of the API. Its session list follows `GET /v1/events` (see
 deleted or changed by any other client (another tab, an attached TUI, a
 script) show up without a reload.
 
+**Replies.** An agent's reply is drawn as markdown: headings, lists (nested
+too), blockquotes, horizontal rules, pipe tables, fenced code blocks, and
+within lines bold, italics, inline code and links. Links open in a new tab,
+and only for `http`, `https` and `mailto` targets. The page builds the reply
+from DOM nodes and never parses it as HTML, so HTML in a reply shows as text.
+Wide code blocks and tables scroll sideways inside their bubble. Text still
+streaming in is plain until the turn ends.
+
 **Names.** A session is shown by its name when it has one, else by its
 agent: in the sidebar, the header, and the history. Click the title in the
 header (or *Rename* next to it) to name the open session in place: Enter or
