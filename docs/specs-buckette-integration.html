@@ -1,4 +1,4 @@
-<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html"><meta property="og:description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="article:published_time" content="2026-12-10T12:37:56Z"><meta name="article:modified_time" content="2026-12-10T12:37:56Z"><meta name="ks:article_json" content="/agents-exe/json/specs-buckette-integration.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/specs-buckette-integration.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-10T12:37:56Z","datePublished":"2026-12-10T12:37:56Z","description":"Status: proposal, 2026-11-23, asked for by the owner in the project chat;","headline":"Spec: optional buckette integration (a fleet of agents under one budget)","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="search-box" data-base-path="/agents-exe"><script type="text/javascript" src="/agents-exe/js/search-box.js" async></script></div></nav><div class="main"><article><header class="heading"><h1>Spec: optional buckette integration (a fleet of agents under one budget)</h1><p>On <span>Thu, 10 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 6467 words, 11 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/specs-async-tool-calls-progress.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">7/18</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/specs-os-as-standalone-server.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/buckette-integration.md"><code>todos/buckette-integration.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Spec: optional buckette integration (a fleet of agents under one budget)"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html"><meta property="og:description" content="Status: proposal, 2026-11-23, asked for by the owner in the project chat;"><meta name="article:published_time" content="2026-12-10T17:12:31Z"><meta name="article:modified_time" content="2026-12-10T17:12:31Z"><meta name="ks:article_json" content="/agents-exe/json/specs-buckette-integration.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/specs-buckette-integration.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-10T17:12:31Z","datePublished":"2026-12-10T17:12:31Z","description":"Status: proposal, 2026-11-23, asked for by the owner in the project chat;","headline":"Spec: optional buckette integration (a fleet of agents under one budget)","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="search-box" data-base-path="/agents-exe"><script type="text/javascript" src="/agents-exe/js/search-box.js" async></script></div></nav><div class="main"><article><header class="heading"><h1>Spec: optional buckette integration (a fleet of agents under one budget)</h1><p>On <span>Thu, 10 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 7079 words, 11 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/specs-async-tool-calls-progress.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">7/18</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/specs-os-as-standalone-server.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/buckette-integration.md"><code>todos/buckette-integration.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
 <h2 id="spec-optional-buckette-integration-a-fleet-of-agents-under-one-budget">Spec: optional buckette integration (a fleet of agents under one budget)</h2>
 <p>Status: proposal, 2026-11-23, asked for by the owner in the project chat;
 revised 2026-11-24 with the owner’s answers (see “Decisions (2026-11-24)”).
@@ -923,9 +923,9 @@ holds nothing.
 </li>
 <li>Until slice 10, an <strong>in-tool helper</strong> is budgeted only by its own
 <code>budget</code>; D7 (“absent <code>delegation</code> means <code>inherit</code>”) applies from
-slice 10. <em>Open question for the owner</em>: whether D7 also covers a
-detached helper without a <code>budget</code> of its own, which outlives its
-caller’s run and so cannot be carved from its hold.
+slice 10. Whether D7 also covers a detached helper without a <code>budget</code> of
+its own was an open question, answered by the owner (decision D7b
+below; built in delivery 3).
 </li>
 </ul>
 <p><strong>Session sandboxes</strong> (<code>todos/session-sandbox.md</code>): no interaction. A
@@ -996,6 +996,85 @@ there is a <code>midRun</code> refusal.
 <code>resources</code> field on stream events is slice 13’s fleet surface.
 </li>
 </ul>
+<h3 id="delivery-3-as-built-2026-12-10">Delivery 3 as built (2026-12-10)</h3>
+<p>Slices 10, 11, 13, 14 and 15 shipped together (feature <code>55a7db69</code>). What
+differs from §7, §9 and §10, and why.</p>
+<ul>
+<li><strong>Where a share lives.</strong> A helper’s share is taken at the call site
+(<code>prompt_agent_*</code> in-tool or through the runner, detached, and
+<code>spawn-session</code>), before the helper starts, and parked under a token
+that travels with the call (<code>SubagentNarrowing.snBudget</code>); the front-end
+that starts the helper’s session claims it for that session’s id. Every
+agent built while buckette is on looks for its session’s share at each
+completion (<code>Budget.Delegation.shareAwareComplete</code>), so a helper without
+<code>budget</code> is held to it (D7) and one with a <code>budget</code> spends the share
+instead of its own. A share estimates the next completion at 1.25 times
+the last; past its share the helper is stopped (<code>BudgetRefused</code>), and
+the call answers <code>sub-agent stopped: &lt;reason&gt;</code> with the helper’s last
+answer, in-tool and through the runner.
+</li>
+<li><strong>Carve (§7.1)</strong> debits the caller’s local account (growing its hold if
+it must) and credits back what the helper left when the call ends;
+<code>fraction</code> is of what the caller’s run may still use. <code>&quot;inherit&quot;</code> and no
+entry spend from the caller’s run with no share of their own.
+</li>
+<li><strong>Lower class (§7.2)</strong> takes the helper’s own reservation on the
+caller’s bucket under the helper’s class, committed when the call ends.
+The “lower than its caller” check (Q15) is made against the bucket’s
+class floors <strong>at the first such call</strong> (cached per bucket) and by
+<code>check --probe</code>, not at load: loading does not talk to buckette
+(delivery 2 did the same for <code>tools.unmapped</code>). At load, <code>carve: &quot;hold&quot;</code>
+or <code>&quot;split&quot;</code> for a helper the process gives another class is an error.
+</li>
+<li><strong>Split (§7.3)</strong> is made in the process: no helper runs in another
+process yet, so the child bucket is split, held from by the process for
+the helper (with a key minted for that child bucket only when
+<code>scopedKey</code> is true, never shown to the helper), and reclaimed when the
+call ends (or, for a detached helper, after each run). A split refused
+for want of funds is an <code>exhausted</code> refusal.
+</li>
+<li><strong><code>delegation.onRefused</code></strong>: <code>tell</code> (default), <code>wait</code> (up to
+<code>tools.waitSeconds</code>), <code>stop</code> (tells, then stops the caller’s run at its
+next completion), and <code>defer</code>, which acts as <code>tell</code>: a helper call has
+no deferred form yet.
+</li>
+<li><strong>Detached helpers (D7b).</strong> A detached helper without a <code>budget</code> of its
+own, or without an entry, takes a reservation of its own for each of its
+runs, on the caller’s bucket and class, the size of its entry or else
+of the caller’s <code>run.hold</code>; each run settles it. Shares are in memory: a
+detached helper restarted by another process runs on its own budget only.
+</li>
+<li><strong>Tail calls</strong> go on in the same session: the run it holds continues
+under the budget it was taken with; an agent without <code>budget</code> that took
+over spends from it until it ends (delivery 1 said it spent nothing).
+</li>
+<li><strong>Owners (<code>--owner-budget</code>)</strong>: the bucket is the agent’s own, else the
+owner’s, else the process’s; the class the owner’s, else <code>agentClasses</code>,
+else <code>class</code>. Needs <code>--auth-tokens</code>. <code>check --probe</code> does not probe owner
+buckets (they are server flags).
+</li>
+<li><strong>Server surface.</strong> Every budget trace of a live session is its
+<code>budget.*</code> event too (a run stopped by a refusal keeps its own
+<code>budget.refused</code> event). The session JSON’s <code>budget</code> and the system
+toolbox’s <code>budget</code> capability come from the same view; the capability
+shows amounts only. <code>run.announce</code> notes once per run.
+</li>
+<li><strong><code>budget status</code></strong> reads <code>GET /buckets/:id</code>, active reservations,
+pacing, the breakdown by <code>agent</code> and the open period of
+<code>/buckets/:id/periods</code> (by class). <strong><code>budget init</code></strong> reads the admin key
+from an environment variable only, and writes the minted key to the
+<code>--api-keys</code> file (mode 600), never to the output.
+</li>
+<li><strong>Not built: usage through the isolation envelope.</strong> Calls under
+<code>--tool-isolation</code> or <code>run_as</code> still cannot report actual usage (delivery
+2); whether they should is an open question for the owner.
+</li>
+<li><strong>Live checks</strong> were skipped for this delivery: the dev tenant’s key had
+expired. The in-memory ledger covers carve, inherit, lower class, split
+with a scoped key, detached shares, <code>announce</code>, the session view,
+<code>status</code> and <code>init</code>.
+</li>
+</ul>
 <h3 id="design-principles">Design principles</h3>
 <ul>
 <li><strong>D1. Three mechanisms, nothing else:</strong> reporting (<code>consume</code>, <code>Partial</code>),
@@ -1062,5 +1141,6 @@ raised Q15 to Q17, which the owner answered the same day (chat,
 <tr><td>Q15</td><td>What "lower class" means for a child (from Q13)</td><td>From the class floors: C is lower than P when C's base floor is at least P's on every dimension the child's reservation names, read from <code>class-config</code>; equal floors are not lower; no <code>classOrder</code> in the process configuration (as proposed).</td><td>§7.2</td></tr>
 <tr><td>Q16</td><td>Where a child's lower class is named (from Q12, Q13)</td><td>Per agent slug in the process's <code>agentClasses</code>: one class per helper per process; a second slug is the workaround (as proposed).</td><td>§2.2, §7.2</td></tr>
 <tr><td>Q17</td><td>A standalone page for the <code>buckette/resources</code> <code>_meta</code> convention (from Q10)</td><td>No: this spec (§6.2) is the reference for now; no page in buckette's documentation.</td><td>§6.2, slice 9</td></tr>
+<tr><td>D7b</td><td>A detached helper without a <code>budget</code> of its own (from D7; owner chat 2026-12-10 06:13 UTC)</td><td>It inherits from its caller through carving from slice 10 on; until then only its own budget applies. Built as a reservation of its own per run, on the caller's bucket and class, sized by its entry or the caller's <code>run.hold</code> (it outlives the caller's hold).</td><td>§7, Delivery 3 as built</td></tr>
 </table>
 </section></div><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>
