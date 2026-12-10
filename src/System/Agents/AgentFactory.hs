@@ -60,6 +60,7 @@ import System.Agents.AgentTree (LoadedApiKeys, OSAgentNode (..))
 import System.Agents.Base (ConversationId)
 import qualified System.Agents.Base as Base
 import qualified System.Agents.Budget.Run as Budget
+import qualified System.Agents.Budget.Tools as BudgetTools
 import System.Agents.Combinators.ProgressiveDisclosure (agentEvaluateActiveTools, toolRegistrationToSystemTool)
 import qualified System.Agents.Combinators.ProgressiveDisclosure as ProgressiveDisclosure
 import System.Agents.Combinators.StoreSessionProgress (SessionSink (..), agentPersistSession)
@@ -210,6 +211,7 @@ buildAgent tracer deps role convId node = do
         Just mkCompletion -> pure (mkCompletion node)
         Nothing -> openAICompletion tracer deps.adApiKeys deps.adOnTextDelta agentCfg
     budgetedF <- withAgentBudget agentCfg resolvedParams convId completeF
+    toolBudget <- agentToolBudget agentCfg resolvedParams
     let (callStack, parent) = case role of
             RootAgent -> ([CallStackEntry "root" convId 0], Nothing)
             SubAgent parentConv stack -> (stack, Just parentConv)
@@ -263,16 +265,22 @@ buildAgent tracer deps role convId node = do
                 , ctxUnwatchSession = Nothing
                 , ctxInterruptCompletions = False
                 , ctxMailInToolResult = False
+                , ctxToolBudget = (\(env, ab) -> BudgetTools.toolBudgetMiddleware env ab (budgetSessionKey convId)) <$> toolBudget
                 }
+    let configured = applyAgentDurableConfigWith (declaredDispositions registrations) agentCfg base
+    -- §6.1, §6.2: what the tools declare about their resources, for a budgeted agent only.
+    withResources <- case toolBudget of
+        Nothing -> pure configured
+        Just (env, _) -> do
+            policy <- BudgetTools.declaredResourcesPolicy env (Maybe.mapMaybe ToolRegistration.toolDeclaredResources registrations) configured.ctxToolCallPolicy
+            pure configured{ctxToolCallPolicy = policy}
     disclosed <-
         agentEvaluateActiveTools
             (contramap mapProgressiveDisclosureTrace tracer)
             (fmap (`Map.union` resolvedParams) deps.adLiveParams)
             exposeBindings
             readTools
-            ( withForcedDeferrals (forcedDeferrals registrations) $
-                applyAgentDurableConfigWith (declaredDispositions registrations) agentCfg base
-            )
+            (withForcedDeferrals (forcedDeferrals registrations) withResources)
     -- Isolation wraps the tool execution that progressive disclosure
     -- installs, so that nothing set before it can leave a covered call
     -- in-process.
@@ -320,6 +328,25 @@ withAgentBudget agentCfg params convId completeF = case Base.budget agentCfg of
             _ -> pure completeF
   where
     sid = budgetSessionKey convId
+    paramText p = case Map.lookup p params of
+        Just pv | Aeson.String t <- pv.pvValue -> Just t
+        _ -> Nothing
+
+{- | The budget the agent's tool calls spend from (§6), when it has a
+@budget@ and the process has buckette; 'Nothing' otherwise, and then no
+tool budget code runs. A bucket that cannot be resolved leaves tool calls
+unbudgeted: every completion of the agent fails with the reason anyway
+('withAgentBudget').
+-}
+agentToolBudget :: Base.Agent -> Params -> IO (Maybe (Budget.BudgetEnv, Budget.AgentBudget))
+agentToolBudget agentCfg params = case Base.budget agentCfg of
+    Nothing -> pure Nothing
+    Just cfg ->
+        Budget.getBudgetSetting >>= \case
+            Budget.BudgetOn env ->
+                pure $ either (const Nothing) (\ab -> Just (env, ab)) (Budget.resolveAgentBudget env (Base.slug agentCfg) (Base.modelName agentCfg) paramText cfg)
+            _ -> pure Nothing
+  where
     paramText p = case Map.lookup p params of
         Just pv | Aeson.String t <- pv.pvValue -> Just t
         _ -> Nothing

@@ -239,6 +239,11 @@ data Tool = Tool
     { name :: Name
     , description :: Maybe Text
     , inputSchema :: InputSchema
+    , meta :: Maybe Aeson.Object
+    {- ^ The tool's @_meta@, kept as the server sent it: a budgeted agent
+    reads @_meta["buckette/resources"]@ there
+    (@todos/buckette-integration.md@ §6.2).
+    -}
     }
     deriving (Show)
 
@@ -248,6 +253,7 @@ instance ToJSON Tool where
             [ "name" .= t.name
             , "description" .=? t.description
             , "inputSchema" .= t.inputSchema
+            , "_meta" .=? t.meta
             ]
 
 instance FromJSON Tool where
@@ -256,6 +262,7 @@ instance FromJSON Tool where
             <$> o .: "name"
             <*> o .:? "description"
             <*> o .: "inputSchema"
+            <*> o .:? "_meta"
 
 data InputSchema = InputSchema
     { required :: Maybe [Text]
@@ -564,6 +571,11 @@ instance FromJSON CallToolRequest where
 data CallToolResult = CallToolResult
     { content :: [Content]
     , isError :: Maybe Bool
+    , meta :: Maybe Aeson.Object
+    {- ^ The result's @_meta@, kept as the server sent it:
+    @_meta["buckette/resources"]@ carries what the call used
+    (@todos/buckette-integration.md@ §6.2).
+    -}
     }
     deriving (Show)
 
@@ -572,12 +584,14 @@ instance FromJSON CallToolResult where
         CallToolResult
             <$> o .: "content"
             <*> o .:? "isError"
+            <*> o .:? "_meta"
 
 instance ToJSON CallToolResult where
     toJSON ct =
         object
             [ "content" .= ct.content
             , "isError" .=? ct.isError
+            , "_meta" .=? ct.meta
             ]
 
 data ListPromptsRequest = ListPromptsRequest

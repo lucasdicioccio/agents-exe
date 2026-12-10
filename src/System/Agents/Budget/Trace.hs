@@ -49,6 +49,31 @@ data BudgetTrace
     | BudgetWouldRefuse {btSession :: Text, btBucket :: BucketId, btClass :: Maybe Text, btShortfall :: Amounts, btProtected :: Bool}
     | BudgetDecision {btSession :: Text, btDecision :: Text, btAuthor :: Maybe Text}
     | BudgetDisabled
+    | -- | A tool call's own hold (§6.4).
+      BudgetToolReserved {btSession :: Text, btBucket :: BucketId, btClass :: Maybe Text, btTool :: Text, btCall :: Text, btAmounts :: Amounts, btReservation :: ReservationId, btExpiresAt :: Maybe UTCTime, btAdopted :: Bool}
+    | BudgetToolSettled {btSession :: Text, btBucket :: BucketId, btTool :: Text, btCall :: Text, btReservation :: ReservationId, btCommitted :: Amounts, btFreed :: Amounts, btFailed :: Bool}
+    | -- | A tool call refused (§6.5); @btAction@ is what @onRefused@ did.
+      BudgetToolRefusal
+        { btSession :: Text
+        , btBucket :: BucketId
+        , btClass :: Maybe Text
+        , btTool :: Text
+        , btCall :: Text
+        , btReason :: Text
+        , btRequested :: Amounts
+        , btShortfall :: Amounts
+        , btFloor :: Maybe Amounts
+        , btEta :: Maybe Eta
+        , btAction :: Text
+        }
+    | -- | A hold given back whole: a tool hold a previous process left (slice 12).
+      BudgetReleased {btSession :: Text, btBucket :: BucketId, btReservation :: ReservationId, btWhy :: Text}
+    | -- | A @reported@ resource the tool did not report (§6.1).
+      BudgetReportMissing {btSession :: Text, btTool :: Text, btCall :: Text, btResource :: Text}
+    | -- | An MCP tool's @_meta["buckette/resources"]@ that does not parse (§6.2).
+      BudgetMetaIgnored {btTool :: Text, btWhy :: Text}
+    | -- | A tool resource whose dimension the bucket lacks (§6.3, @unmapped: "ignore"@).
+      BudgetUnmapped {btBucket :: BucketId, btTool :: Text, btResource :: Text, btDimension :: Dimension}
     deriving (Show, Eq)
 
 budgetTraceEvent :: BudgetTrace -> Text
@@ -68,6 +93,13 @@ budgetTraceEvent = \case
     BudgetWouldRefuse{} -> "budget.would_refuse"
     BudgetDecision{} -> "budget.decision"
     BudgetDisabled -> "budget.disabled"
+    BudgetToolReserved{} -> "budget.reserved"
+    BudgetToolSettled{} -> "budget.settled"
+    BudgetToolRefusal{} -> "budget.refused"
+    BudgetReleased{} -> "budget.released"
+    BudgetReportMissing{} -> "budget.report_missing"
+    BudgetMetaIgnored{} -> "budget.meta_ignored"
+    BudgetUnmapped{} -> "budget.unmapped"
 
 instance ToJSON BudgetTrace where
     toJSON t =
@@ -98,3 +130,21 @@ instance ToJSON BudgetTrace where
                 BudgetWouldRefuse s b c short p -> ["session" .= s, "bucket" .= b, "class" .= c, "shortfall" .= short, "protected" .= p]
                 BudgetDecision s d a -> ["session" .= s, "decision" .= d, "author" .= a]
                 BudgetDisabled -> []
+                BudgetToolReserved sess b c tool call a r x ad -> ["session" .= sess, "bucket" .= b, "class" .= c, "tool" .= tool, "tool_call" .= call, "amounts" .= a, "reservation" .= r, "expires_at" .= x, "adopted" .= ad]
+                BudgetToolSettled sess b tool call r c f failed -> ["session" .= sess, "bucket" .= b, "tool" .= tool, "tool_call" .= call, "reservation" .= r, "committed" .= c, "freed" .= f, "failed" .= failed]
+                BudgetToolRefusal sess b c tool call reason req short fl eta action ->
+                    [ "session" .= sess
+                    , "bucket" .= b
+                    , "class" .= c
+                    , "tool" .= tool
+                    , "tool_call" .= call
+                    , "reason" .= reason
+                    , "requested" .= req
+                    , "shortfall" .= short
+                    , "action" .= action
+                    ]
+                        <> catMaybes [("floor" .=) <$> fl, ("eta" .=) . etaText <$> eta]
+                BudgetReleased sess b r why -> ["session" .= sess, "bucket" .= b, "reservation" .= r, "why" .= why]
+                BudgetReportMissing sess tool call r -> ["session" .= sess, "tool" .= tool, "tool_call" .= call, "resource" .= r]
+                BudgetMetaIgnored tool why -> ["tool" .= tool, "why" .= why]
+                BudgetUnmapped b tool r d -> ["bucket" .= b, "tool" .= tool, "resource" .= r, "dimension" .= d]

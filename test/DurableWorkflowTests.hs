@@ -296,6 +296,7 @@ mkAsyncAgent policy mCache mStore mBackend mRunner =
         , ctxContinueAs = Nothing
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
+        , ctxToolBudget = Nothing
         }
 
 -- | Build a minimal synchronous agent for progress-callback tests.
@@ -336,6 +337,7 @@ mkSimpleAgent =
         , ctxContinueAs = Nothing
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
+        , ctxToolBudget = Nothing
         }
 
 -- | Build a session whose latest turn is an LLM turn with the given calls.

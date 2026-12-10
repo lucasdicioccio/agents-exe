@@ -134,6 +134,29 @@ data CallResult call
 
 -------------------------------------------------------------------------------
 
+{- | Whether a result is a failure of the call (any @...Error@, a tool not
+found, an MCP result flagged @isError@).
+-}
+callResultIsError :: CallResult call -> Bool
+callResultIsError c = case c of
+    BlobToolSuccess{} -> False
+    McpToolResult _ r -> r.isError == Just True
+    OpenAPIToolResult{} -> False
+    PostgRESToolResult{} -> False
+    SqliteToolResult{} -> False
+    SystemToolResult{} -> False
+    DeveloperToolResult{} -> False
+    DeveloperToolSpecResult{} -> False
+    DeveloperToolAgentValidationResult{} -> False
+    DeveloperToolCreateResult{} -> False
+    DeveloperToolReadFileRangeResult{} -> False
+    DeveloperToolWriteFileRangeResult{} -> False
+    DeveloperToolPatchResult{} -> False
+    DeveloperToolDirectoryListingResult{} -> False
+    DeveloperToolSearchResult{} -> False
+    LuaToolResult{} -> False
+    _ -> True
+
 -- | Explicit helper to map on the result of a CallResult.
 mapCallResult :: (a -> b) -> CallResult a -> CallResult b
 mapCallResult f c =

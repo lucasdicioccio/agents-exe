@@ -56,6 +56,7 @@ import qualified FileSandboxPredicateTests
 import qualified FileSandboxRefTests
 import qualified SkillsTests
 import qualified BudgetTests
+import qualified ToolBudgetTests
 -- Import MCP Implementation tests
 import qualified McpEnvTests
 import qualified McpImplementationTests
@@ -180,6 +181,7 @@ tests =
         , NarrowingTests.tests
         , SkillsTests.skillsTestSuite
         , BudgetTests.budgetTestSuite
+        , ToolBudgetTests.toolBudgetTestSuite
         , FileSandboxPredicateTests.tests
         , FileSandboxRefTests.tests
         , ActivationSessionTests.activationSessionTestSuite

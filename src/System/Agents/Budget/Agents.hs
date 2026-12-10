@@ -16,6 +16,8 @@ module System.Agents.Budget.Agents (
 import Control.Concurrent.STM (readTVarIO)
 import qualified Data.Aeson as Aeson
 import qualified Data.Map.Strict as Map
+import Data.List (nub)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 
 import System.Agents.AgentTree (OSAgentNode (..))
@@ -23,6 +25,8 @@ import qualified System.Agents.Base as Base
 import System.Agents.Budget.Probe (ProbeAgent (..))
 import System.Agents.Budget.Run
 import System.Agents.Budget.Types
+import System.Agents.Session.Types (Decorator (..))
+import qualified System.Agents.ToolRegistration as ToolRegistration
 import System.Agents.Tools.Params.Types (ParamValue (..))
 
 allNodes :: OSAgentNode -> [OSAgentNode]
@@ -43,7 +47,7 @@ Under @--no-budget@ only the validation applies.
 checkBudgetNeeds :: OSAgentNode -> IO [Text]
 checkBudgetNeeds root = do
     setting <- getBudgetSetting
-    concat
+    (decoratorProblems <>) . concat
         <$> mapM
             ( \(node, cfg) -> do
                 let slug = Base.slug node.osNodeConfig
@@ -56,6 +60,24 @@ checkBudgetNeeds root = do
                         pure (problems <> either pure (const []) resolved)
             )
             (budgetedNodes root)
+  where
+    decoratorProblems = concatMap nodeDecoratorProblems (allNodes root)
+
+{- | The @budget@ decorators of an agent's wrappers (§6.3): their resources
+must validate, and they need the agent's @budget@ (which says which bucket
+and mode they spend under); without one they would be ignored, the failure
+§8.1 prevents.
+-}
+nodeDecoratorProblems :: OSAgentNode -> [Text]
+nodeDecoratorProblems node =
+    let cfg = node.osNodeConfig
+        slug = Base.slug cfg
+        decorated = [rs | Just p <- [Base.toolCallPolicyConfig cfg], w <- Base.tpcWrappers p, WithBudget rs _ <- Base.twrDecorators w]
+     in [ "agent " <> slug <> ": a budget decorator needs the agent's budget (add \"budget\" to the agent, or remove the decorator)"
+        | not (null decorated)
+        , Nothing <- [Base.budget cfg]
+        ]
+            <> ["agent " <> slug <> ": budget decorator: " <> problem | rs <- decorated, problem <- validateResources rs]
 
 resolveNode :: BudgetEnv -> OSAgentNode -> BudgetConfig -> IO (Either Text AgentBudget)
 resolveNode env node cfg = do
@@ -72,6 +94,11 @@ probeAgents env root =
         ( \(node, cfg) -> do
             resolved <- resolveNode env node cfg
             let slug = Base.slug node.osNodeConfig
-            pure (ProbeAgent slug cfg (fmap (.abBucket) resolved) (agentClass env slug))
+            regs <- readTVarIO node.osNodeTools
+            let tools = fromMaybe defaultToolsBudgetConfig cfg.budgetTools
+                declared = [(n <> ": " <> r.rdName, r) | Just (n, Right rs) <- map ToolRegistration.toolDeclaredResources regs, r <- rs]
+                decorated = [("budget decorator: " <> r.rdName, r) | Just p <- [Base.toolCallPolicyConfig node.osNodeConfig], w <- Base.tpcWrappers p, WithBudget rs _ <- Base.twrDecorators w, r <- rs]
+                toolDims = nub [(what, d) | (what, r) <- declared <> decorated, r.rdKind /= KindNone, Just d <- [toolDimension tools r.rdName]]
+            pure (ProbeAgent slug cfg (fmap (.abBucket) resolved) (agentClass env slug) toolDims)
         )
         (budgetedNodes root)

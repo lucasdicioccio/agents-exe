@@ -176,6 +176,7 @@ mkDemoAgent convId = do
             , ctxUnwatchSession = Nothing
             , ctxInterruptCompletions = False
             , ctxMailInToolResult = False
+            , ctxToolBudget = Nothing
             }
 
 -------------------------------------------------------------------------------

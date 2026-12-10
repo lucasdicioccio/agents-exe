@@ -10,8 +10,9 @@ Everything here is **optional and off by default**. Without a `buckette`
 configuration no budget code runs, and nothing changes for agents without a
 `budget` field. The design is `todos/buckette-integration.md`; this page is
 how to use what is built (delivery 1: configuration, reporting, run
-reservations, waiting, `ask` and `degrade`, `check --probe`). Tool budgets,
-sub-agent delegation and the `budget` command are later deliveries.
+reservations, waiting, `ask` and `degrade`, `check --probe`; delivery 2:
+tool budgets). Sub-agent delegation and the `budget` command are later
+deliveries.
 
 ## Setting up (once per fleet)
 
@@ -141,6 +142,11 @@ completion as in `report` mode.
 After a restart, a session's run finds its hold again (by the hold's
 `session` metadata) instead of taking another.
 
+`run.settleEvery: N` settles a long run on the way: after N completions
+the hold is committed (what was used) and a new one is taken before the
+next completion, so a crash loses at most N completions' usage. A refusal
+of that new hold is a mid-run refusal (`midRun`).
+
 ### When the budget says no
 
 A refusal is either **`budget_exhausted`** (the allowance does not have it)
@@ -183,6 +189,115 @@ an event. In the TUI the status bar shows the refusal; `M-g` retries and
 `M-u` runs unreserved for the number of completions written in the editor
 (1 by default). A one-shot run has nobody to ask: `ask` is `stop` there.
 
+## Tools
+
+An agent with a `budget` also pays for what its **tool calls** use: page
+loads, money spent by an API, a licence seat, a slot. Nothing changes for an
+agent without `budget`, nor on a process without buckette.
+
+### What a call declares
+
+A call's resources come from three places, merged per name (the last one
+wins; `"kind": "none"` silences one):
+
+1. A bash tool's `describe` (protocol 2): `resources` (see
+   `documentation/binary-tool.md`, Protocol v2: resources).
+2. An MCP tool's `_meta["buckette/resources"]` in `tools/list`: the same
+   list. One that does not parse is ignored for that tool, with a
+   `budget.meta_ignored` trace when the agent is built.
+3. The agent's own `budget` decorators, for any tool (builtin toolboxes,
+   OpenAPI, PostgREST, Lua, helper agents...), in
+   `toolCallPolicyConfig.wrappers`:
+
+```json
+"toolCallPolicyConfig": {
+  "default": {"tag": "runSync"},
+  "rules": [],
+  "wrappers": [
+    { "match": {"tool": "http_*"},
+      "decorators": [ {"tag": "budget", "resources": [
+          {"name": "api_calls", "kind": "consume", "amount": 1} ],
+        "onRefused": "defer"} ] }
+  ]
+}
+```
+
+| `kind` | Before the call | After the call |
+|---|---|---|
+| `report` | nothing | the actual amount is reported (`Partial`); never refuses |
+| `reserve` | the declared amount (an upper bound) is held | the actual amount is committed, at most the bound; the rest goes back. `on_failure`: `release` (default) or `commit` |
+| `consume` | the declared amount is held | all of it is committed, whatever the outcome |
+| `hold` | the declared amount is held | all of it goes back (a slot, a seat) |
+
+`amount` is a number or `{"arg": "max_pages", "scale": 2, "default": 1}`,
+read from the call's arguments; a missing argument without `default`, or a
+negative value, fails the call before anything is asked. `actual` is
+`declared` (the amount), `measured` (`calls`, `wall_seconds`, and for bash
+tools `stdout_bytes`, `stdin_bytes`) or `reported` by the tool (a bash
+tool's `AGENT_RESOURCE_REPORT` file or `"resources"` in its `stream` or
+`service` events; an MCP result's `_meta["buckette/resources"]`). A
+`reported` resource the tool did not report costs its bound (`reserve`) or
+nothing (`report`), traced `budget.report_missing`.
+
+### The agent's rules: `budget.tools`
+
+```json
+"budget": {
+  "mode": "reserve",
+  "tools": {
+    "map": {"page_loads": "api_calls", "wall_seconds": null},
+    "unmapped": "ignore",
+    "onRefused": "tell",
+    "waitSeconds": 60,
+    "holdTtlSeconds": 600,
+    "onUnreachable": "closed"
+  }
+}
+```
+
+* `map` sends a tool's resource name to a dimension of the bucket (absent:
+  the same name; `null`: dropped).
+* `unmapped`: a resource whose dimension the bucket lacks is ignored
+  (`budget.unmapped`, once per agent and dimension), or under `"error"` the
+  call is refused. Dimensions are read from the bucket at the first call;
+  `check --probe` reports both cases ahead of time.
+* Under `mode: "report"` every kind is reported after the call: nothing is
+  held or refused.
+
+### One call
+
+All the held amounts of a call go in **one** reservation, after before
+hooks (a denied call costs nothing) and the cache (a hit costs nothing),
+outside retries. It expires after `holdTtlSeconds` or the call's timeout,
+whichever is longer, and is refreshed at half that while the call runs.
+After the call: one commit, then one `Partial` report of the `report`
+resources. A cancelled call, an exception or a timeout settles as a
+failure.
+
+A resource on a dimension the **run** holds (a tool that spends `tokens`)
+is taken from the run's hold instead, growing it if needed.
+
+When buckette says no, the call does not run. `tools.onRefused`, or the
+decorator's `onRefused`:
+
+| Value | Effect |
+|---|---|
+| `tell` (default) | The model gets `budget refused: api_calls short by 1 (0 available); retry possible after ...`. Amounts only: never a bucket, a class or the key. |
+| `wait` | Sleeps until buckette's ETA and asks again, for up to `waitSeconds`, then `tell`. |
+| `defer` | The call is deferred, with the refusal as its reason. |
+| `stop` | The model is told, and the run stops at its next completion as with `midRun: "stop"`. |
+
+A tool hold carries the metadata `session`, `toolCall`
+(`<session>:<call id>`), `tool` and `kind: "tool"`. A call that is run
+again after a restart adopts its own hold; holds of calls a previous
+process left are given back at the session's next completion.
+
+**Where a tool runs.** The report file works on the host, under a
+`runtime.sandbox` (bubblewrap or Landlock: its directory is writable) and
+inside a session sandbox (the file is made and read inside the instance).
+A call run by an isolation worker (`--tool-isolation`) or as another user
+cannot report: its `reported` resources fall back as above.
+
 ## Classes
 
 Runs of different importance share a bucket through **classes** declared
@@ -213,7 +328,9 @@ the key's scopes (a warning for an admin key, for a key not confined to a
 bucket, for a key with no class limit), each configured class, and each
 agent's bucket: its dimensions, `reserve` on a `Reporting` dimension or
 `report` on a `Locking` one, the classes it declares, floors without a
-schedule, a missing reservation policy. An error exits 2. With `--json`
+schedule, a missing reservation policy, and tool resources (`describe`,
+MCP `_meta`, `budget` decorators) whose dimension the bucket lacks (an
+error under `tools.unmapped: "error"`). An error exits 2. With `--json`
 the output is `{"tools": [...], "budgets": [...]}`.
 
 ## Traces
@@ -223,7 +340,11 @@ With `--log-json-file`, each budget action is a JSON line with an `event`:
 `budget.refreshed`, `budget.refused`, `budget.waiting`, `budget.settled`,
 `budget.unreserved`, `budget.unreachable`, `budget.config_error`,
 `budget.report_dropped`, `budget.would_refuse`, `budget.decision`,
-`budget.disabled`. `agents-server` logs them as log lines of that kind.
+`budget.disabled`; for tool calls `budget.reserved` and `budget.settled`
+(with `tool` and `tool_call`), `budget.refused`, `budget.released` (a hold
+a previous process left), `budget.report_missing`, `budget.meta_ignored`
+and `budget.unmapped`. `agents-server` logs them as log lines of that
+kind.
 
 ## A public monitor
 

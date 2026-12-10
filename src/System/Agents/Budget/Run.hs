@@ -53,6 +53,21 @@ module System.Agents.Budget.Run (
     Reporter,
     flushReporter,
     usageAmounts,
+    enqueueReport,
+
+    -- * For tool budgets ("System.Agents.Budget.Tools")
+    OpenRun (..),
+    openRun,
+    holdFromRun,
+    settleFromRun,
+    stopForTool,
+    runMetadata,
+    budgetTrace,
+    budgetTraceError,
+    newShortId,
+    isRunHold,
+    isToolHold,
+    toolHoldPrefix,
 ) where
 
 import Control.Concurrent (forkIO, threadDelay)
@@ -68,6 +83,8 @@ import Data.IORef
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust)
+import Data.Set (Set)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
@@ -113,6 +130,20 @@ data BudgetEnv = BudgetEnv
     -- ^ The open run of each session, by session id.
     , beGrants :: TVar (Map Text Int)
     -- ^ @ask@'s "run unreserved for N turns", by session id.
+    , beToolStops :: TVar (Map Text Refusal)
+    {- ^ A tool call refused under @onRefused: "stop"@ (§6.5): the session's
+    next completion stops the run with this refusal.
+    -}
+    , beToolCalls :: TVar (Set Text)
+    -- ^ The budgeted tool calls running in this process, by @session:call@.
+    , beSwept :: TVar (Set Text)
+    {- ^ The sessions whose tool holds left by a previous process were
+    looked for (slice 12, "settle on durable restart").
+    -}
+    , beWarned :: TVar (Set Text)
+    -- ^ Warnings given once per process (an unparsable MCP declaration).
+    , beBucketDims :: TVar (Map BucketId (Set Dimension))
+    -- ^ The dimensions of each bucket a tool call spent from, read once.
     , beNow :: IO UTCTime
     , beSleep :: Int -> IO ()
     -- ^ Sleep this many seconds (replaced in tests).
@@ -123,6 +154,11 @@ newBudgetEnv ledger cfg dryRun tracer = do
     reporter <- newReporter ledger tracer
     runs <- newTVarIO Map.empty
     grants <- newTVarIO Map.empty
+    stops <- newTVarIO Map.empty
+    toolCalls <- newTVarIO Set.empty
+    swept <- newTVarIO Set.empty
+    warned <- newTVarIO Set.empty
+    dims <- newTVarIO Map.empty
     pure
         BudgetEnv
             { beLedger = ledger
@@ -137,6 +173,11 @@ newBudgetEnv ledger cfg dryRun tracer = do
             , beReporter = reporter
             , beRuns = runs
             , beGrants = grants
+            , beToolStops = stops
+            , beToolCalls = toolCalls
+            , beSwept = swept
+            , beWarned = warned
+            , beBucketDims = dims
             , beNow = getCurrentTime
             , beSleep = \s -> threadDelay (s * 1_000_000)
             }
@@ -281,6 +322,8 @@ data OpenRun = OpenRun
     , orStopped :: Maybe Refusal
     -- ^ Set by a @degrade@ wrap-up: the run ends, with this reason.
     , orMetadata :: Metadata
+    , orTurns :: Int
+    -- ^ Completions debited since the hold was taken (@settleEvery@, slice 12).
     }
 
 {- | Settle a session's run however it ended (§4.3): commit what was used of
@@ -345,13 +388,25 @@ first completion of a run, debits each one from the hold, grows it when
 the next turn would not fit, and refreshes it.
 -}
 budgetComplete :: BudgetEnv -> AgentBudget -> Text -> Complete -> Complete
-budgetComplete env ab sid inner completion
-    | ab.abConfig.budgetMode == ModeReport = reportOnly
-    | otherwise =
-        takeGrant >>= \case
-            True -> reportOnly
-            False -> reserved
+budgetComplete env ab sid inner completion = do
+    -- §6.5 @stop@: a tool call refused under it stops the run here.
+    stopped <- atomically $ stateTVar env.beToolStops (\m -> (Map.lookup sid m, Map.delete sid m))
+    forM_ stopped $ \r -> throwIO (BudgetRefused r{rfAction = ActStop})
+    if ab.abConfig.budgetMode == ModeReport
+        then reportOnly
+        else do
+            sweepOnce
+            takeGrant >>= \case
+                True -> reportOnly
+                False -> reserved
   where
+    -- Slice 12: the tool holds a previous process left for this session.
+    sweepOnce :: IO ()
+    sweepOnce = do
+        first <- atomically $ do
+            done <- readTVar env.beSwept
+            if Set.member sid done then pure False else True <$ writeTVar env.beSwept (Set.insert sid done)
+        when first $ void $ forkIO $ releaseLostToolHolds env ab.abBucket sid
     report :: ReportConfig
     report = fromMaybe emptyReport ab.abConfig.budgetReport
     run :: RunConfig
@@ -417,6 +472,12 @@ budgetComplete env ab sid inner completion
                     _ <- endRun env sid "frame changed"
                     reserveNew MidRun
                 | Nothing <- o.orReservation -> pure (Right ())
+                | Just n <- run.runSettleEvery
+                , o.orTurns >= n -> do
+                    -- Slice 12, @settleEvery@: what the run used so far is
+                    -- committed, and a new hold is taken for the rest of it.
+                    _ <- endRun env sid "settleEvery"
+                    reserveNew MidRun
                 | otherwise -> refreshIfDue o >> growIfNeeded
             Nothing -> reserveNew AtStart
 
@@ -502,7 +563,7 @@ budgetComplete env ab sid inner completion
     reserveNew stage = do
         now <- env.beNow
         let meta = metadata env ab sid "run"
-            emptyRun = OpenRun ab.abBucket ab.abClass Nothing Map.empty Map.empty Map.empty now run.runTtlSeconds 0 "" Nothing meta
+            emptyRun = OpenRun ab.abBucket ab.abClass Nothing Map.empty Map.empty Map.empty now run.runTtlSeconds 0 "" Nothing meta 0
         if env.beDryRun
             then do
                 -- §8.3: a check with the same amounts and class; nothing is held.
@@ -547,7 +608,7 @@ budgetComplete env ab sid inner completion
     reserve whose answer was lost): it is the run's hold again. -}
     adopt :: UTCTime -> IO (Maybe Reservation)
     adopt now = do
-        found <- env.beLedger.lgActiveHolds ab.abBucket ("session", sid)
+        found <- fmap (filter isRunHold) <$> env.beLedger.lgActiveHolds ab.abBucket ("session", sid)
         case found of
             Right (res : _) -> do
                 refreshed <- env.beLedger.lgRefresh ab.abBucket res.rvId (addUTCTime (fromIntegral run.runTtlSeconds) now)
@@ -628,7 +689,7 @@ budgetComplete env ab sid inner completion
         open <- Map.lookup sid <$> readTVarIO env.beRuns
         let held = maybe Map.empty (\o -> if isJust o.orReservation then o.orHeld else Map.empty) open
             (local, reported) = Map.partitionWithKey (\d _ -> Map.member d held) amounts
-        atomically $ modifyTVar' env.beRuns (Map.adjust (\o -> o{orUsed = Map.unionWith (+) o.orUsed local, orLastTurn = amounts}) sid)
+        atomically $ modifyTVar' env.beRuns (Map.adjust (\o -> o{orUsed = Map.unionWith (+) o.orUsed local, orLastTurn = amounts, orTurns = o.orTurns + 1}) sid)
         unless (Map.null reported) $ do
             key <- completionKey
             enqueueReport env ab.abBucket ab.abClass sid (Just key) reported (metadata env ab sid "llm") estimated
@@ -755,3 +816,116 @@ traceError :: BudgetEnv -> Text -> Text -> LedgerError -> IO ()
 traceError env sid op e
     | isUnreachable e = trace env (BudgetUnreachable sid op (ledgerErrorText e) (unreachableText env.beOnUnreachable))
     | otherwise = trace env (BudgetConfigError sid op (ledgerErrorText e))
+
+-------------------------------------------------------------------------------
+-- For tool budgets
+-------------------------------------------------------------------------------
+
+-- | The prefix of the transaction id of a tool call's hold: @<session>:tool:@.
+toolHoldPrefix :: Text -> Text
+toolHoldPrefix sid = sid <> ":tool:"
+
+-- | Whether a hold is a tool call's (its transaction id says so).
+isToolHold :: Reservation -> Bool
+isToolHold res = maybe False (":tool:" `Text.isInfixOf`) res.rvTransactionId
+
+-- | Whether a hold is a run's: anything but a tool call's.
+isRunHold :: Reservation -> Bool
+isRunHold = not . isToolHold
+
+-- | The open run of a session, if it has one.
+openRun :: BudgetEnv -> Text -> IO (Maybe OpenRun)
+openRun env sid = Map.lookup sid <$> readTVarIO env.beRuns
+
+runMetadata :: BudgetEnv -> AgentBudget -> Text -> Text -> Metadata
+runMetadata = metadata
+
+budgetTrace :: BudgetEnv -> BudgetTrace -> IO ()
+budgetTrace = trace
+
+budgetTraceError :: BudgetEnv -> Text -> Text -> LedgerError -> IO ()
+budgetTraceError = traceError
+
+newShortId :: IO Text
+newShortId = shortId
+
+{- | §6.4: tool resources on dimensions the run already holds are taken from
+the run's hold, in memory, instead of a hold of their own; the hold grows
+(under @run.grow@ and @run.max@) when what is left of it, less the wrap-up
+part, does not cover them. A run that goes on unreserved only counts them.
+The 'Refusal' is the refused grow; its action is the tool's to choose.
+-}
+holdFromRun :: BudgetEnv -> RunConfig -> Text -> Amounts -> IO (Either Refusal ())
+holdFromRun env run sid amounts = do
+    mo <- openRun env sid
+    case mo of
+        Nothing -> pure (Right ())
+        Just o -> case o.orReservation of
+            Nothing -> debitRun >> pure (Right ())
+            Just rid -> do
+                let remaining d = Map.findWithDefault 0 d o.orHeld - Map.findWithDefault 0 d o.orUsed - Map.findWithDefault 0 d run.runWrapUp
+                    deficit = Map.filter (> 0) (Map.mapWithKey (\d a -> a - remaining d) amounts)
+                if Map.null deficit
+                    then debitRun >> pure (Right ())
+                    else do
+                        let wanted = Map.unionWith max (Map.filterWithKey (\d _ -> Map.member d deficit) run.runGrow) deficit
+                            capped = case run.runMax of
+                                Nothing -> wanted
+                                Just mx -> Map.mapWithKey (\d w -> maybe w (\m -> max 0 (min w (m - Map.findWithDefault 0 d o.orHeld))) (Map.lookup d mx)) wanted
+                            stillShort = Map.filterWithKey (\d need -> Map.findWithDefault 0 d capped < need) deficit
+                            refusal reason short eta prot detail =
+                                Refusal reason MidRun ActStop amounts short eta prot detail
+                        if not (Map.null stillShort)
+                            then pure (Left (refusal ReasonExhausted stillShort Nothing Nothing "run.max reached"))
+                            else do
+                                let k = o.orGrows + 1
+                                    txn = sid <> ":" <> rid <> ":grow:" <> Text.pack (show k)
+                                    growBy = Map.filter (> 0) capped
+                                r <- env.beLedger.lgGrow o.orBucket rid growBy (Just txn)
+                                case r of
+                                    Right (Reserved res) -> do
+                                        trace env (BudgetGrown sid o.orBucket growBy rid)
+                                        atomically $ modifyTVar' env.beRuns (Map.adjust (\x -> x{orHeld = res.rvAmounts, orGrows = k}) sid)
+                                        debitRun
+                                        pure (Right ())
+                                    Right (ReserveRefused sf) ->
+                                        pure (Left (refusal (if isProtected sf then ReasonProtected else ReasonExhausted) sf.sfShort sf.sfEta ((.prFloor) <$> sf.sfProtection) ""))
+                                    Left e ->
+                                        pure (Left (refusal (if isUnreachable e then ReasonUnreachable else ReasonConfig) Map.empty Nothing Nothing (ledgerErrorText e)))
+  where
+    debitRun = atomically $ modifyTVar' env.beRuns (Map.adjust (\x -> x{orUsed = Map.unionWith (+) x.orUsed amounts}) sid)
+
+{- | The other half of 'holdFromRun', once the call is over: the run's
+account keeps what the call really used of what it took.
+-}
+settleFromRun :: BudgetEnv -> Text -> Amounts -> Amounts -> IO ()
+settleFromRun env sid taken actual =
+    let delta = Map.unionWith (+) actual (Map.map negate taken)
+     in atomically $ modifyTVar' env.beRuns (Map.adjust (\x -> x{orUsed = Map.unionWith (+) x.orUsed delta}) sid)
+
+{- | §6.5 @stop@: the session's run stops before its next completion, with
+this refusal, as a refused grow under @midRun: "stop"@ does.
+-}
+stopForTool :: BudgetEnv -> Text -> Refusal -> IO ()
+stopForTool env sid r = atomically $ modifyTVar' env.beToolStops (Map.insert sid r{rfAction = ActStop, rfStage = MidRun})
+
+{- | Slice 12, "settle on durable restart": the tool holds this session has
+that no call of this process owns were left by a process that stopped
+mid-call. A call started again after a restart ('WithRerunOnRestart')
+adopts its hold before this looks; every other one ended without a result
+(it is reported orphaned), so its hold is given back, as a failed call's.
+-}
+releaseLostToolHolds :: BudgetEnv -> BucketId -> Text -> IO ()
+releaseLostToolHolds env bucketId sid = do
+    found <- env.beLedger.lgActiveHolds bucketId ("session", sid)
+    case found of
+        Left e -> traceError env sid "list holds" e
+        Right holds ->
+            forM_ (filter isToolHold holds) $ \res -> do
+                inFlight <- readTVarIO env.beToolCalls
+                let owned = any (\k -> maybe False ((toolHoldPrefix sid <> Text.drop (Text.length sid + 1) k <> ":") `Text.isPrefixOf`) res.rvTransactionId) (Set.toList inFlight)
+                unless owned $ do
+                    r <- env.beLedger.lgRelease bucketId res.rvId
+                    case r of
+                        Right () -> trace env (BudgetReleased sid bucketId res.rvId "tool call lost in a restart")
+                        Left e -> traceError env sid "release" e

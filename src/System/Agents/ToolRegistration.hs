@@ -26,6 +26,7 @@ module System.Agents.ToolRegistration (
     Trace (..),
     ToolRegistration (..),
     toolDeclaredBackground,
+    toolDeclaredResources,
     toolIsDeclared,
 
     -- * Registration functions
@@ -129,6 +130,8 @@ import System.Agents.Tools.ScriptProcess (ProcessInput (..), ProcessMode (..), S
 import qualified System.Agents.Tools.ScriptService as Service
 import System.Agents.Tools.ScriptTypes (scriptBackgroundOf, scriptProcessOf)
 import System.Agents.Tools.Context (ToolCall, ToolExecutionContext)
+import System.Agents.Budget.Types (ResourceDecl, validateResources)
+import System.Agents.Tools.ResourceReport (ResourceReporter (..), mcpResourcesKey, mcpResultResources)
 import qualified System.Agents.Tools.Context as Context
 import qualified System.Agents.Tools.DeveloperToolbox as DeveloperTools
 import qualified System.Agents.Tools.ToolFs as ToolFs
@@ -214,6 +217,31 @@ toolDeclaredBackground reg = case reg.innerTool.toolDef of
         bg <- scriptBackgroundOf script.scriptInfo
         pure (getToolName reg.declareTool.toolDescriptionName, bg)
     _ -> Nothing
+
+{- | What a registered tool declares about the resources of its calls
+(@todos/buckette-integration.md@ §6.1, §6.2), keyed by the name the LLM
+calls it by: a v2 bash tool's @resources@, an MCP tool's
+@_meta["buckette/resources"]@. A declaration that does not parse is a
+'Left' with the reason: an MCP server is outside the agent author's
+control, so it is ignored with a warning, not a loading error. Other tools
+declare nothing.
+-}
+toolDeclaredResources :: ToolRegistration -> Maybe (Text, Either Text [ResourceDecl])
+toolDeclaredResources reg = case reg.innerTool.toolDef of
+    BashTool script
+        | script.scriptInfo.scriptProtocol >= 2
+        , not (null script.scriptInfo.scriptResources) ->
+            Just (llmName, Right script.scriptInfo.scriptResources)
+    MCPTool desc -> do
+        raw <- desc.getToolDescription.meta >>= KeyMap.lookup mcpResourcesKey
+        pure $ (,) llmName $ case Aeson.fromJSON raw of
+            Aeson.Error why -> Left (Text.pack why)
+            Aeson.Success rs -> case validateResources rs of
+                [] -> Right rs
+                problems -> Left (Text.intercalate "; " problems)
+    _ -> Nothing
+  where
+    llmName = getToolName reg.declareTool.toolDescriptionName
 
 {- | Whether a registered tool is declared by schema only (a
 'DeclaredToolbox' tool), so that its calls are always deferred. Keyed by the
@@ -2324,6 +2352,7 @@ mcpTool toolbox desc =
             Left why -> pure $ McpToolError call (Text.unpack why)
             Right box -> do
                 ret <- McpTools.callTool box desc (Just v) (Context.ctxProgressCallback ctx)
+                reportMcpResources ctx ret
                 case ret of
                     (Just (Right rsp)) -> pure $ extractContentsFromToolCall rsp
                     err -> pure $ McpToolError call (mconcat ["calling error: ", show err])
@@ -2332,6 +2361,21 @@ mcpTool toolbox desc =
     extractContentsFromToolCall :: McpClient.CallToolResultRsp -> CallResult ()
     extractContentsFromToolCall rsp =
         McpToolResult call rsp.getCallToolResult
+
+{- | §6.2: what an MCP call result says it used
+(@_meta["buckette/resources"]@), and whether it failed, to the budget of
+the call, when it has one.
+-}
+reportMcpResources :: ToolExecutionContext -> McpClient.ToolCallResponse -> IO ()
+reportMcpResources ctx ret = case Context.ctxResourceReporter ctx of
+    Nothing -> pure ()
+    Just reporter -> case ret of
+        Just (Right rsp) -> do
+            mapM_ reporter.rrReported (mcpResultResources rsp.getCallToolResult.meta)
+            case rsp.getCallToolResult.isError of
+                Just True -> reporter.rrFailed
+                _ -> pure ()
+        _ -> reporter.rrFailed
 
 -- | Builder for a tool based on an IO-tool script-description.
 ioTool ::

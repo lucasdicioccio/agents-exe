@@ -620,8 +620,10 @@ data Decorator
     | WithBudget [ResourceDecl] (Maybe ToolOnRefused)
     {- ^ @todos/buckette-integration.md@ §6.3: the resources a call of the
     matched tools reports, reserves, consumes or holds, and what a refusal
-    does. Parsed and validated by this delivery; tool budgets are acted on
-    by a later one (slices 7 to 9), so for now it changes nothing.
+    does. All of a call's budget decorators are merged and act once
+    ("System.Agents.Session.Durable.applyDecorators",
+    "System.Agents.Budget.Tools"); for an agent without a @budget@, or on a
+    process without buckette, it changes nothing.
     -}
     deriving (Show, Eq, Ord, Generic)
 

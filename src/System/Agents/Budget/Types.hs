@@ -38,6 +38,8 @@ module System.Agents.Budget.Types (
     Unreachable (..),
     unreachableText,
     ToolsBudgetConfig (..),
+    defaultToolsBudgetConfig,
+    toolDimension,
     Unmapped (..),
     ToolOnRefused (..),
     DelegationConfig (..),
@@ -64,6 +66,7 @@ module System.Agents.Budget.Types (
     -- * Validation
     validateBudgetConfig,
     validateBucketteConfig,
+    validateResources,
     budgetDimensions,
     validClassName,
 ) where
@@ -377,12 +380,16 @@ data ToolsBudgetConfig = ToolsBudgetConfig
     , tbOnRefused :: ToolOnRefused
     , tbHoldTtlSeconds :: Maybe Int
     , tbOnUnreachable :: Maybe Unreachable
+    , tbWaitSeconds :: Maybe Int
+    {- ^ How long @onRefused: "wait"@ retries before telling the model (§6.5);
+    60 when absent.
+    -}
     }
     deriving (Show, Eq, Ord)
 
 instance FromJSON ToolsBudgetConfig where
     parseJSON = Aeson.withObject "budget.tools" $ \o -> do
-        rejectUnknown "budget.tools" ["map", "unmapped", "onRefused", "holdTtlSeconds", "onUnreachable"] o
+        rejectUnknown "budget.tools" ["map", "unmapped", "onRefused", "holdTtlSeconds", "onUnreachable", "waitSeconds"] o
         unmapped <-
             (o .:? "unmapped" :: Aeson.Parser (Maybe Text)) >>= \case
                 Nothing -> pure UnmappedIgnore
@@ -395,6 +402,7 @@ instance FromJSON ToolsBudgetConfig where
             <*> o .:? "onRefused" .!= ToolTell
             <*> o .:? "holdTtlSeconds"
             <*> o .:? "onUnreachable"
+            <*> o .:? "waitSeconds"
 
 instance ToJSON ToolsBudgetConfig where
     toJSON t =
@@ -403,7 +411,17 @@ instance ToJSON ToolsBudgetConfig where
             , "unmapped" .= (case t.tbUnmapped of UnmappedIgnore -> "ignore" :: Text; UnmappedError -> "error")
             , "onRefused" .= t.tbOnRefused
             ]
-                <> catMaybes [("holdTtlSeconds" .=) <$> t.tbHoldTtlSeconds, ("onUnreachable" .=) <$> t.tbOnUnreachable]
+                <> catMaybes [("holdTtlSeconds" .=) <$> t.tbHoldTtlSeconds, ("onUnreachable" .=) <$> t.tbOnUnreachable, ("waitSeconds" .=) <$> t.tbWaitSeconds]
+
+-- | @tools@ when the agent's budget has none.
+defaultToolsBudgetConfig :: ToolsBudgetConfig
+defaultToolsBudgetConfig = ToolsBudgetConfig Map.empty UnmappedIgnore ToolTell Nothing Nothing Nothing
+
+{- | The dimension a tool's resource name goes to (§6.3): @tools.map@'s
+entry, else the same name; 'Nothing' when the map drops it (@null@).
+-}
+toolDimension :: ToolsBudgetConfig -> Text -> Maybe Dimension
+toolDimension t name = fromMaybe (Just name) (Map.lookup name t.tbMap)
 
 -- | How a helper's share is taken (§7).
 data Carve = CarveHold | CarveReserve | CarveSplit
@@ -738,7 +756,7 @@ budgetDimensions b =
 fail the agent's load. Warnings are not here: the probe gives those.
 -}
 validateBudgetConfig :: Text -> BudgetConfig -> [Text]
-validateBudgetConfig slug b = map (("agent " <> slug <> ": budget") <>) (runProblems <> reportProblems <> delegationProblems)
+validateBudgetConfig slug b = map (("agent " <> slug <> ": budget") <>) (runProblems <> reportProblems <> toolsProblems <> delegationProblems)
   where
     runProblems = case (b.budgetMode, b.budgetRun) of
         (ModeReserve, Nothing) -> [": mode \"reserve\" needs run.hold, the amounts a run holds before it starts"]
@@ -791,6 +809,11 @@ validateBudgetConfig slug b = map (("agent " <> slug <> ": budget") <>) (runProb
             , (f, p) <- Map.toList c.costPerMillion
             , p < 0
             ]
+    toolsProblems = case b.budgetTools of
+        Nothing -> []
+        Just t ->
+            [".tools.holdTtlSeconds must be positive" | Just n <- [t.tbHoldTtlSeconds], n <= 0]
+                <> [".tools.waitSeconds must not be negative" | Just n <- [t.tbWaitSeconds], n < 0]
     delegationProblems = case b.budgetDelegation of
         Nothing -> []
         Just d -> concatMap (uncurry entry) (maybe [] (\e -> [("default", e)]) d.dcDefault <> Map.toList d.dcAgents)
@@ -807,6 +830,25 @@ validateBudgetConfig slug b = map (("agent " <> slug <> ": budget") <>) (runProb
                 <> [".delegation." <> name <> ".fraction must be in (0, 1]" | Just f <- [frac], f <= 0 || f > 1]
                 <> [".delegation." <> name <> ".scopedKey is only for carve \"split\"" | scoped, carve /= Just CarveSplit]
         _ -> []
+
+{- | The problems of a list of declared resources (a @budget@ decorator, a
+tool's @describe@): a fixed amount or a scale must not be negative, a name
+must not be empty, and @measured@ is for the runtime's own names.
+-}
+validateResources :: [ResourceDecl] -> [Text]
+validateResources rs =
+    concat
+        [ ["a resource needs a name" | Text.null r.rdName]
+            <> [r.rdName <> ": an amount must not be negative" | Just (AmountFixed x) <- [r.rdAmount], x < 0]
+            <> [r.rdName <> ": a scale must not be negative" | Just (AmountArg _ k _) <- [r.rdAmount], k < 0]
+            <> [r.rdName <> ": a default must not be negative" | Just (AmountArg _ _ (Just d)) <- [r.rdAmount], d < 0]
+            <> [ r.rdName <> ": \"measured\" is for calls, wall_seconds, stdout_bytes and stdin_bytes"
+               | r.rdActual == Just ActualMeasured
+               , r.rdName `notElem` ["calls", "wall_seconds", "stdout_bytes", "stdin_bytes"]
+               ]
+            <> [r.rdName <> ": on_failure is for a \"reserve\" resource" | isJust r.rdOnFailure, r.rdKind /= KindReserve]
+        | r <- rs
+        ]
 
 -- | Refuse keys a section does not know, so that a typo is not silently ignored.
 rejectUnknown :: Text -> [Text] -> Aeson.Object -> Aeson.Parser ()

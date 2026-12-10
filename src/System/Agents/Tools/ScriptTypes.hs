@@ -43,6 +43,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
 
+import System.Agents.Budget.Types (ResourceDecl, validateResources)
 import System.Agents.Tools.ScriptProcess (
     OutputFraming (..),
     ProcessBackground (..),
@@ -214,6 +215,11 @@ data ScriptInfo
     -- ^ The v2 @runtime@ object: how the tool asks to be run (see "System.Agents.Tools.ScriptRuntime").
     , scriptCheck :: Bool
     -- ^ The v2 @check@ flag: the tool answers @./tool check@ ("System.Agents.Tools.ScriptCheck").
+    , scriptResources :: [ResourceDecl]
+    {- ^ The v2 @resources@ (@todos/buckette-integration.md@ §6.1): what a call
+    reports, reserves, consumes or holds, in the tool's own names. Acted on
+    only for an agent with a @budget@.
+    -}
     }
     deriving (Show, Eq, Ord)
 
@@ -233,6 +239,7 @@ instance ToJSON ScriptInfo where
                 <> maybe [] (\p -> ["process" .= p]) s.scriptProcess
                 <> maybe [] (\r -> ["runtime" .= r]) s.scriptRuntime
                 <> (if s.scriptCheck then ["check" .= True] else [])
+                <> (if List.null s.scriptResources then [] else ["resources" .= s.scriptResources])
 
 instance Aeson.FromJSON ScriptInfo where
     parseJSON = Aeson.withObject "Script" $ \o -> do
@@ -255,6 +262,7 @@ instance Aeson.FromJSON ScriptInfo where
             <*> v2 "process"
             <*> v2 "runtime"
             <*> (maybe False id <$> v2 "check")
+            <*> (maybe [] id <$> v2 "resources")
 
 {- | The process declaration of a tool: 'Nothing' for a v1 tool; the
 declared one, or the default (@oneshot@, @jsonl@), for a v2 tool.
@@ -368,6 +376,9 @@ validateScriptV2 cfg info =
                   | Just ev <- [p.processOutput.outputEvent]
                   , not (isSchema ev)
                   ]
+                , [ "resources: " <> Text.unpack problem
+                  | problem <- validateResources info.scriptResources
+                  ]
                 ]
   where
     isService = maybe False (\p -> p.processMode == ModeService) (scriptProcessOf info)
@@ -477,6 +488,7 @@ expandScriptCommands desc
                     , scriptProcess = info.scriptProcess
                     , scriptRuntime = info.scriptRuntime
                     , scriptCheck = info.scriptCheck
+                    , scriptResources = info.scriptResources
                     }
             }
     commandText :: ScriptCommand -> Text

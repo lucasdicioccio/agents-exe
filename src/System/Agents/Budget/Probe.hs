@@ -54,6 +54,11 @@ data ProbeAgent = ProbeAgent
     , paBucket :: Either Text BucketId
     -- ^ 'Left': why no bucket could be resolved.
     , paClass :: Maybe Text
+    , paToolResources :: [(Text, Dimension)]
+    {- ^ The resources the agent's tool calls declare (@describe@, MCP
+    @_meta@, @budget@ decorators), as @(tool or resource, dimension)@ once
+    mapped by @tools.map@ (§6.3).
+    -}
     }
 
 probeFailed :: [ProbeFinding] -> Bool
@@ -137,6 +142,7 @@ probe ledger cfg agents = do
         dims = budgetDimensions a.paBudget
         held = maybe Set.empty (Set.fromList . Map.keys . (.runHold)) a.paBudget.budgetRun
         reserve = a.paBudget.budgetMode == ModeReserve
+        unmappedError = maybe False (\t -> t.tbUnmapped == UnmappedError) a.paBudget.budgetTools
         bucketChecks :: BucketId -> BucketInfo -> [ProbeFinding]
         bucketChecks b bi =
             [ProbeFinding ProbeError subject ("bucket " <> b <> " has no dimension " <> d) | d <- Set.toList dims, not (Map.member d bi.biDimensions)]
@@ -157,6 +163,13 @@ probe ledger cfg agents = do
                 <> [ ProbeFinding ProbeWarning subject ("bucket " <> b <> " has no reservation policy: a crashed run's hold relies only on the expiry agents-exe sets")
                    | reserve
                    , not bi.biHasReservationPolicy
+                   ]
+                <> [ ProbeFinding
+                        (if unmappedError then ProbeError else ProbeWarning)
+                        subject
+                        (what <> " goes to " <> d <> ", which bucket " <> b <> " does not have: " <> (if unmappedError then "its calls are refused (tools.unmapped: \"error\")" else "it is ignored"))
+                   | (what, d) <- a.paToolResources
+                   , not (Map.member d bi.biDimensions)
                    ]
                 <> [ProbeFinding ProbeOk subject ("bucket " <> b) | all (`Map.member` bi.biDimensions) (Set.toList dims)]
         classChecks :: BucketId -> BucketInfo -> [ProbeFinding]

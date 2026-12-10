@@ -19,6 +19,7 @@ module System.Agents.Tools.ExecuteToolCall (
     executeLlmToolCall,
 ) where
 
+import Control.Monad (when)
 import qualified Data.Maybe as Maybe
 import Prod.Tracer (Tracer (..))
 
@@ -28,11 +29,12 @@ import System.Agents.Session.Base (
  )
 import System.Agents.ToolRegistration (ToolRegistration (..), Trace)
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
-import System.Agents.Tools.Base (CallResult (..), Tool (..), mapCallResult, toolNotFoundMessage)
+import System.Agents.Tools.Base (CallResult (..), Tool (..), callResultIsError, mapCallResult, toolNotFoundMessage)
 import System.Agents.Tools.Context (
     ToolCall (..),
-    ToolExecutionContext,
+    ToolExecutionContext (..),
  )
+import System.Agents.Tools.ResourceReport (ResourceReporter (..))
 
 type ToolMappingFunctions r =
     ( LlmToolCall -> Maybe r
@@ -104,4 +106,6 @@ llmCallTool tracer registrations ctx call =
                                 [getToolName r.declareTool.toolDescriptionName | r <- registrations]
                 Just (t, v) -> do
                     ret <- t.toolRun tracer ctx v
+                    -- A budgeted call settles a failure as such (§6.4).
+                    when (callResultIsError ret) $ mapM_ rrFailed (ctxResourceReporter ctx)
                     pure $ mapCallResult (const call) ret
