@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -24,6 +25,7 @@ module System.Agents.AgentFactory (
     -- * Building agents
     buildAgent,
     AgentRole (..),
+    budgetSessionKey,
 
     -- * Dependencies
     AgentDeps (..),
@@ -44,6 +46,8 @@ module System.Agents.AgentFactory (
 
 import Control.Concurrent.STM (readTVarIO)
 import Data.List (find)
+import qualified Data.Aeson as Aeson
+import qualified Data.UUID as UUID
 import qualified Data.Map.Strict as Map
 import qualified Data.Maybe as Maybe
 import Data.Set (Set)
@@ -55,6 +59,7 @@ import Prod.Tracer (Tracer, contramap)
 import System.Agents.AgentTree (LoadedApiKeys, OSAgentNode (..))
 import System.Agents.Base (ConversationId)
 import qualified System.Agents.Base as Base
+import qualified System.Agents.Budget.Run as Budget
 import System.Agents.Combinators.ProgressiveDisclosure (agentEvaluateActiveTools, toolRegistrationToSystemTool)
 import qualified System.Agents.Combinators.ProgressiveDisclosure as ProgressiveDisclosure
 import System.Agents.Combinators.StoreSessionProgress (SessionSink (..), agentPersistSession)
@@ -74,7 +79,7 @@ import System.Agents.Tools.Cache (ToolCache)
 import System.Agents.Tools.Context (CallStackEntry (..))
 import System.Agents.Tools.ExecuteToolCall (executeLlmToolCall)
 import System.Agents.Tools.Isolated (ToolIsolation, isolatePortal, isolateToolCalls)
-import System.Agents.Tools.Params.Types (Params)
+import System.Agents.Tools.Params.Types (ParamValue (..), Params)
 import System.Agents.Tools.ScriptProcess (ProcessBackground (..))
 
 -------------------------------------------------------------------------------
@@ -204,6 +209,7 @@ buildAgent tracer deps role convId node = do
     completeF <- case deps.adCompletion of
         Just mkCompletion -> pure (mkCompletion node)
         Nothing -> openAICompletion tracer deps.adApiKeys deps.adOnTextDelta agentCfg
+    budgetedF <- withAgentBudget agentCfg resolvedParams convId completeF
     let (callStack, parent) = case role of
             RootAgent -> ([CallStackEntry "root" convId 0], Nothing)
             SubAgent parentConv stack -> (stack, Just parentConv)
@@ -227,7 +233,7 @@ buildAgent tracer deps role convId node = do
                 , toolPortal =
                     isolatePortal deps.adToolIsolation (readTVarIO node.osNodeTools) $
                         ToolPortal.makeToolPortal (contramap ToolPortalTrace tracer) node.osNodeTools
-                , complete = completeF
+                , complete = budgetedF
                 , contextConfig = defaultContextConfig
                 , ctxWorld = Nothing
                 , ctxEmit = Nothing
@@ -282,6 +288,41 @@ buildAgent tracer deps role convId node = do
 
     registrationName :: ToolRegistration.ToolRegistration -> Text.Text
     registrationName r = getToolName r.declareTool.toolDescriptionName
+
+{- | The key of a conversation's runs in the budget's table of open runs
+("System.Agents.Budget.Run"): its session id, as text.
+-}
+budgetSessionKey :: ConversationId -> Text.Text
+budgetSessionKey convId = let SessionId u = conversationIdToSessionId convId in UUID.toText u
+
+{- | The agent's @complete@ under its @budget@
+(@todos/buckette-integration.md@ §3, §4), when it has one and the process
+has buckette configured. An agent without a budget, or a process started
+with @--no-budget@, gets its @complete@ unchanged. The bucket is resolved
+here (a @budget.bucket.param@ from the agent's parameters); one that cannot
+be resolved fails every completion with the reason, rather than running
+the agent unbudgeted.
+-}
+withAgentBudget ::
+    Base.Agent ->
+    Params ->
+    ConversationId ->
+    (LlmCompletion -> IO (LlmResponse, [LlmToolCall])) ->
+    IO (LlmCompletion -> IO (LlmResponse, [LlmToolCall]))
+withAgentBudget agentCfg params convId completeF = case Base.budget agentCfg of
+    Nothing -> pure completeF
+    Just cfg ->
+        Budget.getBudgetSetting >>= \case
+            Budget.BudgetOn env ->
+                case Budget.resolveAgentBudget env (Base.slug agentCfg) (Base.modelName agentCfg) paramText cfg of
+                    Right ab -> pure (Budget.budgetComplete env ab sid completeF)
+                    Left err -> pure (\_ -> ioError (userError (Text.unpack err)))
+            _ -> pure completeF
+  where
+    sid = budgetSessionKey convId
+    paramText p = case Map.lookup p params of
+        Just pv | Aeson.String t <- pv.pvValue -> Just t
+        _ -> Nothing
 
 {- | What the agent's tools declare for their own calls: a tool declaring
 @process.background@ asks for @RunAsync@, with its @attachSeconds@.

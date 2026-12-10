@@ -37,6 +37,7 @@ import qualified System.Agents.CLI.TUI as TUICmd
 -- import qualified System.Agents.HttpLogger as HttpLogger
 
 import qualified System.Agents.AgentFactory as AgentFactory
+import qualified System.Agents.Budget.Trace as Budget
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import qualified System.Agents.CLI.ToolCall as ToolCall
 import qualified System.Agents.Host as Host
@@ -63,6 +64,8 @@ data Trace
     | ToolCallTrace !ToolCall.Trace
     | TUICmdTrace !TUICmd.Trace
     | CheckCmdTrace !CheckCmd.Trace
+    | -- | @todos/buckette-integration.md@ §7: what the budget did.
+      BudgetTrace !Budget.BudgetTrace
     deriving (Show)
 
 {- | Convert TreeTrace to JSON for logging purposes.
@@ -166,6 +169,7 @@ toJsonTrace (TUICmdTrace x) = case x of
     TUICmd.HostTrace _ -> Nothing
     TUICmd.TUITrace _ -> Nothing
 toJsonTrace (CheckCmdTrace _) = Nothing
+toJsonTrace (BudgetTrace t) = Just (Aeson.toJSON t)
 
 -- | What an agent built by 'AgentFactory.buildAgent' reports, of which the
 -- lifecycle of background tool calls is logged.

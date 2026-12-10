@@ -234,6 +234,10 @@ interpretDecorator env dec next ctx call = case dec of
     -- 'System.Agents.Session.Step.relaunchLostCalls'); a call that runs is
     -- not changed by it.
     WithRerunOnRestart _times -> next ctx call
+    -- Tool budgets are a later delivery of @todos/buckette-integration.md@
+    -- (slices 7 to 9): the decorator is parsed and validated, and a call
+    -- runs as if it were not there.
+    WithBudget _ _ -> next ctx call
     WithTimeout seconds -> do
         result <- timeout (max 0 seconds * 1000000) (next ctx call)
         pure $ case result of

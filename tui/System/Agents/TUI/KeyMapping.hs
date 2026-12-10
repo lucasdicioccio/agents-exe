@@ -89,6 +89,8 @@ data EventName
     | EventCompactSession
     | EventContinueWithAgent
     | EventOpenArchive
+    | EventBudgetRetry
+    | EventBudgetUnreserved
     | EventAttachFile
     | EventClearAttachments
     | EventPasteClipboard
@@ -136,6 +138,8 @@ eventNameToText EventPauseRun = "pause-run"
 eventNameToText EventCompactSession = "compact-session"
 eventNameToText EventContinueWithAgent = "continue-with-agent"
 eventNameToText EventOpenArchive = "open-archive"
+eventNameToText EventBudgetRetry = "budget-retry"
+eventNameToText EventBudgetUnreserved = "budget-unreserved"
 eventNameToText EventAttachFile = "attach-file"
 eventNameToText EventClearAttachments = "clear-attachments"
 eventNameToText EventPasteClipboard = "paste-clipboard"
@@ -178,6 +182,8 @@ eventNameFromText "pause-run" = Just EventPauseRun
 eventNameFromText "compact-session" = Just EventCompactSession
 eventNameFromText "continue-with-agent" = Just EventContinueWithAgent
 eventNameFromText "open-archive" = Just EventOpenArchive
+eventNameFromText "budget-retry" = Just EventBudgetRetry
+eventNameFromText "budget-unreserved" = Just EventBudgetUnreserved
 eventNameFromText "attach-file" = Just EventAttachFile
 eventNameFromText "clear-attachments" = Just EventClearAttachments
 eventNameFromText "paste-clipboard" = Just EventPasteClipboard
@@ -435,6 +441,8 @@ defaultKeyMapping =
             , (EventCompactSession, [KeyBinding (KeyChar 'k') metaModifier])
             , (EventContinueWithAgent, [KeyBinding (KeyChar 'a') metaModifier])
             , (EventOpenArchive, [KeyBinding (KeyChar 'h') metaModifier])
+            , (EventBudgetRetry, [KeyBinding (KeyChar 'g') metaModifier])
+            , (EventBudgetUnreserved, [KeyBinding (KeyChar 'u') metaModifier])
             , (EventAttachFile, [KeyBinding (KeyChar 'f') ctrlModifier])
             , (EventClearAttachments, [KeyBinding (KeyChar 'F') (Modifiers True False True)])
             , (EventPasteClipboard, [KeyBinding (KeyChar 'v') ctrlModifier])
@@ -612,6 +620,8 @@ generateHelpContent keymap =
     , "  " <> formatBindings EventCompactSession <> " - Compact the session: its conversation is replaced by a summary"
     , "  " <> formatBindings EventContinueWithAgent <> " - Continue the session with the selected agent, from the editor's message"
     , "  " <> formatBindings EventOpenArchive <> " - Open the session's newest archive (read-only)"
+    , "  " <> formatBindings EventBudgetRetry <> " - Budget paused the run (ask): ask the budget again"
+    , "  " <> formatBindings EventBudgetUnreserved <> " - Budget paused the run (ask): run unreserved for N completions (N from the editor, default 1)"
     , ""
     , "Attachments:"
     , "  " <> formatBindings EventAttachFile <> " - Attach file (opens file browser)"

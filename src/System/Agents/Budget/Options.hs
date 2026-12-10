@@ -1,0 +1,91 @@
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | The process's buckette options (@todos/buckette-integration.md@ §2.3),
+shared by @agents-exe@ and @agents-server@ so both accept the same names,
+and the setup that turns them, with the @buckette@ block of
+@agents-exe.cfg.json@, into the process's 'BudgetSetting'.
+-}
+module System.Agents.Budget.Options (
+    parseBudgetFlags,
+    setupBudget,
+    shutdownBudget,
+) where
+
+import qualified Data.Text as Text
+import Data.Text (Text)
+import Options.Applicative
+import Prod.Tracer (Tracer, runTracer)
+
+import System.Agents.Budget.Http (HttpLedgerConfig (..), newHttpLedger)
+import System.Agents.Budget.Run
+import System.Agents.Budget.Trace (BudgetTrace)
+import qualified System.Agents.Budget.Trace as Trace
+import System.Agents.Budget.Types
+import System.Agents.Tools.Secrets (resolveSecretSource)
+
+{- | Nothing is configured by default: without a URL and a key (here or in
+the @buckette@ block) no budget code runs, and an agent with a @budget@
+does not load unless @--no-budget@ is given.
+-}
+parseBudgetFlags :: Parser BudgetFlags
+parseBudgetFlags =
+    BudgetFlags
+        <$> optional (strOption (long "buckette-url" <> metavar "URL" <> help "The buckette tenant's URL (overrides buckette.url)"))
+        <*> optional (strOption (long "buckette-key" <> metavar "KEY-ID" <> help "The id of the buckette key in the --api-keys file (overrides buckette.key)"))
+        <*> optional (strOption (long "budget-bucket" <> metavar "BUCKET" <> help "The default bucket of agents whose budget names none"))
+        <*> optional (strOption (long "budget-class" <> metavar "CLASS" <> help "The process's buckette class"))
+        <*> optional (option (eitherReader unreachable) (long "budget-on-unreachable" <> metavar "open|closed" <> help "What runs do when buckette cannot be reached"))
+        <*> switch (long "budget-dry-run" <> help "Check and report budgets but reserve nothing and refuse nothing; traces what would have been refused")
+        <*> switch (long "no-budget" <> help "Run agents with a budget without it (nothing is reported or reserved)")
+        <*> many (option (eitherReader agentClass') (long "agent-class" <> metavar "SLUG=CLASS" <> help "The buckette class of one agent; repeatable"))
+  where
+    unreachable :: String -> Either String Unreachable
+    unreachable "open" = Right UnreachableOpen
+    unreachable "closed" = Right UnreachableClosed
+    unreachable other = Left ("expected open or closed, got " <> other)
+    agentClass' :: String -> Either String (Text, Text)
+    agentClass' s = case break (== '=') s of
+        (slug@(_ : _), '=' : cls@(_ : _)) -> Right (Text.pack slug, Text.pack cls)
+        _ -> Left "expected SLUG=CLASS"
+
+{- | Set the process's 'BudgetSetting' from the @buckette@ block and the
+flags; the errors if they do not make a configuration. @--no-budget@ wins
+(and is traced); a configuration without both a URL and a key is 'BudgetOff'.
+Call before any agent is loaded.
+-}
+setupBudget :: FilePath -> Maybe BucketteConfig -> BudgetFlags -> Tracer IO BudgetTrace -> IO (Either [Text] ())
+setupBudget apiKeysFile fileCfg flags tracer
+    | flags.bfNoBudget = do
+        setBudgetSetting BudgetDisabled
+        runTracer tracer Trace.BudgetDisabled
+        pure (Right ())
+    | otherwise = do
+        let cfg = mergeBucketteConfig fileCfg flags
+        case validateBucketteConfig cfg of
+            errs@(_ : _) -> pure (Left errs)
+            [] -> case (cfg.bkUrl, cfg.bkKey) of
+                (Nothing, Nothing) -> do
+                    setBudgetSetting BudgetOff
+                    pure (Right ())
+                (Nothing, Just _) -> pure (Left ["buckette: a key without a url (buckette.url or --buckette-url)"])
+                (Just _, Nothing) -> pure (Left ["buckette: a url without a key (buckette.key or --buckette-key)"])
+                (Just url, Just src) ->
+                    resolveSecretSource apiKeysFile src >>= \r -> case r of
+                        Left _ -> pure (Left ["buckette.key: the key could not be read from its source"])
+                        Right key -> do
+                            ledger <-
+                                newHttpLedger
+                                    HttpLedgerConfig
+                                        { hlUrl = Text.dropWhileEnd (== '/') url
+                                        , hlKey = Text.strip key
+                                        , hlTimeoutMs = maybe 5000 id cfg.bkTimeoutMs
+                                        , hlRetries = maybe 2 id cfg.bkRetries
+                                        }
+                            env <- newBudgetEnv ledger cfg flags.bfDryRun tracer
+                            setBudgetSetting (BudgetOn env)
+                            pure (Right ())
+
+-- | Send what is left to report before the process exits (a few seconds at most).
+shutdownBudget :: IO ()
+shutdownBudget = getBudgetEnv >>= maybe (pure ()) (\env -> flushReporter env 5)

@@ -777,7 +777,7 @@ minimalBaseAgent =
         , Base.interruptCompletions = Nothing
         , Base.mailInToolResult = Nothing
         , Base.mailScope = Nothing
-        , Base.interruptScope = Nothing, Base.wakeOn = Nothing, Base.streamResultEvents = Nothing, Base.helperCallModes = Nothing, Base.maxDetachedHelpers = Nothing, Base.compaction = Nothing, Base.sessionSandbox = Nothing
+        , Base.interruptScope = Nothing, Base.wakeOn = Nothing, Base.streamResultEvents = Nothing, Base.helperCallModes = Nothing, Base.maxDetachedHelpers = Nothing, Base.compaction = Nothing, Base.sessionSandbox = Nothing, Base.budget = Nothing
         }
 
 -- | Tool-call policy config JSON round-trip tests.

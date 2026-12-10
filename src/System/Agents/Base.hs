@@ -30,6 +30,7 @@ import System.Agents.Session.Types (AsyncYieldStrategy, CallMode (..), Decorator
 
 -- Import FileSandbox types for unified sandboxing
 import System.Agents.FileSandbox.Predicate (PathPredicate (..))
+import System.Agents.Budget.Types (BudgetConfig)
 import System.Agents.SessionSandbox.Spec (HelperSandbox, SandboxSpec, ToolRuns)
 
 -- Note: FileSandboxConfig is defined here to avoid circular dependencies
@@ -2478,6 +2479,12 @@ data Agent
     session of this agent carries (a podman container), whose life follows
     the session's. An agent that declares one fails to load on a host
     without a session sandbox backend (@--session-sandbox@).
+    -}
+    , budget :: Maybe BudgetConfig
+    {- ^ @todos/buckette-integration.md@ §2.3: what this agent reports to
+    buckette and, in @reserve@ mode, what each run holds. Unset: no budget
+    code runs. An agent that declares one fails to load on a process
+    without buckette configuration, unless @--no-budget@.
     -}
     }
     deriving (Show, Eq, Generic)

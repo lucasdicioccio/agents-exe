@@ -1,0 +1,757 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE NumericUnderscores #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+
+{- | The budget of a running agent (@todos/buckette-integration.md@ slices
+4 to 6): reporting per completion (§3), the run's reservation with its local
+account, refresh, grow and settle (§4.1 to §4.3), and what happens when
+buckette says no (§4.4: wait, stop, ask, degrade).
+
+The whole integration sits around one function, the agent's @complete@
+('budgetComplete'): an agent without a @budget@ is never wrapped, so nothing
+here runs for it. A run's hold lives in a process-wide table keyed by
+session id ('BudgetEnv'), so an agent rebuilt between two steps (a tail
+call, an eviction) finds the hold its session has; the loop drivers settle
+it when the run ends ('endRun').
+
+A refusal that stops the run is thrown as 'BudgetRefused' before the
+completion is asked: the session is exactly as it was, and a later run asks
+again.
+-}
+module System.Agents.Budget.Run (
+    -- * Process state
+    BudgetEnv (..),
+    BudgetSetting (..),
+    newBudgetEnv,
+    setBudgetSetting,
+    getBudgetSetting,
+    getBudgetEnv,
+
+    -- * Agents
+    AgentBudget (..),
+    resolveAgentBudget,
+    agentClass,
+    budgetComplete,
+
+    -- * Runs
+    endRun,
+    runRefusal,
+    Decision (..),
+    decide,
+
+    -- * Refusals
+    Refusal (..),
+    RefusalReason (..),
+    RefusalStage (..),
+    BudgetRefused (..),
+    refusalCode,
+    refusalMessage,
+
+    -- * Reporting
+    Reporter,
+    flushReporter,
+    usageAmounts,
+) where
+
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.STM
+import Control.Exception (Exception, SomeException, throwIO, try)
+import Control.Monad (forM_, forever, unless, void, when)
+import Data.Aeson ((.=))
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as Key
+import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.ByteString.Lazy as LByteString
+import Data.IORef
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe, isJust)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import Data.Time (UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
+import qualified Data.UUID as UUID
+import qualified Data.UUID.V4 as UUID
+import Prod.Tracer (Tracer, runTracer)
+import System.IO.Unsafe (unsafePerformIO)
+
+import System.Agents.Budget.Ledger
+import System.Agents.Budget.Trace
+import System.Agents.Budget.Types
+import System.Agents.LLMs.OpenAI (TokenUsage (..))
+import System.Agents.Session.Base (LlmCompletion (..))
+import System.Agents.Session.Types (LlmResponse (..), LlmToolCall, SystemPrompt (..))
+
+-------------------------------------------------------------------------------
+-- Process state
+-------------------------------------------------------------------------------
+
+{- | What the process was started with. 'BudgetOff': no buckette
+configuration (an agent with a @budget@ does not load, §8.1).
+'BudgetDisabled': @--no-budget@, every budget rule is ignored.
+-}
+data BudgetSetting
+    = BudgetOff
+    | BudgetDisabled
+    | BudgetOn BudgetEnv
+
+-- | The budget integration of one process.
+data BudgetEnv = BudgetEnv
+    { beLedger :: Ledger
+    , beConfig :: BucketteConfig
+    -- ^ The configuration the process started with (the probe reads it).
+    , beBucket :: Maybe BucketId
+    , beClass :: Maybe Text
+    , beAgentClasses :: Map Text Text
+    , beLabels :: Map Text Text
+    , beOnUnreachable :: Unreachable
+    , beDryRun :: Bool
+    , beTracer :: Tracer IO BudgetTrace
+    , beReporter :: Reporter
+    , beRuns :: TVar (Map Text OpenRun)
+    -- ^ The open run of each session, by session id.
+    , beGrants :: TVar (Map Text Int)
+    -- ^ @ask@'s "run unreserved for N turns", by session id.
+    , beNow :: IO UTCTime
+    , beSleep :: Int -> IO ()
+    -- ^ Sleep this many seconds (replaced in tests).
+    }
+
+newBudgetEnv :: Ledger -> BucketteConfig -> Bool -> Tracer IO BudgetTrace -> IO BudgetEnv
+newBudgetEnv ledger cfg dryRun tracer = do
+    reporter <- newReporter ledger tracer
+    runs <- newTVarIO Map.empty
+    grants <- newTVarIO Map.empty
+    pure
+        BudgetEnv
+            { beLedger = ledger
+            , beConfig = cfg
+            , beBucket = cfg.bkBucket
+            , beClass = cfg.bkClass
+            , beAgentClasses = cfg.bkAgentClasses
+            , beLabels = cfg.bkLabels
+            , beOnUnreachable = fromMaybe UnreachableClosed cfg.bkOnUnreachable
+            , beDryRun = dryRun
+            , beTracer = tracer
+            , beReporter = reporter
+            , beRuns = runs
+            , beGrants = grants
+            , beNow = getCurrentTime
+            , beSleep = \s -> threadDelay (s * 1_000_000)
+            }
+
+{- | Process-wide, like the tool runtime configuration
+('System.Agents.Tools.ScriptRuntime.setToolRuntimeConfig'): every entry
+point builds agents through it without carrying it.
+-}
+budgetSettingRef :: IORef BudgetSetting
+budgetSettingRef = unsafePerformIO (newIORef BudgetOff)
+{-# NOINLINE budgetSettingRef #-}
+
+setBudgetSetting :: BudgetSetting -> IO ()
+setBudgetSetting = writeIORef budgetSettingRef
+
+getBudgetSetting :: IO BudgetSetting
+getBudgetSetting = readIORef budgetSettingRef
+
+getBudgetEnv :: IO (Maybe BudgetEnv)
+getBudgetEnv =
+    getBudgetSetting >>= \case
+        BudgetOn env -> pure (Just env)
+        _ -> pure Nothing
+
+-------------------------------------------------------------------------------
+-- Agents
+-------------------------------------------------------------------------------
+
+-- | An agent's budget with its bucket and class resolved.
+data AgentBudget = AgentBudget
+    { abSlug :: Text
+    , abModel :: Text
+    , abConfig :: BudgetConfig
+    , abBucket :: BucketId
+    , abClass :: Maybe Text
+    }
+
+-- | The class an agent's runs spend as (§2.3): @agentClasses[slug]@, else @class@.
+agentClass :: BudgetEnv -> Text -> Maybe Text
+agentClass env slug = case Map.lookup slug env.beAgentClasses of
+    Just c -> Just c
+    Nothing -> env.beClass
+
+{- | The bucket an agent spends from: its own (an id, or a parameter's
+value), else the process's.
+-}
+resolveAgentBudget :: BudgetEnv -> Text -> Text -> (Text -> Maybe Text) -> BudgetConfig -> Either Text AgentBudget
+resolveAgentBudget env slug model param cfg = do
+    bucket <- case cfg.budgetBucket of
+        Just (BucketById b) -> Right b
+        Just (BucketByParam p) -> maybe (Left ("agent " <> slug <> ": budget.bucket.param: parameter " <> p <> " has no value")) Right (param p)
+        Nothing -> maybe (Left ("agent " <> slug <> ": budget: no bucket (set buckette.bucket, --budget-bucket, or budget.bucket)")) Right env.beBucket
+    pure (AgentBudget slug model cfg bucket (agentClass env slug))
+
+-------------------------------------------------------------------------------
+-- Refusals
+-------------------------------------------------------------------------------
+
+data RefusalReason
+    = -- | The allowance does not have it.
+      ReasonExhausted
+    | -- | The allowance has it, and a class floor keeps it for higher-priority work.
+      ReasonProtected
+    | -- | buckette could not be reached, under @onUnreachable: closed@.
+      ReasonUnreachable
+    | -- | A configuration error (a key, a bucket, a class).
+      ReasonConfig
+    deriving (Show, Eq)
+
+data RefusalStage = AtStart | MidRun
+    deriving (Show, Eq)
+
+data Refusal = Refusal
+    { rfReason :: RefusalReason
+    , rfStage :: RefusalStage
+    , rfAction :: RefusalAction
+    , rfRequested :: Amounts
+    , rfShort :: Amounts
+    , rfEta :: Maybe Eta
+    , rfFloor :: Maybe Amounts
+    , rfDetail :: Text
+    }
+    deriving (Show, Eq)
+
+-- | Thrown by a budgeted @complete@ when the run must stop before a completion.
+newtype BudgetRefused = BudgetRefused Refusal
+    deriving (Show)
+
+instance Exception BudgetRefused
+
+-- | The pause reason (§4.4): @budget_exhausted@, @budget_protected@...
+refusalCode :: Refusal -> Text
+refusalCode r = case r.rfReason of
+    ReasonExhausted -> "budget_exhausted"
+    ReasonProtected -> "budget_protected"
+    ReasonUnreachable -> "budget_unreachable"
+    ReasonConfig -> "budget_config_error"
+
+-- | One line for a person: the reason, the short dimensions, the ETA.
+refusalMessage :: Refusal -> Text
+refusalMessage r =
+    refusalCode r
+        <> ": "
+        <> what
+        <> shorts
+        <> maybe "" (\e -> "; retry possible " <> etaText e) r.rfEta
+  where
+    what :: Text
+    what = case r.rfReason of
+        ReasonExhausted -> "the budget does not have it"
+        ReasonProtected -> "held back for higher-priority work"
+        ReasonUnreachable -> "buckette could not be reached"
+        ReasonConfig -> r.rfDetail
+    shorts :: Text
+    shorts
+        | Map.null r.rfShort = if r.rfReason == ReasonConfig || Text.null r.rfDetail then "" else " (" <> r.rfDetail <> ")"
+        | otherwise = " (" <> Text.intercalate ", " [d <> " short by " <> showAmount v | (d, v) <- Map.toList r.rfShort] <> ")"
+
+showAmount :: Double -> Text
+showAmount v
+    | v == fromIntegral (round v :: Integer) = Text.pack (show (round v :: Integer))
+    | otherwise = Text.pack (show v)
+
+-------------------------------------------------------------------------------
+-- Runs
+-------------------------------------------------------------------------------
+
+-- | The open run of a session: its hold and its local account.
+data OpenRun = OpenRun
+    { orBucket :: BucketId
+    , orClass :: Maybe Text
+    , orReservation :: Maybe ReservationId
+    -- ^ 'Nothing': the run goes on unreserved (@onUnreachable: open@, dry run, an @ask@ grant).
+    , orHeld :: Amounts
+    , orUsed :: Amounts
+    , orLastTurn :: Amounts
+    , orRefreshedAt :: UTCTime
+    , orTtl :: Int
+    , orGrows :: Int
+    , orWhy :: Text
+    -- ^ Why a run is unreserved.
+    , orStopped :: Maybe Refusal
+    -- ^ Set by a @degrade@ wrap-up: the run ends, with this reason.
+    , orMetadata :: Metadata
+    }
+
+{- | Settle a session's run however it ended (§4.3): commit what was used of
+each held dimension, at most the hold; report the excess; free the rest.
+Returns the refusal that ended it, if a wrap-up did. Does nothing for a
+session with no open run.
+-}
+endRun :: BudgetEnv -> Text -> Text -> IO (Maybe Refusal)
+endRun env sid why = do
+    mRun <- atomically $ stateTVar env.beRuns (\m -> (Map.lookup sid m, Map.delete sid m))
+    case mRun of
+        Nothing -> pure Nothing
+        Just run -> do
+            settle env sid run why
+            pure run.orStopped
+
+-- | The refusal a @degrade@ wrap-up ended the session's open run with.
+runRefusal :: BudgetEnv -> Text -> IO (Maybe Refusal)
+runRefusal env sid = (>>= (.orStopped)) . Map.lookup sid <$> readTVarIO env.beRuns
+
+settle :: BudgetEnv -> Text -> OpenRun -> Text -> IO ()
+settle env sid run why = case run.orReservation of
+    Nothing -> pure ()
+    Just rid -> do
+        let committed = Map.mapWithKey (\d h -> min h (Map.findWithDefault 0 d run.orUsed)) run.orHeld
+            excess = Map.filter (> 0) (Map.mapWithKey (\d u -> u - Map.findWithDefault 0 d run.orHeld) (Map.filterWithKey (\d _ -> Map.member d run.orHeld) run.orUsed))
+            freed = Map.unionWith (-) run.orHeld committed
+            meta = run.orMetadata <> KeyMap.fromList ["end" .= why]
+        r <- env.beLedger.lgCommit run.orBucket rid committed meta
+        case r of
+            Right () -> trace env (BudgetSettled sid run.orBucket rid committed freed why)
+            Left e -> do
+                traceError env sid "commit" e
+                -- §8.2: work done is never undone; the usage is reported instead
+                -- and the hold is left to its expiry.
+                unless (Map.null committed) $ enqueueReport env run.orBucket run.orClass sid (Just (sid <> ":" <> rid <> ":settle")) committed run.orMetadata False
+        unless (Map.null excess) $
+            enqueueReport env run.orBucket run.orClass sid (Just (sid <> ":" <> rid <> ":excess")) excess run.orMetadata False
+
+-- | Record a decision; an unreserved grant applies to the session's next completions.
+decide :: BudgetEnv -> Text -> Maybe Text -> Decision -> IO ()
+decide env sid author d = do
+    case d of
+        DecideUnreserved n | n > 0 -> atomically $ modifyTVar' env.beGrants (Map.insert sid n)
+        _ -> atomically $ modifyTVar' env.beGrants (Map.delete sid)
+    trace env (BudgetDecision sid (decisionText d) author)
+  where
+    decisionText = \case
+        DecideRetry -> "retry"
+        DecideUnreserved n -> "unreserved:" <> Text.pack (show n)
+        DecideStop -> "stop"
+
+-------------------------------------------------------------------------------
+-- The budgeted completion
+-------------------------------------------------------------------------------
+
+type Complete = LlmCompletion -> IO (LlmResponse, [LlmToolCall])
+
+{- | Wrap an agent's @complete@ with its budget, for the session @sid@.
+@report@ mode reports each completion; @reserve@ mode holds before the
+first completion of a run, debits each one from the hold, grows it when
+the next turn would not fit, and refreshes it.
+-}
+budgetComplete :: BudgetEnv -> AgentBudget -> Text -> Complete -> Complete
+budgetComplete env ab sid inner completion
+    | ab.abConfig.budgetMode == ModeReport = reportOnly
+    | otherwise =
+        takeGrant >>= \case
+            True -> reportOnly
+            False -> reserved
+  where
+    report :: ReportConfig
+    report = fromMaybe emptyReport ab.abConfig.budgetReport
+    run :: RunConfig
+    run = fromMaybe defaultRunConfig ab.abConfig.budgetRun
+    policy :: Unreachable
+    policy = fromMaybe env.beOnUnreachable run.runOnUnreachable
+
+    reportOnly :: IO (LlmResponse, [LlmToolCall])
+    reportOnly = do
+        out <- inner completion
+        let (amounts, estimated) = usageAmounts report completion out
+        unless (Map.null amounts) $ do
+            key <- completionKey
+            enqueueReport env ab.abBucket ab.abClass sid (Just key) amounts (metadata env ab sid "llm") estimated
+        pure out
+
+    takeGrant :: IO Bool
+    takeGrant = atomically $ do
+        grants <- readTVar env.beGrants
+        case Map.lookup sid grants of
+            Just n | n > 0 -> do
+                writeTVar env.beGrants (if n == 1 then Map.delete sid grants else Map.insert sid (n - 1) grants)
+                pure True
+            _ -> pure False
+
+    reserved :: IO (LlmResponse, [LlmToolCall])
+    reserved = do
+        prepared <- prepare
+        case prepared of
+            Left refusal
+                | refusal.rfStage == MidRun && refusal.rfAction == ActDegrade -> wrapUp refusal
+                | otherwise -> throwIO (BudgetRefused refusal)
+            Right () -> do
+                out <- inner completion
+                debit out
+                pure out
+
+    -- §4.4 degrade: one last completion, no tools, paid by the wrap-up part.
+    wrapUp :: Refusal -> IO (LlmResponse, [LlmToolCall])
+    wrapUp refusal = do
+        open <- Map.lookup sid <$> readTVarIO env.beRuns
+        case open of
+            Just o | isJust o.orReservation, not (isJust o.orStopped) -> do
+                let SystemPrompt p = completion.completePrompt
+                    note = "[budget] The budget for this run is exhausted. Do not call any tool: give your final answer now, from what you already know."
+                    c' = completion{completePrompt = SystemPrompt (p <> "\n\n" <> note), completeTools = []}
+                (rsp, _) <- inner c'
+                debit (rsp, [])
+                atomically $ modifyTVar' env.beRuns (Map.adjust (\r -> r{orStopped = Just refusal{rfAction = ActDegrade}}) sid)
+                pure (rsp, [])
+            _ -> throwIO (BudgetRefused refusal{rfAction = ActStop})
+
+    -- Make sure the run holds enough for this completion.
+    prepare :: IO (Either Refusal ())
+    prepare = do
+        open <- Map.lookup sid <$> readTVarIO env.beRuns
+        case open of
+            Just o
+                | Just r <- o.orStopped -> pure (Left r{rfAction = ActStop})
+                | o.orBucket /= ab.abBucket || o.orClass /= ab.abClass -> do
+                    -- A tail call to an agent of another bucket or class: the
+                    -- hold so far is settled, the new frame holds its own.
+                    _ <- endRun env sid "frame changed"
+                    reserveNew MidRun
+                | Nothing <- o.orReservation -> pure (Right ())
+                | otherwise -> refreshIfDue o >> growIfNeeded
+            Nothing -> reserveNew AtStart
+
+    refusalFrom :: RefusalStage -> Amounts -> Shortfall -> Refusal
+    refusalFrom stage requested sf =
+        Refusal
+            { rfReason = if isProtected sf then ReasonProtected else ReasonExhausted
+            , rfStage = stage
+            , rfAction = if stage == AtStart then run.runOnRefused.orAtStart else run.runOnRefused.orMidRun
+            , rfRequested = requested
+            , rfShort = sf.sfShort
+            , rfEta = sf.sfEta
+            , rfFloor = (.prFloor) <$> sf.sfProtection
+            , rfDetail = ""
+            }
+
+    errorRefusal :: RefusalStage -> Amounts -> LedgerError -> Refusal
+    errorRefusal stage requested e =
+        Refusal
+            { rfReason = if isUnreachable e then ReasonUnreachable else ReasonConfig
+            , rfStage = stage
+            , rfAction = if isUnreachable e then (if stage == AtStart then run.runOnRefused.orAtStart else run.runOnRefused.orMidRun) else ActStop
+            , rfRequested = requested
+            , rfShort = Map.empty
+            , rfEta = Nothing
+            , rfFloor = Nothing
+            , rfDetail = ledgerErrorText e
+            }
+
+    traceRefusal :: Refusal -> IO ()
+    traceRefusal r =
+        trace env $
+            BudgetRefusal
+                sid
+                ab.abBucket
+                ab.abClass
+                ( case r.rfReason of
+                    ReasonExhausted -> "exhausted"
+                    ReasonProtected -> "protected"
+                    ReasonUnreachable -> "unreachable"
+                    ReasonConfig -> "config"
+                )
+                (if r.rfStage == AtStart then "at_start" else "mid_run")
+                r.rfRequested
+                r.rfShort
+                r.rfFloor
+                r.rfEta
+                (refusalActionText r.rfAction)
+
+    {- Retry an operation refused for want of budget until @waitSeconds@ have
+    passed, sleeping until the ETA when there is one (§4.4). A configuration
+    error is never waited on. -}
+    withWait :: RefusalStage -> Amounts -> IO (Either LedgerError ReserveOutcome) -> (Reservation -> IO (Either Refusal ())) -> IO (Either Refusal ())
+    withWait stage requested op onSuccess = do
+        start <- env.beNow
+        let deadline = addUTCTime (fromIntegral run.runOnRefused.orWaitSeconds) start
+            loop = do
+                r <- op
+                now <- env.beNow
+                let left = floor (diffUTCTime deadline now) :: Int
+                case r of
+                    Right (Reserved res) -> onSuccess res
+                    Right (ReserveRefused sf) -> do
+                        let refusal = refusalFrom stage requested sf
+                        case sf.sfEta of
+                            Just (EtaNever _) -> traceRefusal refusal >> pure (Left refusal)
+                            _ | left > 0 -> waitAndRetry (etaWait sf.sfEta left) (refusalCode refusal) loop
+                            _ -> traceRefusal refusal >> pure (Left refusal)
+                    Left e
+                        | isUnreachable e && policy == UnreachableClosed && left > 0 -> waitAndRetry (min left 10) "budget_unreachable" loop
+                        | otherwise -> pure (Left (errorRefusal stage requested e))
+        loop
+    etaWait :: Maybe Eta -> Int -> Int
+    etaWait eta left = max 1 (min left (maybe 30 id (eta >>= etaSeconds)))
+    waitAndRetry :: Int -> Text -> IO a -> IO a
+    waitAndRetry secs reason k = do
+        trace env (BudgetWaiting sid ab.abBucket secs reason)
+        env.beSleep secs
+        k
+
+    -- §4.1: the hold before the run's first completion.
+    reserveNew :: RefusalStage -> IO (Either Refusal ())
+    reserveNew stage = do
+        now <- env.beNow
+        let meta = metadata env ab sid "run"
+            emptyRun = OpenRun ab.abBucket ab.abClass Nothing Map.empty Map.empty Map.empty now run.runTtlSeconds 0 "" Nothing meta
+        if env.beDryRun
+            then do
+                -- §8.3: a check with the same amounts and class; nothing is held.
+                r <- env.beLedger.lgCheck ab.abBucket (ConsumeRequest run.runHold False ab.abClass Nothing meta)
+                case r of
+                    Right (ConsumeRefused sf) -> trace env (BudgetWouldRefuse sid ab.abBucket ab.abClass sf.sfShort (isProtected sf))
+                    Left e -> traceError env sid "check" e
+                    _ -> pure ()
+                startUnreserved emptyRun "dry run"
+            else do
+                adopted <- adopt now
+                case adopted of
+                    Just res -> do
+                        trace env (BudgetReserved sid ab.abBucket ab.abClass res.rvAmounts res.rvId res.rvExpiresAt True)
+                        storeRun emptyRun{orReservation = Just res.rvId, orHeld = res.rvAmounts}
+                        growIfNeeded
+                    Nothing -> do
+                        txn <- (\u -> sid <> ":run:" <> u) <$> shortId
+                        let request = ReserveRequest run.runHold ab.abClass (addUTCTime (fromIntegral run.runTtlSeconds) now) (Just txn) meta
+                        outcome <-
+                            withWait stage run.runHold (env.beLedger.lgReserve ab.abBucket request) $ \res -> do
+                                trace env (BudgetReserved sid ab.abBucket ab.abClass res.rvAmounts res.rvId res.rvExpiresAt False)
+                                storeRun emptyRun{orReservation = Just res.rvId, orHeld = res.rvAmounts}
+                                pure (Right ())
+                        case outcome of
+                            Left r
+                                | r.rfReason `elem` [ReasonUnreachable, ReasonConfig], policy == UnreachableOpen -> do
+                                    trace env (BudgetUnreachable sid "reserve" r.rfDetail "open")
+                                    startUnreserved emptyRun "buckette unreachable"
+                                | otherwise -> do
+                                    when (r.rfReason `elem` [ReasonUnreachable, ReasonConfig]) $ traceRefusal r
+                                    pure (Left r)
+                            Right () -> pure (Right ())
+
+    startUnreserved :: OpenRun -> Text -> IO (Either Refusal ())
+    startUnreserved emptyRun why = do
+        trace env (BudgetUnreserved sid ab.abBucket why)
+        storeRun emptyRun{orWhy = why}
+        pure (Right ())
+
+    {- A hold this session already has (a process that restarted, or a
+    reserve whose answer was lost): it is the run's hold again. -}
+    adopt :: UTCTime -> IO (Maybe Reservation)
+    adopt now = do
+        found <- env.beLedger.lgActiveHolds ab.abBucket ("session", sid)
+        case found of
+            Right (res : _) -> do
+                refreshed <- env.beLedger.lgRefresh ab.abBucket res.rvId (addUTCTime (fromIntegral run.runTtlSeconds) now)
+                pure $ case refreshed of
+                    Right r -> Just r
+                    Left _ -> Nothing
+            _ -> pure Nothing
+
+    storeRun :: OpenRun -> IO ()
+    storeRun r = atomically $ modifyTVar' env.beRuns (Map.insert sid r)
+
+    -- §4.2: at half the hold's lifetime, push its expiry out again.
+    refreshIfDue :: OpenRun -> IO ()
+    refreshIfDue o = do
+        now <- env.beNow
+        when (diffUTCTime now o.orRefreshedAt >= fromIntegral o.orTtl / 2) $
+            forM_ o.orReservation $ \rid -> do
+                r <- env.beLedger.lgRefresh o.orBucket rid (addUTCTime (fromIntegral o.orTtl) now)
+                case r of
+                    Right res -> do
+                        trace env (BudgetRefreshed sid o.orBucket rid res.rvExpiresAt)
+                        atomically $ modifyTVar' env.beRuns (Map.adjust (\x -> x{orRefreshedAt = now}) sid)
+                    Left e -> traceError env sid "refresh" e
+
+    {- §4.2: grow when what is left of the hold, less the wrap-up part, would
+    not cover the next turn: the previous turn's amounts and a quarter more,
+    since a prompt only grows. -}
+    growIfNeeded :: IO (Either Refusal ())
+    growIfNeeded = do
+        open <- Map.lookup sid <$> readTVarIO env.beRuns
+        case open of
+            Nothing -> pure (Right ())
+            Just o -> case o.orReservation of
+                Nothing -> pure (Right ())
+                Just rid -> do
+                    let remaining d = Map.findWithDefault 0 d o.orHeld - Map.findWithDefault 0 d o.orUsed - Map.findWithDefault 0 d run.runWrapUp
+                        estimate = Map.map (* 1.25) (Map.filterWithKey (\d _ -> Map.member d o.orHeld) o.orLastTurn)
+                        deficit = Map.filter (> 0) (Map.mapWithKey (\d e -> e - remaining d) estimate)
+                    if Map.null deficit
+                        then pure (Right ())
+                        else do
+                            let wanted = Map.unionWith max run.runGrow deficit
+                                capped = case run.runMax of
+                                    Nothing -> wanted
+                                    Just mx -> Map.mapWithKey (\d w -> maybe w (\m -> max 0 (min w (m - Map.findWithDefault 0 d o.orHeld))) (Map.lookup d mx)) wanted
+                                stillShort = Map.filterWithKey (\d need -> Map.findWithDefault 0 d capped < need) deficit
+                                growBy = Map.filter (> 0) capped
+                            if not (Map.null stillShort) && Map.null growBy
+                                then do
+                                    -- §4.2: reaching run.max is a refused grow.
+                                    let r = (refusalFrom MidRun deficit (Shortfall stillShort Map.empty Nothing Nothing)){rfDetail = "run.max reached"}
+                                    traceRefusal r
+                                    pure (Left r)
+                                else do
+                                    let k = o.orGrows + 1
+                                        txn = sid <> ":" <> rid <> ":grow:" <> Text.pack (show k)
+                                    outcome <-
+                                        withWait MidRun growBy (env.beLedger.lgGrow o.orBucket rid growBy (Just txn)) $ \res -> do
+                                            trace env (BudgetGrown sid o.orBucket growBy rid)
+                                            atomically $ modifyTVar' env.beRuns (Map.adjust (\x -> x{orHeld = res.rvAmounts, orGrows = k}) sid)
+                                            pure (Right ())
+                                    case outcome of
+                                        Left r
+                                            | r.rfReason `elem` [ReasonUnreachable, ReasonConfig], policy == UnreachableOpen -> do
+                                                -- §8.2: the run continues on what it holds.
+                                                trace env (BudgetUnreachable sid "grow" r.rfDetail "open")
+                                                atomically $ modifyTVar' env.beRuns (Map.adjust (\x -> x{orGrows = k}) sid)
+                                                pure (Right ())
+                                            | otherwise -> do
+                                                when (r.rfReason `elem` [ReasonUnreachable, ReasonConfig]) $ traceRefusal r
+                                                pure (Left r)
+                                        Right () -> pure (Right ())
+
+    -- The local account: held dimensions are debited in memory; the others are reported.
+    debit :: (LlmResponse, [LlmToolCall]) -> IO ()
+    debit out = do
+        let (amounts, estimated) = usageAmounts report completion out
+        open <- Map.lookup sid <$> readTVarIO env.beRuns
+        let held = maybe Map.empty (\o -> if isJust o.orReservation then o.orHeld else Map.empty) open
+            (local, reported) = Map.partitionWithKey (\d _ -> Map.member d held) amounts
+        atomically $ modifyTVar' env.beRuns (Map.adjust (\o -> o{orUsed = Map.unionWith (+) o.orUsed local, orLastTurn = amounts}) sid)
+        unless (Map.null reported) $ do
+            key <- completionKey
+            enqueueReport env ab.abBucket ab.abClass sid (Just key) reported (metadata env ab sid "llm") estimated
+
+    completionKey :: IO Text
+    completionKey = (\u -> sid <> ":" <> u <> ":llm") <$> shortId
+
+emptyReport :: ReportConfig
+emptyReport = ReportConfig Nothing Map.empty Nothing Map.empty
+
+shortId :: IO Text
+shortId = UUID.toText <$> UUID.nextRandom
+
+{- | What a completion used, per dimension of the agent's @report@ (§3),
+and whether it was estimated: a provider that returns no usage is counted
+from bytes, four to a token (Q4).
+-}
+usageAmounts :: ReportConfig -> LlmCompletion -> (LlmResponse, [LlmToolCall]) -> (Amounts, Bool)
+usageAmounts report completion (rsp, calls) =
+    let (usage, estimated) = case rsp.responseTokenUsage of
+            Just u -> (tokenFields u, False)
+            Nothing -> (estimate, True)
+        tokens = Map.fromListWith (+) [(d, Map.findWithDefault 0 f usage) | (f, d) <- Map.toList report.reportTokens]
+        turns = maybe Map.empty (\d -> Map.singleton d 1) report.reportTurns
+        cost = case report.reportCost of
+            Nothing -> Map.empty
+            Just c -> Map.singleton c.costDimension (sum [p * Map.findWithDefault 0 f usage / 1_000_000 | (f, p) <- Map.toList c.costPerMillion])
+     in (Map.unionsWith (+) [turns, tokens, cost], estimated)
+  where
+    tokenFields :: TokenUsage -> Map TokenField Double
+    tokenFields u =
+        Map.fromList
+            [ (TokPrompt, fromIntegral u.tokenPromptTokens)
+            , (TokCompletion, fromIntegral u.tokenCompletionTokens)
+            , (TokTotal, fromIntegral u.tokenTotalTokens)
+            , (TokCached, maybe 0 fromIntegral u.tokenCachedTokens)
+            , (TokThinking, maybe 0 fromIntegral u.tokenThinkingTokens)
+            ]
+    estimate :: Map TokenField Double
+    estimate =
+        let SystemPrompt p = completion.completePrompt
+            inBytes =
+                Text.length p
+                    + fromIntegral (LByteString.length (Aeson.encode completion.completeConversationHistory))
+                    + fromIntegral (LByteString.length (Aeson.encode (map snd completion.completeToolResponses)))
+                    + maybe 0 (fromIntegral . LByteString.length . Aeson.encode) completion.completeQuery
+            outBytes = maybe 0 Text.length rsp.responseText + maybe 0 Text.length rsp.responseThinking + fromIntegral (LByteString.length (Aeson.encode calls))
+            prompt = fromIntegral inBytes / 4
+            compl = fromIntegral outBytes / 4
+         in Map.fromList [(TokPrompt, prompt), (TokCompletion, compl), (TokTotal, prompt + compl), (TokCached, 0), (TokThinking, 0)]
+
+{- | The metadata of every request (§3): the fleet's labels and the agent's
+own, then ours (agent, session, model, kind), our values cut so the whole
+stays under buckette's 1 KiB.
+-}
+metadata :: BudgetEnv -> AgentBudget -> Text -> Text -> Metadata
+metadata env ab sid kind =
+    let caller = Map.union (maybe Map.empty (.reportMetadata) ab.abConfig.budgetReport) env.beLabels
+        ours = Map.fromList [("agent", ab.abSlug), ("session", sid), ("model", ab.abModel), ("kind", kind)]
+        cut = Map.map (Text.take 96) ours
+     in KeyMap.fromList [(Key.fromText k, Aeson.String v) | (k, v) <- Map.toList (Map.union cut caller)]
+
+-------------------------------------------------------------------------------
+-- Reporting, off the loop's path
+-------------------------------------------------------------------------------
+
+data ReportJob = ReportJob BucketId Text ConsumeRequest Bool
+
+{- | Reports go through one queue and one sender thread: in order, never
+on the session's path, never failing it (§3). 'flushReporter' waits for
+them before the process exits.
+-}
+data Reporter = Reporter
+    { rpQueue :: TQueue ReportJob
+    , rpPending :: TVar Int
+    }
+
+newReporter :: Ledger -> Tracer IO BudgetTrace -> IO Reporter
+newReporter ledger tracer = do
+    q <- newTQueueIO
+    pending <- newTVarIO 0
+    _ <- forkIO $ forever $ do
+        ReportJob bucket sid req estimated <- atomically (readTQueue q)
+        r <- try (ledger.lgConsume bucket req)
+        case r of
+            Left (e :: SomeException) -> runTracer tracer (BudgetReportDropped bucket (Text.pack (show e)))
+            Right (Left e) -> runTracer tracer (BudgetReportDropped bucket (ledgerErrorText e))
+            Right (Right outcome) -> do
+                runTracer tracer (BudgetReported sid bucket req.crqClass req.crqAmounts estimated)
+                case outcome of
+                    Consumed got _ prot ->
+                        forM_ (Map.toList req.crqAmounts) $ \(d, asked) -> do
+                            let booked = Map.findWithDefault asked d got
+                            when (booked < asked) $
+                                runTracer tracer (BudgetOverrun sid bucket d (asked - booked) (maybe False (.prProtected) prot))
+                    ConsumeRefused sf ->
+                        forM_ (Map.toList sf.sfShort) $ \(d, x) -> runTracer tracer (BudgetOverrun sid bucket d x (isProtected sf))
+        atomically $ modifyTVar' pending (subtract 1)
+    pure (Reporter q pending)
+
+enqueueReport :: BudgetEnv -> BucketId -> Maybe Text -> Text -> Maybe Text -> Amounts -> Metadata -> Bool -> IO ()
+enqueueReport env bucket cls sid key amounts meta estimated =
+    atomically $ do
+        modifyTVar' env.beReporter.rpPending (+ 1)
+        writeTQueue env.beReporter.rpQueue (ReportJob bucket sid (ConsumeRequest amounts True cls key meta) estimated)
+
+-- | Wait, at most this many seconds, for the reports still queued.
+flushReporter :: BudgetEnv -> Int -> IO ()
+flushReporter env secs = do
+    timeout <- registerDelay (secs * 1_000_000)
+    void $ atomically $ do
+        n <- readTVar env.beReporter.rpPending
+        expired <- readTVar timeout
+        unless (n <= 0 || expired) retry
+
+-------------------------------------------------------------------------------
+-- Traces
+-------------------------------------------------------------------------------
+
+trace :: BudgetEnv -> BudgetTrace -> IO ()
+trace env = runTracer env.beTracer
+
+traceError :: BudgetEnv -> Text -> Text -> LedgerError -> IO ()
+traceError env sid op e
+    | isUnreachable e = trace env (BudgetUnreachable sid op (ledgerErrorText e) (unreachableText env.beOnUnreachable))
+    | otherwise = trace env (BudgetConfigError sid op (ledgerErrorText e))

@@ -58,6 +58,8 @@ module System.Agents.Host.Runner (
     forkSession,
     forkSessionWithParams,
     continueSession,
+    decideBudget,
+    settleBudget,
     setSessionParams,
     resume,
     completeCall,
@@ -137,7 +139,11 @@ import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentT
 import Prod.Tracer (contramap, runTracer)
 import System.Timeout (timeout)
 
-import System.Agents.AgentFactory (AgentDeps (..), AgentRole (..), buildAgent)
+import System.Agents.AgentFactory (AgentDeps (..), AgentRole (..), budgetSessionKey, buildAgent)
+import System.Agents.Budget.Run (BudgetRefused (..), getBudgetEnv)
+import qualified System.Agents.Budget.Run as Budget
+import System.Agents.Budget.Ledger (etaSeconds)
+import System.Agents.Budget.Types (RefusalAction (..), refusalActionText)
 import System.Agents.AgentTree (OSAgentNode (..), releaseAgentNode)
 import qualified System.Agents.Tools.Bindings as Bindings
 import qualified System.Agents.Tools.Helpers as Helpers
@@ -1372,6 +1378,7 @@ watchedEventPayload event = case event of
         Aeson.object ["archive" .= archive, "from_agent" .= fromAgent, "to_agent" .= toAgent, "reason" .= reason]
     CompactionSkipped msg -> Aeson.object ["message" .= msg]
     SandboxChanged _ fields -> Aeson.Object fields
+    BudgetEvent _ fields -> Aeson.Object fields
 
 {- | Whether 'targetSid' is reachable from 'ownSid' under the given
 'MailScope', walking each session's recorded parent up from the target for
@@ -1623,8 +1630,11 @@ runLoop runner live mode agent0 = do
     case outcome of
         Right () -> pure ()
         Left (e :: SomeException)
-            | isJust (fromException e :: Maybe SomeAsyncException) -> throwIO e
-            | otherwise -> failRun runner live (Text.pack (displayException e))
+            | isJust (fromException e :: Maybe SomeAsyncException) -> settleBudget sid "cancelled" >> throwIO e
+            -- @todos/buckette-integration.md@ §4.4: the budget stopped the run
+            -- before a completion; the session pauses as it was.
+            | Just (BudgetRefused refusal) <- fromException e -> budgetStopRun runner live refusal
+            | otherwise -> failRun runner live (Text.pack (displayException e)) >> settleBudget sid "failed"
   where
     sid = live.lsSessionId
     convId = sessionIdToConversationId sid
@@ -1682,15 +1692,18 @@ runLoop runner live mode agent0 = do
                     when pauseRequested $ do
                         cancelsCalls <- agentBoolOption runner meta Base.pauseCancelsCalls
                         when cancelsCalls $ mapM_ (cancelAttachedCall agent1) (runningToolCallIds sess)
+                    -- A run a @degrade@ wrap-up ended pauses with the reason (§4.4).
+                    wrappedUp <- budgetRunRefusal sid
                     let status
-                            | pauseRequested = StatusPaused
+                            | pauseRequested || isJust wrappedUp = StatusPaused
                             | otherwise = sessionStatusOf sess
-                    _ <- storeOrThrow runner live meta sess status
+                    _ <- store runner live meta sess status (Budget.refusalMessage <$> wrappedUp) >>= either (throwIO . ConcurrentModification) pure
                     atomically $ writeTVar live.lsRun Nothing
                     releaseRun runner sid
                     when (status == StatusWaitingExternal) $
                         emit runner sid $
                             CallsDeferred (pendingDeferredCalls sess)
+                    for_ wrappedUp $ emit runner sid . budgetRefusedEvent
                     emit runner sid $ RunStopped status
                     pure (Left status)
                 else pure (Right (agent1, sess, toSummarise))
@@ -1698,7 +1711,9 @@ runLoop runner live mode agent0 = do
             -- The run is over and its lock released: tell the parent of a
             -- detached helper, and pick up agent mail that arrived too late
             -- for the run's last receive point.
-            Left status -> afterRunStopped runner sid False (mode == UntilBlocked && status == StatusIdle)
+            Left status -> do
+                settleBudget sid (sessionStatusText status)
+                afterRunStopped runner sid False (mode == UntilBlocked && status == StatusIdle)
             Right (agent1, sess, Nothing) -> stepWith handledRef agent1 steps sess
             Right (agent1, sess, Just req) ->
                 compact agent1 sess req >>= \case
@@ -2317,6 +2332,85 @@ failRun runner live reason = do
         pure ours
     -- A detached helper's failure is reported to its parent with its detail.
     when ours $ afterRunStopped runner live.lsSessionId False False
+
+-------------------------------------------------------------------------------
+-- Budgets (todos/buckette-integration.md)
+-------------------------------------------------------------------------------
+
+-- | The key of a session's run in the budget's table of open runs.
+budgetKey :: SessionId -> Text
+budgetKey = budgetSessionKey . sessionIdToConversationId
+
+{- | Settle the session's run hold, however the run ended (§4.3). Nothing
+happens without buckette, or for a session that holds nothing.
+-}
+settleBudget :: SessionId -> Text -> IO ()
+settleBudget sid why = getBudgetEnv >>= mapM_ (\env -> void (Budget.endRun env (budgetKey sid) why))
+
+-- | The refusal a @degrade@ wrap-up ended the session's run with, if any.
+budgetRunRefusal :: SessionId -> IO (Maybe Budget.Refusal)
+budgetRunRefusal sid = getBudgetEnv >>= maybe (pure Nothing) (\env -> Budget.runRefusal env (budgetKey sid))
+
+-- | The @budget.refused@ event (§4.4): why, what was short, when it could work.
+budgetRefusedEvent :: Budget.Refusal -> EventBody
+budgetRefusedEvent r =
+    BudgetEvent "refused" $
+        KeyMap.fromList $
+            [ "reason" .= Budget.refusalCode r
+            , "message" .= Budget.refusalMessage r
+            , "action" .= refusalActionText r.rfAction
+            , "stage" .= (if r.rfStage == Budget.AtStart then "at_start" else "mid_run" :: Text)
+            , "shortfall" .= r.rfShort
+            , "needs_decision" .= (r.rfAction == ActAsk)
+            ]
+                <> ["eta_seconds" .= secs | Just secs <- [r.rfEta >>= etaSeconds]]
+
+{- | The budget refused the run before a completion (§4.4): the session is
+stored 'StatusPaused' with the reason, exactly as it was, and its hold
+settled. A later resume asks again; under @ask@, the event says a decision
+is needed ('decideBudget').
+-}
+budgetStopRun :: SessionRunner -> LiveSession -> Budget.Refusal -> IO ()
+budgetStopRun runner live refusal = do
+    ours <- withMVar live.lsLock $ \_ -> do
+        ours <- stillHoldsRun runner live.lsSessionId
+        if ours
+            then do
+                loaded <- loadLatest runner live
+                for_ loaded $ \(sess, meta) ->
+                    void $ store runner live meta sess StatusPaused (Just (Budget.refusalMessage refusal))
+                atomically $ writeTVar live.lsRun Nothing
+                releaseRun runner live.lsSessionId
+                emit runner live.lsSessionId $ budgetRefusedEvent refusal
+                emit runner live.lsSessionId $ RunStopped StatusPaused
+            else stopLocally runner live
+        pure ours
+    settleBudget live.lsSessionId (Budget.refusalCode refusal)
+    when ours $ afterRunStopped runner live.lsSessionId False False
+
+{- | A decision about a run the budget paused under @ask@ (§4.4): retry
+(resume), run unreserved for N turns (recorded, then resume), or stop
+(stay paused). The author is the client's owner, when there is one.
+-}
+decideBudget :: SessionRunner -> SessionId -> Maybe Text -> Budget.Decision -> IO (Either RunnerError SessionMeta)
+decideBudget runner sid author decision =
+    getBudgetEnv >>= \case
+        Nothing -> pure (Left (BudgetNotConfigured sid))
+        Just env -> do
+            Budget.decide env (budgetKey sid) author decision
+            emit runner sid $
+                BudgetEvent "decision" $
+                    KeyMap.fromList $
+                        ["decision" .= decisionText decision]
+                            <> ["author" .= a | Just a <- [author]]
+            case decision of
+                Budget.DecideStop -> maybe (Left (UnknownSession sid)) (Right . snd) <$> getSession runner sid
+                _ -> resume runner sid UntilBlocked Map.empty
+  where
+    decisionText = \case
+        Budget.DecideRetry -> "retry" :: Text
+        Budget.DecideUnreserved n -> "unreserved:" <> Text.pack (show n)
+        Budget.DecideStop -> "stop"
 
 -------------------------------------------------------------------------------
 -- Operations

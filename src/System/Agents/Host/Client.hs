@@ -32,6 +32,7 @@ module System.Agents.Host.Client (
     cancelAttachedCalls,
     pauseSession,
     continueSession,
+    decideBudget,
     sendMail,
     listMail,
     forkSession,
@@ -53,6 +54,7 @@ import Data.Time (NominalDiffTime)
 import System.Agents.Host.Runner (SessionRunner, ReplayUnavailable)
 import qualified System.Agents.Host.Runner as Runner
 import System.Agents.Protocol
+import System.Agents.Budget.Types (Decision)
 import System.Agents.Session.Base (
     ContinuationToken,
     Envelope,
@@ -134,6 +136,8 @@ inProcessClient owner runner =
             wrap RSessionMeta <$> Runner.forkSession runner owner sid atTurn newAgent
         ContinueSession sid params ->
             wrap RSessionMeta <$> Runner.continueSession runner sid params
+        DecideBudget sid decision ->
+            wrap RSessionMeta <$> Runner.decideBudget runner sid owner decision
         ListSessions query ->
             Right . RSessions <$> Runner.listSessions runner query
         GetSession sid ->
@@ -211,6 +215,13 @@ compacted (@todos/helper-call-modes.md@ §5.6, §6).
 -}
 continueSession :: RunnerClient -> SessionId -> ContinueParams -> IO (Either RunnerError SessionMeta)
 continueSession client sid params = expect asSessionMeta <$> client.rcCommand (ContinueSession sid params)
+
+{- | Decide about a run the budget paused under @ask@
+(@todos/buckette-integration.md@ §4.4): retry, run unreserved for N turns,
+or stop.
+-}
+decideBudget :: RunnerClient -> SessionId -> Decision -> IO (Either RunnerError SessionMeta)
+decideBudget client sid decision = expect asSessionMeta <$> client.rcCommand (DecideBudget sid decision)
 
 -- | Pause a session.
 pauseSession :: RunnerClient -> SessionId -> IO (Either RunnerError SessionMeta)

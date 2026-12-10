@@ -61,6 +61,7 @@ module System.Agents.TUI.Event.Conversation (
     handleSessionContinued,
     handleSandboxChanged,
     handleCompactConversation,
+    handleBudgetDecision,
     handleContinueWithAgent,
     handleOpenArchive,
 
@@ -102,6 +103,7 @@ import qualified Data.Vector as Vector
 import Prod.Tracer (Tracer (..))
 
 import System.Agents.Base (ConversationId (..))
+import System.Agents.Budget.Types (Decision (..))
 import qualified System.Agents.Host.Client as Client
 import System.Agents.OS.Events (ToolCallActivity)
 import System.Agents.Protocol (ContinueParams (..), NewMessage (..), RunMode (..), RunnerError, runnerErrorMessage)
@@ -725,6 +727,26 @@ handleCompactConversation =
                 liftIO $
                     Client.continueSession (core ^. coreClient) (conversationSessionId conv) (ContinueParams Nothing Nothing mempty True)
             reportRunnerResult ("Compacting " <> conversationName conv) result
+
+{- | Decide about a run the budget paused under @onRefused: ask@
+(@todos/buckette-integration.md@ §4.4): ask the budget again, or (with
+'True') run unreserved for the number of completions written in the editor
+(1 when it holds no number). Doing nothing leaves the session paused.
+-}
+handleBudgetDecision :: Bool -> EventM N TuiState ()
+handleBudgetDecision unreserved =
+    getFocusedConversation >>= \case
+        Nothing -> showStatus StatusWarning "No conversation selected"
+        Just conv -> do
+            core <- readCore
+            msgLines <- use (tuiUI . messageEditor . to getEditContents)
+            let nTurns = case reads (Text.unpack (Text.strip (Text.concat msgLines))) of
+                    [(n, "")] | n > 0 -> n
+                    _ -> 1
+                decision = if unreserved then DecideUnreserved nTurns else DecideRetry
+                what = if unreserved then "Running unreserved for " <> Text.pack (show nTurns) <> " completion(s): " else "Asking the budget again: "
+            result <- liftIO $ Client.decideBudget (core ^. coreClient) (conversationSessionId conv) decision
+            reportRunnerResult (what <> conversationName conv) result
 
 {- | Continue the focused session, in place, with the agent selected in the
 agent list, from the message editor's content: the conversation so far is

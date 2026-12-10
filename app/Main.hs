@@ -11,7 +11,9 @@ in separate modules under 'System.Agents.CLI'.
 -}
 module Main where
 
-import Control.Exception (SomeException, displayException, try)
+import System.Agents.Budget.Options (parseBudgetFlags, setupBudget, shutdownBudget)
+import System.Agents.Budget.Types (BucketteConfig, BudgetFlags)
+import Control.Exception (SomeException, displayException, finally, try)
 import Control.Monad (unless, when)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
@@ -31,7 +33,7 @@ import Data.Time (UTCTime, defaultTimeLocale, parseTimeM)
 import Options.Applicative
 import qualified Prod.Tracer as Prod
 import System.Directory (createDirectoryIfMissing, doesFileExist, getHomeDirectory)
-import System.Exit (exitFailure)
+import System.Exit (ExitCode (..), exitFailure, exitWith)
 import System.FilePath ((</>))
 import System.IO (BufferMode (..), hSetBuffering, stderr, stdout)
 
@@ -145,7 +147,7 @@ defaultOpenAIAgent =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing
         }
 
 -- | Mistral AI agent configuration
@@ -185,7 +187,7 @@ mistralAgent =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing
         }
 
 -- | Ollama local LLM agent configuration
@@ -225,7 +227,7 @@ ollamaAgent =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing
         }
 
 -- | Orchestrator agent that can delegate to other agents
@@ -274,7 +276,7 @@ orchestratorAgent =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing
         }
 
 -- | Ensure the config directory structure exists with default files
@@ -339,6 +341,7 @@ data ArgParserArgs = ArgParserArgs
     , defaultSelfDescribeDescription :: Maybe String
     , defaultKeymapPath :: Maybe FilePath
     , defaultTemplateLibraries :: FileLoader.TemplateLibraries
+    , defaultBuckette :: Maybe BucketteConfig
     }
 
 -- | Get the path to the secrets key file
@@ -383,6 +386,7 @@ initArgParserArgs = do
             rc.rcSelfDescribeDescription
             rc.rcKeymapPath
             rc.rcTemplateLibraries
+            rc.rcBuckette
 
 -- | Main program configuration
 data Prog = Prog
@@ -408,6 +412,10 @@ data Prog = Prog
     , progToolRuntime :: ScriptRuntime.ToolRuntimeConfig
     -- ^ How bash tools' v2 @runtime@ is enforced (@--envdir-root@,
     -- @--run-as-mechanism@, @--sandbox@; @todos/bash-tools-v2.md@ §1.2).
+    , progBuckette :: Maybe BucketteConfig
+    -- ^ The @buckette@ block of @agents-exe.cfg.json@ (@todos/buckette-integration.md@ §2.2).
+    , progBudgetFlags :: BudgetFlags
+    -- ^ @--buckette-url@, @--no-budget@, ... (§2.3).
     }
 
 -- | Available commands
@@ -1416,6 +1424,8 @@ parseProgOptions argparserargs =
             )
         <*> pure argparserargs.defaultTemplateLibraries
         <*> parseToolRuntimeOptions
+        <*> pure argparserargs.defaultBuckette
+        <*> parseBudgetFlags
 
 {- | Parse @--set@/@--set-json@/@--pin@/@--pin-json@ (all repeatable) into
 'ProcessParams'. The @-json@ variant accepts any JSON value; the plain
@@ -1466,7 +1476,7 @@ main = do
     hSetBuffering stderr LineBuffering
     hSetBuffering stdout LineBuffering
     argzparam <- initArgParserArgs
-    prog =<< execParser (infoProg argzparam)
+    (prog =<< execParser (infoProg argzparam)) `finally` shutdownBudget
   where
     infoProg argzparam =
         info
@@ -1496,6 +1506,14 @@ main = do
                     Just t -> Just $ choose (maybeToEither . toJsonTrace) Prod.silent t
 
         let baseTracer = showFileTracer `traceExtra` logHttpTracer `traceExtra` logFileJsonTracer
+
+        -- @todos/buckette-integration.md@ §2: the process's budget, before any agent loads.
+        budgetSetup <- setupBudget pargs.apiKeysFile pargs.progBuckette pargs.progBudgetFlags (Prod.contramap BudgetTrace baseTracer)
+        case budgetSetup of
+            Right () -> pure ()
+            Left errs -> do
+                mapM_ (Text.hPutStrLn stderr) errs
+                exitWith (ExitFailure 2)
 
         -- Use the SessionStore from program configuration
         let sessionStore = pargs.progSessionStore
@@ -1563,6 +1581,7 @@ runCommand pargs baseTracer sessionStore files =
                         , ConfigLoader.rcSelfDescribeDescription = Nothing
                         , ConfigLoader.rcKeymapPath = Nothing
                         , ConfigLoader.rcTemplateLibraries = pargs.progTemplateLibraries
+                        , ConfigLoader.rcBuckette = pargs.progBuckette
                         }
              in TUICmd.handleTUI
                     (Prod.contramap TUICmdTrace baseTracer)

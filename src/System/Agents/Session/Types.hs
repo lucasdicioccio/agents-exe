@@ -163,6 +163,7 @@ import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUID
 import GHC.Generics (Generic)
 
+import System.Agents.Budget.Types (ResourceDecl, ToolOnRefused)
 import System.Agents.LLMs.OpenAI (TokenUsage (..))
 import System.Agents.Media.Types (ContentPart, MediaAttachment (..))
 import System.Agents.OS.Core.Types (EntityId (..))
@@ -616,6 +617,12 @@ data Decorator
     a tracked call's applied policy the number is what is left of that
     budget. See 'rerunsLeft' and "System.Agents.Session.Step".
     -}
+    | WithBudget [ResourceDecl] (Maybe ToolOnRefused)
+    {- ^ @todos/buckette-integration.md@ §6.3: the resources a call of the
+    matched tools reports, reserves, consumes or holds, and what a refusal
+    does. Parsed and validated by this delivery; tool budgets are acted on
+    by a later one (slices 7 to 9), so for now it changes nothing.
+    -}
     deriving (Show, Eq, Ord, Generic)
 
 instance ToJSON Decorator where
@@ -661,6 +668,12 @@ instance ToJSON Decorator where
                     [ "tag" .= ("rerunOnRestart" :: Text)
                     , "times" .= times
                     ]
+            WithBudget resources onRefused ->
+                Aeson.object $
+                    [ "tag" .= ("budget" :: Text)
+                    , "resources" .= resources
+                    ]
+                        ++ ["onRefused" .= r | Just r <- [onRefused]]
 
 instance FromJSON Decorator where
     parseJSON = Aeson.withObject "Decorator" $ \v -> do
@@ -674,6 +687,7 @@ instance FromJSON Decorator where
             "before" -> WithBeforeHook <$> v .: "hook"
             "after" -> WithAfterHook <$> v .: "hook"
             "rerunOnRestart" -> WithRerunOnRestart <$> v .:? "times" .!= 1
+            "budget" -> WithBudget <$> v .: "resources" <*> v .:? "onRefused"
             _ -> fail $ "Unknown Decorator tag: " ++ Text.unpack tag
 
 {- | Decision made for a single tool call.
