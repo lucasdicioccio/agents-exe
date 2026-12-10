@@ -224,3 +224,58 @@ With `--log-json-file`, each budget action is a JSON line with an `event`:
 `budget.unreserved`, `budget.unreachable`, `budget.config_error`,
 `budget.report_dropped`, `budget.would_refuse`, `budget.decision`,
 `budget.disabled`. `agents-server` logs them as log lines of that kind.
+
+## A public monitor
+
+buckette can show a bucket on a public page without any key in it: store a
+**dashboard** on the tenant (`PUT /dashboards/:slug`), then **publish** it
+over one or more buckets (`POST /embed-publications`). The publication key
+(`bp_...`) is public by design: anyone who has it reads those buckets'
+amounts, names and metadata and the dashboard's definition, until it is
+unpublished (`DELETE /embed-publications/:id`). So publish only buckets whose
+titles and metadata hold nothing private. The page frames buckette's embed
+page, which exchanges the key for short-lived read-only tokens:
+
+```html
+<div id="usage"></div>
+<script src="https://embed.buckette.co/embed/v1/loader.js"></script>
+<script>
+  Buckette.embed(document.getElementById("usage"), {
+    core: "https://<your tenant>.api.buckette.co",
+    publication: "bp_...",
+    theme: "auto"
+  });
+</script>
+```
+
+The development fleet of agents-exe has one, live on the website:
+[the dev fleet's budget](https://lucasdicioccio.github.io/agents-exe/budget-monitor.html).
+It shows balances and running reservations, tokens and usd per day, turns
+and tokens per day by class, today's pacing per class against the `batch`
+floor, and what was credited, consumed and refused over 30 days.
+Everything it is made of is in `examples/buckette-public-monitor/`:
+
+| File | What it is |
+|---|---|
+| `dashboard.json` | The dashboard, in buckette's monitor export format (`name`, `comment`, `widgets` on a 12-column grid). It names no bucket id: its widgets read whatever the publication opens, narrowed by label. |
+| `now.tramaj` | The template of the "Balances now" table. |
+| `setup.py` | Idempotent setup: the fleet bucket (`turns` and `usd` counted, `tokens` a daily Locking allowance, a reservation policy, classes `interactive` and `batch`), the dashboard and the publication. Run again after changing a file. |
+| `publication.json` | What was published: the core address, the publication key, its id and its buckets. All public. |
+
+```sh
+python3 examples/buckette-public-monitor/setup.py \
+    --env ~/.config/agents-exe/buckette-dev.env \
+    --extra-root <another bucket to show> --update-page
+```
+
+It reads `BUCKETTE_ENDPOINT` and `BUCKETTE_API_KEY` (an admin key, which it
+never prints) from the env file or the environment, skips cleanly when they
+are missing or `BUCKETTE_EXPIRES_AT` has passed, and with `--update-page`
+writes the embed snippet into `website/src/budget-monitor.cmark`. Agents then
+report into the bucket like any other (`buckette.bucket` or
+`--budget-bucket`, with a run-time key as in "Setting up" above).
+
+What the embed cannot show yet: a breakdown by a key sent with each consume
+(`agent`, `model`) is drawn by buckette's hosted Console only, and a refused
+**reservation** is not a refused consume, so it is not among the refusals
+(agents-exe traces it as `budget.refused`).

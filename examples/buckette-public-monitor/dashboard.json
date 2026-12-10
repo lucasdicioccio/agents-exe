@@ -1,0 +1,234 @@
+{
+  "name": "agents-exe dev fleet",
+  "comment": "What the agents-exe development fleet spent, live from buckette. Every completion of a budgeted agent is reported here: one turn, its tokens and its estimated cost.",
+  "widgets": [
+    {
+      "title": "Balances now, and what running reservations hold",
+      "comment": null,
+      "kind": {
+        "tag": "TemplateWidget",
+        "contents": "@TEMPLATE:now.tramaj@"
+      },
+      "predicate": [],
+      "cell": {
+        "wcColumn": 0,
+        "wcRow": 0,
+        "wcWidth": 12,
+        "wcHeight": 3
+      }
+    },
+    {
+      "title": "Tokens per day",
+      "comment": null,
+      "kind": {
+        "tag": "SeriesWidget",
+        "contents": {
+          "sesDimension": "tokens",
+          "sesGranularity": "day",
+          "sesWindowDays": 30
+        }
+      },
+      "predicate": [
+        {
+          "tag": "ByLabel",
+          "contents": "agents-exe"
+        }
+      ],
+      "cell": {
+        "wcColumn": 0,
+        "wcRow": 3,
+        "wcWidth": 6,
+        "wcHeight": 4
+      }
+    },
+    {
+      "title": "Estimated cost per day (usd)",
+      "comment": null,
+      "kind": {
+        "tag": "SeriesWidget",
+        "contents": {
+          "sesDimension": "usd",
+          "sesGranularity": "day",
+          "sesWindowDays": 30
+        }
+      },
+      "predicate": [
+        {
+          "tag": "ByLabel",
+          "contents": "agents-exe"
+        }
+      ],
+      "cell": {
+        "wcColumn": 6,
+        "wcRow": 3,
+        "wcWidth": 6,
+        "wcHeight": 4
+      }
+    },
+    {
+      "title": "Turns per day, by class",
+      "comment": null,
+      "kind": {
+        "tag": "ColumnsWidget",
+        "contents": {
+          "name": "Turns per day, by class",
+          "figure": {
+            "source": "ledger",
+            "measure": "consumed"
+          },
+          "unit": {
+            "dimension": "turns"
+          },
+          "monoid": "sum",
+          "scope": {
+            "root": null
+          },
+          "axis": {
+            "granularity": "day",
+            "windowDays": 30
+          },
+          "columns": [
+            {
+              "label": "all classes",
+              "members": {
+                "all": true
+              }
+            },
+            {
+              "label": "class",
+              "members": {
+                "each": {
+                  "class": true
+                }
+              }
+            }
+          ]
+        }
+      },
+      "predicate": [
+        {
+          "tag": "ByLabel",
+          "contents": "agents-exe"
+        }
+      ],
+      "cell": {
+        "wcColumn": 0,
+        "wcRow": 7,
+        "wcWidth": 6,
+        "wcHeight": 4
+      }
+    },
+    {
+      "title": "Tokens per day, by class",
+      "comment": null,
+      "kind": {
+        "tag": "ColumnsWidget",
+        "contents": {
+          "name": "Tokens per day, by class",
+          "figure": {
+            "source": "ledger",
+            "measure": "consumed"
+          },
+          "unit": {
+            "dimension": "tokens"
+          },
+          "monoid": "sum",
+          "scope": {
+            "root": null
+          },
+          "axis": {
+            "granularity": "day",
+            "windowDays": 30
+          },
+          "columns": [
+            {
+              "label": "all classes",
+              "members": {
+                "all": true
+              }
+            },
+            {
+              "label": "class",
+              "members": {
+                "each": {
+                  "class": true
+                }
+              }
+            }
+          ]
+        }
+      },
+      "predicate": [
+        {
+          "tag": "ByLabel",
+          "contents": "agents-exe"
+        }
+      ],
+      "cell": {
+        "wcColumn": 6,
+        "wcRow": 7,
+        "wcWidth": 6,
+        "wcHeight": 4
+      }
+    },
+    {
+      "title": "Today's tokens by class, against the daily allowance",
+      "comment": null,
+      "kind": {
+        "tag": "PacingWidget",
+        "contents": {
+          "pwsDimension": "tokens",
+          "pwsProjectionHours": 6,
+          "pwsMaxBuckets": 1
+        }
+      },
+      "predicate": [
+        {
+          "tag": "ByLabel",
+          "contents": "agents-exe"
+        }
+      ],
+      "cell": {
+        "wcColumn": 0,
+        "wcRow": 11,
+        "wcWidth": 12,
+        "wcHeight": 5
+      }
+    },
+    {
+      "title": "Given, used and refused, last 30 days",
+      "comment": null,
+      "kind": {
+        "tag": "UnspentWidget",
+        "contents": {
+          "uwsWindowDays": 30,
+          "uwsSubtree": false
+        }
+      },
+      "predicate": [],
+      "cell": {
+        "wcColumn": 0,
+        "wcRow": 16,
+        "wcWidth": 8,
+        "wcHeight": 4
+      }
+    },
+    {
+      "title": "Refusals, last 30 days",
+      "comment": null,
+      "kind": {
+        "tag": "ShortfallsWidget",
+        "contents": {
+          "sfsWindowDays": 30
+        }
+      },
+      "predicate": [],
+      "cell": {
+        "wcColumn": 8,
+        "wcRow": 16,
+        "wcWidth": 4,
+        "wcHeight": 4
+      }
+    }
+  ]
+}
