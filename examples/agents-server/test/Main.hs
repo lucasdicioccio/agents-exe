@@ -10,7 +10,7 @@ port, a mock LLM, and real HTTP requests.
 -}
 module Main (main) where
 
-import Control.Monad (forM_, unless)
+import Control.Monad (forM, forM_, unless)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (async, wait)
 import qualified Control.Concurrent.Async as Async
@@ -98,6 +98,8 @@ main =
             , testCase "GET /v1/events is owner-scoped when auth is on" ownerScopedEventsTest
             , testCase "POST /v1/sessions with no prompt creates an idle session with no turn" createNoPromptTest
             , testCase "POST and GET /v1/sessions/:id/mail send and list mail" mailRouteTest
+            , testCase "DELETE /v1/sessions/:id/mail cancels and purges pending mail, and reports it" mailDropTest
+            , testCase "a full mailbox refuses normal mail but not an interrupt; a purge frees it" mailboxFullTest
             , testCase "declared tools: listed, always deferred, completed by continuation, answered" declaredToolsTest
             , testCase "session tools: declared on create, deferred, kept across a restart, inherited by fork" sessionToolsTest
             , testCase "POST /v1/sessions/:id/fork forks whole, at a turn, with a new agent, and refuses bad input" forkRouteTest
@@ -536,6 +538,94 @@ mailRouteTest = withServer "{}" mockCompletion $ \srv -> do
     (missing, err) <- call srv "GET" "/v1/sessions/00000000-0000-0000-0000-000000000000/mail" Nothing
     (missing, field "error" err) @?= (404, "unknown_session")
 
+-- | Agent mail to a session, from no session: what a test fills a mailbox with.
+agentMail :: Text -> Text -> Aeson.Value
+agentMail priority text =
+    Aeson.object
+        [ "body" .= Aeson.object ["tag" .= ("agentMessage" :: Text), "text" .= text, "expectsReply" .= False]
+        , "priority" .= priority
+        ]
+
+{- | An operator sees a session's pending mail, cancels one envelope, then
+purges the rest; each dropped envelope is a @mail.dropped@ event, and the
+list says how much is unread against each lane's limit.
+-}
+mailDropTest :: Assertion
+mailDropTest = withServer "{}" mockCompletion $ \srv -> do
+    (_, view) <- call srv "POST" "/v1/sessions" (Just (createBody [("run", "none")]))
+    let sid = textField "session_id" view
+        mailPath = "/v1/sessions/" <> sid <> "/mail"
+    withEventsAt srv ("/v1/sessions/" <> sid <> "/events") $ \next -> do
+        receipts <- forM ["one", "two", "three"] $ \t -> snd <$> call srv "POST" mailPath (Just (agentMail "normal" t))
+        (_, interrupt) <- call srv "POST" mailPath (Just (agentMail "interrupt" "stop that"))
+        (listed, page) <- call srv "GET" (mailPath <> "?unread=true") Nothing
+        listed @?= 200
+        field "unread" page @?= Aeson.Number 4
+        field "unread" (field "normal" (field "lanes" page)) @?= Aeson.Number 3
+        field "limit" (field "normal" (field "lanes" page)) @?= Aeson.Number 256
+        field "unread" (field "interrupt" (field "lanes" page)) @?= Aeson.Number 1
+        -- Cancel one.
+        let target = textField "id" (receipts !! 1)
+        (cancelled, dropped) <- call srv "DELETE" (mailPath <> "/" <> target) Nothing
+        cancelled @?= 200
+        map (textField "id") (arrayField "dropped" dropped) @?= [target]
+        (kind, ev) <- untilKind next "mail.dropped"
+        (kind, textField "mail_id" ev, textField "reason" ev, textField "to_session_id" ev) @?= ("mail.dropped", target, "cancelled", sid)
+        -- Gone, so a second cancel is a 404; so is an id that is no id.
+        (again, err) <- call srv "DELETE" (mailPath <> "/" <> target) Nothing
+        (again, field "error" err) @?= (404, "unknown_mail")
+        (bogus, bogusErr) <- call srv "DELETE" (mailPath <> "/not-a-uuid") Nothing
+        (bogus, field "error" bogusErr) @?= (404, "unknown_mail")
+        (_, afterCancel) <- call srv "GET" mailPath Nothing
+        map (textField "id") (arrayField "mail" afterCancel)
+            @?= [textField "id" (receipts !! 0), textField "id" (receipts !! 2), textField "id" interrupt]
+        -- Purge the rest.
+        (purged, rest) <- call srv "DELETE" mailPath Nothing
+        purged @?= 200
+        length (arrayField "dropped" rest) @?= 3
+        reasons <- forM [1 :: Int, 2, 3] $ \_ -> textField "reason" . snd <$> untilKind next "mail.dropped"
+        reasons @?= ["purged", "purged", "purged"]
+        (_, empty) <- call srv "GET" (mailPath <> "?unread=true") Nothing
+        (arrayField "mail" empty, field "unread" empty) @?= ([], Aeson.Number 0)
+        -- Purging nothing is no error.
+        (nothing, none) <- call srv "DELETE" mailPath Nothing
+        (nothing, arrayField "dropped" none) @?= (200, [])
+    (missing, err) <- call srv "DELETE" "/v1/sessions/00000000-0000-0000-0000-000000000000/mail" Nothing
+    (missing, field "error" err) @?= (404, "unknown_session")
+  where
+    untilKind next kind = do
+        (k, v) <- next
+        if k == kind then pure (k, v) else untilKind next kind
+
+{- | The design decision of the mailbox view: a full mailbox refuses normal
+mail (429 mailbox_full), but an interrupt has a lane of its own and control
+mail (pause, cancel, stop) none at all, so a person can still stop a session
+whose mailbox is full; purging frees it.
+-}
+mailboxFullTest :: Assertion
+mailboxFullTest = withServer "{}" mockCompletion $ \srv -> do
+    (_, view) <- call srv "POST" "/v1/sessions" (Just (createBody [("run", "none")]))
+    let sid = textField "session_id" view
+        mailPath = "/v1/sessions/" <> sid <> "/mail"
+    forM_ [1 :: Int .. 256] $ \i -> do
+        (status, _) <- call srv "POST" mailPath (Just (agentMail "normal" (Text.pack (show i))))
+        status @?= 202
+    (full, err) <- call srv "POST" mailPath (Just (agentMail "normal" "one more"))
+    (full, field "error" err) @?= (429, "mailbox_full")
+    (interrupt, _) <- call srv "POST" mailPath (Just (agentMail "interrupt" "stop"))
+    interrupt @?= 202
+    (paused, _) <- call srv "POST" ("/v1/sessions/" <> sid <> "/pause") Nothing
+    paused @?= 200
+    (_, page) <- call srv "GET" (mailPath <> "?unread=true") Nothing
+    field "unread" (field "normal" (field "lanes" page)) @?= Aeson.Number 256
+    -- The purge drops the normal and the interrupt lanes, never the pause.
+    (purged, dropped) <- call srv "DELETE" mailPath Nothing
+    (purged, length (arrayField "dropped" dropped)) @?= (200, 257)
+    (_, left) <- call srv "GET" (mailPath <> "?unread=true") Nothing
+    map (textField "tag" . field "body") (arrayField "mail" left) @?= ["control"]
+    (accepted, _) <- call srv "POST" mailPath (Just (agentMail "normal" "after the purge"))
+    accepted @?= 202
+
 {- | Continue in place (@todos/helper-call-modes.md@ §5.6, §6): the session
 keeps its id and gets a new frame, its turns go to an archive that default
 listings leave out, that refuses messages (409 archived) and that can be
@@ -803,6 +893,9 @@ authTest = do
         hidden bob ("/v1/sessions/" <> sid <> "/events") "GET" Nothing "unknown_session"
         hidden bob ("/v1/sessions/" <> sid) "DELETE" Nothing "unknown_session"
         hidden bob ("/v1/sessions?parent=" <> sid) "GET" Nothing "unknown_session"
+        hidden bob ("/v1/sessions/" <> sid <> "/mail") "GET" Nothing "unknown_session"
+        hidden bob ("/v1/sessions/" <> sid <> "/mail") "DELETE" Nothing "unknown_session"
+        hidden bob ("/v1/sessions/" <> sid <> "/mail/00000000-0000-0000-0000-000000000001") "DELETE" Nothing "unknown_session"
         hidden bob ("/v1/continuations/" <> token) "POST" (Just (Aeson.object ["result" .= ("x" :: Text)])) "unknown_token"
         (_, bobList) <- call bob "GET" "/v1/sessions" Nothing
         arrayField "sessions" bobList @?= []
@@ -844,7 +937,7 @@ sessionTokenTest = do
         (put, _) <- call holder "PUT" (path <> "/params") (Just (obj ["params" .= obj ["tenant" .= ("evil" :: Text)]]))
         put @?= 403
         -- ... nor anything beyond it
-        forM_ [("POST", path <> "/fork"), ("POST", path <> "/resume"), ("DELETE", path), ("GET", path <> "/mail"), ("GET", path <> "/pending"), ("DELETE", path <> "/token")] $ \(method, p) -> do
+        forM_ [("POST", path <> "/fork"), ("POST", path <> "/resume"), ("DELETE", path), ("GET", path <> "/mail"), ("DELETE", path <> "/mail"), ("GET", path <> "/pending"), ("DELETE", path <> "/token")] $ \(method, p) -> do
             (status, _) <- call holder method p (Just (obj []))
             (method, p, status) @?= (method, p, 403)
         -- ... and the token is no credential outside its own session's paths
@@ -1458,6 +1551,7 @@ openApiTest = do
                 , "/v1/sessions/{id}/events"
                 , "/v1/sessions/{id}/fork"
                 , "/v1/sessions/{id}/mail"
+                , "/v1/sessions/{id}/mail/{mail}"
                 , "/v1/sessions/{id}/messages"
                 , "/v1/sessions/{id}/name"
                 , "/v1/sessions/{id}/params"
@@ -1535,6 +1629,12 @@ uiPageTest = do
             , "paramValues"
             , -- the project icon
               "rel='icon'"
+            , -- the mailbox: its button, the panel, and the way out of a full one
+              "id='mail'"
+            , "showMail"
+            , "purgeMail"
+            , "mailbox_full"
+            , "mail.dropped"
             , -- the token's Check button: verify with one call, reload on success
               "id='check-token'"
             , "checkToken"

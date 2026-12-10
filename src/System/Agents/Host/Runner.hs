@@ -56,6 +56,7 @@ module System.Agents.Host.Runner (
     sendMail,
     sendControlMail,
     listMail,
+    dropMail,
     forkSession,
     forkSessionWithParams,
     continueSession,
@@ -767,6 +768,10 @@ store runner live meta sess status detail = do
             sess
     for_ result $ \meta' -> do
         atomically $ writeTVar live.lsLatest (Just (sess, meta'))
+        -- What the session has read no longer counts against its
+        -- mailbox's bound ('mbMarkRead').
+        mAgent <- readTVarIO live.lsAgent
+        forM_ (mAgent >>= (.ctxMailbox)) $ \mb -> mb.mbMarkRead sess.mailCursor
         emit runner live.lsSessionId $ SessionUpdated meta' (headTurn sess)
     pure result
 
@@ -958,6 +963,7 @@ newAgent runner live owner sessionTools relation node = do
     -- durable mailbox, hydrated from 'hostMail', so 'postMessage' can always
     -- accept mail (G2) and R1/R2 fold it into the session's turns.
     mailbox <- newDurableMailbox host.hostMail sid
+    readTVarIO live.lsLatest >>= mapM_ (\(sess, _) -> mailbox.mbMarkRead sess.mailCursor)
     let turnCount = maybe 0 (length . (.turns) . fst) <$> getSession runner sid
         sandboxed a = a{ctxSessionSandbox = (\mgr -> Sandbox.hookFor mgr turnCount sid) <$> host.hostSandbox}
     pure $
@@ -1160,8 +1166,9 @@ serverMailRouter runner =
                         -- An archive takes no mail (§5.4 of
                         -- @todos/helper-call-modes.md@).
                         Just (_sess, meta) | meta.smRelation == Just RelationArchive -> pure Nothing
-                        Just (_sess, meta) -> do
+                        Just (sess, meta) -> do
                             mb <- newDurableMailbox runner.srHost.hostMail sid
+                            mb.mbMarkRead sess.mailCursor
                             info <- mailboxInfoFor meta
                             pure $ Just (info, mb)
         , mrList = do
@@ -1422,6 +1429,8 @@ watchedEventPayload event = case event of
     CompactionSkipped msg -> Aeson.object ["message" .= msg]
     SandboxChanged _ fields -> Aeson.Object fields
     BudgetEvent _ fields -> Aeson.Object fields
+    MailDropped to mid n from reason by ->
+        Aeson.object ["to_session_id" .= to, "mail_id" .= mid, "mail_seq" .= n, "from" .= from, "reason" .= reason, "by" .= by]
 
 {- | Whether 'targetSid' is reachable from 'ownSid' under the given
 'MailScope', walking each session's recorded parent up from the target for
@@ -2353,7 +2362,10 @@ sessionMailbox runner sid = do
         Nothing ->
             runner.srHost.hostBackend.sbLoadMeta sid >>= \case
                 Nothing -> pure Nothing
-                Just _ -> Just <$> newDurableMailbox runner.srHost.hostMail sid
+                Just (sess, _) -> do
+                    mb <- newDurableMailbox runner.srHost.hostMail sid
+                    mb.mbMarkRead sess.mailCursor
+                    pure (Just mb)
 
 -- | Record a failed run: the last stored version, marked failed.
 failRun :: SessionRunner -> LiveSession -> Text -> IO ()
@@ -3079,6 +3091,38 @@ listMail runner sid unreadOnly = do
                     then maybe 0 ((.mailCursor) . fst) <$> getSession runner sid
                     else pure 0
             Right <$> atomically (mb.mbUnread cursor)
+
+{- | Drop a session's pending mail unread: the envelope with this id, or
+every unread one ('Nothing'), on an operator's request (@DELETE
+\/v1\/sessions\/:id\/mail[\/:mail]@). "Pending" is past the session's
+stored 'mailCursor', as 'listMail' with @unread@ shows it; mail a run in
+progress is reading at that very moment may still be delivered. Each
+dropped envelope is reported as a 'MailDropped' event on the session's
+stream, and on the sender's when another session sent it, so neither takes
+it for delivered. Answers the dropped envelopes; 'UnknownMail' for an id
+that is not pending.
+
+The mailbox is this process's live one or the store's; a run another
+process holds keeps its own in-memory copy until it reloads.
+-}
+dropMail :: SessionRunner -> SessionId -> Maybe Text -> Maybe MessageId -> IO (Either RunnerError [Envelope])
+dropMail runner sid by target =
+    sessionMailbox runner sid >>= \case
+        Nothing -> pure $ Left $ UnknownSession sid
+        Just mb -> do
+            cursor <- maybe 0 ((.mailCursor) . fst) <$> getSession runner sid
+            dropped <- mb.mbDrop cursor (fmap pure target)
+            case (target, dropped) of
+                (Just mid, []) -> pure $ Left $ UnknownMail sid mid
+                _ -> do
+                    let reason = maybe "purged" (const "cancelled") target
+                    forM_ dropped $ \e -> do
+                        let ev = MailDropped sid e.envId e.envSeq e.envFrom reason by
+                        emit runner sid ev
+                        case e.envFrom of
+                            FromSession from _ | from /= sid -> emit runner from ev
+                            _ -> pure ()
+                    pure (Right dropped)
 
 {- | Fork a session (G6): copy it, or a prefix of it up to and including
 one turn, into a fresh session with its own id, recording 'forkedFromSessionId'

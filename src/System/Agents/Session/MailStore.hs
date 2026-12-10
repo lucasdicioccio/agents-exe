@@ -38,6 +38,7 @@ mkSqliteMailStore conn = do
         MailStore
             { msAppend = sqliteAppendMail conn
             , msLoad = sqliteLoadMail conn
+            , msDelete = sqliteDeleteMail conn
             }
 
 -- | Create or migrate the @session_mail@ schema.
@@ -74,6 +75,15 @@ sqliteAppendMail conn (SessionId sid) envelope = do
               ON CONFLICT(session_id, id) DO NOTHING |]
         (UUID.toText sid, envelope.envSeq, UUID.toText mid, bodyJson)
     pure envelope
+
+-- | Delete some of a session's envelopes (mail cancelled or purged unread).
+sqliteDeleteMail :: Connection -> SessionId -> [MessageId] -> IO ()
+sqliteDeleteMail conn (SessionId sid) mids =
+    mapM_
+        ( \(MessageId mid) ->
+            execute conn [sql| DELETE FROM session_mail WHERE session_id = ? AND id = ? |] (UUID.toText sid, UUID.toText mid)
+        )
+        mids
 
 -- | Load a session's envelopes, in ascending 'envSeq' order.
 sqliteLoadMail :: Connection -> SessionId -> IO [Envelope]

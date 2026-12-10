@@ -128,6 +128,7 @@ import System.Agents.TUI.Event.Dialog
 import System.Agents.TUI.Event.Draft
 import System.Agents.TUI.Event.Navigation hiding (handleForkAtTurn)
 import System.Agents.TUI.Event.Pending
+import System.Agents.TUI.Event.Mailbox (handleMailboxKey, handleOpenMailbox)
 import System.Agents.TUI.KeyMapping (
     EventName (..),
     KeyMapping,
@@ -159,6 +160,7 @@ import System.Agents.TUI.Types (
     WidgetName (..),
     agentList,
     attachmentDialogState,
+    mailboxView,
     auxiliaryTasks,
     bufferFocus,
     buffers,
@@ -270,9 +272,13 @@ tui_appHandleEvent tracer ev = do
         AttachmentDialogFileBrowser -> handleFileBrowserDialogEvent ev
         AttachmentDialogClosed -> do
             mNavState <- use (tuiUI . turnNavigation)
-            case mNavState of
-                Just navState -> handleTurnNavigationEventWithSubcalls tracer navState ev
-                Nothing -> handleNormalEvent tracer ev
+            mMailbox <- use (tuiUI . mailboxView)
+            case (mMailbox, ev) of
+                -- The mailbox overlay takes the keys; events still flow.
+                (Just _, VtyEvent vtyEv) -> handleMailboxKey vtyEv
+                _ -> case mNavState of
+                    Just navState -> handleTurnNavigationEventWithSubcalls tracer navState ev
+                    Nothing -> handleNormalEvent tracer ev
 
 -- | Wrapper for turn navigation that provides the subcall handlers.
 handleTurnNavigationEventWithSubcalls :: Tracer IO Trace -> TurnNavigationState -> BrickEvent N AppEvent -> EventM N TuiState ()
@@ -472,6 +478,10 @@ handleNormalEvent tracer ev = do
             | matchesEvent keymap EventSelectPending vtyEv -> do
                 resetQuitConfirmation
                 handleSelectPending
+        VtyEvent vtyEv
+            | matchesEvent keymap EventOpenMailbox vtyEv -> do
+                resetQuitConfirmation
+                handleOpenMailbox
         VtyEvent vtyEv
             | matchesEvent keymap EventFailPending vtyEv -> do
                 resetQuitConfirmation

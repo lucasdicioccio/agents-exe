@@ -206,6 +206,7 @@ applyEvent now ev sp0 = prune (body sp)
         CompactionSkipped _ -> id
         SandboxChanged _ _ -> id
         BudgetEvent _ _ -> id
+        MailDropped{} -> id
 
 -- | Make sure a session has a node, and change it.
 withNode :: UTCTime -> SessionId -> (Node -> Node) -> Spectate -> Spectate

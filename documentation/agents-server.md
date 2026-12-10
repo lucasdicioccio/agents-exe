@@ -168,6 +168,16 @@ with the line naming the reason and the two agents (`compaction: @lead →
 @lead`), and the history count goes up; a `compaction.skipped` is shown with
 its reason.
 
+**Mailbox.** A **mail N** button in the header says how much mail the open
+session has not read yet (it is hidden when there is none, and marked
+*full* when a lane is at its limit). It opens the session's mailbox in place
+of the conversation: each pending envelope with its sender, kind, time and a
+preview, a **Cancel** button on each, and **Purge all** (after a
+confirmation). When a message or an interrupt is refused because the mailbox
+is full (`429 mailbox_full`), the page says so and offers **Open mailbox**
+and **Purge pending mail**. See [Pending mail: see, cancel,
+purge](#pending-mail-see-cancel-purge).
+
 **Tool calls.** Each tool call the agent makes is a collapsed `<details>`
 under its reply: the summary names the tool and says how the call went (the
 size of its result, `running`, `deferred`, `failed`, or `error`); opened, it
@@ -786,10 +796,11 @@ this endpoint. `POST /v1/sessions/:id/mail` answers `202` with the mail's
 `Receipt`: `{"id": "<message id>", "seq": <int>, "duplicate": false}`.
 
 `GET /v1/sessions/:id/mail?unread=true|false` lists the session's mail,
-oldest first, as `{"mail": [Envelope, …]}`. `unread=true` (default `false`)
-limits it to what is still unread past the session's stored cursor -- what
-its next turn, or a run already going, has not folded in yet. An `Envelope`
-is:
+oldest first, as `{"mail": [Envelope, …], "unread": N, "lanes": {…}}`.
+`unread=true` (default `false`) limits it to what is still unread past the
+session's stored cursor -- what its next turn, or a run already going, has not
+folded in yet. `unread` and `lanes` always count the unread mail (see
+[Limits](#limits-a-full-mailbox)). An `Envelope` is:
 
 ```json
 {
@@ -808,6 +819,48 @@ mail, `owner` set when the server authenticates callers -- this is what
 `POST .../mail` always sends as), `{"tag": "session", "sessionId", "agent"?}`
 (another session, e.g. `send-message`), `{"tag": "toolCall", "toolCallId"}`,
 or `{"tag": "system", "source"}` (the runner itself, e.g. `watch-session`).
+
+### Limits: a full mailbox
+
+A mailbox refuses new mail with `429 mailbox_full` ("has too much unread
+mail") when the lane the mail belongs to is full. Only unread mail counts:
+what the session has read stays in the history but frees its place.
+
+| Lane | What | Limit |
+|---|---|---|
+| `normal` | messages, agent mail, notices, helper reports | 256 unread |
+| `interrupt` | mail sent with `priority: "interrupt"` (and `interrupt: true` on `messages` while a run is going) | 16 unread |
+| none | control mail (`pause`, `resume`, `stopRun`, `cancelAllAttached`, `cancelCalls`, a `continue`) and finished tool calls | no limit |
+
+So a session flooded with mail can still be interrupted, paused, cancelled
+(`POST .../cancel`, `.../cancel-attached`) or stopped: those never wait
+behind the mail they are meant to cut short. `lanes` in `GET .../mail` is
+`{"normal": {"unread", "limit"}, "interrupt": {"unread", "limit"}}`.
+
+### Pending mail: see, cancel, purge
+
+Mail a session has not read yet can be dropped before it is delivered, by the
+session's owner (a session token cannot):
+
+* `DELETE /v1/sessions/:id/mail/:mail` cancels one envelope, by its `id`
+  (`404 unknown_mail` when it is not pending: already read, already dropped,
+  or not droppable);
+* `DELETE /v1/sessions/:id/mail` purges all of it.
+
+Both answer `{"dropped": [Envelope, …]}`. Control mail and finished tool calls
+are never dropped: the first is the operator's own way to stop a session, the
+second a result a call is waiting on. Each dropped envelope emits a
+`mail.dropped` event (`{session_id, to_session_id, mail_id, mail_seq, from,
+reason, by}`, `reason` being `cancelled` or `purged` and `by` the owner who
+dropped it) on the session's stream, and also on the sender's stream when
+another session sent it, so the sender (and a session watching it) can tell
+its mail was not delivered. Mail a run is folding into a turn at that very
+moment may still be delivered. With several servers on one database, a run
+held by another server keeps its own copy of the mail until it next loads
+the session.
+
+The [chat page](#finding-your-way-around) and the TUI (`Meta+M`) show the
+same mailbox with the same actions.
 
 ---
 
@@ -898,6 +951,7 @@ sends a `snapshot` of the session's metadata (unless it is a replay -- see
 | `session.created` | `{session_id, …}` (full session metadata): a new session was created. Only seen on `GET /v1/events` (below); a single session's own stream never reports its own creation. |
 | `session.deleted` | `{session_id}`: a session (and everything under it) was deleted. Only seen on `GET /v1/events`. |
 | `hook.failed` | `{session_id, message}`: a tool-call hook (a before/after command hook) failed outside of the normal tool-call result path. Not a session failure -- the run continues, unlike `session.failed`. |
+| `mail.dropped` | `{session_id, to_session_id, mail_id, mail_seq, from, reason, by}`: pending mail of `to_session_id` was dropped unread (`reason`: `cancelled` or `purged`). Also sent on the sender's stream when another session sent it. See [Pending mail](#pending-mail-see-cancel-purge). |
 
 A typical run, from a `resume`:
 
@@ -1056,7 +1110,9 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `POST /v1/sessions/:id/cancel-attached` | | `200` session metadata | 404 |
 | `POST /v1/sessions/:id/pause` | | `200` session metadata | 404 |
 | `POST /v1/sessions/:id/mail` | `{body, priority?}` | `202` mail `Receipt`: `{id, seq, duplicate}` | 404, see [Mail](#mail) |
-| `GET /v1/sessions/:id/mail?unread=` | | `200 {mail: [Envelope]}` | 404 |
+| `GET /v1/sessions/:id/mail?unread=` | | `200 {mail: [Envelope], unread, lanes}` | 404 |
+| `DELETE /v1/sessions/:id/mail` | | `200 {dropped: [Envelope]}` | 404; see [Pending mail](#pending-mail-see-cancel-purge) |
+| `DELETE /v1/sessions/:id/mail/:mail` | | `200 {dropped: [Envelope]}` | 404 `unknown_session` / `unknown_mail` |
 | `POST /v1/sessions/:id/continue` | `{agent?, prompt, params?}` or `{compact: true}` | `200` session metadata | 404 `unknown_session` / `unknown_agent`, 409 `archived`, 422 `continue_refused` / `tool_name_clash`, see [Tail calls and compaction](#tail-calls-and-compaction) |
 | `POST /v1/sessions/:id/fork` | `{at_turn?, agent?, params?}` | `201` new session, with a `Location` header | 404 `unknown_session` / `unknown_turn` / `unknown_agent`, 422 `tool_name_clash`, see [Parameters](#parameters) |
 | `PUT /v1/sessions/:id/params` | `{params}` | `200` session | 404, 409 `run_in_progress`, 422/403 as in [Parameters](#parameters); `message`-scope names are `422 invalid_params` |

@@ -44,6 +44,13 @@ tests =
         , mailboxFullRejectsNormalMailTest
         , mailboxFullExemptsControlAndToolCallFinishedTest
         , mailboxFullRefusesNoticesTest
+        , interruptLaneBypassesFullNormalLaneTest
+        , interruptLaneHasItsOwnBoundTest
+        , markReadFreesTheBoundTest
+        , dropCancelsOnePendingEnvelopeTest
+        , dropPurgesOnlyPastTheCursorTest
+        , durableDropDeletesFromStoreTest
+        , sqliteMailStoreDeletesTest
         , toolCallNoticeJsonRoundTripTest
         , toolCallNoticeRenderingTest
         , notifyProgressLevelTest
@@ -242,6 +249,107 @@ mailboxFullRefusesNoticesTest =
         overflow <- mb.mbSend (noticeOutgoing (notifyProgress "look"))
         overflow @?= Left MailboxFull
 
+fillNormalLane :: Mailbox -> IO ()
+fillNormalLane mb =
+    forM_ [1 .. mailboxMaxUnread] $ \_ -> do
+        _ <- expectRight =<< mb.mbSend userOutgoing
+        pure ()
+
+-- | The decision recorded in the PR: an interrupt has its own lane.
+interruptLaneBypassesFullNormalLaneTest :: TestTree
+interruptLaneBypassesFullNormalLaneTest =
+    testCase "an interrupt passes a mailbox whose normal lane is full" $ do
+        mb <- newInMemoryMailbox
+        fillNormalLane mb
+        (@?= Left MailboxFull) =<< mb.mbSend userOutgoing
+        _ <- expectRight =<< mb.mbSend userOutgoing{outPriority = Interrupt}
+        pure ()
+
+interruptLaneHasItsOwnBoundTest :: TestTree
+interruptLaneHasItsOwnBoundTest =
+    testCase "interrupts are bounded by mailboxMaxInterrupts, and do not fill the normal lane" $ do
+        mb <- newInMemoryMailbox
+        forM_ [1 .. mailboxMaxInterrupts] $ \_ -> expectRight =<< mb.mbSend userOutgoing{outPriority = Interrupt}
+        (@?= Left MailboxFull) =<< mb.mbSend userOutgoing{outPriority = Interrupt}
+        -- Control mail at interrupt priority still passes: it is exempt.
+        _ <- expectRight =<< mb.mbSend userOutgoing{outPriority = Interrupt, outBody = Control StopRun}
+        _ <- expectRight =<< mb.mbSend userOutgoing
+        unread <- atomically (mb.mbUnread 0)
+        laneCounts unread @?= (1, mailboxMaxInterrupts)
+
+-- | The bound counts unread mail, not every envelope ever accepted.
+markReadFreesTheBoundTest :: TestTree
+markReadFreesTheBoundTest =
+    testCase "mail read past the read mark no longer counts against the bound" $ do
+        store <- newFakeMailStore
+        mb <- newDurableMailbox store testSessionId
+        fillNormalLane mb
+        (@?= Left MailboxFull) =<< mb.mbSend userOutgoing
+        mb.mbMarkRead 10
+        _ <- expectRight =<< mb.mbSend userOutgoing
+        -- Nothing was removed: the history is still there.
+        everything <- atomically (mb.mbUnread 0)
+        length everything @?= mailboxMaxUnread + 1
+        -- The mark never moves back.
+        mb.mbMarkRead 0
+        replicateM 9 (expectRight =<< mb.mbSend userOutgoing) >> pure ()
+        (@?= Left MailboxFull) =<< mb.mbSend userOutgoing
+
+dropCancelsOnePendingEnvelopeTest :: TestTree
+dropCancelsOnePendingEnvelopeTest =
+    testCase "mbDrop with an id removes only that pending envelope" $ do
+        mb <- newInMemoryMailbox
+        receipts <- replicateM 3 (expectRight =<< mb.mbSend userOutgoing)
+        let target = receipts !! 1
+        dropped <- mb.mbDrop 0 (Just [target.rcptId])
+        map envId dropped @?= [target.rcptId]
+        remaining <- atomically (mb.mbUnread 0)
+        map envSeq remaining @?= [rcptSeq (receipts !! 0), rcptSeq (receipts !! 2)]
+        -- Not pending any more: nothing to drop.
+        (@?= []) . map envId =<< mb.mbDrop 0 (Just [target.rcptId])
+
+dropPurgesOnlyPastTheCursorTest :: TestTree
+dropPurgesOnlyPastTheCursorTest =
+    testCase "mbDrop without ids purges every envelope past the cursor, none at or below it" $ do
+        mb <- newInMemoryMailbox
+        receipts <- replicateM 4 (expectRight =<< mb.mbSend userOutgoing)
+        let seqs = sort (map rcptSeq receipts)
+        dropped <- mb.mbDrop (seqs !! 1) Nothing
+        map envSeq dropped @?= drop 2 seqs
+        remaining <- atomically (mb.mbUnread 0)
+        map envSeq remaining @?= take 2 seqs
+        -- Read mail cannot be cancelled either.
+        (@?= []) =<< mb.mbDrop (seqs !! 1) (Just [rcptId (receipts !! 0)])
+
+durableDropDeletesFromStoreTest :: TestTree
+durableDropDeletesFromStoreTest =
+    testCase "a durable mailbox's drop deletes from the store, so a reload does not bring it back" $ do
+        store <- newFakeMailStore
+        mb <- newDurableMailbox store testSessionId
+        r1 <- expectRight =<< mb.mbSend userOutgoing
+        _ <- expectRight =<< mb.mbSend userOutgoing
+        dropped <- mb.mbDrop 0 (Just [r1.rcptId])
+        length dropped @?= 1
+        mb.mbSync
+        (@?= 1) . length =<< atomically (mb.mbUnread 0)
+        reloaded <- newDurableMailbox store testSessionId
+        (@?= 1) . length =<< atomically (reloaded.mbUnread 0)
+        -- Fresh mail keeps numbering past what was dropped.
+        r3 <- expectRight =<< mb.mbSend userOutgoing
+        r3.rcptSeq @?= 3
+
+sqliteMailStoreDeletesTest :: TestTree
+sqliteMailStoreDeletesTest =
+    testCase "the SQLite mail store deletes purged envelopes" $ do
+        conn <- open ":memory:"
+        store <- mkSqliteMailStore conn
+        mb <- newDurableMailbox store testSessionId
+        _ <- replicateM 3 (expectRight =<< mb.mbSend userOutgoing)
+        dropped <- mb.mbDrop 1 Nothing
+        map envSeq dropped @?= [2, 3]
+        persisted <- store.msLoad testSessionId
+        map envSeq persisted @?= [1]
+
 noticeOutgoing :: Value -> Outgoing
 noticeOutgoing payload =
     Outgoing
@@ -313,6 +421,7 @@ newFakeMailStore = do
         MailStore
             { msAppend = \_sid envelope -> atomicModifyIORef' ref (\es -> (es ++ [envelope], envelope))
             , msLoad = \_sid -> readIORef ref
+            , msDelete = \_sid mids -> atomicModifyIORef' ref (\es -> (filter ((`notElem` mids) . envId) es, ()))
             }
 
 durableMailboxHydratesFromStoreTest :: TestTree

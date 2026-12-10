@@ -59,7 +59,7 @@ import System.Agents.Protocol (
     runnerErrorCode,
     runnerErrorMessage,
  )
-import System.Agents.Session.Base (ContinuationToken (..), Priority (..), Session, SessionId (..), SessionStatus (..), UserToolResponse (..), parseSessionRelation, parseSessionStatus, pendingDeferredCalls)
+import System.Agents.Session.Base (ContinuationToken (..), MessageId (..), Priority (..), laneCounts, mailboxMaxInterrupts, mailboxMaxUnread, Session, SessionId (..), SessionStatus (..), UserToolResponse (..), parseSessionRelation, parseSessionStatus, pendingDeferredCalls)
 import System.Agents.Session.Wake (findSessionForToken)
 import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..), SessionSecurity (..), allSessionsQuery, normalizeSessionName)
 import System.Agents.Tools.Params.Types (ParamName)
@@ -155,6 +155,7 @@ fromRunnerError e = ApiError (statusFor (runnerErrorCode e)) (runnerErrorCode e)
         "sandbox_failed" -> status503
         "sandbox_elsewhere" -> status409
         "budget_not_configured" -> status409
+        "unknown_mail" -> status404
         _ -> status500
 
 {- | On an existing session a missing required parameter is a conflict with
@@ -267,6 +268,8 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
     ("GET", ["v1", "sessions", sid, "pending"]) -> withSession sid (pendingH env)
     ("POST", ["v1", "sessions", sid, "mail"]) -> withSession sid (mailPostH env req caller)
     ("GET", ["v1", "sessions", sid, "mail"]) -> withSession sid (mailListH env req)
+    ("DELETE", ["v1", "sessions", sid, "mail"]) -> withSession sid (mailDropH env caller Nothing)
+    ("DELETE", ["v1", "sessions", sid, "mail", mail]) -> withSession sid (mailDropH env caller (Just mail))
     ("PUT", ["v1", "sessions", sid, "params"]) -> withSession sid (paramsPutH env req)
     ("POST", ["v1", "sessions", sid, "fork"]) -> withSession sid (forkH env req caller)
     ("POST", ["v1", "sessions", sid, "continue"]) -> withSession sid (continueH env req)
@@ -298,6 +301,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
         ["v1", "sessions", _] -> True
         ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "budget-decision", "events", "params", "token", "sandbox"]
         ["v1", "sessions", _, "sandbox", action] -> action `elem` ["stop", "snapshot"]
+        ["v1", "sessions", _, "mail", _] -> True
         ["v1", "events"] -> True
         ["v1", "continuations", _] -> True
         ["mcp"] -> True
@@ -819,8 +823,33 @@ mailPostH env req (Caller owner) sid = do
 mailListH :: ServerEnv -> Request -> SessionId -> IO Response
 mailListH env req sid = do
     unreadOnly <- boolParam "unread" False req
-    mail <- orThrow $ listMail env.envRunner sid unreadOnly
-    pure $ json status200 $ Aeson.object ["mail" .= mail]
+    unread <- orThrow $ listMail env.envRunner sid True
+    mail <- if unreadOnly then pure unread else orThrow (listMail env.envRunner sid False)
+    let (normal, interrupts) = laneCounts unread
+        lane n limit = Aeson.object ["unread" .= n, "limit" .= limit]
+    pure $
+        json status200 $
+            Aeson.object
+                [ "mail" .= mail
+                , "unread" .= length unread
+                , "lanes" .= Aeson.object ["normal" .= lane normal mailboxMaxUnread, "interrupt" .= lane interrupts mailboxMaxInterrupts]
+                ]
+
+{- | Drop pending mail unread (@DELETE .../mail@: all of it; @DELETE
+.../mail/:mail@: one envelope), on the session's owner's request. Each
+dropped envelope emits @mail.dropped@, naming this caller as who dropped
+it. Answers @{dropped: [Envelope]}@; 404 @unknown_mail@ for an id that is
+not pending.
+-}
+mailDropH :: ServerEnv -> Caller -> Maybe Text -> SessionId -> IO Response
+mailDropH env (Caller owner) target sid = do
+    mid <- case target of
+        Nothing -> pure Nothing
+        Just t -> case UUID.fromText t of
+            Just uuid -> pure (Just (MessageId uuid))
+            Nothing -> throwIO $ ApiError status404 "unknown_mail" ("not a mail id: " <> t)
+    dropped <- orThrow $ dropMail env.envRunner sid owner mid
+    pure $ json status200 $ Aeson.object ["dropped" .= dropped]
 
 continuationH :: ServerEnv -> Request -> Caller -> Text -> IO Response
 continuationH env req caller tokenText = do

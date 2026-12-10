@@ -35,6 +35,7 @@ module System.Agents.Host.Client (
     decideBudget,
     sendMail,
     listMail,
+    dropMail,
     forkSession,
     listSessions,
     getSession,
@@ -59,6 +60,7 @@ import System.Agents.Session.Base (
     ContinuationToken,
     Envelope,
     MailBody,
+    MessageId,
     Priority,
     Receipt,
     Session,
@@ -132,6 +134,8 @@ inProcessClient owner runner =
             wrap RReceipt <$> Runner.sendMail runner sid owner priority body
         ListMail sid unreadOnly ->
             wrap RMail <$> Runner.listMail runner sid unreadOnly
+        DropMail sid target ->
+            wrap RMail <$> Runner.dropMail runner sid owner target
         ForkSession sid atTurn newAgent ->
             wrap RSessionMeta <$> Runner.forkSession runner owner sid atTurn newAgent
         ContinueSession sid params ->
@@ -241,6 +245,16 @@ sendMail client sid priority body =
 listMail :: RunnerClient -> SessionId -> Bool -> IO (Either RunnerError [Envelope])
 listMail client sid unreadOnly =
     expect asMail <$> client.rcCommand (ListMail sid unreadOnly)
+  where
+    asMail (RMail es) = Just es
+    asMail _ = Nothing
+
+{- | Drop a session's pending mail unread: one envelope by id, or all of it
+('Nothing'). Answers what was dropped.
+-}
+dropMail :: RunnerClient -> SessionId -> Maybe MessageId -> IO (Either RunnerError [Envelope])
+dropMail client sid target =
+    expect asMail <$> client.rcCommand (DropMail sid target)
   where
     asMail (RMail es) = Just es
     asMail _ = Nothing
