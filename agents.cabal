@@ -45,6 +45,8 @@ library agents-lib
                     , System.Agents.ApiKeys
                     , System.Agents.Base
                     , System.Agents.Budget.Agents
+                    , System.Agents.Budget.Delegation
+                    , System.Agents.Budget.Fleet
                     , System.Agents.Budget.Http
                     , System.Agents.Budget.Ledger
                     , System.Agents.Budget.Memory
@@ -673,6 +675,7 @@ test-suite agents-tests
                     , SessionPrintTests
                     , SkillsTests
                     , BudgetTests
+                    , DelegationTests
                     , ToolBudgetTests
                     , SpectateTests
                     , ToolNotFoundTests

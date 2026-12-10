@@ -95,6 +95,30 @@ newHttpLedger cfg = do
                     )
                     (Aeson.withObject "SplitResp" (.: "srChildId"))
             , lgReclaim = \b -> unit "POST" ("/buckets/" <> b <> "/reclaim") (Just (Aeson.object ["rrMode" .= ("ReclaimAll" :: Text), "rrCascade" .= True]))
+            , lgScoped = \b name expires -> do
+                minted <-
+                    json
+                        "POST"
+                        "/api-keys"
+                        ( Just
+                            ( Aeson.object
+                                [ "cakreName" .= name
+                                , "cakreScopes" .= (["ScopeConsume", "ScopeRead"] :: [Text])
+                                , "cakreBucketId" .= b
+                                , "cakreExpiresAt" .= expires
+                                ]
+                            )
+                        )
+                        (Aeson.withObject "CreateApiKeyResp" (.: "cakrKey"))
+                case minted of
+                    Left e -> pure (Left e)
+                    Right key -> Right <$> newHttpLedger cfg{hlKey = key}
+            , lgRequest = \method path body ->
+                call (Text.encodeUtf8 method) path body >>= \case
+                    Left e -> pure (Left e)
+                    Right (_, raw)
+                        | LByteString.null raw -> pure (Right Aeson.Null)
+                        | otherwise -> pure (either (Left . decodeError) Right (Aeson.eitherDecode raw))
             }
   where
     decodeError e = LedgerRequestError 200 "bad_response" ("could not read buckette's answer: " <> Text.pack e)

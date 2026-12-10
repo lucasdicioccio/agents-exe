@@ -4,6 +4,17 @@
 
 ### New Features
 
+#### Budgets with buckette (delivery 3: helpers and the fleet)
+- Optional and off by default. A helper (`prompt_agent_*` call/return or detached, `spawn-session`) spends a share of its caller's budget, taken before it starts: `budget.delegation` per helper or `default`: `allocation` or `fraction` (with `max`) carved from the caller's hold and given back when the call ends, `"inherit"` (also no entry: a budgeted caller is never escaped through a helper), `"none"`. A helper past its share is stopped and the call answers `sub-agent stopped: ...` with what it produced; a share that cannot be taken answers `sub-agent not started: ...` per `delegation.onRefused` (`tell`, `wait`, `stop`, `defer` as `tell`)
+- A helper the process gives a lower class (`agentClasses`, checked against the bucket's class floors) takes a reservation of its own under that class (`carve: "reserve"`); `carve: "split"` splits a child bucket for the call, held from with an optional scoped key (`scopedKey`), reclaimed at the end. A detached helper holds a reservation of its own per run, sized by its entry or its caller's `run.hold`. A tail call's new agent without `budget` spends from the run it continues
+- `run.announce.below`: one system note when the run nears its limit. A `budget` capability of the system toolbox (amounts only)
+- `agents-server`: budget traces of live sessions are `budget.*` events; a session's JSON has `budget`; `--owner-budget OWNER=BUCKET[:CLASS]` (needs `--auth-tokens`)
+- `agents-exe budget status [--json]` (read only) and `agents-exe budget init --spec FILE --admin-key-env VAR [--key-id ID] [--no-key]` (bucket, classes and the run-time key, stored in the `--api-keys` file, never printed)
+- `check` refuses `carve: "hold"`/`"split"` for a helper given another class; `check --probe` checks each such class is lower
+- Traces `budget.carved`, `budget.returned`, `budget.delegated_reserved`, `budget.split`, `budget.reclaimed`
+- Library: `System.Agents.Budget.Delegation`, `System.Agents.Budget.Fleet`; `Ledger.lgScoped`, `lgRequest`; `SubagentNarrowing.snBudget`; `AgentDeps.adBudgetOwner`; `SystemToolBudget`; `RunConfig.runAnnounce`; `BucketteConfig.bkOwnerBudgets`; `Runner.sessionBudgetJSON`
+- See `documentation/budgets.md` (Helpers, Telling the model and the operator, Setting up with `budget init`) and `todos/buckette-integration.md` ("Delivery 3 as built")
+
 #### Budgets with buckette (delivery 2: tool budgets)
 - Optional and off by default: acted on only for an agent with a `budget` on a process connected to buckette. A tool call's resources come from a v2 bash tool's `describe` (`resources`: `report`, `reserve`, `consume`, `hold`; `amount` fixed or from an argument; `actual` `declared`, `measured` or `reported`; `on_failure`), an MCP tool's `_meta["buckette/resources"]` in `tools/list`, and the agent's `budget` decorators in `toolCallPolicyConfig.wrappers` (merged per name, the last wins, `kind: "none"` silences)
 - One reservation per call (after before hooks and the cache, outside retries; metadata `session`, `toolCall`, `tool`, `kind: "tool"`), refreshed while the call runs; one commit after it, then one `Partial` report. Resources on a dimension the run holds come from the run's hold. `budget.tools`: `map`, `unmapped`, `onRefused` (`tell`, `wait` with the new `waitSeconds`, `defer`, `stop`), `holdTtlSeconds`, `onUnreachable`

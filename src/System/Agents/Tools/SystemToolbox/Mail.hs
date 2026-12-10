@@ -48,6 +48,7 @@ import System.Agents.OS.Conversation.Types (
     isToolCallCompleted,
  )
 import System.Agents.OS.Core.World (getComponent)
+import qualified System.Agents.Budget.Delegation as Delegation
 import System.Agents.Session.Mailbox (MailRouter (..), Mailbox (..), MailboxInfo (..), SubagentNarrowing (..), WatchRequest (..), noNarrowing)
 import System.Agents.Tools.Bindings.Types (AgentAddress (..), ScopedBinding (..), reRootBindings)
 import System.Agents.Session.Types (
@@ -247,8 +248,17 @@ spawnSession ctx params = case ctxSpawnSession ctx of
                     , snRest = [sb | sb <- inherited, sbAddress sb /= AgentHere]
                     , snMode = CallDetached
                     }
-        result <- spawn (sspAgent params) narrowing (sspMessage params)
-        pure $ either (Left . SystemInfoError) (Right . mkResult) result
+        -- @todos/buckette-integration.md@ §7, D7: a detached helper takes a
+        -- share of this session's budget, as a prompt_agent_* call does.
+        delegated <- Delegation.startDelegation (conversationIdToText (ctxConversationId ctx)) "" (sspAgent params) Nothing True
+        case delegated of
+            Left refused -> pure $ Left $ SystemInfoError refused
+            Right mDeleg -> do
+                result <- spawn (sspAgent params) narrowing{snBudget = Delegation.dlToken <$> mDeleg} (sspMessage params)
+                case result of
+                    Left _ -> Delegation.finishDelegation mDeleg
+                    Right _ -> pure ()
+                pure $ either (Left . SystemInfoError) (Right . mkResult) result
   where
     mkResult :: SessionId -> SpawnSessionResult
     mkResult (SessionId uuid) = SpawnSessionResult{ssrSessionId = UUID.toText uuid}

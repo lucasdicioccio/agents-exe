@@ -104,6 +104,7 @@ import qualified System.Agents.SessionStore as SessionStore
 import System.Agents.Budget.Agents (checkBudgetNeeds)
 import System.Agents.AgentFactory (budgetSessionKey)
 import System.Agents.Budget.Run (BudgetRefused (..), getBudgetEnv)
+import qualified System.Agents.Budget.Delegation as Delegation
 import qualified System.Agents.Budget.Run as Budget
 import System.Agents.Host (SandboxNeeds (..), checkSandboxNeeds, nodeSandboxNeeds)
 import System.Agents.SessionSandbox.Backend (sandboxErrorText)
@@ -829,6 +830,9 @@ oneShotSpawnSession env ownSid node slug narrowing text =
                     wrapped <- newTVarIO (map (Bindings.applyBindings toolBindings) rawTools)
                     pure declared{osNodeTools = wrapped}
         let deps = (fileAgentDeps env.seStore env.seApiKeys){adSessionTools = [Helpers.messageParentTool]}
+        -- @todos/buckette-integration.md@ §7, D7: the share its caller took
+        -- is the detached helper's, for each of its runs.
+        Delegation.claimToken narrowing.snBudget (budgetSessionKey childConvId)
         built <- buildAgent env.seTracer deps RootAgent childConvId childNode
         let narrowedAgent =
                 built
@@ -875,6 +879,8 @@ oneShotSpawnSession env ownSid node slug narrowing text =
             loop sess = do
                 setStatus "running" sess
                 outcome <- try (runUntilBlocked childConvId childAgent sess)
+                -- §4.3: each run of the helper settles what it holds.
+                getBudgetEnv >>= mapM_ (\benv -> Budget.endRun benv (budgetSessionKey childConvId) (either (const "failed") (const "idle") outcome))
                 case outcome of
                     Left (e :: SomeException)
                         | Maybe.isJust (fromException e :: Maybe SomeAsyncException) -> do

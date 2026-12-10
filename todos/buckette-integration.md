@@ -975,9 +975,9 @@ written (`todos/helper-call-modes.md`, `todos/session-sandbox.md`) meet it.
   holds nothing.
 * Until slice 10, an **in-tool helper** is budgeted only by its own
   `budget`; D7 ("absent `delegation` means `inherit`") applies from
-  slice 10. *Open question for the owner*: whether D7 also covers a
-  detached helper without a `budget` of its own, which outlives its
-  caller's run and so cannot be carved from its hold.
+  slice 10. Whether D7 also covers a detached helper without a `budget` of
+  its own was an open question, answered by the owner (decision D7b
+  below; built in delivery 3).
 
 **Session sandboxes** (`todos/session-sandbox.md`): no interaction. A
 sandbox is not a budget dimension; a later slice may declare instance time
@@ -1038,6 +1038,74 @@ from §6 and §10, and why.
   `budget.settled`, ...), logged by `agents-server` like delivery 1's; a
   `resources` field on stream events is slice 13's fleet surface.
 
+## Delivery 3 as built (2026-12-10)
+
+Slices 10, 11, 13, 14 and 15 shipped together (feature `55a7db69`). What
+differs from §7, §9 and §10, and why.
+
+* **Where a share lives.** A helper's share is taken at the call site
+  (`prompt_agent_*` in-tool or through the runner, detached, and
+  `spawn-session`), before the helper starts, and parked under a token
+  that travels with the call (`SubagentNarrowing.snBudget`); the front-end
+  that starts the helper's session claims it for that session's id. Every
+  agent built while buckette is on looks for its session's share at each
+  completion (`Budget.Delegation.shareAwareComplete`), so a helper without
+  `budget` is held to it (D7) and one with a `budget` spends the share
+  instead of its own. A share estimates the next completion at 1.25 times
+  the last; past its share the helper is stopped (`BudgetRefused`), and
+  the call answers `sub-agent stopped: <reason>` with the helper's last
+  answer, in-tool and through the runner.
+* **Carve (§7.1)** debits the caller's local account (growing its hold if
+  it must) and credits back what the helper left when the call ends;
+  `fraction` is of what the caller's run may still use. `"inherit"` and no
+  entry spend from the caller's run with no share of their own.
+* **Lower class (§7.2)** takes the helper's own reservation on the
+  caller's bucket under the helper's class, committed when the call ends.
+  The "lower than its caller" check (Q15) is made against the bucket's
+  class floors **at the first such call** (cached per bucket) and by
+  `check --probe`, not at load: loading does not talk to buckette
+  (delivery 2 did the same for `tools.unmapped`). At load, `carve: "hold"`
+  or `"split"` for a helper the process gives another class is an error.
+* **Split (§7.3)** is made in the process: no helper runs in another
+  process yet, so the child bucket is split, held from by the process for
+  the helper (with a key minted for that child bucket only when
+  `scopedKey` is true, never shown to the helper), and reclaimed when the
+  call ends (or, for a detached helper, after each run). A split refused
+  for want of funds is an `exhausted` refusal.
+* **`delegation.onRefused`**: `tell` (default), `wait` (up to
+  `tools.waitSeconds`), `stop` (tells, then stops the caller's run at its
+  next completion), and `defer`, which acts as `tell`: a helper call has
+  no deferred form yet.
+* **Detached helpers (D7b).** A detached helper without a `budget` of its
+  own, or without an entry, takes a reservation of its own for each of its
+  runs, on the caller's bucket and class, the size of its entry or else
+  of the caller's `run.hold`; each run settles it. Shares are in memory: a
+  detached helper restarted by another process runs on its own budget only.
+* **Tail calls** go on in the same session: the run it holds continues
+  under the budget it was taken with; an agent without `budget` that took
+  over spends from it until it ends (delivery 1 said it spent nothing).
+* **Owners (`--owner-budget`)**: the bucket is the agent's own, else the
+  owner's, else the process's; the class the owner's, else `agentClasses`,
+  else `class`. Needs `--auth-tokens`. `check --probe` does not probe owner
+  buckets (they are server flags).
+* **Server surface.** Every budget trace of a live session is its
+  `budget.*` event too (a run stopped by a refusal keeps its own
+  `budget.refused` event). The session JSON's `budget` and the system
+  toolbox's `budget` capability come from the same view; the capability
+  shows amounts only. `run.announce` notes once per run.
+* **`budget status`** reads `GET /buckets/:id`, active reservations,
+  pacing, the breakdown by `agent` and the open period of
+  `/buckets/:id/periods` (by class). **`budget init`** reads the admin key
+  from an environment variable only, and writes the minted key to the
+  `--api-keys` file (mode 600), never to the output.
+* **Not built: usage through the isolation envelope.** Calls under
+  `--tool-isolation` or `run_as` still cannot report actual usage (delivery
+  2); whether they should is an open question for the owner.
+* **Live checks** were skipped for this delivery: the dev tenant's key had
+  expired. The in-memory ledger covers carve, inherit, lower class, split
+  with a scoped key, detached shares, `announce`, the session view,
+  `status` and `init`.
+
 ## Design principles
 
 * **D1. Three mechanisms, nothing else:** reporting (`consume`, `Partial`),
@@ -1096,3 +1164,4 @@ raised Q15 to Q17, which the owner answered the same day (chat,
 | Q15 | What "lower class" means for a child (from Q13) | From the class floors: C is lower than P when C's base floor is at least P's on every dimension the child's reservation names, read from `class-config`; equal floors are not lower; no `classOrder` in the process configuration (as proposed). | §7.2 |
 | Q16 | Where a child's lower class is named (from Q12, Q13) | Per agent slug in the process's `agentClasses`: one class per helper per process; a second slug is the workaround (as proposed). | §2.2, §7.2 |
 | Q17 | A standalone page for the `buckette/resources` `_meta` convention (from Q10) | No: this spec (§6.2) is the reference for now; no page in buckette's documentation. | §6.2, slice 9 |
+| D7b | A detached helper without a `budget` of its own (from D7; owner chat 2026-12-10 06:13 UTC) | It inherits from its caller through carving from slice 10 on; until then only its own budget applies. Built as a reservation of its own per run, on the caller's bucket and class, sized by its entry or the caller's `run.hold` (it outlives the caller's hold). | §7, Delivery 3 as built |

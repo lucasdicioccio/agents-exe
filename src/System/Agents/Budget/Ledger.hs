@@ -239,4 +239,13 @@ data Ledger = Ledger
     -- ^ Active holds whose metadata has this key and value.
     , lgSplit :: BucketId -> SplitRequest -> IO (Either LedgerError BucketId)
     , lgReclaim :: BucketId -> IO (Either LedgerError ())
+    , lgScoped :: BucketId -> Text -> UTCTime -> IO (Either LedgerError Ledger)
+    {- ^ §7.3 @scopedKey@: mint a key confined to this bucket (@ScopeConsume@
+    and @ScopeRead@, expiring at the given time) and give a ledger that uses
+    it. The key itself never leaves the ledger.
+    -}
+    , lgRequest :: Text -> Text -> Maybe Aeson.Value -> IO (Either LedgerError Aeson.Value)
+    {- ^ Any other call, by method, path (with its query) and body: the reads
+    of @budget status@ and the setup of @budget init@ (slices 13 and 15).
+    -}
     }

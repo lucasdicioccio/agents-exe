@@ -57,7 +57,7 @@ checkBudgetNeeds root = do
                     BudgetOff -> pure (problems <> ["agent " <> slug <> ": budget: " <> noBuckette])
                     BudgetOn env -> do
                         resolved <- resolveNode env node cfg
-                        pure (problems <> either pure (const []) resolved)
+                        pure (problems <> either pure (const []) resolved <> lowerClassProblems env slug cfg)
             )
             (budgetedNodes root)
   where
@@ -78,6 +78,30 @@ nodeDecoratorProblems node =
         , Nothing <- [Base.budget cfg]
         ]
             <> ["agent " <> slug <> ": budget decorator: " <> problem | rs <- decorated, problem <- validateResources rs]
+
+{- | §7.2, §7.3 at load: a helper this process gives a class other than its
+caller's must hold a reservation of its own under that class, which neither
+carve @"hold"@ (a part of the caller's own hold) nor @"split"@ (a child
+bucket has no classes) gives it. Whether the class is lower is checked
+against the bucket's floors at the first delegation and by the probe.
+-}
+lowerClassProblems :: BudgetEnv -> Text -> BudgetConfig -> [Text]
+lowerClassProblems env slug cfg =
+    [ "agent " <> slug <> ": budget.delegation." <> child <> ": carve \"" <> carveText c <> "\" cannot give " <> child <> " the class " <> cls <> " (" <> why c <> ")"
+    | Just d <- [cfg.budgetDelegation]
+    , (child, DelegShare{dsCarve = Just c}) <- Map.toList d.dcAgents
+    , c /= CarveReserve
+    , Just cls <- [Map.lookup child env.beAgentClasses]
+    , Just cls /= agentClass env slug
+    ]
+  where
+    carveText = \case
+        CarveHold -> "hold"
+        CarveSplit -> "split"
+        CarveReserve -> "reserve"
+    why = \case
+        CarveSplit -> "a split child bucket has no classes, §7.3"
+        _ -> "a lower class needs a reservation of its own, §7.2: use \"reserve\""
 
 resolveNode :: BudgetEnv -> OSAgentNode -> BudgetConfig -> IO (Either Text AgentBudget)
 resolveNode env node cfg = do

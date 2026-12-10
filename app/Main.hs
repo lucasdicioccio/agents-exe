@@ -11,7 +11,7 @@ in separate modules under 'System.Agents.CLI'.
 -}
 module Main where
 
-import System.Agents.Budget.Options (parseBudgetFlags, setupBudget, shutdownBudget)
+import System.Agents.Budget.Options (BudgetCommand (..), parseBudgetCommand, parseBudgetFlags, runBudgetInit, runBudgetStatus, setupBudget, shutdownBudget)
 import System.Agents.Budget.Types (BucketteConfig, BudgetFlags)
 import Control.Exception (SomeException, displayException, finally, try)
 import Control.Monad (unless, when)
@@ -444,9 +444,11 @@ data Command
     | SessionDurable SessionDurableCmd.SessionDurableOptions
     | Serve ServeOptions
     | Spectate SpectateCmd.SpectateOptions
+    | Budget BudgetCommand
 
 instance Show Command where
     show (Check _) = "Check"
+    show (Budget _) = "Budget"
     show (CheckToolCall _) = "CheckToolCall"
     show (Config _) = "Config"
     show (ListToolCalls _) = "ListToolCalls"
@@ -1359,6 +1361,7 @@ parseProgOptions argparserargs =
                 <> command "list-tool-calls" (info parseListToolCallsCommand (progDesc "List all tool calls from a session file"))
                 <> command "replay-tool-call" (info parseReplayToolCallCommand (progDesc "Replay a tool call from a session file, validating and optionally executing"))
                 <> command "tui" (info (parseTuiChatCommand argparserargs) (progDesc "Interactive terminal UI, over an embedded runner or, with --attach, a running server"))
+                <> command "budget" (info (Budget <$> parseBudgetCommand) (progDesc "The fleet's buckette budget: status (read only) and init (tenant setup from an admin key)"))
                 <> command "spectate" (info parseSpectateCommand (progDesc "Read-only live dashboard of a running server: session tree, tool calls and model text"))
                 <> command "run" (info parseOneShotTextualCommand (idm))
                 <> command "echo-prompt" (info parseEchoPromptCommand (idm))
@@ -1507,6 +1510,13 @@ main = do
 
         let baseTracer = showFileTracer `traceExtra` logHttpTracer `traceExtra` logFileJsonTracer
 
+        -- @todos/buckette-integration.md@ §2.4 (slice 15): the tenant's setup
+        -- comes before there is a run-time key to set the budget up with.
+        case pargs.mainCommand of
+            Budget (BudgetInit spec keyVar keyId mint) ->
+                runBudgetInit pargs.apiKeysFile pargs.progBuckette pargs.progBudgetFlags spec keyVar keyId mint >>= exitWith
+            _ -> pure ()
+
         -- @todos/buckette-integration.md@ §2: the process's budget, before any agent loads.
         budgetSetup <- setupBudget pargs.apiKeysFile pargs.progBuckette pargs.progBudgetFlags (Prod.contramap BudgetTrace baseTracer)
         case budgetSetup of
@@ -1532,6 +1542,9 @@ main = do
         case pargs'.mainCommand of
             TerminalUI tuiOpts | isJust tuiOpts.tuiAttach ->
                 runCommand pargs' baseTracer sessionStore []
+            -- 'budget' reads the tenant only.
+            Budget (BudgetStatus asJson) -> runBudgetStatus asJson >>= exitWith
+            Budget BudgetInit{} -> pure ()
             -- 'spectate' only ever watches a server: nothing local to resolve.
             Spectate _ ->
                 runCommand pargs' baseTracer sessionStore []
@@ -1626,6 +1639,8 @@ runCommand pargs baseTracer sessionStore files =
             handleServe pargs sessionStore files opts
         Spectate opts ->
             SpectateCmd.handleSpectate opts
+        -- Handled before the agents load.
+        Budget _ -> pure ()
 
 {- | @agents-exe serve@: like @agents-server@, but with the agent files,
 API keys and process parameters agents-exe already resolved from

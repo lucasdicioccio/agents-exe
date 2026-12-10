@@ -1,4 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -23,6 +24,7 @@ module System.Agents.Budget.Memory (
     readBucket,
     calls,
     activeHolds,
+    scopedLedger,
 ) where
 
 import Control.Concurrent.STM
@@ -67,6 +69,10 @@ data MemBucket = MemBucket
     , mbHolds :: Map ReservationId MemHold
     , mbHasSchedule :: Bool
     , mbHasPolicy :: Bool
+    , mbParent :: Maybe BucketId
+    -- ^ The bucket it was split from.
+    , mbStatus :: Text
+    -- ^ @Active@, or @Archived@ once reclaimed.
     }
     deriving (Show, Eq)
 
@@ -81,6 +87,8 @@ memBucket dims =
         , mbHolds = Map.empty
         , mbHasSchedule = False
         , mbHasPolicy = True
+        , mbParent = Nothing
+        , mbStatus = "Active"
         }
 
 -- | One request the ledger received.
@@ -93,6 +101,13 @@ data MemCall
     | CallCommit BucketId ReservationId Amounts Metadata
     | CallRelease BucketId ReservationId
     | CallEta BucketId Amounts (Maybe Text)
+    | CallSplit BucketId SplitRequest
+    | CallReclaim BucketId
+    | CallMintKey BucketId
+    -- ^ A key confined to this bucket ('lgScoped').
+    | CallScoped BucketId MemCall
+    -- ^ A request made with a key confined to this bucket.
+    | CallRequest Text Text (Maybe Aeson.Value)
     deriving (Show, Eq)
 
 data MemoryLedger = MemoryLedger
@@ -104,6 +119,10 @@ data MemoryLedger = MemoryLedger
     , mlConsumeKeys :: TVar (Map Text ConsumeOutcome)
     , mlTxnIds :: TVar (Set.Set Text)
     , mlCounter :: TVar Int
+    , mlSplitKeys :: TVar (Map Text BucketId)
+    -- ^ The child of each split idempotency key.
+    , mlConfigs :: TVar (Map BucketId Aeson.Value)
+    -- ^ What @budget init@ wrote (class configs, keys), for tests.
     }
 
 newMemoryLedger :: IO MemoryLedger
@@ -115,7 +134,9 @@ newMemoryLedger = do
     keys <- newTVarIO Map.empty
     txns <- newTVarIO Set.empty
     counter <- newTVarIO 0
-    let m = MemoryLedger undefinedLedger buckets unreachable keyClasses callLog keys txns counter
+    splits <- newTVarIO Map.empty
+    configs <- newTVarIO Map.empty
+    let m = MemoryLedger undefinedLedger buckets unreachable keyClasses callLog keys txns counter splits configs
     pure m{mlLedger = mkLedger m}
   where
     undefinedLedger = error "MemoryLedger: ledger used before it was built"
@@ -252,10 +273,54 @@ mkLedger m =
                 , h.mhStatus == "active"
                 , KeyMap.lookup (fromTextKey k) h.mhMetadata == Just (Aeson.String v)
                 ]
-        , lgSplit = \_ _ -> pure (Left (LedgerRequestError 501 "not_implemented" "the in-memory ledger does not split"))
-        , lgReclaim = \_ -> pure (Left (LedgerRequestError 501 "not_implemented" "the in-memory ledger does not reclaim"))
+        , lgSplit = \b r -> guarded $ do
+            logCall (CallSplit b r)
+            atomically $ do
+                known <- maybe (pure Nothing) (\k -> Map.lookup k <$> readTVar m.mlSplitKeys) r.spqIdempotencyKey
+                case known of
+                    Just child -> pure (Right child)
+                    Nothing -> withBucket b $ \mb -> do
+                        allowed <- readTVar m.mlKeyClasses
+                        let short =
+                                [ d
+                                | (d, x) <- Map.toList r.spqAllocation
+                                , maybe True (\md -> md.mdCurrent - md.mdReserved < x) (Map.lookup d mb.mbDimensions)
+                                ]
+                        if
+                            | not (null allowed) -> pure (Left (LedgerConfigError "class_limited_key" "a class-limited key cannot split"))
+                            | mb.mbStatus /= "Active" -> pure (Left (LedgerConfigError "bucket_not_active" b))
+                            | not (null short) -> pure (Left (LedgerRequestError 409 "insufficient_resources" (Text.intercalate ", " short)))
+                            | otherwise -> do
+                                n <- nextCounter
+                                let child = b <> "-child-" <> Text.pack (show n)
+                                    dims = Map.fromList [(d, MemDimension x 0 (maybe True (.mdLocking) (Map.lookup d mb.mbDimensions))) | (d, x) <- Map.toList r.spqAllocation]
+                                    parent' = mb{mbDimensions = Map.mapWithKey (\d md -> md{mdCurrent = md.mdCurrent - Map.findWithDefault 0 d r.spqAllocation}) mb.mbDimensions}
+                                modifyTVar' m.mlBuckets (Map.insert b parent' . Map.insert child (memBucket []){mbDimensions = dims, mbParent = Just b})
+                                mapM_ (\k -> modifyTVar' m.mlSplitKeys (Map.insert k child)) r.spqIdempotencyKey
+                                pure (Right child)
+        , lgReclaim = \b -> guarded $ do
+            logCall (CallReclaim b)
+            atomically $ withBucket b $ \mb -> case mb.mbParent of
+                _ | mb.mbStatus /= "Active" -> pure (Left (LedgerConfigError "bucket_not_active" b))
+                Nothing -> pure (Left (LedgerRequestError 403 "forbidden" "a top-level bucket"))
+                Just parent -> do
+                    let back = Map.map (\md -> if md.mdLocking then md.mdCurrent else 0) mb.mbDimensions
+                    modifyTVar' m.mlBuckets $
+                        Map.adjust (\p -> p{mbDimensions = Map.mapWithKey (\d md -> md{mdCurrent = md.mdCurrent + Map.findWithDefault 0 d back}) p.mbDimensions}) parent
+                            . Map.insert b mb{mbStatus = "Archived", mbHolds = Map.map (\h -> if h.mhStatus == "active" then h{mhStatus = "voided"} else h) mb.mbHolds, mbDimensions = Map.map (\md -> md{mdCurrent = if md.mdLocking then 0 else md.mdCurrent, mdReserved = 0}) mb.mbDimensions}
+                    pure (Right ())
+        , lgScoped = \b _ _ -> guarded $ do
+            logCall (CallMintKey b)
+            pure (Right (scopedLedger b (mkLedger m)))
+        , lgRequest = \method path body -> guarded $ do
+            logCall (CallRequest method path body)
+            memRequest m method path body
         }
   where
+    nextCounter = do
+        n <- readTVar m.mlCounter
+        writeTVar m.mlCounter (n + 1)
+        pure (n + 1)
     fromTextKey = Key.fromText
     guarded act = do
         down <- readTVarIO m.mlUnreachable
@@ -349,3 +414,132 @@ consumeOn mb cls r
          in ( Consumed taken (Map.map (\md -> md.mdCurrent - md.mdReserved) dims') (if isJust cls then protectionOf mb cls clampedByFloor else Nothing)
             , mb'
             )
+
+{- | A ledger whose key is confined to a bucket and its children: every other
+bucket is not found, as buckette answers a scoped key. Its requests are
+logged as made with that key.
+-}
+scopedLedger :: BucketId -> Ledger -> Ledger
+scopedLedger root l =
+    l
+        { lgBucket = \b -> inScope b (l.lgBucket b)
+        , lgCheck = \b r -> inScope b (l.lgCheck b r)
+        , lgConsume = \b r -> inScope b (l.lgConsume b r)
+        , lgReserve = \b r -> inScope b (l.lgReserve b r)
+        , lgGrow = \b rid a t -> inScope b (l.lgGrow b rid a t)
+        , lgRefresh = \b rid at -> inScope b (l.lgRefresh b rid at)
+        , lgCommit = \b rid a meta -> inScope b (l.lgCommit b rid a meta)
+        , lgRelease = \b rid -> inScope b (l.lgRelease b rid)
+        , lgEta = \b a c -> inScope b (l.lgEta b a c)
+        , lgActiveHolds = \b kv -> inScope b (l.lgActiveHolds b kv)
+        , lgSplit = \b r -> inScope b (l.lgSplit b r)
+        , lgReclaim = \_ -> pure (Left (LedgerRequestError 403 "forbidden" "reclaiming its own root needs ScopeAdmin"))
+        , lgScoped = \b n x -> inScope b (l.lgScoped b n x)
+        }
+  where
+    inScope :: BucketId -> IO (Either LedgerError a) -> IO (Either LedgerError a)
+    inScope b act
+        | b == root || (root <> "-child-") `Text.isPrefixOf` b = act
+        | otherwise = pure (Left (LedgerConfigError "not_found" ("bucket " <> b <> " not found")))
+
+{- | The few other calls 'lgRequest' answers in memory: a bucket and its
+holds, an empty pacing and breakdown (@budget status@), and a bucket, a
+class configuration and a key created (@budget init@).
+-}
+memRequest :: MemoryLedger -> Text -> Text -> Maybe Aeson.Value -> IO (Either LedgerError Aeson.Value)
+memRequest m method path body = case (method, Text.splitOn "/" (Text.takeWhile (/= '?') path)) of
+    ("GET", ["", "buckets", "pacing"]) -> pure (Right (Aeson.object ["prBuckets" Aeson..= ([] :: [Aeson.Value])]))
+    ("GET", ["", "buckets", b]) -> atomically $ withB b $ \mb -> pure (Right (bucketJSON b mb))
+    ("GET", ["", "buckets", b, "reservations"]) ->
+        atomically $ withB b $ \mb ->
+            pure . Right . Aeson.toJSON $
+                [ Aeson.object
+                    [ "rvId" Aeson..= rid
+                    , "rvAmounts" Aeson..= h.mhAmounts
+                    , "rvExpiresAt" Aeson..= h.mhExpiresAt
+                    , "rvMetadata" Aeson..= h.mhMetadata
+                    , "rvStatus" Aeson..= h.mhStatus
+                    , "rvTransactionId" Aeson..= h.mhTransactionId
+                    ]
+                | (rid, h) <- Map.toList mb.mbHolds
+                , h.mhStatus == "active"
+                ]
+    ("GET", ["", "buckets", _, "consume-breakdown"]) -> pure (Right (Aeson.object ["brGroups" Aeson..= ([] :: [Aeson.Value])]))
+    ("POST", ["", "buckets"]) -> case body of
+        Just (Aeson.Object o)
+            | Just (Aeson.Object res) <- KeyMap.lookup "cbrResources" o -> atomically $ do
+                let key = case KeyMap.lookup "cbrIdempotencyKey" o of
+                        Just (Aeson.String k) -> Just k
+                        _ -> Nothing
+                known <- maybe (pure Nothing) (\k -> Map.lookup ("bucket:" <> k) <$> readTVar m.mlSplitKeys) key
+                case known of
+                    Just b -> Right . (\mb -> bucketJSON b (fromMaybe (memBucket []) mb)) . Map.lookup b <$> readTVar m.mlBuckets
+                    Nothing -> do
+                        n <- readTVar m.mlCounter
+                        writeTVar m.mlCounter (n + 1)
+                        let b = "bucket-" <> Text.pack (show (n + 1))
+                            dim v = case v of
+                                Aeson.Object r ->
+                                    MemDimension
+                                        (case KeyMap.lookup "raCurrent" r of Just (Aeson.Number x) -> realToFrac x; _ -> 0)
+                                        0
+                                        (KeyMap.lookup "raMode" r == Just (Aeson.String "Locking"))
+                                _ -> MemDimension 0 0 False
+                            mb = (memBucket []){mbDimensions = Map.fromList [(Key.toText k, dim v) | (k, v) <- KeyMap.toList res], mbHasPolicy = KeyMap.member "cbrReservationPolicy" o}
+                        modifyTVar' m.mlBuckets (Map.insert b mb)
+                        mapM_ (\k -> modifyTVar' m.mlSplitKeys (Map.insert ("bucket:" <> k) b)) key
+                        modifyTVar' m.mlConfigs (Map.insert (b <> ":created") (Aeson.Object o))
+                        pure (Right (bucketJSON b mb))
+        _ -> pure (Left (LedgerRequestError 400 "bad_request" "cbrResources is required"))
+    ("PUT", ["", "buckets", b, "class-config"]) -> case body of
+        Just v@(Aeson.Object o)
+            | Just (Aeson.Object cls) <- KeyMap.lookup "classes" o -> atomically $ withB b $ \mb -> do
+                let floors = Map.fromList [(Key.toText k, classFloors c) | (k, c) <- KeyMap.toList cls]
+                    dflt = case KeyMap.lookup "default_class" o of
+                        Just (Aeson.String d) -> Just d
+                        _ -> Nothing
+                    mb' = mb{mbFloors = floors, mbDefaultClass = dflt}
+                modifyTVar' m.mlBuckets (Map.insert b mb')
+                modifyTVar' m.mlConfigs (Map.insert (b <> ":class-config") v)
+                pure (Right (bucketJSON b mb'))
+        _ -> pure (Left (LedgerRequestError 400 "bad_request" "classes is required"))
+    ("POST", ["", "api-keys"]) -> do
+        atomically $ modifyTVar' m.mlConfigs (Map.insert "api-key" (fromMaybe Aeson.Null body))
+        pure (Right (Aeson.object ["cakrId" Aeson..= ("key-1" :: Text), "cakrKey" Aeson..= ("bk_memory_minted" :: Text), "cakrName" Aeson..= ("minted" :: Text), "cakrScopes" Aeson..= (["ScopeConsume", "ScopeRead"] :: [Text])]))
+    _ -> pure (Left (LedgerConfigError "not_found" ("no such route in the in-memory ledger: " <> method <> " " <> path)))
+  where
+    withB :: BucketId -> (MemBucket -> STM (Either LedgerError a)) -> STM (Either LedgerError a)
+    withB b k = Map.lookup b <$> readTVar m.mlBuckets >>= maybe (pure (Left (LedgerConfigError "not_found" ("bucket " <> b <> " not found")))) k
+    classFloors :: Aeson.Value -> Amounts
+    classFloors = \case
+        Aeson.Object c -> Map.fromList [(Key.toText d, x) | (d, Aeson.Object f) <- KeyMap.toList c, Just (Aeson.Number n) <- [KeyMap.lookup "floor" f], let x = realToFrac n]
+        _ -> Map.empty
+
+-- | A bucket as buckette answers @GET /buckets/:id@ (the fields agents-exe reads).
+bucketJSON :: BucketId -> MemBucket -> Aeson.Value
+bucketJSON b mb =
+    Aeson.object
+        [ "bucketId" Aeson..= b
+        , "bucketStatus" Aeson..= mb.mbStatus
+        , "bucketResources"
+            Aeson..= Map.map
+                ( \d ->
+                    Aeson.object
+                        [ "raCurrent" Aeson..= d.mdCurrent
+                        , "raReserved" Aeson..= d.mdReserved
+                        , "raAvailable" Aeson..= (d.mdCurrent - d.mdReserved)
+                        , "raMode" Aeson..= (if d.mdLocking then "Locking" else "Reporting" :: Text)
+                        , "raUnit" Aeson..= ("" :: Text)
+                        ]
+                )
+                mb.mbDimensions
+        , "bucketClassConfig"
+            Aeson..= ( if Map.null mb.mbFloors
+                        then Aeson.Null
+                        else
+                            Aeson.object
+                                ( ["classes" Aeson..= Map.map (Map.map (\f -> Aeson.object ["floor" Aeson..= f, "release" Aeson..= ("none" :: Text)])) mb.mbFloors]
+                                    <> maybe [] (\d -> ["default_class" Aeson..= d]) mb.mbDefaultClass
+                                )
+                     )
+        ]

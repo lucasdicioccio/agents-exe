@@ -61,6 +61,7 @@ module System.Agents.Budget.Types (
     emptyBucketteConfig,
     BudgetFlags (..),
     emptyBudgetFlags,
+    OwnerBudget (..),
     mergeBucketteConfig,
 
     -- * Validation
@@ -316,15 +317,26 @@ data RunConfig = RunConfig
     , runOnUnreachable :: Maybe Unreachable
     , runSettleEvery :: Maybe Int
     -- ^ Parsed; acted on by slice 12.
+    , runAnnounce :: Maybe Double
+    {- ^ @announce.below@ (§9, slice 13): one system note to the model when
+    what the run may still use falls under this fraction of what it may
+    hold at most.
+    -}
     }
     deriving (Show, Eq, Ord)
 
 defaultRunConfig :: RunConfig
-defaultRunConfig = RunConfig Map.empty Map.empty Nothing 900 Map.empty defaultOnRefused Nothing Nothing
+defaultRunConfig = RunConfig Map.empty Map.empty Nothing 900 Map.empty defaultOnRefused Nothing Nothing Nothing
 
 instance FromJSON RunConfig where
     parseJSON = Aeson.withObject "budget.run" $ \o -> do
-        rejectUnknown "budget.run" ["hold", "grow", "max", "ttlSeconds", "wrapUp", "onRefused", "onUnreachable", "settleEvery"] o
+        rejectUnknown "budget.run" ["hold", "grow", "max", "ttlSeconds", "wrapUp", "onRefused", "onUnreachable", "settleEvery", "announce"] o
+        announce <-
+            o .:? "announce" >>= \case
+                Nothing -> pure Nothing
+                Just v -> flip (Aeson.withObject "budget.run.announce") v $ \a -> do
+                    rejectUnknown "budget.run.announce" ["below"] a
+                    Just <$> a .: "below"
         RunConfig
             <$> o .:? "hold" .!= Map.empty
             <*> o .:? "grow" .!= Map.empty
@@ -334,6 +346,7 @@ instance FromJSON RunConfig where
             <*> o .:? "onRefused" .!= defaultOnRefused
             <*> o .:? "onUnreachable"
             <*> o .:? "settleEvery"
+            <*> pure announce
 
 instance ToJSON RunConfig where
     toJSON r =
@@ -348,6 +361,7 @@ instance ToJSON RunConfig where
                     [ ("max" .=) <$> r.runMax
                     , ("onUnreachable" .=) <$> r.runOnUnreachable
                     , ("settleEvery" .=) <$> r.runSettleEvery
+                    , (\b -> "announce" .= Aeson.object ["below" .= b]) <$> r.runAnnounce
                     ]
 
 -- | @tools.unmapped@ (§6.3).
@@ -655,11 +669,22 @@ data BucketteConfig = BucketteConfig
     , bkOnUnreachable :: Maybe Unreachable
     , bkTimeoutMs :: Maybe Int
     , bkRetries :: Maybe Int
+    , bkOwnerBudgets :: Map Text OwnerBudget
+    {- ^ @--owner-budget OWNER=BUCKET[:CLASS]@ (§2.2, slice 13): the bucket
+    and class of an owner's sessions on @agents-server@. Flags only.
+    -}
+    }
+    deriving (Show, Eq)
+
+-- | An owner's bucket and, optionally, class (@--owner-budget@).
+data OwnerBudget = OwnerBudget
+    { obBucket :: Text
+    , obClass :: Maybe Text
     }
     deriving (Show, Eq)
 
 emptyBucketteConfig :: BucketteConfig
-emptyBucketteConfig = BucketteConfig Nothing Nothing Nothing Nothing Map.empty Map.empty Nothing Nothing Nothing
+emptyBucketteConfig = BucketteConfig Nothing Nothing Nothing Nothing Map.empty Map.empty Nothing Nothing Nothing Map.empty
 
 instance FromJSON BucketteConfig where
     parseJSON = Aeson.withObject "buckette" $ \o -> do
@@ -674,6 +699,7 @@ instance FromJSON BucketteConfig where
             <*> o .:? "onUnreachable"
             <*> o .:? "timeoutMs"
             <*> o .:? "retries"
+            <*> pure Map.empty
 
 -- | The process flags (§2.2, §8.1, §8.3). They win over the file.
 data BudgetFlags = BudgetFlags
@@ -686,11 +712,13 @@ data BudgetFlags = BudgetFlags
     , bfDryRun :: Bool
     , bfNoBudget :: Bool
     , bfAgentClasses :: [(Text, Text)]
+    , bfOwnerBudgets :: [(Text, OwnerBudget)]
+    -- ^ @--owner-budget@, @agents-server@ only.
     }
     deriving (Show, Eq)
 
 emptyBudgetFlags :: BudgetFlags
-emptyBudgetFlags = BudgetFlags Nothing Nothing Nothing Nothing Nothing False False []
+emptyBudgetFlags = BudgetFlags Nothing Nothing Nothing Nothing Nothing False False [] []
 
 -- | The file's block with the flags laid over it.
 mergeBucketteConfig :: Maybe BucketteConfig -> BudgetFlags -> BucketteConfig
@@ -703,6 +731,7 @@ mergeBucketteConfig mFile flags =
             , bkClass = flags.bfClass <|> f.bkClass
             , bkAgentClasses = Map.union (Map.fromList flags.bfAgentClasses) f.bkAgentClasses
             , bkOnUnreachable = flags.bfOnUnreachable <|> f.bkOnUnreachable
+            , bkOwnerBudgets = Map.union (Map.fromList flags.bfOwnerBudgets) f.bkOwnerBudgets
             }
 
 -------------------------------------------------------------------------------
@@ -735,6 +764,11 @@ validateBucketteConfig c =
            | (slug, cls) <- Map.toList c.bkAgentClasses
            , not (validClassName cls)
            ]
+        <> [ "--owner-budget " <> owner <> ": " <> cls <> " is not a valid class name (1 to 64 of A-Z a-z 0-9 . _ -)"
+           | (owner, ob) <- Map.toList c.bkOwnerBudgets
+           , Just cls <- [ob.obClass]
+           , not (validClassName cls)
+           ]
         <> ["buckette.timeoutMs must be positive" | Just t <- [c.bkTimeoutMs], t <= 0]
         <> ["buckette.retries must not be negative" | Just r <- [c.bkRetries], r < 0]
 
@@ -745,12 +779,19 @@ budgetDimensions b =
         concat
             [ maybe [] reportDims b.budgetReport
             , maybe [] runDims b.budgetRun
+            , maybe [] delegationDims b.budgetDelegation
             ]
   where
     reportDims :: ReportConfig -> [Dimension]
     reportDims r = catMaybes [r.reportTurns] <> Map.elems r.reportTokens <> maybe [] (\c -> [c.costDimension]) r.reportCost
     runDims :: RunConfig -> [Dimension]
     runDims r = Map.keys r.runHold <> Map.keys r.runGrow <> maybe [] Map.keys r.runMax <> Map.keys r.runWrapUp
+    delegationDims :: DelegationConfig -> [Dimension]
+    delegationDims d =
+        concat
+            [ maybe [] Map.keys a <> maybe [] Map.keys m
+            | DelegShare a _ m _ _ <- maybe [] pure d.dcDefault <> Map.elems d.dcAgents
+            ]
 
 {- | The problems of an agent's @budget@ that plain @check@ reports and that
 fail the agent's load. Warnings are not here: the probe gives those.
@@ -775,6 +816,7 @@ validateBudgetConfig slug b = map (("agent " <> slug <> ": budget") <>) (runProb
             <> [".run.ttlSeconds must be positive" | r.runTtlSeconds <= 0]
             <> [".run.onRefused.waitSeconds must not be negative" | r.runOnRefused.orWaitSeconds < 0]
             <> [".run.settleEvery must be positive" | Just n <- [r.runSettleEvery], n <= 0]
+            <> [".run.announce.below must be in (0, 1)" | Just f <- [r.runAnnounce], f <= 0 || f >= 1]
             <> [ ".run.wrapUp." <> d <> ": a wrap-up is paid from the hold, so it must name a dimension of run.hold"
                | d <- Map.keys r.runWrapUp
                , not (Map.member d r.runHold)
@@ -823,12 +865,14 @@ validateBudgetConfig slug b = map (("agent " <> slug <> ": budget") <>) (runProb
         Just r -> Set.fromList (catMaybes [r.reportTurns] <> Map.elems r.reportTokens <> maybe [] (\c -> [c.costDimension]) r.reportCost)
     entry :: Text -> DelegationEntry -> [Text]
     entry name = \case
-        DelegShare alloc frac _ carve scoped ->
+        DelegShare alloc frac mx carve scoped ->
             [ ".delegation." <> name <> ": give allocation or fraction, not both" | isJust alloc && isJust frac
             ]
                 <> [".delegation." <> name <> ": give allocation or fraction" | isNothing alloc && isNothing frac]
                 <> [".delegation." <> name <> ".fraction must be in (0, 1]" | Just f <- [frac], f <= 0 || f > 1]
                 <> [".delegation." <> name <> ".scopedKey is only for carve \"split\"" | scoped, carve /= Just CarveSplit]
+                <> [".delegation." <> name <> ": amounts must not be negative" | Just m <- [alloc, mx], any (< 0) (Map.elems m)]
+                <> [".delegation." <> name <> ": carve \"split\" needs an allocation (a split child bucket is carved with fixed amounts)" | carve == Just CarveSplit, isNothing alloc]
         _ -> []
 
 {- | The problems of a list of declared resources (a @budget@ decorator, a

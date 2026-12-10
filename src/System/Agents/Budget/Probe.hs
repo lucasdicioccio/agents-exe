@@ -26,6 +26,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 
+import System.Agents.Budget.Delegation (isLowerClass)
 import System.Agents.Budget.Ledger
 import System.Agents.Budget.Types
 
@@ -160,6 +161,7 @@ probe ledger cfg agents = do
                    , di.diMode == "Locking"
                    ]
                 <> classChecks b bi
+                <> lowerChecks b bi
                 <> [ ProbeFinding ProbeWarning subject ("bucket " <> b <> " has no reservation policy: a crashed run's hold relies only on the expiry agents-exe sets")
                    | reserve
                    , not bi.biHasReservationPolicy
@@ -172,6 +174,25 @@ probe ledger cfg agents = do
                    , not (Map.member d bi.biDimensions)
                    ]
                 <> [ProbeFinding ProbeOk subject ("bucket " <> b) | all (`Map.member` bi.biDimensions) (Set.toList dims)]
+        -- §7.2, Q15: a helper the process gives another class than this
+        -- agent's must be given a lower one, by the bucket's floors.
+        lowerChecks :: BucketId -> BucketInfo -> [ProbeFinding]
+        lowerChecks b bi =
+            [ case bi.biClasses of
+                Nothing -> ProbeFinding ProbeError subject ("helper " <> child <> " spends as " <> cls <> ", but bucket " <> b <> " declares no classes (§7.2)")
+                Just bc -> case isLowerClass bc a.paClass cls (shareDims entry) of
+                    Left why -> ProbeFinding ProbeError subject ("helper " <> child <> ": " <> why)
+                    Right () -> ProbeFinding ProbeOk subject ("helper " <> child <> " spends as " <> cls <> ", a lower class")
+            | Just d <- [a.paBudget.budgetDelegation]
+            , (child, entry) <- Map.toList d.dcAgents
+            , entry /= DelegNone
+            , Just cls <- [Map.lookup child cfg.bkAgentClasses]
+            , Just cls /= a.paClass
+            ]
+        shareDims = \case
+            DelegShare{dsAllocation = Just al} -> Map.keys al
+            DelegShare{dsMax = Just mx} -> Map.keys mx
+            _ -> Set.toList held
         classChecks :: BucketId -> BucketInfo -> [ProbeFinding]
         classChecks b bi = case (a.paClass, bi.biClasses) of
             (Nothing, _) -> []

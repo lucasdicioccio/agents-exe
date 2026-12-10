@@ -298,6 +298,107 @@ inside a session sandbox (the file is made and read inside the instance).
 A call run by an isolation worker (`--tool-isolation`) or as another user
 cannot report: its `reported` resources fall back as above.
 
+## Helpers: `delegation`
+
+A helper an agent calls (`prompt_agent_<slug>`, a call/return, detached or
+tail call, or `spawn-session`) spends a **share of its caller's budget**,
+whatever its own file says. The caller's `budget.delegation` says how much:
+
+```json
+"delegation": {
+  "default": {"allocation": {"tokens": 60000}},
+  "agents": {
+    "summarizer": {"allocation": {"tokens": 20000}},
+    "web-search": {"fraction": 0.25, "max": {"tokens": 100000}},
+    "linter": "inherit",
+    "scratch": "none",
+    "sandboxed": {"allocation": {"tokens": 30000}, "carve": "split", "scopedKey": true}
+  },
+  "onRefused": "tell"
+}
+```
+
+* `allocation` or `fraction` of what the caller's run may still use
+  (capped by `max`): **carved** from the caller's hold. No request to
+  buckette: the helper stops (`sub-agent stopped: ...`, with what it
+  produced) when its share is used; what it leaves goes back to the caller
+  (`budget.carved`, `budget.returned`).
+* `"inherit"`, and **no entry at all**: the helper spends from the
+  caller's run. A budgeted caller is never escaped through a helper.
+* `"none"`: the helper runs on its own budget only.
+* A helper the process gives a **lower class** (`agentClasses`) takes a
+  reservation of its own under that class (`budget.delegated_reserved`,
+  implied, or `"carve": "reserve"`). Lower means: its floors are at least
+  the caller's class's on every dimension the share names, and higher on
+  one. It is checked against the bucket at the first such call and by
+  `check --probe`; `carve: "hold"` or `"split"` with another class is a
+  load error.
+* `"carve": "split"`: a child bucket split from the caller's for the call
+  (`budget.split`), held from, and reclaimed when the call ends
+  (`budget.reclaimed`); with `"scopedKey": true` the helper's holds are
+  made with a key confined to that child bucket.
+* A **detached** helper outlives its caller's run: its share is a
+  reservation of its own, taken for each of its runs, the size of its
+  entry or else of the caller's `run.hold`.
+* A **tail call** continues the session: an agent without `budget` that
+  takes over spends from the run it continues.
+
+A share that cannot be taken refuses the call (`sub-agent not started:
+...`) as `delegation.onRefused` says: `tell` (default), `wait` (up to
+`tools.waitSeconds`), `stop` (also stops the caller's run), `defer` (as
+`tell`). A report-mode caller gives its helpers report-only shares.
+
+## Telling the model and the operator
+
+* `"run": {"announce": {"below": 0.2}}` adds one system note to the
+  prompt once the run may use less than that fraction of what it may hold
+  (`[budget] about 1500 tokens left for this run.`).
+* A `budget` capability of the system toolbox
+  (`"Capabilities": ["date", "budget"]`) gives the model the session's budget:
+  held, used, its share, the last refusal. Amounts only.
+* `agents-server`: every budget trace of a live session is also its
+  `budget.*` event (`GET /v1/events`, the session's stream), and
+  `GET /v1/sessions/:id` has a `budget` object when buckette is on.
+  `--owner-budget OWNER=BUCKET[:CLASS]` (repeatable, needs
+  `--auth-tokens`) makes an owner's sessions spend from that bucket, as
+  that class: an agent's own bucket still wins, the owner's class wins
+  over `agentClasses` and `class`.
+* `agents-exe budget status [--json]` shows the configured bucket: each
+  dimension's balance, held amount and mode, the class floors, open
+  reservations with their agent and session, use this period by agent and
+  by class, and pacing. Read only.
+
+## Setting up with `budget init`
+
+The runbook's steps 2 and 3 in one command, from an admin key that is read
+from the environment and never stored:
+
+```bash
+BUCKETTE_ADMIN=bk_... agents-exe --buckette-url https://<tenant> \
+  budget init --spec fleet.json --admin-key-env BUCKETTE_ADMIN --key-id buckette
+```
+
+```json
+{
+  "title": "agents fleet",
+  "idempotencyKey": "agents-fleet-1",
+  "labels": ["agents-exe"],
+  "dimensions": {"tokens": {"amount": 5000000}, "turns": {"amount": 0}},
+  "reservationPolicy": {"defaultTtlSeconds": 900, "maxTtlSeconds": 3600},
+  "classes": {"interactive": {}, "batch": {"tokens": {"floor": 400000, "release": "none"}}},
+  "defaultClass": "interactive",
+  "key": {"name": "agents-exe fleet", "classes": ["interactive", "batch"]}
+}
+```
+
+Dimensions are `Reporting` unless `"mode"` says otherwise (start
+monitored). It creates the bucket (again: the same one, by
+`idempotencyKey`), puts its classes, mints the run-time key (`ScopeConsume`
+and `ScopeRead`, confined to the bucket, limited to `key.classes`) and
+writes it to the `--api-keys` file under `--key-id` (mode 600). It prints
+the bucket id and the `buckette` block to add; the key is never printed.
+`--no-key` sets up the bucket only.
+
 ## Classes
 
 Runs of different importance share a bucket through **classes** declared
@@ -330,7 +431,9 @@ agent's bucket: its dimensions, `reserve` on a `Reporting` dimension or
 `report` on a `Locking` one, the classes it declares, floors without a
 schedule, a missing reservation policy, and tool resources (`describe`,
 MCP `_meta`, `budget` decorators) whose dimension the bucket lacks (an
-error under `tools.unmapped: "error"`). An error exits 2. With `--json`
+error under `tools.unmapped: "error"`), and whether each helper the
+process gives another class than its caller's gets a lower one. An error
+exits 2. With `--json`
 the output is `{"tools": [...], "budgets": [...]}`.
 
 ## Traces
@@ -340,7 +443,8 @@ With `--log-json-file`, each budget action is a JSON line with an `event`:
 `budget.refreshed`, `budget.refused`, `budget.waiting`, `budget.settled`,
 `budget.unreserved`, `budget.unreachable`, `budget.config_error`,
 `budget.report_dropped`, `budget.would_refuse`, `budget.decision`,
-`budget.disabled`; for tool calls `budget.reserved` and `budget.settled`
+`budget.disabled`; for helpers `budget.carved`, `budget.returned`,
+`budget.delegated_reserved`, `budget.split`, `budget.reclaimed`; for tool calls `budget.reserved` and `budget.settled`
 (with `tool` and `tool_call`), `budget.refused`, `budget.released` (a hold
 a previous process left), `budget.report_missing`, `budget.meta_ignored`
 and `budget.unmapped`. `agents-server` logs them as log lines of that

@@ -32,8 +32,24 @@ module System.Agents.Budget.Run (
     -- * Agents
     AgentBudget (..),
     resolveAgentBudget,
+    resolveAgentBudgetFor,
     agentClass,
     budgetComplete,
+    registerSessionBudget,
+    sessionBudget,
+
+    -- * Shares of a caller's budget (§7)
+    Share (..),
+    ShareKind (..),
+    shareKindText,
+    lookupShare,
+    settleShareRun,
+    childHoldMarker,
+
+    -- * Fleet surface (§9)
+    registerBudgetSink,
+    sessionBudgetView,
+    lastRefusal,
 
     -- * Runs
     endRun,
@@ -68,8 +84,15 @@ module System.Agents.Budget.Run (
     isRunHold,
     isToolHold,
     toolHoldPrefix,
+    recordRefusal,
+    traceRefusalOf,
+    emptyReport,
+    withNote,
+    showAmount,
+    completionKeyFor,
 ) where
 
+import Control.Applicative ((<|>))
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.STM
 import Control.Exception (Exception, SomeException, throwIO, try)
@@ -144,6 +167,18 @@ data BudgetEnv = BudgetEnv
     -- ^ Warnings given once per process (an unparsable MCP declaration).
     , beBucketDims :: TVar (Map BucketId (Set Dimension))
     -- ^ The dimensions of each bucket a tool call spent from, read once.
+    , beShares :: TVar (Map Text Share)
+    -- ^ §7: the share a caller gave each helper session, by the helper's session id.
+    , bePendingShares :: TVar (Map Text Share)
+    {- ^ Shares taken for a helper whose session does not exist yet, by a
+    token the call hands to the front-end that starts it.
+    -}
+    , beSessionBudgets :: TVar (Map Text AgentBudget)
+    -- ^ The budget each session's agent was last built with, by session id.
+    , beLastRefusals :: TVar (Map Text Refusal)
+    -- ^ The last refusal of each session (§9: the session's @budget@ object).
+    , beClassInfo :: TVar (Map BucketId (Maybe BucketClasses))
+    -- ^ The class configuration of each bucket a lower-class helper spent from, read once (§7.2).
     , beNow :: IO UTCTime
     , beSleep :: Int -> IO ()
     -- ^ Sleep this many seconds (replaced in tests).
@@ -159,6 +194,11 @@ newBudgetEnv ledger cfg dryRun tracer = do
     swept <- newTVarIO Set.empty
     warned <- newTVarIO Set.empty
     dims <- newTVarIO Map.empty
+    shares <- newTVarIO Map.empty
+    pending <- newTVarIO Map.empty
+    sessionBudgets <- newTVarIO Map.empty
+    refusals <- newTVarIO Map.empty
+    classInfo <- newTVarIO Map.empty
     pure
         BudgetEnv
             { beLedger = ledger
@@ -178,6 +218,11 @@ newBudgetEnv ledger cfg dryRun tracer = do
             , beSwept = swept
             , beWarned = warned
             , beBucketDims = dims
+            , beShares = shares
+            , bePendingShares = pending
+            , beSessionBudgets = sessionBudgets
+            , beLastRefusals = refusals
+            , beClassInfo = classInfo
             , beNow = getCurrentTime
             , beSleep = \s -> threadDelay (s * 1_000_000)
             }
@@ -225,12 +270,33 @@ agentClass env slug = case Map.lookup slug env.beAgentClasses of
 value), else the process's.
 -}
 resolveAgentBudget :: BudgetEnv -> Text -> Text -> (Text -> Maybe Text) -> BudgetConfig -> Either Text AgentBudget
-resolveAgentBudget env slug model param cfg = do
+resolveAgentBudget env = resolveAgentBudgetFor env Nothing
+
+{- | 'resolveAgentBudget' for a session of an owner (@agents-server@, §2.3):
+the agent's own bucket, else the owner's @--owner-budget@, else the
+process's; the class is the owner's, else @agentClasses[slug]@, else the
+process's.
+-}
+resolveAgentBudgetFor :: BudgetEnv -> Maybe Text -> Text -> Text -> (Text -> Maybe Text) -> BudgetConfig -> Either Text AgentBudget
+resolveAgentBudgetFor env owner slug model param cfg = do
+    let ownerBudget = owner >>= (`Map.lookup` env.beConfig.bkOwnerBudgets)
     bucket <- case cfg.budgetBucket of
         Just (BucketById b) -> Right b
         Just (BucketByParam p) -> maybe (Left ("agent " <> slug <> ": budget.bucket.param: parameter " <> p <> " has no value")) Right (param p)
-        Nothing -> maybe (Left ("agent " <> slug <> ": budget: no bucket (set buckette.bucket, --budget-bucket, or budget.bucket)")) Right env.beBucket
-    pure (AgentBudget slug model cfg bucket (agentClass env slug))
+        Nothing -> maybe (Left ("agent " <> slug <> ": budget: no bucket (set buckette.bucket, --budget-bucket, or budget.bucket)")) Right ((.obBucket) <$> ownerBudget <|> env.beBucket)
+    pure (AgentBudget slug model cfg bucket ((ownerBudget >>= (.obClass)) <|> agentClass env slug))
+
+{- | Remember the budget a session's agent was built with: a helper it
+delegates to finds its caller's budget here (§7), and an agent without a
+budget that takes the session over by a tail call spends from the run it
+continues (D7).
+-}
+registerSessionBudget :: BudgetEnv -> Text -> AgentBudget -> IO ()
+registerSessionBudget env sid ab = atomically $ modifyTVar' env.beSessionBudgets (Map.insert sid ab)
+
+-- | The budget a session's agent was last built with.
+sessionBudget :: BudgetEnv -> Text -> IO (Maybe AgentBudget)
+sessionBudget env sid = Map.lookup sid <$> readTVarIO env.beSessionBudgets
 
 -------------------------------------------------------------------------------
 -- Refusals
@@ -324,6 +390,8 @@ data OpenRun = OpenRun
     , orMetadata :: Metadata
     , orTurns :: Int
     -- ^ Completions debited since the hold was taken (@settleEvery@, slice 12).
+    , orAnnounced :: Bool
+    -- ^ The @announce@ note was given for this run (slice 13).
     }
 
 {- | Settle a session's run however it ended (§4.3): commit what was used of
@@ -334,11 +402,12 @@ session with no open run.
 endRun :: BudgetEnv -> Text -> Text -> IO (Maybe Refusal)
 endRun env sid why = do
     mRun <- atomically $ stateTVar env.beRuns (\m -> (Map.lookup sid m, Map.delete sid m))
+    shareStop <- settleShareRun env sid why
     case mRun of
-        Nothing -> pure Nothing
+        Nothing -> pure shareStop
         Just run -> do
             settle env sid run why
-            pure run.orStopped
+            pure (run.orStopped <|> shareStop)
 
 -- | The refusal a @degrade@ wrap-up ended the session's open run with.
 runRefusal :: BudgetEnv -> Text -> IO (Maybe Refusal)
@@ -440,9 +509,31 @@ budgetComplete env ab sid inner completion = do
                 | refusal.rfStage == MidRun && refusal.rfAction == ActDegrade -> wrapUp refusal
                 | otherwise -> throwIO (BudgetRefused refusal)
             Right () -> do
-                out <- inner completion
+                note <- announcement
+                out <- inner (maybe completion (withNote completion) note)
                 debit out
                 pure out
+
+    {- §9 @announce@: once a run may use less than @below@ of what it may
+    hold at most (@max@, else its hold), the model is told what is left. -}
+    announcement :: IO (Maybe Text)
+    announcement = case run.runAnnounce of
+        Nothing -> pure Nothing
+        Just below -> atomically $ do
+            m <- readTVar env.beRuns
+            case Map.lookup sid m of
+                Just o
+                    | isJust o.orReservation
+                    , not o.orAnnounced -> do
+                        let cap d h = maybe h (Map.findWithDefault h d) run.runMax
+                            left = Map.mapWithKey (\d h -> cap d h - Map.findWithDefault 0 d o.orUsed) o.orHeld
+                            low = [() | (d, l) <- Map.toList left, let c = cap d (Map.findWithDefault 0 d o.orHeld), c > 0, l / c < below]
+                        if null low
+                            then pure Nothing
+                            else do
+                                writeTVar env.beRuns (Map.insert sid o{orAnnounced = True} m)
+                                pure (Just ("[budget] about " <> Text.intercalate " and " [showAmount (max 0 l) <> " " <> d | (d, l) <- Map.toList left] <> " left for this run."))
+                _ -> pure Nothing
 
     -- §4.4 degrade: one last completion, no tools, paid by the wrap-up part.
     wrapUp :: Refusal -> IO (LlmResponse, [LlmToolCall])
@@ -508,24 +599,7 @@ budgetComplete env ab sid inner completion = do
             }
 
     traceRefusal :: Refusal -> IO ()
-    traceRefusal r =
-        trace env $
-            BudgetRefusal
-                sid
-                ab.abBucket
-                ab.abClass
-                ( case r.rfReason of
-                    ReasonExhausted -> "exhausted"
-                    ReasonProtected -> "protected"
-                    ReasonUnreachable -> "unreachable"
-                    ReasonConfig -> "config"
-                )
-                (if r.rfStage == AtStart then "at_start" else "mid_run")
-                r.rfRequested
-                r.rfShort
-                r.rfFloor
-                r.rfEta
-                (refusalActionText r.rfAction)
+    traceRefusal = traceRefusalOf env sid ab.abBucket ab.abClass
 
     {- Retry an operation refused for want of budget until @waitSeconds@ have
     passed, sleeping until the ETA when there is one (§4.4). A configuration
@@ -563,7 +637,7 @@ budgetComplete env ab sid inner completion = do
     reserveNew stage = do
         now <- env.beNow
         let meta = metadata env ab sid "run"
-            emptyRun = OpenRun ab.abBucket ab.abClass Nothing Map.empty Map.empty Map.empty now run.runTtlSeconds 0 "" Nothing meta 0
+            emptyRun = OpenRun ab.abBucket ab.abClass Nothing Map.empty Map.empty Map.empty now run.runTtlSeconds 0 "" Nothing meta 0 False
         if env.beDryRun
             then do
                 -- §8.3: a check with the same amounts and class; nothing is held.
@@ -700,6 +774,14 @@ budgetComplete env ab sid inner completion = do
 emptyReport :: ReportConfig
 emptyReport = ReportConfig Nothing Map.empty Nothing Map.empty
 
+-- | A completion with one more system note.
+withNote :: LlmCompletion -> Text -> LlmCompletion
+withNote c note = let SystemPrompt p = c.completePrompt in c{completePrompt = SystemPrompt (p <> "\n\n" <> note)}
+
+-- | The idempotency key of a completion's report.
+completionKeyFor :: Text -> IO Text
+completionKeyFor sid = (\u -> sid <> ":" <> u <> ":llm") <$> shortId
+
 shortId :: IO Text
 shortId = UUID.toText <$> UUID.nextRandom
 
@@ -810,7 +892,51 @@ flushReporter env secs = do
 -------------------------------------------------------------------------------
 
 trace :: BudgetEnv -> BudgetTrace -> IO ()
-trace env = runTracer env.beTracer
+trace env t = do
+    runTracer env.beTracer t
+    sinks <- readIORef budgetSinksRef
+    forM_ (Map.elems sinks) ($ t)
+
+-- | Trace a refusal and remember it as the session's last one (§9).
+traceRefusalOf :: BudgetEnv -> Text -> BucketId -> Maybe Text -> Refusal -> IO ()
+traceRefusalOf env sid bucket cls r = do
+    recordRefusal env sid r
+    trace env $
+        BudgetRefusal
+            sid
+            bucket
+            cls
+            ( case r.rfReason of
+                ReasonExhausted -> "exhausted"
+                ReasonProtected -> "protected"
+                ReasonUnreachable -> "unreachable"
+                ReasonConfig -> "config"
+            )
+            (if r.rfStage == AtStart then "at_start" else "mid_run")
+            r.rfRequested
+            r.rfShort
+            r.rfFloor
+            r.rfEta
+            (refusalActionText r.rfAction)
+
+recordRefusal :: BudgetEnv -> Text -> Refusal -> IO ()
+recordRefusal env sid r = atomically $ modifyTVar' env.beLastRefusals (Map.insert sid r)
+
+lastRefusal :: BudgetEnv -> Text -> IO (Maybe Refusal)
+lastRefusal env sid = Map.lookup sid <$> readTVarIO env.beLastRefusals
+
+{- | Where else budget traces go (§9, slice 13): the server turns those of
+its sessions into @budget.*@ events. Process-wide, like the setting.
+-}
+budgetSinksRef :: IORef (Map Int (BudgetTrace -> IO ()))
+budgetSinksRef = unsafePerformIO (newIORef Map.empty)
+{-# NOINLINE budgetSinksRef #-}
+
+-- | Add a sink; the action returned removes it.
+registerBudgetSink :: (BudgetTrace -> IO ()) -> IO (IO ())
+registerBudgetSink sink = do
+    k <- atomicModifyIORef' budgetSinksRef (\m -> let k = maybe 0 ((+ 1) . fst) (Map.lookupMax m) in (Map.insert k sink m, k))
+    pure (atomicModifyIORef' budgetSinksRef (\m -> (Map.delete k m, ())))
 
 traceError :: BudgetEnv -> Text -> Text -> LedgerError -> IO ()
 traceError env sid op e
@@ -829,9 +955,14 @@ toolHoldPrefix sid = sid <> ":tool:"
 isToolHold :: Reservation -> Bool
 isToolHold res = maybe False (":tool:" `Text.isInfixOf`) res.rvTransactionId
 
--- | Whether a hold is a run's: anything but a tool call's.
+-- | Whether a hold is a run's: anything but a tool call's or a helper's (§7.2).
 isRunHold :: Reservation -> Bool
-isRunHold = not . isToolHold
+isRunHold res = not (isToolHold res) && not (maybe False (childHoldMarker `Text.isInfixOf`) res.rvTransactionId)
+
+-- | What the transaction id of a helper's own hold carries (§7.2, §7.3).
+childHoldMarker :: Text
+childHoldMarker = ":child:"
+
 
 -- | The open run of a session, if it has one.
 openRun :: BudgetEnv -> Text -> IO (Maybe OpenRun)
@@ -929,3 +1060,180 @@ releaseLostToolHolds env bucketId sid = do
                     case r of
                         Right () -> trace env (BudgetReleased sid bucketId res.rvId "tool call lost in a restart")
                         Left e -> traceError env sid "release" e
+
+-------------------------------------------------------------------------------
+-- Shares of a caller's budget (§7)
+-------------------------------------------------------------------------------
+
+-- | How a helper's share is held (§7).
+data ShareKind
+    = -- | The caller is in @mode: "report"@: the helper reports on its bucket.
+      ShareReport
+    | -- | @"inherit"@: the helper draws on its caller's account, with no share of its own.
+      ShareInherit
+    | -- | §7.1: a share taken out of the caller's account, in memory.
+      ShareCarved
+    | -- | §7.2 (a lower class), or a detached helper (D7): a reservation of its own.
+      ShareReserved
+    | -- | §7.3: a child bucket split from the caller's.
+      ShareSplit
+    deriving (Show, Eq)
+
+shareKindText :: ShareKind -> Text
+shareKindText = \case
+    ShareReport -> "report"
+    ShareInherit -> "inherit"
+    ShareCarved -> "carve"
+    ShareReserved -> "reserve"
+    ShareSplit -> "split"
+
+{- | What a caller gave one of its helpers (§7): where the helper spends,
+under which class, how much at most, and what it used.
+-}
+data Share = Share
+    { shParent :: Text
+    -- ^ The caller's session id.
+    , shParentSlug :: Text
+    , shChildSlug :: Text
+    , shKind :: ShareKind
+    , shBucket :: BucketId
+    -- ^ Where the helper spends: the caller's bucket, or its split child.
+    , shParentBucket :: BucketId
+    , shClass :: Maybe Text
+    , shLimit :: Amounts
+    -- ^ The share: the most the helper may use of each dimension.
+    , shTaken :: Amounts
+    -- ^ What a carve took from the caller's account, given back when the call ends.
+    , shReservation :: Maybe ReservationId
+    , shLedger :: Maybe Ledger
+    -- ^ A ledger with a key confined to the split child (@scopedKey@).
+    , shScopedKey :: Bool
+    , shUsed :: Amounts
+    , shLastTurn :: Amounts
+    , shReport :: ReportConfig
+    -- ^ How the helper's completions are counted.
+    , shWrapUp :: Amounts
+    -- ^ The helper's own @run.wrapUp@: what a last wrap-up turn is paid with.
+    , shTtl :: Int
+    , shRefreshedAt :: UTCTime
+    , shPerRun :: Bool
+    {- ^ A detached helper: its share is held for each of its runs, settled
+    when the run ends and taken again when the next one starts (D7).
+    -}
+    , shStopped :: Maybe Refusal
+    , shToken :: Text
+    -- ^ The call's own id for the share (transaction ids, metadata).
+    }
+
+lookupShare :: BudgetEnv -> Text -> IO (Maybe Share)
+lookupShare env sid = Map.lookup sid <$> readTVarIO env.beShares
+
+{- | When a helper's run ends: a share held as a reservation of its own is
+committed (what was used, at most the hold), and a detached helper's share
+is made ready to be taken again at its next run (a split child is
+reclaimed). The refusal a wrap-up ended the run with, if any.
+-}
+settleShareRun :: BudgetEnv -> Text -> Text -> IO (Maybe Refusal)
+settleShareRun env sid why = do
+    found <- lookupShare env sid
+    case found of
+        Nothing -> pure Nothing
+        Just sh -> do
+            forM_ sh.shReservation $ \rid -> commitShare env sid sh rid why
+            reclaimed <-
+                if sh.shPerRun && sh.shKind == ShareSplit && sh.shBucket /= sh.shParentBucket
+                    then reclaimSplit env sid sh >> pure True
+                    else pure False
+            atomically $
+                modifyTVar' env.beShares $
+                    Map.adjust
+                        ( \x ->
+                            x
+                                { shReservation = Nothing
+                                , shUsed = if sh.shKind `elem` [ShareReserved, ShareSplit] then Map.empty else x.shUsed
+                                , shStopped = if sh.shPerRun then Nothing else x.shStopped
+                                , shBucket = if reclaimed then x.shParentBucket else x.shBucket
+                                , shLedger = if reclaimed then Nothing else x.shLedger
+                                }
+                        )
+                        sid
+            pure sh.shStopped
+
+{- | Commit a helper's own hold: what it used of each held dimension, at most
+the hold; the excess is reported.
+-}
+commitShare :: BudgetEnv -> Text -> Share -> ReservationId -> Text -> IO ()
+commitShare env sid sh rid why = do
+    let ledger = fromMaybe env.beLedger sh.shLedger
+        committed = Map.mapWithKey (\d h -> min h (Map.findWithDefault 0 d sh.shUsed)) sh.shLimit
+        excess = Map.filter (> 0) (Map.mapWithKey (\d u -> u - Map.findWithDefault 0 d sh.shLimit) (Map.filterWithKey (\d _ -> Map.member d sh.shLimit) sh.shUsed))
+        freed = Map.unionWith (-) sh.shLimit committed
+        meta = KeyMap.fromList ["agent" .= sh.shChildSlug, "parent" .= sh.shParentSlug, "session" .= sid, "kind" .= ("child" :: Text), "end" .= why]
+    r <- ledger.lgCommit sh.shBucket rid committed meta
+    case r of
+        Right () -> trace env (BudgetSettled sid sh.shBucket rid committed freed why)
+        Left e -> do
+            traceError env sid "commit" e
+            unless (Map.null committed) $ enqueueReport env sh.shBucket sh.shClass sid (Just (sid <> ":" <> rid <> ":settle")) committed meta False
+    unless (Map.null excess) $
+        enqueueReport env sh.shBucket sh.shClass sid (Just (sid <> ":" <> rid <> ":excess")) excess meta False
+
+-- | Give a split child bucket back to its parent (§7.3).
+reclaimSplit :: BudgetEnv -> Text -> Share -> IO ()
+reclaimSplit env sid sh = do
+    r <- env.beLedger.lgReclaim sh.shBucket
+    case r of
+        Right () -> trace env (BudgetReclaimed sid sh.shParentBucket sh.shBucket)
+        Left e -> traceError env sid "reclaim" e
+
+{- | A session's budget as the server's session JSON and the @budget@
+capability show it (§9): the open run (class, held, used), the share its
+caller gave it, the last refusal. With @withIds@ unset (for the model),
+amounts only: no bucket, no class.
+-}
+sessionBudgetView :: BudgetEnv -> Bool -> Text -> IO (Maybe Aeson.Value)
+sessionBudgetView env withIds sid = do
+    run <- openRun env sid
+    share <- lookupShare env sid
+    refusal <- lastRefusal env sid
+    budgeted <- sessionBudget env sid
+    let ids kvs = if withIds then kvs else []
+        runView = case run of
+            Nothing -> []
+            Just o ->
+                [ "run"
+                    .= Aeson.object
+                        ( ids ["bucket" .= o.orBucket, "class" .= o.orClass]
+                            <> [ "reserved" .= isJust o.orReservation
+                               , "held" .= o.orHeld
+                               , "used" .= o.orUsed
+                               , "left" .= Map.mapWithKey (\d h -> h - Map.findWithDefault 0 d o.orUsed) o.orHeld
+                               ]
+                        )
+                ]
+        shareView = case share of
+            Nothing -> []
+            Just sh ->
+                [ "share"
+                    .= Aeson.object
+                        ( ids ["bucket" .= sh.shBucket, "class" .= sh.shClass, "parent" .= sh.shParent]
+                            <> [ "kind" .= shareKindText sh.shKind
+                               , "limit" .= sh.shLimit
+                               , "used" .= sh.shUsed
+                               , "left" .= Map.mapWithKey (\d h -> h - Map.findWithDefault 0 d sh.shUsed) sh.shLimit
+                               ]
+                        )
+                ]
+        refusalView = case refusal of
+            Nothing -> []
+            Just r ->
+                [ "last_refusal"
+                    .= Aeson.object
+                        [ "reason" .= refusalCode r
+                        , "stage" .= (if r.rfStage == AtStart then "at_start" else "mid_run" :: Text)
+                        , "message" .= refusalMessage r
+                        ]
+                ]
+        classView = ids (maybe [] (\ab -> ["class" .= ab.abClass, "bucket" .= ab.abBucket, "mode" .= ab.abConfig.budgetMode]) budgeted)
+        fields = classView <> runView <> shareView <> refusalView
+    pure $ if null fields then Nothing else Just (Aeson.object fields)
