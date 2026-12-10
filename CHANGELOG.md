@@ -4,6 +4,11 @@
 
 ### New Features
 
+#### Serve web UI: tool calls in `<details>`
+- The chat page (`agents-exe serve`, `agents-server`) shows each tool call as a collapsed `<details>` naming the tool and how it went (result size, `running`, `deferred`, `failed`, `error`); opened, it shows the arguments and the whole result, JSON indented, in a scrolling box. Errors (a `Failed` call, an `{"error": ...}` result, an MCP `isError`) are marked in red
+- Live, after a reload and in archives alike: results come from the session's turns (`userToolResponses`, or `trackedToolCalls` while calls are out), with no API change. Opened calls stay open, and a reader who scrolled up keeps their place, across the redraw each turn causes
+- See `documentation/agents-server.md` (Finding your way around)
+
 #### Session sandboxes (core delivery)
 - An agent file's `sessionSandbox` gives each session its own podman container whose life follows the session's: started at the first run (or at creation, or at the first tool call), stopped or snapshotted (`podman commit`) when idle, restored on the next run, kept across a compaction or a tail call with a snapshot recorded on the archive, branched by a fork (at the head, of a prefix, of an archive), shared by helper sessions, removed on delete. `snapshot.kind: memory` is refused at load
 - Bash tools (v1, v2 `oneshot`, `stream`, `service`) run inside through `podman exec`, in the sandbox's workdir, with only the variables their call sets; `AGENT_SANDBOX` and `AGENT_SANDBOX_WORKDIR` are added. `runtime.sandbox` is enforced by bwrap inside the container (the image provides it; a missing bwrap fails the run); `--sandbox landlock` fails such an agent's load
