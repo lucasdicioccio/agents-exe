@@ -28,6 +28,7 @@ module AgentsServer.Types (
     HealthBody (..),
     AgentBody (..),
     SessionMetaBody (..),
+    RenameBody (..),
     SessionBody (..),
     SessionListBody (..),
     PendingBody (..),
@@ -275,6 +276,8 @@ data CreateSessionBody = CreateSessionBody
     {- ^ Tools for this session only, on top of the agent's own: declared by
     schema, every call deferred. Kept with the session and inherited by a fork.
     -}
+    , csName :: Maybe Text
+    -- ^ A name for the session, as @PUT \/v1\/sessions\/:id\/name@ takes it.
     }
     deriving (Show, Eq, Generic)
 
@@ -304,6 +307,7 @@ instance ToSchema CreateSessionBody where
                     \change them. A name the agent's tools already have, or one given twice, answers \
                     \422 tool_name_clash."
                 )
+            , ("name", says "A name for the session, shown by the UIs instead of its agent: trimmed, at most 120 characters, no control characters (422 invalid_name). Change it with PUT /v1/sessions/{id}/name.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
@@ -660,6 +664,8 @@ data SessionMetaBody = SessionMetaBody
     -- ^ @call@, @detached@ or @archive@, for a session with a parent.
     , smbTools :: Maybe [DeclaredToolSpec]
     -- ^ The session's own declared tools, when it was created with some.
+    , smbName :: Maybe Text
+    -- ^ The name a person gave the session; absent when unnamed.
     }
     deriving (Show, Eq, Generic)
 
@@ -679,8 +685,28 @@ instance ToSchema SessionMetaBody where
             , ("parent_session_id", says "The session this one is a child of: the caller of a helper call, or the session a detached helper works for.")
             , ("relation", oneOfValues "How the session relates to its parent: call (a helper call that returns its answer), detached (a helper session of its own, talking to its parent by mail), archive. Absent for a root session." ["call", "detached", "archive"])
             , ("tools", says "The tools this session declared for itself at creation (POST /v1/sessions `tools`); absent when none.")
+            , ("name", says "The name a person gave the session (POST /v1/sessions `name`, PUT /v1/sessions/{id}/name), which UIs show instead of its agent; absent when unnamed.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 3) p
+
+-- | @PUT \/v1\/sessions\/:id\/name@.
+newtype RenameBody = RenameBody
+    { rnName :: Maybe Text
+    }
+    deriving (Show, Eq, Generic)
+
+instance Aeson.ToJSON RenameBody where
+    toJSON = Aeson.genericToJSON (bodyOptions 2)
+
+instance Aeson.FromJSON RenameBody where
+    parseJSON = Aeson.genericParseJSON (bodyOptions 2)
+
+instance ToSchema RenameBody where
+    declareNamedSchema p =
+        withFieldDocs
+            [ ("name", says "The new name, trimmed: at most 120 characters, no control characters, not necessarily unique. null or an empty string clears it.")
+            ]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
 statusHelp :: Text
 statusHelp =

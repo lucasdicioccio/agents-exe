@@ -1,3 +1,4 @@
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -19,6 +20,7 @@ module System.Agents.SessionPrint (
 
     -- * Formatting functions
     formatSessionAsMarkdown,
+    formatNamedSessionAsMarkdown,
 
     -- * Statistics
     SessionStatistics (..),
@@ -41,6 +43,7 @@ import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as Text
 import qualified Data.Text.Lazy as TextLazy
 import qualified Data.Text.Lazy.Encoding as TextLazyEncoding
+import Control.Exception (SomeException, try)
 import Control.Monad (forM_, when)
 import qualified Data.UUID as UUID
 import System.Directory (doesFileExist)
@@ -48,6 +51,7 @@ import System.FilePath (takeDirectory, (</>))
 import System.IO (stderr)
 
 import System.Agents.SessionSandbox.RunFile (readSandboxSection, renderSandboxSection)
+import System.Agents.SessionStore (SessionBackend (..), SessionMeta (..), withSqliteBackendIfPresent)
 import System.Agents.LLMs.OpenAI (TokenUsage (..))
 import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..))
 import qualified System.Agents.Session.Base as Session
@@ -189,7 +193,8 @@ handleSessionPrint opts = do
                         Text.putStrLn "\n---\n"
                     Left missing ->
                         Text.putStrLn $ "_Archive " <> formatSessionId missing <> " was not found next to the session file._\n\n---\n"
-            let markdown = formatSessionAsMarkdown opts session
+            sessionName <- storedSessionName opts.sessionPrintFile session.sessionId
+            let markdown = formatNamedSessionAsMarkdown opts sessionName session
             Text.putStr markdown
             -- @todos/session-sandbox.md@ §7: the sandbox an @agents-exe run@ recorded
             readSandboxSection opts.sessionPrintFile >>= \case
@@ -301,8 +306,32 @@ The logic for processing steps is:
 3. Then, reverse or not depending on the order preference
 4. Finally, traverse and print
 -}
+{- | The name a person gave a session, if its store records one next to the
+session file: the file store's @meta.<uuid>.json@, else the SQLite sessions
+database of that directory (@agents-server.db@), when either exists.
+-}
+storedSessionName :: FilePath -> Session.SessionId -> IO (Maybe Text.Text)
+storedSessionName file sid@(Session.SessionId uuid) = do
+    let dir = takeDirectory file
+        sidecar = dir </> ("meta." <> UUID.toString uuid <> ".json")
+    hasSidecar <- doesFileExist sidecar
+    fromSidecar <-
+        if hasSidecar
+            then (\bytes -> Aeson.decodeStrict' bytes >>= \(m :: SessionMeta) -> m.smName) <$> BS.readFile sidecar
+            else pure Nothing
+    case fromSidecar of
+        Just n -> pure (Just n)
+        Nothing ->
+            -- A database another process has locked is no reason to fail a print.
+            either (\(_ :: SomeException) -> Nothing) id
+                <$> try (withSqliteBackendIfPresent (dir </> "agents-server.db") (maybe (pure Nothing) (\b -> (>>= (.smName) . snd) <$> b.sbLoadMeta sid)))
+
 formatSessionAsMarkdown :: SessionPrintOptions -> Session.Session -> Text.Text
-formatSessionAsMarkdown opts session =
+formatSessionAsMarkdown opts = formatNamedSessionAsMarkdown opts Nothing
+
+-- | Like 'formatSessionAsMarkdown', with the session's name, if it has one.
+formatNamedSessionAsMarkdown :: SessionPrintOptions -> Maybe Text.Text -> Session.Session -> Text.Text
+formatNamedSessionAsMarkdown opts sessionName session =
     let
         -- Session turns are stored newest-first (last turn is first in the list)
         -- Step 1: Number the steps with their original position
@@ -328,7 +357,7 @@ formatSessionAsMarkdown opts session =
         stats = calculateStatistics session
 
         mdHeader = formatHeader opts.noFunnyStamp
-        sessionInfo = formatSessionInfo session
+        sessionInfo = maybe "" (\n -> "**🏷 Name:** " <> n <> "\n") sessionName <> formatSessionInfo session
         statsSection = formatStatistics stats
         turnsSection = formatTurns opts firstDisplayStepNum orderedTurns
         limitNotice = case opts.nTurns of

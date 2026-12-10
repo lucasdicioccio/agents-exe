@@ -11,6 +11,7 @@ import Brick.Widgets.List (listElements, listSelectedAttr, listSelectedElement)
 import Control.Lens ((^.))
 import Data.List (intersperse)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -142,7 +143,9 @@ renderNestedConversationItem st hasFocus isSelected ancestorIsLasts isLast conv 
         branchPrefix = makePrefix ancestorIsLasts isLast
         -- Selection marker
         selectionMarker = if isSelected && hasFocus then "▶ " else "  "
-        baseText = branchPrefix <> indicator <> Text.take 20 (conversationName conv)
+        -- A session a person named shows its name, else its agent.
+        shownName = fromMaybe (conversationName conv) (conversationMeta conv >>= (.smName))
+        baseText = branchPrefix <> indicator <> Text.take 20 shownName
         -- Add turn count
         turnCount = case conversationSession conv of
             Nothing -> 0

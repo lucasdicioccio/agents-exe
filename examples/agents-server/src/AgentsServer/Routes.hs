@@ -177,6 +177,16 @@ type SessionsAPI =
                                 :> Description "Works also during a run. Answers the session."
                                 :> "token"
                                 :> Delete '[JSON] SessionBody
+                            :<|> Summary "Name or rename the session"
+                                :> Description
+                                    "Sets the name the UIs show for the session, or clears it with null or an \
+                                    \empty string. The name is trimmed; at most 120 characters, no control \
+                                    \characters (422 invalid_name); names need not be unique. Works while a run \
+                                    \is active and changes neither the version nor updated_at. 409 archived on \
+                                    \an archive."
+                                :> "name"
+                                :> ReqBody '[JSON] RenameBody
+                                :> Put '[JSON] SessionMetaBody
                             :<|> Summary "Fork this session"
                                 :> Description
                                     "Copies the session, or a prefix of it up to and including one turn, into \

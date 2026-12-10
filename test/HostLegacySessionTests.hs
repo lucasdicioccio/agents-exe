@@ -59,6 +59,7 @@ legacySessionReadableTest =
                     , smTools = []
                     , smRelation = Nothing
                     , smHelperCall = Nothing
+                    , smName = Nothing
                     }
         stored <- sbCompareAndStore legacyBackend meta sess
         case stored of

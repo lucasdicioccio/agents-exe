@@ -1,4 +1,5 @@
 {-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -39,6 +40,8 @@ module System.Agents.SessionStore (
     encodeSessionTools,
     decodeSessionTools,
     freshSessionMeta,
+    maxSessionNameLength,
+    normalizeSessionName,
     HelperCallInfo (..),
     encodeHelperCall,
     decodeHelperCall,
@@ -110,6 +113,7 @@ import Control.Monad (filterM, forM, forM_, unless)
 import qualified Data.Aeson.Types as AesonTypes
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
+import Data.Char (isControl)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.ByteString.Lazy.Char8 as BSL
@@ -184,6 +188,12 @@ data SessionBackend = SessionBackend
     -}
     , sbQuery :: SessionQuery -> IO [SessionMeta]
     -- ^ Metadata of matching sessions, most recently updated first.
+    , sbRename :: SessionId -> Maybe Text -> IO Bool
+    {- ^ Set or clear the session's name ('smName'); 'False' when there is
+    no such session. Neither the version nor the update time change: a
+    rename never conflicts with a run writing the session. The name is
+    written by this operation only: the stores ignore 'smName' otherwise.
+    -}
     }
 
 -- | Convert a 'SessionId' to a 'ConversationId'.
@@ -257,8 +267,32 @@ data SessionMeta = SessionMeta
     an eviction) narrows it the same way, or refuses to run it. Never
     serialized to a client.
     -}
+    , smName :: Maybe Text
+    {- ^ A name a person gave the session, shown by the UIs instead of its
+    agent. Set and cleared by 'sbRename' only (see 'normalizeSessionName'
+    for what a name may be); 'Nothing' is unnamed.
+    -}
     }
     deriving (Show, Eq)
+
+-- | The longest session name, in characters.
+maxSessionNameLength :: Int
+maxSessionNameLength = 120
+
+{- | A session name as stored: trimmed of surrounding white space, empty (or
+only white space) meaning unnamed. Refused, with the reason: longer than
+'maxSessionNameLength' characters once trimmed, or containing a control
+character (a line break, a tab). Names need not be unique.
+-}
+normalizeSessionName :: Text -> Either Text (Maybe Text)
+normalizeSessionName raw
+    | Text.null name = Right Nothing
+    | Text.length name > maxSessionNameLength =
+        Left ("a session name has at most " <> Text.pack (show maxSessionNameLength) <> " characters")
+    | Text.any isControl name = Left "a session name cannot contain control characters (line breaks, tabs)"
+    | otherwise = Right (Just name)
+  where
+    name = Text.strip raw
 
 {- | The relation of a session to its parent, reading a session with a
 parent and no recorded relation as a call\/return child.
@@ -374,6 +408,7 @@ instance Aeson.ToJSON SessionMeta where
             ]
                 <> ["tools" Aeson..= m.smTools | not (null m.smTools)]
                 <> ["relation" Aeson..= rel | Just rel <- [effectiveRelation m]]
+                <> ["name" Aeson..= n | Just n <- [m.smName]]
 
 instance Aeson.FromJSON SessionMeta where
     parseJSON = Aeson.withObject "SessionMeta" $ \v ->
@@ -392,6 +427,7 @@ instance Aeson.FromJSON SessionMeta where
             <*> (fromMaybe [] <$> v Aeson..:? "tools")
             <*> v Aeson..:? "relation"
             <*> v Aeson..:? "helper_call"
+            <*> v Aeson..:? "name"
 
 -- | Metadata for a session that was never stored (version 0).
 freshSessionMeta :: SessionId -> UTCTime -> SessionMeta
@@ -411,6 +447,7 @@ freshSessionMeta sid now =
         , smTools = []
         , smRelation = Nothing
         , smHelperCall = Nothing
+        , smName = Nothing
         }
 
 {- | The metadata an unconditional store ('sbStoreLabelled') writes, given the
@@ -550,18 +587,24 @@ fileSessionBackend (FileSessionStore path) =
         , sbStoreLabelled = storeLabelled
         , sbLoadMeta = loadMeta
         , sbCompareAndStore = \meta sess -> do
-            current <- maybe 0 (.smVersion) <$> readMeta meta.smSessionId
+            stored <- readMeta meta.smSessionId
+            let current = maybe 0 (.smVersion) stored
             if current /= meta.smVersion
                 then pure $ Left $ VersionConflict meta.smSessionId meta.smVersion current
                 else do
                     now <- getCurrentTime
-                    let written = meta{smVersion = current + 1, smUpdatedAt = now}
+                    -- The name is 'sbRename''s: keep the stored one.
+                    let written = meta{smVersion = current + 1, smUpdatedAt = now, smName = stored >>= (.smName)}
                     write written sess
                     pure $ Right written
         , sbQuery = \q -> do
             files <- findSessionFiles simpleStore
             metas <- mapM (fmap (fmap snd) . loadMeta . conversationIdToSessionId . (.sessionInfoConversationId)) files
             pure $ applyQuery q (catMaybes metas)
+        , sbRename = \sid name ->
+            loadMeta sid >>= \case
+                Nothing -> pure False
+                Just (sess, meta) -> True <$ write meta{smName = name} sess
         }
   where
     simpleStore = mkSimpleSessionStore path
@@ -699,6 +742,9 @@ sessionMigrations =
       Migration 7 $ \conn -> do
         execute_ conn [sql| ALTER TABLE sessions ADD COLUMN relation TEXT |]
         execute_ conn [sql| ALTER TABLE sessions ADD COLUMN helper_call TEXT |]
+    , -- Named sessions: a name a person gave the session, NULL when unnamed.
+      Migration 8 $ \conn ->
+        execute_ conn [sql| ALTER TABLE sessions ADD COLUMN name TEXT |]
     ]
 
 -- | Create or migrate the SQLite session schema.
@@ -729,6 +775,7 @@ sqliteSessionBackend conn =
         , sbLoadMeta = sqliteLoadMeta conn
         , sbCompareAndStore = sqliteCompareAndStore conn
         , sbQuery = sqliteQuerySessions conn
+        , sbRename = sqliteRenameSession conn
         }
 
 sessionIdText :: SessionId -> Text
@@ -739,12 +786,12 @@ encodeSession = TextEnc.decodeUtf8 . LByteString.toStrict . Aeson.encode
 
 -- | Columns read into a 'SessionMeta', in 'MetaRow' order.
 metaColumns :: Text
-metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call"
+metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call, name"
 
-type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text)
+type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text) :. Only (Maybe Text)
 
 metaFromRow :: MetaRow -> Maybe SessionMeta
-metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall)) = do
+metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall) :. Only name) = do
     uuid <- UUID.fromText sid
     pure
         SessionMeta
@@ -762,6 +809,7 @@ metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, u
             , smTools = decodeSessionTools tools
             , smRelation = relation >>= parseSessionRelation
             , smHelperCall = helperCall >>= decodeHelperCall
+            , smName = name
             }
 
 -- | JSON-encode a map of session parameters for the @params@ column.
@@ -832,7 +880,7 @@ sqliteCompareAndStore conn meta sess = do
                             relation = excluded.relation,
                             helper_call = excluded.helper_call
                           WHERE sessions.version = 0
-                          RETURNING version, created_at |]
+                          RETURNING version, created_at, name |]
                     ((sid, now) :. columns)
             else
                 query
@@ -842,11 +890,11 @@ sqliteCompareAndStore conn meta sess = do
                             owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?, tools = ?,
                             relation = ?, helper_call = ?
                           WHERE session_id = ? AND version = ?
-                          RETURNING version, created_at |]
+                          RETURNING version, created_at, name |]
                     (columns :. (sid, meta.smVersion))
     case rows of
-        [(version, created)] ->
-            pure $ Right meta{smVersion = version, smCreatedAt = created, smUpdatedAt = now}
+        [(version, created, name)] ->
+            pure $ Right meta{smVersion = version, smCreatedAt = created, smUpdatedAt = now, smName = name}
         _ -> do
             current <-
                 query conn [sql| SELECT version FROM sessions WHERE session_id = ? |] (Only sid) ::
@@ -883,6 +931,13 @@ sqliteListSessions :: Connection -> IO [(SessionId, UTCTime)]
 sqliteListSessions conn =
     map (\m -> (m.smSessionId, m.smUpdatedAt)) <$> sqliteQuerySessions conn allSessionsQuery
 
+sqliteRenameSession :: Connection -> SessionId -> Maybe Text -> IO Bool
+sqliteRenameSession conn sid name = do
+    rows <-
+        query conn [sql| UPDATE sessions SET name = ? WHERE session_id = ? RETURNING session_id |] (name, sessionIdText sid) ::
+            IO [Only Text]
+    pure (not (null rows))
+
 sqliteDeleteSession :: Connection -> SessionId -> IO ()
 sqliteDeleteSession conn sid =
     execute conn [sql| DELETE FROM sessions WHERE session_id = ? |] (Only $ sessionIdText sid)
@@ -915,6 +970,7 @@ mkCompositeSessionStore backends =
         , sbCompareAndStore = \meta sess ->
             onPrimary (Left $ VersionConflict meta.smSessionId meta.smVersion 0) $ \p -> sbCompareAndStore p meta sess
         , sbQuery = \q -> onPrimary [] $ \p -> sbQuery p q
+        , sbRename = \sid name -> onPrimary False $ \p -> sbRename p sid name
         }
   where
     onPrimary :: a -> (SessionBackend -> IO a) -> IO a
