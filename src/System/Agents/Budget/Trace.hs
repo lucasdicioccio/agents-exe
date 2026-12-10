@@ -74,6 +74,24 @@ data BudgetTrace
       BudgetMetaIgnored {btTool :: Text, btWhy :: Text}
     | -- | A tool resource whose dimension the bucket lacks (§6.3, @unmapped: "ignore"@).
       BudgetUnmapped {btBucket :: BucketId, btTool :: Text, btResource :: Text, btDimension :: Dimension}
+    | -- | §7.1: a helper's share taken out of its caller's account (or, @kind@ inherit or report, none taken).
+      BudgetCarved {btSession :: Text, btChildSlug :: Text, btKind :: Text, btAmounts :: Amounts}
+    | -- | §7.1: what a carved helper did not use, given back to its caller's account.
+      BudgetReturned {btSession :: Text, btChildSlug :: Text, btUsed :: Amounts, btReturned :: Amounts}
+    | -- | §7.2: a helper's reservation of its own, under its class.
+      BudgetDelegatedReserved
+        { btSession :: Text
+        , btChildSlug :: Text
+        , btBucket :: BucketId
+        , btCallerClass :: Maybe Text
+        , btClass :: Maybe Text
+        , btReservation :: ReservationId
+        , btAmounts :: Amounts
+        }
+    | -- | §7.3: a child bucket split for a helper.
+      BudgetSplit {btSession :: Text, btChildSlug :: Text, btBucket :: BucketId, btChildBucket :: BucketId, btAmounts :: Amounts, btScopedKey :: Bool}
+    | -- | §7.3: a split child bucket given back.
+      BudgetReclaimed {btSession :: Text, btBucket :: BucketId, btChildBucket :: BucketId}
     deriving (Show, Eq)
 
 budgetTraceEvent :: BudgetTrace -> Text
@@ -100,6 +118,11 @@ budgetTraceEvent = \case
     BudgetReportMissing{} -> "budget.report_missing"
     BudgetMetaIgnored{} -> "budget.meta_ignored"
     BudgetUnmapped{} -> "budget.unmapped"
+    BudgetCarved{} -> "budget.carved"
+    BudgetReturned{} -> "budget.returned"
+    BudgetDelegatedReserved{} -> "budget.delegated_reserved"
+    BudgetSplit{} -> "budget.split"
+    BudgetReclaimed{} -> "budget.reclaimed"
 
 instance ToJSON BudgetTrace where
     toJSON t =
@@ -148,3 +171,8 @@ instance ToJSON BudgetTrace where
                 BudgetReportMissing sess tool call r -> ["session" .= sess, "tool" .= tool, "tool_call" .= call, "resource" .= r]
                 BudgetMetaIgnored tool why -> ["tool" .= tool, "why" .= why]
                 BudgetUnmapped b tool r d -> ["bucket" .= b, "tool" .= tool, "resource" .= r, "dimension" .= d]
+                BudgetCarved sess child kind a -> ["session" .= sess, "child" .= child, "kind" .= kind, "allocation" .= a]
+                BudgetReturned sess child u r -> ["session" .= sess, "child" .= child, "used" .= u, "returned" .= r]
+                BudgetDelegatedReserved sess child b cc c r a -> ["session" .= sess, "child" .= child, "bucket" .= b, "caller_class" .= cc, "class" .= c, "reservation" .= r, "allocation" .= a]
+                BudgetSplit sess child b cb a k -> ["session" .= sess, "child" .= child, "bucket" .= b, "child_bucket" .= cb, "allocation" .= a, "scoped_key" .= k]
+                BudgetReclaimed sess b cb -> ["session" .= sess, "bucket" .= b, "child_bucket" .= cb]

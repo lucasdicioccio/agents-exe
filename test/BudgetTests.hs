@@ -122,7 +122,7 @@ configTests =
         ]
 
 noFlags :: BudgetFlags
-noFlags = BudgetFlags Nothing Nothing Nothing Nothing Nothing False False []
+noFlags = BudgetFlags Nothing Nothing Nothing Nothing Nothing False False [] []
 
 -------------------------------------------------------------------------------
 -- HTTP answers

@@ -27,6 +27,7 @@ import Control.Monad (forM_)
 import Data.Aeson ((.=))
 import Data.Dynamic (toDyn)
 import Data.Foldable (traverse_)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Char8 as CByteString
 import qualified Data.ByteString.Lazy as LByteString
@@ -43,6 +44,8 @@ import qualified System.Agents.AgentFactory as AgentFactory
 import System.Agents.AgentTree (OSAgentNode (..))
 import qualified System.Agents.Base as Base
 import System.Agents.Base (HelperRef (..))
+import qualified System.Agents.Budget.Delegation as Delegation
+import qualified System.Agents.Budget.Run as Budget
 import System.Agents.OS.Conversation (
     ConversationConfig (..),
     ConversationState (..),
@@ -419,7 +422,40 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                     , SessionBase.snMode = mode
                     , SessionBase.snReport = helperRef.hrReport
                     , SessionBase.snSandbox = helperRef.hrSandbox
+                    , SessionBase.snBudget = Nothing
                     }
+        -- @todos/buckette-integration.md@ §7: the helper's share of this
+        -- session's budget, taken before it starts (a refused share is a
+        -- refused call), claimed by the helper's session once it exists,
+        -- settled when the call ends. A detached helper keeps its share for
+        -- its own runs. Nothing happens without buckette.
+        let callerKey = AgentFactory.budgetSessionKey parentBaseConvId
+        delegated <- Delegation.startDelegation callerKey callerSlug (Base.slug agent) (Base.budget agent) (mode == CallDetached)
+        case delegated of
+            Left refused -> pure (Text.encodeUtf8 refused)
+            Right mDeleg -> runDelegated ctx mode query hereBindings restBindings callWith parentBaseConvId parentCallStack subcallBaseConvId subcallCallStack parentSessionId depth narrowing{SessionBase.snBudget = Delegation.dlToken <$> mDeleg} mDeleg
+
+    runDelegated ::
+        ToolExecutionContext ->
+        CallMode ->
+        Text ->
+        [ScopedBinding] ->
+        [ScopedBinding] ->
+        Map.Map ParamName BindingValue ->
+        Base.ConversationId ->
+        [CallStackEntry] ->
+        Base.ConversationId ->
+        [CallStackEntry] ->
+        SessionBase.SessionId ->
+        Int ->
+        SessionBase.SubagentNarrowing ->
+        Maybe Delegation.Delegation ->
+        IO CByteString.ByteString
+    runDelegated ctx mode query hereBindings restBindings callWith parentBaseConvId parentCallStack subcallBaseConvId subcallCallStack parentSessionId depth narrowing mDeleg = do
+        let inTool = do
+                Delegation.claimShare mDeleg (AgentFactory.budgetSessionKey subcallBaseConvId)
+                runSubAgentInTool ctx parentBaseConvId parentCallStack subcallBaseConvId subcallCallStack query hereBindings restBindings callWith
+                    `finally` Delegation.finishDelegation mDeleg
         case (mode, Ctx.ctxRunSubagent ctx) of
             -- @todos/helper-call-modes.md@ §4.1: a detached call takes the
             -- same hook as a returning one and does not run the waiter it
@@ -429,12 +465,16 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
             -- path is the front-end's spawn hook, in memory.
             (CallDetached, Just hook) -> do
                 resolved <- hook parentSessionId (Base.slug agent) narrowing query
-                pure $ case resolved of
-                    Left err -> detachedError err
-                    Right (childSessionId, _waiter) -> detachedResult childSessionId
+                case resolved of
+                    Left err -> Delegation.finishDelegation mDeleg >> pure (detachedError err)
+                    Right (childSessionId, _waiter) -> pure (detachedResult childSessionId)
             (CallDetached, Nothing) -> case Ctx.ctxSpawnSession ctx of
-                Nothing -> pure $ detachedError "detached helper sessions are not available in this context"
-                Just spawn -> either detachedError detachedResult <$> spawn (Base.slug agent) narrowing query
+                Nothing -> Delegation.finishDelegation mDeleg >> pure (detachedError "detached helper sessions are not available in this context")
+                Just spawn -> do
+                    spawned <- spawn (Base.slug agent) narrowing query
+                    case spawned of
+                        Left err -> Delegation.finishDelegation mDeleg >> pure (detachedError err)
+                        Right child -> pure (detachedResult child)
             (_, Just hook) -> do
                 resolved <- hook parentSessionId (Base.slug agent) narrowing query
                 case resolved of
@@ -444,8 +484,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                     -- actually started (the 'Right' case), a failure is real
                     -- and reported, never retried in-tool (that would run
                     -- the call twice).
-                    Left _resolutionErr ->
-                        runSubAgentInTool ctx parentBaseConvId parentCallStack subcallBaseConvId subcallCallStack query hereBindings restBindings callWith
+                    Left _resolutionErr -> inTool
                     Right (childSessionId, waiter) -> do
                         -- Same report as the in-tool path makes: the call's
                         -- tracking entity learns its child session, so a
@@ -453,7 +492,8 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                         -- @send-to-tool-call@ can reach the helper.
                         traverse_ ($ childSessionId) (Ctx.ctxRecordChildSession ctx)
                         runSubAgentViaRunner (Ctx.ctxEmit ctx) parentSessionId depth childSessionId waiter
-            (_, Nothing) -> runSubAgentInTool ctx parentBaseConvId parentCallStack subcallBaseConvId subcallCallStack query hereBindings restBindings callWith
+                            `finally` Delegation.finishDelegation mDeleg
+            (_, Nothing) -> inTool
 
     {- A tail call (@todos/helper-call-modes.md@ §5.2): the restrictions
     are checked, the request is posted as control mail to the session's own
@@ -475,6 +515,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                     , SessionBase.snMode = CallTail
                     , SessionBase.snReport = helperRef.hrReport
                     , SessionBase.snSandbox = Nothing
+                    , SessionBase.snBudget = Nothing
                     }
             request =
                 SessionBase.ContinueCall
@@ -530,6 +571,9 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
         Map.Map ParamName BindingValue ->
         IO CByteString.ByteString
     runSubAgentInTool ctx parentBaseConvId parentCallStack subcallBaseConvId subcallCallStack query hereBindings restBindings callWith = do
+        -- @todos/buckette-integration.md@ §4.3: a helper run in-tool has no
+        -- loop driver of its own to settle its run's hold; the call does.
+        let settleChildRun = Budget.getBudgetEnv >>= mapM_ (\env -> Budget.endRun env (AgentFactory.budgetSessionKey subcallBaseConvId) "idle")
         -- Extract OS integration fields from context (same as before Phase
         -- 5 split this branch out of the unconditional path).
         let mWorld = Ctx.ctxWorld ctx
@@ -696,7 +740,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                 mWorld
                 mEmit
                 (Ctx.ctxProgressCallback ctx)
-                `finally` unregister
+                `finally` (unregister >> settleChildRun)
 
         -- Return the result
         pure $ Text.encodeUtf8 result
@@ -729,7 +773,8 @@ runSubAgentWithEventEmission baseConvId session0 agent mWorld mEmit mReportProgr
     let emitProgress sess = forM_ mReportProgress ($ subAgentProgress sess)
 
     -- Wrap the agent's step function to emit progress after each step
-    let agentWithProgress = wrapAgentWithProgress emitProgress agent
+    latest <- newIORef session0
+    let agentWithProgress = wrapAgentWithProgress (\sess -> writeIORef latest sess >> emitProgress sess) agent
 
     result <-
         catch
@@ -747,8 +792,18 @@ runSubAgentWithEventEmission baseConvId session0 agent mWorld mEmit mReportProgr
                 case fromException e of
                     Just (_ :: SomeAsyncException) -> throwIO e
                     Nothing -> pure ()
-                let errMsg = Text.pack $ displayException (e :: SomeException)
-                pure $ Left errMsg
+                case fromException e of
+                    -- @todos/buckette-integration.md@ §7.1: a helper stopped
+                    -- by its share answers with what it produced.
+                    Just (Budget.BudgetRefused refusal) -> do
+                        sess <- readIORef latest
+                        let produced = case sess.turns of
+                                (LlmTurn llm _ : _) -> fromMaybe "" llm.llmResponse.responseText
+                                _ -> ""
+                        pure $ Right (Delegation.stoppedCallText refusal produced)
+                    Nothing -> do
+                        let errMsg = Text.pack $ displayException (e :: SomeException)
+                        pure $ Left errMsg
             )
 
     -- Emit completion or failure through 'ctxEmit', and update the OS

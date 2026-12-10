@@ -1187,6 +1187,8 @@ data SystemToolCapability
     | -- | The session's sandbox: its status, or a snapshot with a label
       -- (@todos/session-sandbox.md@ §10)
       SystemToolSandbox
+    | -- | The session's budget, amounts only (@todos/buckette-integration.md@ §9)
+      SystemToolBudget
     deriving (Show, Ord, Eq, Generic)
 
 -- | Serialize SystemToolCapability as kebab-case strings.
@@ -1217,6 +1219,7 @@ instance ToJSON SystemToolCapability where
     toJSON SystemToolUnwatchSession = Aeson.String "unwatch-session"
     toJSON SystemToolCompact = Aeson.String "compact"
     toJSON SystemToolSandbox = Aeson.String "sandbox"
+    toJSON SystemToolBudget = Aeson.String "budget"
 
 -- | Parse SystemToolCapability from kebab-case strings.
 instance FromJSON SystemToolCapability where
@@ -1248,7 +1251,8 @@ instance FromJSON SystemToolCapability where
             "unwatch-session" -> return SystemToolUnwatchSession
             "compact" -> return SystemToolCompact
             "sandbox" -> return SystemToolSandbox
-            other -> fail $ "Invalid SystemToolCapability: " ++ Text.unpack other ++ ". Expected one of: date, operating-system, env-vars, running-user, hostname, working-directory, process-info, uptime, attach-file, list-sessions, search-sessions, read-session, get-session-stats, list-directory, execute-command, get-tool-call-status, list-running-tool-calls, cancel-tool-call, wait, send-message, send-to-tool-call, spawn-session, watch-session, unwatch-session, compact, sandbox."
+            "budget" -> return SystemToolBudget
+            other -> fail $ "Invalid SystemToolCapability: " ++ Text.unpack other ++ ". Expected one of: date, operating-system, env-vars, running-user, hostname, working-directory, process-info, uptime, attach-file, list-sessions, search-sessions, read-session, get-session-stats, list-directory, execute-command, get-tool-call-status, list-running-tool-calls, cancel-tool-call, wait, send-message, send-to-tool-call, spawn-session, watch-session, unwatch-session, compact, sandbox, budget."
 
 {- | Scope of accessible sessions for session introspection capabilities.
 

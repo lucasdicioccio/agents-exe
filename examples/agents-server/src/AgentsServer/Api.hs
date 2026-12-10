@@ -1074,7 +1074,9 @@ loadSession env sid =
 loadView :: ServerEnv -> SessionId -> IO Aeson.Value
 loadView env sid = do
     (sess, meta) <- loadSession env sid
-    pure $ withFields (Aeson.toJSON meta) ["session" .= sess, "pending" .= pendingDeferredCalls sess]
+    -- @todos/buckette-integration.md@ §9: the session's budget, with buckette.
+    budget <- sessionBudgetJSON sid
+    pure $ withFields (Aeson.toJSON meta) (["session" .= sess, "pending" .= pendingDeferredCalls sess] <> maybe [] (\b -> ["budget" .= b]) budget)
 
 withFields :: Aeson.Value -> [Aeson.Pair] -> Aeson.Value
 withFields (Aeson.Object o) pairs = Aeson.Object (o <> KeyMap.fromList pairs)

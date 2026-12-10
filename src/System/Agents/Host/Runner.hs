@@ -41,6 +41,7 @@ module System.Agents.Host.Runner (
     RunnerConfig (..),
     defaultRunnerConfig,
     newSessionRunnerWith,
+    sessionBudgetJSON,
     createSession,
     createSessionAs,
     createSessionAsWithParent,
@@ -144,6 +145,8 @@ import System.Agents.AgentFactory (AgentDeps (..), AgentRole (..), budgetSession
 import System.Agents.Budget.Run (BudgetRefused (..), getBudgetEnv)
 import qualified System.Agents.Budget.Run as Budget
 import System.Agents.Budget.Ledger (etaSeconds)
+import qualified System.Agents.Budget.Delegation as Delegation
+import System.Agents.Budget.Trace (BudgetTrace (..), budgetTraceEvent)
 import System.Agents.Budget.Types (RefusalAction (..), refusalActionText)
 import System.Agents.AgentTree (OSAgentNode (..), releaseAgentNode)
 import qualified System.Agents.Tools.Bindings as Bindings
@@ -399,12 +402,41 @@ newSessionRunnerWith config host = do
             forever $ do
                 threadDelay 2_000_000
                 guarded runner (void (sandboxIdleTick runner))
-    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (background <> sandboxLoop) stopListening
+    -- @todos/buckette-integration.md@ §9 (slice 13): the budget's traces of
+    -- this runner's sessions are their budget.* events too.
+    unsink <- Budget.registerBudgetSink $ \t -> do
+        mRunner <- atomically (tryReadTMVar self)
+        for_ mRunner (`budgetEventOf` t)
+    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (background <> sandboxLoop) (stopListening >> unsink)
     atomically $ putTMVar self runner
     for_ host.hostSandbox $ \mgr ->
         Sandbox.setSandboxEmitter mgr $ \ev -> emit runner ev.sevSession (SandboxChanged ev.sevKind ev.sevFields)
     setStoredNodeRetirement host (retireWhenUnused runner)
     pure runner
+
+{- | A budget trace about one of this runner's live sessions, as its
+@budget.*@ event (§9). A refusal that stops a run is already its
+@budget.refused@ event ('budgetStopRun'); other traces carry their own
+name and fields.
+-}
+budgetEventOf :: SessionRunner -> BudgetTrace -> IO ()
+budgetEventOf runner t = case Aeson.toJSON t of
+    Aeson.Object o
+        | not (isRunRefusal t)
+        , Just (Aeson.String s) <- KeyMap.lookup "session" o
+        , Just u <- UUID.fromText s -> do
+            let sid = SessionId u
+            alive <- lookupLive runner sid
+            for_ alive $ \_ ->
+                emit runner sid $
+                    BudgetEvent
+                        (fromMaybe (budgetTraceEvent t) (Text.stripPrefix "budget." (budgetTraceEvent t)))
+                        (KeyMap.filterWithKey (\k _ -> k `notElem` ["event", "session"]) o)
+    _ -> pure ()
+  where
+    isRunRefusal = \case
+        BudgetRefusal{} -> True
+        _ -> False
 
 {- | Release a node an edit took out of service (its MCP servers stop) once no
 live session runs an agent built from it. A session that has not been evicted
@@ -914,6 +946,7 @@ newAgent runner live owner sessionTools relation node = do
                 owner
                 deps0
                     { adLiveParams = readTVarIO live.lsParams
+                    , adBudgetOwner = owner
                     , adSessionTools =
                         map (registerDeclaredTool sessionToolboxName) sessionTools
                             -- @todos/helper-call-modes.md@ §4.3: a detached
@@ -1008,6 +1041,9 @@ serverRunSubagent runner rootNode parentSid slug narrowing prompt = do
                     -- session only.
                     node <- narrowedNode declared narrowing.snHere
                     sid <- newSessionId
+                    -- @todos/buckette-integration.md@ §7: the share the call
+                    -- took is the child's, before the child runs.
+                    Delegation.claimToken narrowing.snBudget (budgetKey sid)
                     let text
                             | detached = Helpers.detachedHelperHeader sid parentSid parentAgent <> prompt
                             | otherwise = prompt
@@ -1085,6 +1121,12 @@ waitForChild runner sid = go `onException` void (cancelRun runner sid)
             Right (meta, active)
                 | active -> go
                 | meta.smStatus == StatusFailed -> pure $ Left (fromMaybe "sub-agent failed" meta.smStatusDetail)
+                -- @todos/buckette-integration.md@ §7.1: stopped by its share
+                -- (or its own budget), it answers with what it produced.
+                | meta.smStatus == StatusPaused
+                , Just detail <- meta.smStatusDetail
+                , "budget_" `Text.isPrefixOf` detail ->
+                    Right . (\produced -> "sub-agent stopped: " <> detail <> (if Text.null (Text.strip produced) then "" else "\n\n" <> produced)) <$> finalText runner sid
                 | otherwise -> Right <$> finalText runner sid
 
 -- | The text of a session's most recent 'LlmTurn', or empty if it has none yet.
@@ -2341,6 +2383,13 @@ failRun runner live reason = do
 -- | The key of a session's run in the budget's table of open runs.
 budgetKey :: SessionId -> Text
 budgetKey = budgetSessionKey . sessionIdToConversationId
+
+{- | A session's @budget@ object for its JSON (@todos/buckette-integration.md@
+§9): class, held and used per dimension, the share its caller gave it, the
+last refusal. 'Nothing' without buckette or when it has none of those.
+-}
+sessionBudgetJSON :: SessionId -> IO (Maybe Aeson.Value)
+sessionBudgetJSON sid = getBudgetEnv >>= maybe (pure Nothing) (\env -> Budget.sessionBudgetView env True (budgetKey sid))
 
 {- | Settle the session's run hold, however the run ended (§4.3). Nothing
 happens without buckette, or for a session that holds nothing.

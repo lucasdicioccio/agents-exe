@@ -59,6 +59,7 @@ import Prod.Tracer (Tracer, contramap)
 import System.Agents.AgentTree (LoadedApiKeys, OSAgentNode (..))
 import System.Agents.Base (ConversationId)
 import qualified System.Agents.Base as Base
+import qualified System.Agents.Budget.Delegation as Delegation
 import qualified System.Agents.Budget.Run as Budget
 import qualified System.Agents.Budget.Tools as BudgetTools
 import System.Agents.Combinators.ProgressiveDisclosure (agentEvaluateActiveTools, toolRegistrationToSystemTool)
@@ -145,6 +146,10 @@ data AgentDeps = AgentDeps
     deferred like any declared tool's ('forcedDeferrals'). A tool here whose
     name the node's own tools already have is left out. Empty by default.
     -}
+    , adBudgetOwner :: Maybe Text.Text
+    {- ^ The owner of the session these agents run for (@agents-server@): its
+    @--owner-budget@ bucket and class (@todos/buckette-integration.md@ §2.3).
+    -}
     }
 
 -- | Dependencies that store nothing.
@@ -160,6 +165,7 @@ defaultAgentDeps keys =
         , adToolIsolation = Nothing
         , adLiveParams = pure mempty
         , adSessionTools = []
+        , adBudgetOwner = Nothing
         }
 
 -- | Dependencies that store sessions as files, as the CLI and TUI do.
@@ -210,8 +216,8 @@ buildAgent tracer deps role convId node = do
     completeF <- case deps.adCompletion of
         Just mkCompletion -> pure (mkCompletion node)
         Nothing -> openAICompletion tracer deps.adApiKeys deps.adOnTextDelta agentCfg
-    budgetedF <- withAgentBudget agentCfg resolvedParams convId completeF
-    toolBudget <- agentToolBudget agentCfg resolvedParams
+    budgetedF <- withAgentBudget deps.adBudgetOwner agentCfg resolvedParams convId completeF
+    toolBudget <- agentToolBudget deps.adBudgetOwner agentCfg resolvedParams
     let (callStack, parent) = case role of
             RootAgent -> ([CallStackEntry "root" convId 0], Nothing)
             SubAgent parentConv stack -> (stack, Just parentConv)
@@ -305,28 +311,48 @@ budgetSessionKey convId = let SessionId u = conversationIdToSessionId convId in 
 
 {- | The agent's @complete@ under its @budget@
 (@todos/buckette-integration.md@ §3, §4), when it has one and the process
-has buckette configured. An agent without a budget, or a process started
-with @--no-budget@, gets its @complete@ unchanged. The bucket is resolved
-here (a @budget.bucket.param@ from the agent's parameters); one that cannot
-be resolved fails every completion with the reason, rather than running
-the agent unbudgeted.
+has buckette configured. A process without buckette, or started with
+@--no-budget@, gives every agent its @complete@ unchanged. The bucket is
+resolved here (a @budget.bucket.param@ from the agent's parameters); one
+that cannot be resolved fails every completion with the reason, rather than
+running the agent unbudgeted.
+
+With buckette, every agent also looks, at each completion, for a share its
+caller gave its session (§7, "System.Agents.Budget.Delegation"): a helper
+spends that share whatever its own @budget@ says, and one without a
+@budget@ is held to it all the same (D7). An agent without a @budget@ that
+takes over a session by a tail call spends from the run it continues.
 -}
 withAgentBudget ::
+    Maybe Text.Text ->
     Base.Agent ->
     Params ->
     ConversationId ->
     (LlmCompletion -> IO (LlmResponse, [LlmToolCall])) ->
     IO (LlmCompletion -> IO (LlmResponse, [LlmToolCall]))
-withAgentBudget agentCfg params convId completeF = case Base.budget agentCfg of
-    Nothing -> pure completeF
-    Just cfg ->
-        Budget.getBudgetSetting >>= \case
-            Budget.BudgetOn env ->
-                case Budget.resolveAgentBudget env (Base.slug agentCfg) (Base.modelName agentCfg) paramText cfg of
-                    Right ab -> pure (Budget.budgetComplete env ab sid completeF)
+withAgentBudget owner agentCfg params convId completeF =
+    Budget.getBudgetSetting >>= \case
+        Budget.BudgetOn env -> do
+            own <- case Base.budget agentCfg of
+                Nothing -> pure (continuedRun env)
+                Just cfg -> case Budget.resolveAgentBudgetFor env owner slug model paramText cfg of
+                    Right ab -> do
+                        Budget.registerSessionBudget env sid ab
+                        pure (Budget.budgetComplete env ab sid completeF)
                     Left err -> pure (\_ -> ioError (userError (Text.unpack err)))
-            _ -> pure completeF
+            pure (Delegation.shareAwareComplete env sid slug model own completeF)
+        _ -> pure completeF
   where
+    slug = Base.slug agentCfg
+    model = Base.modelName agentCfg
+    -- D7 and tail calls: the run this session holds goes on under the budget
+    -- it was taken with; once it ends, an agent without a budget spends nothing.
+    continuedRun env completion = do
+        held <- Budget.openRun env sid
+        previous <- Budget.sessionBudget env sid
+        case (held, previous) of
+            (Just _, Just ab) -> Budget.budgetComplete env ab{Budget.abSlug = slug, Budget.abModel = model} sid completeF completion
+            _ -> completeF completion
     sid = budgetSessionKey convId
     paramText p = case Map.lookup p params of
         Just pv | Aeson.String t <- pv.pvValue -> Just t
@@ -338,13 +364,13 @@ tool budget code runs. A bucket that cannot be resolved leaves tool calls
 unbudgeted: every completion of the agent fails with the reason anyway
 ('withAgentBudget').
 -}
-agentToolBudget :: Base.Agent -> Params -> IO (Maybe (Budget.BudgetEnv, Budget.AgentBudget))
-agentToolBudget agentCfg params = case Base.budget agentCfg of
+agentToolBudget :: Maybe Text.Text -> Base.Agent -> Params -> IO (Maybe (Budget.BudgetEnv, Budget.AgentBudget))
+agentToolBudget owner agentCfg params = case Base.budget agentCfg of
     Nothing -> pure Nothing
     Just cfg ->
         Budget.getBudgetSetting >>= \case
             Budget.BudgetOn env ->
-                pure $ either (const Nothing) (\ab -> Just (env, ab)) (Budget.resolveAgentBudget env (Base.slug agentCfg) (Base.modelName agentCfg) paramText cfg)
+                pure $ either (const Nothing) (\ab -> Just (env, ab)) (Budget.resolveAgentBudgetFor env owner (Base.slug agentCfg) (Base.modelName agentCfg) paramText cfg)
             _ -> pure Nothing
   where
     paramText p = case Map.lookup p params of

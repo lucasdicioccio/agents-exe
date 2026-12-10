@@ -96,6 +96,7 @@ import qualified Data.Text.Encoding as Text
 import Prod.Tracer (Tracer, contramap)
 import qualified Prod.Tracer as Prod
 import System.Agents.Base (
+    ConversationId (..),
     DeclaredToolSpec (..),
     DeclaredToolboxDescription (..),
     DeveloperToolCapability (..),
@@ -130,6 +131,8 @@ import System.Agents.Tools.ScriptProcess (ProcessInput (..), ProcessMode (..), S
 import qualified System.Agents.Tools.ScriptService as Service
 import System.Agents.Tools.ScriptTypes (scriptBackgroundOf, scriptProcessOf)
 import System.Agents.Tools.Context (ToolCall, ToolExecutionContext)
+import qualified System.Agents.Budget.Run as Budget
+import qualified Data.UUID as UUID
 import System.Agents.Budget.Types (ResourceDecl, validateResources)
 import System.Agents.Tools.ResourceReport (ResourceReporter (..), mcpResourcesKey, mcpResultResources)
 import qualified System.Agents.Tools.Context as Context
@@ -1697,6 +1700,7 @@ capabilityToText SystemToolWatchSession = "watch-session"
 capabilityToText SystemToolUnwatchSession = "unwatch-session"
 capabilityToText SystemToolCompact = "compact"
 capabilityToText SystemToolSandbox = "sandbox"
+capabilityToText SystemToolBudget = "budget"
 
 {- | Register all tools from a System toolbox.
 
@@ -2536,6 +2540,8 @@ systemTool box =
                                                             then handleCompact ctx v
                                                           else if cap == "sandbox"
                                                             then handleSandbox ctx v
+                                                          else if cap == "budget"
+                                                            then handleBudget ctx
                                                             else if cap == "list-sessions"
                                                                 then handleListSessions tracer ctx
                                                                 else do
@@ -2668,6 +2674,19 @@ systemTool box =
                     Right requestId ->
                         pure $ SystemToolResult call $ SystemTools.QueryResult "compact" (TailCall.compactResult requestId) 0
             _ -> pure $ SystemToolError call (SystemTools.SystemInfoError "compact needs a non-empty \"summary\"")
+
+    -- Handle the budget capability (todos/buckette-integration.md §9): what
+    -- the session's run, or the share its caller gave it, may still use.
+    -- Amounts only: no bucket, no class, nothing about the key.
+    handleBudget :: ToolExecutionContext -> IO (CallResult ())
+    handleBudget ctx = do
+        mEnv <- Budget.getBudgetEnv
+        view <- case mEnv of
+            Nothing -> pure Nothing
+            Just env -> do
+                let ConversationId u = ctx.ctxConversationId
+                Budget.sessionBudgetView env False (UUID.toText u)
+        pure $ SystemToolResult call $ SystemTools.QueryResult "budget" (Maybe.fromMaybe (Aeson.object ["budgeted" Aeson..= False]) view) 0
 
     -- Handle the sandbox capability (todos/session-sandbox.md §10): the
     -- session's sandbox status, or a snapshot with a label.
