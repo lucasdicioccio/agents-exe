@@ -70,6 +70,7 @@ module System.Agents.Host.Runner (
     serverWatchSession,
     serverUnwatchSession,
     getSession,
+    renameSession,
     listSessions,
     listAgents,
     getAgent,
@@ -3096,6 +3097,30 @@ sessionOwner runner = go []
 getSession :: SessionRunner -> SessionId -> IO (Maybe (Session, SessionMeta))
 getSession runner sid = runner.srHost.hostBackend.sbLoadMeta sid
 
+{- | Name a session, or clear its name with 'Nothing' (the caller normalizes
+it, see 'System.Agents.SessionStore.normalizeSessionName'). Works while a
+run is active: the name is no part of the session's version. Refused on an
+archive, which is read-only. Subscribers get a 'SessionUpdated' with the new
+name; answers the session's metadata.
+-}
+renameSession :: SessionRunner -> SessionId -> Maybe Text -> IO (Either RunnerError SessionMeta)
+renameSession runner sid newName =
+    getSession runner sid >>= \case
+        Nothing -> pure $ Left $ UnknownSession sid
+        Just (_, meta) | meta.smRelation == Just RelationArchive -> pure $ Left $ SessionArchived sid
+        Just _ -> do
+            renamed <- runner.srHost.hostBackend.sbRename sid newName
+            loaded <- if renamed then getSession runner sid else pure Nothing
+            case loaded of
+                Nothing -> pure $ Left $ UnknownSession sid
+                Just (sess, meta) -> do
+                    -- A live session's cached copy carries the name too.
+                    mLive <- lookupLive runner sid
+                    for_ mLive $ \live -> atomically $ modifyTVar' live.lsLatest (fmap (fmap (\m -> m{smName = meta.smName})))
+                    owner <- fromMaybe meta.smOwner <$> sessionOwner runner sid
+                    emitOwned runner sid owner $ SessionUpdated meta (headTurn sess)
+                    pure $ Right meta
+
 {- | Metadata of matching sessions, most recently updated first (G6,
 @todos/os-as-standalone-server.md@): 'sbQuery' on the runner's backend,
 with each result's metadata replaced by this process's own live, cached
@@ -3118,7 +3143,8 @@ listSessions runner query = do
                 -- Only while it runs here: an idle session's cached copy may
                 -- be behind what another process stored since.
                 active <- readTVarIO live.lsRun
-                if isJust active then maybe meta snd <$> readTVarIO live.lsLatest else pure meta
+                -- The name is the stored one: a rename does not go through the cache.
+                if isJust active then maybe meta ((\m -> m{smName = meta.smName}) . snd) <$> readTVarIO live.lsLatest else pure meta
 
 {- | Every root agent this host knows, as an 'AgentDescriptor' (G6, the
 "agent details" gap row: model, system prompt, tool activation, helpers --

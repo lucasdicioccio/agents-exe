@@ -111,6 +111,7 @@ main = do
                         [ testCase "migrations run once" (migrationsTest baseUrl)
                         , testCase "compare-and-store, labels, and conflicts" (casTest baseUrl)
                         , testCase "queries filter, order, and limit" (queryTest baseUrl)
+                        , testCase "a session's name is set by a rename only, kept by writes, and cleared" (renameTest baseUrl)
                         , testCase "a database from before gets the relation columns; old rows read as before" (relationMigrationTest baseUrl)
                         , testCase "a detached helper: its report wakes the idle parent, on Postgres" (detachedHelperTest baseUrl)
                         , testCase "concurrent compare-and-stores: exactly one wins" (concurrentCasTest baseUrl)
@@ -136,7 +137,33 @@ migrationsTest baseUrl = withDatabase baseUrl $ \url -> do
     withPostgresStores url $ \_ -> pure ()
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT component, version FROM schema_migrations ORDER BY component, version" :: IO [(Text, Int)]
-        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("session_sandboxes", 1), ("session_watches", 1)]
+        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("session_sandboxes", 1), ("session_watches", 1)]
+
+renameTest :: String -> Assertion
+renameTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do
+    let backend = stores.hsSessions
+    sid <- newSessionId
+    sess <- newSessionFromPrompt sid (SystemPrompt "sys") [] (UserQuery "hello" [])
+    now <- getCurrentTime
+    m1 <- expectRight =<< backend.sbCompareAndStore (freshSessionMeta sid now) sess
+    m1.smName @?= Nothing
+    renamed <- backend.sbRename sid (Just "release notes")
+    renamed @?= True
+    Just (_, named) <- backend.sbLoadMeta sid
+    (named.smName, named.smVersion, named.smUpdatedAt) @?= (Just "release notes", m1.smVersion, m1.smUpdatedAt)
+    -- a writer holding a copy from before the rename keeps it, and reads it back
+    m2 <- expectRight =<< backend.sbCompareAndStore m1{smStatus = StatusRunning} sess
+    m2.smName @?= Just "release notes"
+    backend.sbStore sid sess
+    listed <- backend.sbQuery allSessionsQuery
+    map (.smName) listed @?= [Just "release notes"]
+    cleared <- backend.sbRename sid Nothing
+    cleared @?= True
+    Just (_, unnamed) <- backend.sbLoadMeta sid
+    unnamed.smName @?= Nothing
+    other <- newSessionId
+    missing <- backend.sbRename other (Just "nobody")
+    missing @?= False
 
 casTest :: String -> Assertion
 casTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do
@@ -241,7 +268,7 @@ relationMigrationTest baseUrl = withDatabase baseUrl $ \url -> do
         (map (.smSessionId) <$> backend.sbQuery allSessionsQuery{sqRelation = Just RelationCall}) >>= (@?= [childSid])
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT version FROM schema_migrations WHERE component = 'sessions' ORDER BY version" :: IO [Only Int]
-        map fromOnly rows @?= [1, 2, 3, 4, 5, 6]
+        map fromOnly rows @?= [1, 2, 3, 4, 5, 6, 7]
   where
     jsonText :: Aeson.Value -> Text
     jsonText (Aeson.String t) = t

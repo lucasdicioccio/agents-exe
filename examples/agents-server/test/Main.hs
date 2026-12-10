@@ -102,6 +102,8 @@ main =
             , testCase "session tools: declared on create, deferred, kept across a restart, inherited by fork" sessionToolsTest
             , testCase "POST /v1/sessions/:id/fork forks whole, at a turn, with a new agent, and refuses bad input" forkRouteTest
             , testCase "POST /v1/sessions/:id/continue: a new frame in place, the archive hidden, read-only and forkable" continueRouteTest
+            , testCase "named sessions: named on create, renamed and cleared, kept by runs, refused when invalid" renameRouteTest
+            , testCase "named sessions: only the owner renames, never a session token, never an archive" renameAuthTest
             ]
 
 -------------------------------------------------------------------------------
@@ -596,6 +598,103 @@ continueRouteTest = withServer "{}" mockCompletion $ \srv -> do
     deleted @?= 200
     (gone, _) <- call srv "GET" ("/v1/sessions/" <> archive) Nothing
     gone @?= 404
+
+{- | Named sessions: a name given at creation (trimmed), shown by reads and
+listings, changed and cleared with @PUT .../name@ without touching the
+version, kept by a run that writes the session afterwards, announced to the
+feed, and refused when too long or with a control character.
+-}
+renameRouteTest :: Assertion
+renameRouteTest = withServer deferAll (firstThen [remoteCall "call_1"]) $ \srv -> do
+    (created, view) <- call srv "POST" "/v1/sessions?wait=true" (Just (Aeson.object ["agent" .= ("server-test" :: Text), "prompt" .= ("fetch it" :: Text), "name" .= ("  first try  " :: Text)]))
+    (created, field "name" view, field "status" view) @?= (201, "first try", "waiting_external")
+    let sid = textField "session_id" view
+        path = "/v1/sessions/" <> sid <> "/name"
+        rename v = call srv "PUT" path (Just (Aeson.object ["name" .= v]))
+        nameOf = do
+            (_, got) <- call srv "GET" ("/v1/sessions/" <> sid) Nothing
+            pure (field "name" got, field "version" got)
+    (_, listed) <- call srv "GET" "/v1/sessions" Nothing
+    map (field "name") (arrayField "sessions" listed) @?= ["first try"]
+    -- A rename answers the metadata, is announced, and keeps the version.
+    (_, before) <- call srv "GET" ("/v1/sessions/" <> sid) Nothing
+    withEventsAt srv "/v1/events" $ \next -> do
+        (renamed, meta) <- rename ("release notes" :: Text)
+        (renamed, field "name" meta, field "session_id" meta) @?= (200, "release notes", Aeson.String sid)
+        let untilNamed (n :: Int) = do
+                (kind, ev) <- next
+                if kind == "session.updated" && field "name" ev == "release notes" || n <= 0
+                    then pure (kind, field "name" ev)
+                    else untilNamed (n - 1)
+        untilNamed 20 >>= (@?= ("session.updated", "release notes"))
+    nameOf >>= (@?= ("release notes", field "version" before))
+    -- The run that completes the deferred call keeps it.
+    token <- case arrayField "pending" view of
+        [c] -> pure (textField "continuation_token" c)
+        other -> assertFailure ("expected one pending call, got " <> show other)
+    (done, final) <- call srv "POST" ("/v1/continuations/" <> token <> "?wait=true") (Just (Aeson.object ["result" .= ("42" :: Text)]))
+    (done, field "status" final, field "name" final) @?= (200, "idle", "release notes")
+    -- Invalid names are refused, and change nothing.
+    forM_ [Aeson.String (Text.replicate 121 "x"), Aeson.String "two\nlines", Aeson.Number 3] $ \bad -> do
+        (status, err) <- rename bad
+        (bad, status, field "error" err) @?= (bad, if bad == Aeson.Number 3 then 400 else 422, if bad == Aeson.Number 3 then "bad_request" else "invalid_name")
+    (noName, noNameErr) <- call srv "PUT" path (Just (Aeson.object []))
+    (noName, field "error" noNameErr) @?= (400, "bad_request")
+    fst <$> nameOf >>= (@?= "release notes")
+    -- 120 characters are fine; null and blank clear it.
+    (long, longMeta) <- rename (Text.replicate 120 "y")
+    (long, field "name" longMeta) @?= (200, Aeson.String (Text.replicate 120 "y"))
+    (cleared, clearedMeta) <- rename Aeson.Null
+    (cleared, field "name" clearedMeta) @?= (200, Aeson.Null)
+    _ <- rename ("again" :: Text)
+    (blank, blankMeta) <- rename ("   " :: Text)
+    (blank, field "name" blankMeta) @?= (200, Aeson.Null)
+    -- A name on creation is checked too; a fork starts unnamed.
+    (badCreate, badCreateErr) <- call srv "POST" "/v1/sessions" (Just (Aeson.object ["agent" .= ("server-test" :: Text), "name" .= ("a\tb" :: Text)]))
+    (badCreate, field "error" badCreateErr) @?= (422, "invalid_name")
+    _ <- rename ("source" :: Text)
+    (forked, fork) <- call srv "POST" ("/v1/sessions/" <> sid <> "/fork") (Just (Aeson.object []))
+    (forked, field "name" fork) @?= (201, Aeson.Null)
+    -- An unknown session.
+    (missing, missingErr) <- call srv "PUT" "/v1/sessions/00000000-0000-0000-0000-000000000000/name" (Just (Aeson.object ["name" .= ("x" :: Text)]))
+    (missing, field "error" missingErr) @?= (404, "unknown_session")
+
+{- | Renaming is a session write: another owner gets the same 404 as for any
+of the session's paths, a session token holder a 403, and an archive (which
+is read-only) a 409.
+-}
+renameAuthTest :: Assertion
+renameAuthTest = do
+    let tokens = authTokensFromList [("alice-token", "alice"), ("bob-token", "bob")]
+        obj = Aeson.object
+    withServerAuth (Just tokens) "{}" mockCompletion $ \anonymous -> do
+        let alice = anonymous{srvToken = Just "alice-token"}
+            bob = anonymous{srvToken = Just "bob-token"}
+        (created, view) <- call alice "POST" "/v1/sessions?wait=true" (Just (obj ["agent" .= ("server-test" :: Text), "prompt" .= ("hi" :: Text), "session_token" .= True]))
+        created @?= 201
+        let sid = textField "session_id" view
+            path = "/v1/sessions/" <> sid
+            holder = anonymous{srvToken = Just (Text.encodeUtf8 (textField "session_token" view))}
+            body = Just (obj ["name" .= ("mine" :: Text)])
+        (byBob, bobErr) <- call bob "PUT" (path <> "/name") body
+        (byBob, field "error" bobErr) @?= (404, "unknown_session")
+        (byHolder, _) <- call holder "PUT" (path <> "/name") body
+        byHolder @?= 403
+        (byAlice, meta) <- call alice "PUT" (path <> "/name") body
+        (byAlice, field "name" meta) @?= (200, "mine")
+        -- The holder still reads it.
+        (_, seen) <- call holder "GET" path Nothing
+        field "name" seen @?= "mine"
+        -- An archive is read-only.
+        (continued, _) <- call alice "POST" (path <> "/continue") (Just (obj ["prompt" .= ("again" :: Text)]))
+        continued @?= 200
+        _ <- awaitStatus alice sid "idle"
+        (_, afterwards) <- call alice "GET" path Nothing
+        let archive = textField "continuedFrom" (field "session" afterwards)
+        (onArchive, archiveErr) <- call alice "PUT" ("/v1/sessions/" <> archive <> "/name") body
+        (onArchive, field "error" archiveErr) @?= (409, "archived")
+        -- The session keeps its name across the new frame.
+        field "name" afterwards @?= "mine"
 
 {- | Fork whole (default), fork at a turn (a prefix), an unknown turn index
 (404 unknown_turn), and an unknown agent slug (404 unknown_agent).
@@ -1359,6 +1458,7 @@ openApiTest = do
                 , "/v1/sessions/{id}/fork"
                 , "/v1/sessions/{id}/mail"
                 , "/v1/sessions/{id}/messages"
+                , "/v1/sessions/{id}/name"
                 , "/v1/sessions/{id}/params"
                 , "/v1/sessions/{id}/pause"
                 , "/v1/sessions/{id}/pending"
@@ -1380,6 +1480,8 @@ openApiTest = do
         expectFields "ForkBody" ["at_turn", "agent", "params"]
         expectFields "ContinueBody" ["agent", "prompt", "params", "compact"]
         expectFields "SetParamsBody" ["params"]
+        expectFields "RenameBody" ["name"]
+        expectFields "CreateSessionBody" ["name"]
         let known = case field "schemas" (field "components" doc) of
                 Aeson.Object o -> [Key.toText k | k <- KeyMap.keys o]
                 _ -> []
@@ -1478,6 +1580,14 @@ uiPageTest = do
             , "callPart('arguments'"
             , "o.state === 'Failed'"
             , "details.call pre{margin:0;padding:8px;max-height:24em;overflow:auto;"
+            , -- named sessions: the name wins over the agent wherever a session
+              -- is shown, and the title is renamed in place
+              "const sessionTitle = s => s.name || s.agent || 'session';"
+            , "id='title-edit'"
+            , "id='rename'"
+            , "'/v1/sessions/' + id + '/name', {method: 'PUT'"
+            , "JSON.stringify({name: name || null})"
+            , "body.readonly #rename"
             ]
         -- The script's statements are balanced: a cheap guard against a
         -- literal cut short in the Haskell source.

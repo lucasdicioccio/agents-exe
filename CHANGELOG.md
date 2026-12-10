@@ -9,6 +9,13 @@
 - Live, after a reload and in archives alike: results come from the session's turns (`userToolResponses`, or `trackedToolCalls` while calls are out), with no API change. Opened calls stay open, and a reader who scrolled up keeps their place, across the redraw each turn causes
 - See `documentation/agents-server.md` (Finding your way around)
 
+#### Named sessions
+- A session can carry a name a person gives it: `POST /v1/sessions` takes `name`, `PUT /v1/sessions/:id/name` `{"name": "..."}` sets or changes it, and `null` or a blank string clears it. Session metadata (reads, listings, `session.updated` events) carries `name` when there is one
+- Rules: trimmed; at most 120 characters; no control characters (`422 invalid_name`); not unique. A rename works during a run and changes neither `version` nor `updated_at`; a fork and an archive start unnamed; an archive cannot be renamed (`409 archived`); a session token holder cannot rename (`403`)
+- The serve web UI shows the name instead of the agent in the sidebar, the header and the history; clicking the title (or *Rename*) renames in place. The TUI's session list shows it, and `session-print` prints it when the file store's `meta.<uuid>.json` or the `agents-server.db` next to the file records one
+- Storage: a `name` column on `sessions` (SQLite migration 8, Postgres migration 7). Library: `SessionMeta.smName`, `SessionBackend.sbRename`, `normalizeSessionName`, `Runner.renameSession`, `SessionPrint.formatNamedSessionAsMarkdown`
+- See `documentation/agents-server.md` (Finding your way around, API reference)
+
 #### Session sandboxes (core delivery)
 - An agent file's `sessionSandbox` gives each session its own podman container whose life follows the session's: started at the first run (or at creation, or at the first tool call), stopped or snapshotted (`podman commit`) when idle, restored on the next run, kept across a compaction or a tail call with a snapshot recorded on the archive, branched by a fork (at the head, of a prefix, of an archive), shared by helper sessions, removed on delete. `snapshot.kind: memory` is refused at load
 - Bash tools (v1, v2 `oneshot`, `stream`, `service`) run inside through `podman exec`, in the sandbox's workdir, with only the variables their call sets; `AGENT_SANDBOX` and `AGENT_SANDBOX_WORKDIR` are added. `runtime.sandbox` is enforced by bwrap inside the container (the image provides it; a missing bwrap fails the run); `--sandbox landlock` fails such an agent's load

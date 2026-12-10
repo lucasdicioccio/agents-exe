@@ -48,6 +48,7 @@ tests =
         , migrationTests
         , fileBackendTests
         , catalogTests
+        , namedSessionTests
         , testCase "sub-agent sessions record their agent and parent" subAgentParentTest
         , testCase "an in-tool sub-agent is addressable by mail while it runs" subAgentMailboxTest
         ]
@@ -225,7 +226,7 @@ migrationTests =
             initializeSessionSchema conn
             initializeSessionSchema conn
             versions <- query_ conn "SELECT version FROM schema_migrations WHERE component = 'sessions' ORDER BY version" :: IO [Only Int]
-            map fromOnly versions @?= [1, 2, 3, 4, 5, 6, 7]
+            map fromOnly versions @?= [1, 2, 3, 4, 5, 6, 7, 8]
         ]
 
 -------------------------------------------------------------------------------
@@ -262,6 +263,84 @@ fileBackendTests =
                 result <- backend.sbCompareAndStore stale sess
                 assertBool "conflict" (isLeft result)
         ]
+
+-------------------------------------------------------------------------------
+-- Named sessions
+-------------------------------------------------------------------------------
+
+namedSessionTests :: TestTree
+namedSessionTests =
+    testGroup
+        "named sessions"
+        [ testCase "SQLite: a name is set, kept by every write, and cleared" $
+            sqliteBackend >>= renameContract
+        , testCase "file backend: a name is set, kept by every write, and cleared" $
+            withSystemTempDirectory "session-name" $ \dir -> mkFileSessionStore dir >>= renameContract
+        , testCase "composite: a rename goes to the primary backend" $ do
+            primary <- sqliteBackend
+            fallback <- sqliteBackend
+            renameContract (mkCompositeSessionStore [primary, fallback])
+        , testCase "a name is trimmed, at most 120 characters, without control characters; blank is unnamed" $ do
+            normalizeSessionName "  release notes  " @?= Right (Just "release notes")
+            normalizeSessionName "" @?= Right Nothing
+            normalizeSessionName "   " @?= Right Nothing
+            normalizeSessionName "caf\233 \128640" @?= Right (Just "caf\233 \128640")
+            normalizeSessionName (Text.replicate 120 "x") @?= Right (Just (Text.replicate 120 "x"))
+            assertBool "121 characters" (isLeft (normalizeSessionName (Text.replicate 121 "x")))
+            assertBool "a line break" (isLeft (normalizeSessionName "two\nlines"))
+            assertBool "a tab" (isLeft (normalizeSessionName "a\tb"))
+        , testCase "a name is serialized only when set, and read back" $ do
+            sid <- newSessionId
+            now <- getCurrentTime
+            let unnamed = freshSessionMeta sid now
+                named = unnamed{smName = Just "triage"}
+            KeyMap.member "name" (case Aeson.toJSON unnamed of Aeson.Object o -> o; _ -> KeyMap.empty) @?= False
+            (smName :: SessionMeta -> Maybe Text.Text) <$> Aeson.fromJSON (Aeson.toJSON named) @?= Aeson.Success (Just "triage")
+        , testCase "a database from before names is migrated, its sessions unnamed" $ do
+            conn <- open ":memory:"
+            initializeSessionSchema conn
+            backend <- mkSqliteSessionStore conn
+            sess <- readySession
+            backend.sbStore sess.sessionId sess
+            execute_ conn "ALTER TABLE sessions DROP COLUMN name"
+            execute_ conn "DELETE FROM schema_migrations WHERE component = 'sessions' AND version = 8"
+            again <- mkSqliteSessionStore conn
+            Just (_, meta) <- again.sbLoadMeta sess.sessionId
+            meta.smName @?= Nothing
+            ok <- again.sbRename sess.sessionId (Just "old one")
+            ok @?= True
+        ]
+  where
+    renameContract :: SessionBackend -> Assertion
+    renameContract backend = do
+        sess <- readySession
+        let sid = sess.sessionId
+        fresh <- freshMeta sid
+        Right stored <- backend.sbCompareAndStore fresh sess
+        stored.smName @?= Nothing
+        -- a rename changes neither the version nor the update time
+        ok <- backend.sbRename sid (Just "triage")
+        ok @?= True
+        Just (_, named) <- backend.sbLoadMeta sid
+        (named.smName, named.smVersion, named.smUpdatedAt) @?= (Just "triage", stored.smVersion, stored.smUpdatedAt)
+        -- a writer holding a copy from before the rename does not undo it,
+        -- and gets the stored name back
+        Right written <- backend.sbCompareAndStore stored{smStatus = StatusRunning} sess
+        (written.smName, written.smVersion) @?= (Just "triage", stored.smVersion + 1)
+        backend.sbStore sid sess
+        Just (_, kept) <- backend.sbLoadMeta sid
+        kept.smName @?= Just "triage"
+        listed <- backend.sbQuery allSessionsQuery
+        map (.smName) listed @?= [Just "triage"]
+        -- cleared
+        cleared <- backend.sbRename sid Nothing
+        cleared @?= True
+        Just (_, unnamed) <- backend.sbLoadMeta sid
+        unnamed.smName @?= Nothing
+        -- an unknown session is not renamed
+        other <- newSessionId
+        missing <- backend.sbRename other (Just "nobody")
+        missing @?= False
 
 -------------------------------------------------------------------------------
 -- Catalogs

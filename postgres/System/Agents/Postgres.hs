@@ -232,6 +232,11 @@ sessionMigrations =
             [ "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS relation TEXT"
             , "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS helper_call TEXT"
             ]
+    , -- Named sessions: a name a person gave the session, NULL when unnamed.
+      PgMigration 7 $
+        statements
+            [ "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS name TEXT"
+            ]
     ]
 
 continuationMigrations :: [PgMigration]
@@ -286,6 +291,13 @@ mkPostgresSessionStoreAs me pool = do
                 when (either (const False) (const True) result) $ stored c meta.smSessionId
                 pure result
             , sbQuery = \q -> with $ \c -> querySessions c q
+            , sbRename = \sid name -> with $ \c -> do
+                rows <-
+                    query c "UPDATE sessions SET name = ? WHERE session_id = ? RETURNING session_id" (name, sessionIdText sid) ::
+                        IO [Only Text]
+                -- Other processes re-read the session and tell their subscribers.
+                unless (null rows) $ stored c sid
+                pure (not (null rows))
             }
 
 sessionIdText :: SessionId -> Text
@@ -304,12 +316,12 @@ nowMicros = do
     pure t{utctDayTime = fromInteger (floor (utctDayTime t * 1000000)) / 1000000}
 
 metaColumns :: Query
-metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call"
+metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call, name"
 
-type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text)
+type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text) :. Only (Maybe Text)
 
 metaFromRow :: MetaRow -> Maybe SessionMeta
-metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall)) = do
+metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall) :. Only name) = do
     uuid <- UUID.fromText sid
     pure
         SessionMeta
@@ -327,6 +339,7 @@ metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, u
             , smTools = decodeSessionTools tools
             , smRelation = relation >>= parseSessionRelation
             , smHelperCall = helperCall >>= decodeHelperCall
+            , smName = name
             }
 
 storeLabelled :: Connection -> SessionLabels -> SessionId -> Session -> IO ()
@@ -391,7 +404,7 @@ compareAndStore conn meta sess = do
                     \ relation = excluded.relation,\
                     \ helper_call = excluded.helper_call\
                     \ WHERE sessions.version = 0\
-                    \ RETURNING version, created_at"
+                    \ RETURNING version, created_at, name"
                     ((sid, now) :. columns)
             else
                 query
@@ -401,11 +414,11 @@ compareAndStore conn meta sess = do
                     \ owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?, tools = ?,\
                     \ relation = ?, helper_call = ?\
                     \ WHERE session_id = ? AND version = ?\
-                    \ RETURNING version, created_at"
+                    \ RETURNING version, created_at, name"
                     (columns :. (sid, meta.smVersion))
     case rows of
-        [(version, created)] ->
-            pure $ Right meta{smVersion = version, smCreatedAt = created, smUpdatedAt = now}
+        [(version, created, name)] ->
+            pure $ Right meta{smVersion = version, smCreatedAt = created, smUpdatedAt = now, smName = name}
         _ -> do
             current <- query conn "SELECT version FROM sessions WHERE session_id = ?" (Only sid) :: IO [Only Int]
             pure $ Left $ VersionConflict meta.smSessionId meta.smVersion (maybe 0 fromOnly (listToMaybe current))

@@ -133,6 +133,14 @@ example of the API. Its session list follows `GET /v1/events` (see
 deleted or changed by any other client (another tab, an attached TUI, a
 script) show up without a reload.
 
+**Names.** A session is shown by its name when it has one, else by its
+agent: in the sidebar, the header, and the history. Click the title in the
+header (or *Rename* next to it) to name the open session in place: Enter or
+leaving the field saves, Escape cancels, and an empty name clears it. The page
+sends `PUT /v1/sessions/:id/name`, and every page following the session list
+updates on the `session.updated` event that follows. See
+[Naming a session](#naming-a-session) for the rules.
+
 **Lineage.** A session's children are drawn under it in the sidebar,
 indented: the helpers it called, and its [detached helpers](#detached-helpers),
 which carry a `detached` badge. Any of them opens like a session of your own;
@@ -422,6 +430,39 @@ While a run is active the result is queued for it, and `resume` is ignored:
 the run applies it either way.
 
 ---
+
+### Naming a session
+
+A session may carry a name, which the UIs show instead of its agent. Give it
+at creation (`POST /v1/sessions` `{"agent": "lead", "name": "release
+notes"}`), or set, change and clear it later:
+
+```bash
+curl -s -X PUT localhost:8080/v1/sessions/$SID/name \
+  -H 'Content-Type: application/json' -d '{"name": "release notes"}'
+curl -s -X PUT localhost:8080/v1/sessions/$SID/name \
+  -H 'Content-Type: application/json' -d '{"name": null}'
+```
+
+* The name is trimmed of surrounding white space. An empty (or blank) name,
+  or `null`, means unnamed; the metadata then has no `name` field.
+* At most 120 characters, and no control characters (line breaks, tabs):
+  `422 invalid_name` otherwise.
+* Names need not be unique: they are labels, the id is the identity.
+* A rename is allowed during a run. It changes neither the session's
+  `version` nor its `updated_at`, so it never conflicts with the run writing
+  the session and does not move it in a listing. It is announced as a
+  `session.updated` event carrying the new metadata.
+* It needs the same authorization as other writes to the session: its owner
+  (another owner gets `404`), never a session token (`403`). An archive is
+  read-only: `409 archived`.
+* A fork starts unnamed, and so does an archive; a session keeps its name
+  across a tail call, a continue or a compaction.
+
+The TUI's session list shows the name in place of `@agent`, and
+`agents-exe session-print` prints it (`**🏷 Name:**`) when the file store's
+`meta.<uuid>.json`, or the `agents-server.db` in the session file's
+directory, records one.
 
 ## Detached helpers
 
@@ -1004,8 +1045,9 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `GET /v1/agents/:slug` | | `200` agent (same shape) | 404 `unknown_agent` |
 | `PUT /v1/agents/:slug` | agent configuration | `201` (new) or `200` agent | 403 `agent_edits_disabled` / `forbidden`, 400 `agent_uses_files` / `agent_invalid_paths` / `unknown_helper` / `helper_cycle` / `agent_failed_to_load` / `bad_request`, 409 `agent_defined_by_file` |
 | `DELETE /v1/agents/:slug` | | `200 {deleted}` | 403, 404 `unknown_agent`, 409 `agent_defined_by_file` / `agent_in_use` |
-| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?}` | `201` session (with `session_token` once, when asked), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent), 400 `bad_request`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
+| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?, name?}` | `201` session (with `session_token` once, when asked), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent), 400 `bad_request`, 422 `invalid_name`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
 | `DELETE /v1/sessions/:id/token` | none | `200` session | 404; revokes the session's token, also during a run |
+| `PUT /v1/sessions/:id/name` | `{name}` (a string, or `null`) | `200` session metadata | 404, 400 `bad_request`, 422 `invalid_name`, 409 `archived`; see [Naming a session](#naming-a-session) |
 | `GET /v1/sessions?agent=&status=&parent=&limit=&before=` | | `200 {sessions, next_before}` | 400 `bad_request` |
 | `GET /v1/sessions/:id?wait=&timeout=` | | `200` session, or `202` when `wait` expired with a run still active | 404 `unknown_session` |
 | `POST /v1/sessions/:id/messages?wait=&timeout=` | `{prompt, media?, run?, params?, interrupt?}` | `202` or `200` session | 404, 409 `run_in_progress`, 409 `not_accepting_messages`, 422 `tools_fixed`, see [Parameters](#parameters) |

@@ -61,7 +61,7 @@ import System.Agents.Protocol (
  )
 import System.Agents.Session.Base (ContinuationToken (..), Priority (..), Session, SessionId (..), SessionStatus (..), UserToolResponse (..), parseSessionRelation, parseSessionStatus, pendingDeferredCalls)
 import System.Agents.Session.Wake (findSessionForToken)
-import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..), SessionSecurity (..), allSessionsQuery)
+import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..), SessionSecurity (..), allSessionsQuery, normalizeSessionName)
 import System.Agents.Tools.Params.Types (ParamName)
 
 data ServerEnv = ServerEnv
@@ -258,6 +258,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
     ("DELETE", ["v1", "sessions", sid]) -> withSession sid (deleteH env req)
     ("POST", ["v1", "sessions", sid, "messages"]) -> withSession sid (messagesH env req ParamsAllowed)
     ("DELETE", ["v1", "sessions", sid, "token"]) -> withSession sid (revokeTokenH env)
+    ("PUT", ["v1", "sessions", sid, "name"]) -> withSession sid (renameH env req)
     ("POST", ["v1", "sessions", sid, "resume"]) -> withSession sid (resumeH env req)
     ("POST", ["v1", "sessions", sid, "cancel"]) -> withSession sid (cancelH env)
     ("POST", ["v1", "sessions", sid, "cancel-attached"]) -> withSession sid (cancelAttachedH env)
@@ -291,6 +292,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
         ["v1", "agents"] -> True
         ["v1", "agents", _] -> True
         ["v1", "sessions"] -> True
+        ["v1", "sessions", _, "name"] -> True
         ["v1", "sessions", _] -> True
         ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "events", "params", "token", "sandbox"]
         ["v1", "sessions", _, "sandbox", action] -> action `elem` ["stop", "snapshot"]
@@ -522,7 +524,7 @@ createH :: ServerEnv -> Request -> Caller -> IO Response
 createH env req (Caller owner) = do
     w <- waitParams req
     body <- jsonBody req
-    (agent, msg, mode, params, parent, seal, wantToken, tools) <- parseBody body $ \o -> do
+    (agent, msg, mode, params, parent, seal, wantToken, tools, rawName) <- parseBody body $ \o -> do
         agent <- o .: "agent"
         msg <- optionalMessageFields o
         mode <- runField o
@@ -533,7 +535,9 @@ createH env req (Caller owner) = do
         -- Declared tools for this session only, on top of the agent's own;
         -- each entry is validated like a DeclaredToolbox tool.
         tools <- fromMaybe [] <$> o .:? "tools"
-        pure (agent, msg, mode, params, parent, seal, wantToken, tools)
+        rawName <- o .:? "name"
+        pure (agent, msg, mode, params, parent, seal, wantToken, tools, rawName)
+    name <- maybe (pure Nothing) sessionName rawName
     when (wantToken && isNothing env.envAuth) $
         badRequest "session_token needs authentication (--auth-tokens): without it every caller already has full access"
     -- The token is shown once, here; only its digest is stored.
@@ -544,6 +548,8 @@ createH env req (Caller owner) = do
     mapM_ (authorize env (Caller owner)) parent
     meta <- orThrow $ createSessionWithTools env.envRunner parent owner agent msg mode params (SessionSecurity seal (tokenDigest . Text.encodeUtf8 <$> minted)) tools
     let sid = meta.smSessionId
+    -- Named right after it is stored: a name is no part of its version.
+    mapM_ (\n -> orThrow (renameSession env.envRunner sid (Just n))) name
     view <- afterRun env w sid
     pure $
         responseLBS
@@ -553,6 +559,23 @@ createH env req (Caller owner) = do
   where
     withToken (Just token) (Aeson.Object o) = Aeson.Object (KeyMap.insert "session_token" (Aeson.String token) o)
     withToken _ v = v
+
+{- | @PUT /v1/sessions/:id/name@ @{"name": "..."}@: name the session, or
+clear its name with @null@ or an empty string. See 'sessionName' for what a
+name may be. Works while a run is active; @409 archived@ on an archive.
+Answers the session's metadata.
+-}
+renameH :: ServerEnv -> Request -> SessionId -> IO Response
+renameH env req sid = do
+    body <- jsonBody req
+    unless (KeyMap.member "name" body) $ badRequest "the body needs a name (a string, or null to clear it)"
+    rawName <- parseBody body (.:? "name")
+    name <- maybe (pure Nothing) sessionName rawName
+    json status200 <$> orThrow (renameSession env.envRunner sid name)
+
+-- | A session name as given, normalized: 422 @invalid_name@ when refused.
+sessionName :: Text -> IO (Maybe Text)
+sessionName raw = either (throwIO . ApiError status422 "invalid_name") pure (normalizeSessionName raw)
 
 listSessionsH :: ServerEnv -> Request -> Caller -> IO Response
 listSessionsH env req caller@(Caller owner) = do
