@@ -358,6 +358,40 @@ A tool with a `sandbox` also reports the configured `--sandbox` and the mechanis
 
 A capability's active backend is its first `ok` one, else its first `unverified` one. Exit codes with `--probe`: 1 when an agent file does not load, 2 when every file loads but a tool, or a required capability, has no active backend (`failed` or `skipped`), 0 otherwise. Only bash tools are probed.
 
+### Protocol v2: resources
+
+A v2 tool may say what a call uses, in its own names: `resources` in `describe`. agents-exe acts on it only for an agent with a `budget` on a process connected to buckette (`documentation/budgets.md`, Tools); everywhere else it is ignored. The tool knows nothing of buckets, classes or keys.
+
+```json
+{ "protocol": 2, "slug": "browse",
+  "resources": [
+    { "name": "wall_seconds",  "kind": "report",  "actual": "measured" },
+    { "name": "page_loads",    "kind": "consume", "amount": {"arg": "max_pages", "default": 1} },
+    { "name": "usd",           "kind": "reserve", "amount": 0.50, "actual": "reported",
+      "on_failure": "commit" },
+    { "name": "browser_slots", "kind": "hold",    "amount": 1 }
+  ] }
+```
+
+- `kind`: `report` (reported after the call), `reserve` (an upper bound held before, the actual committed after), `consume` (held, committed in full), `hold` (held, given back: a slot).
+
+- `amount`: a number, or `{"arg": NAME, "scale": K, "default": D}` from the call's arguments.
+
+- `actual`: `declared` (the amount, the default), `measured` by the runtime (`calls`, `wall_seconds`, `stdout_bytes`, `stdin_bytes` only) or `reported` by the tool.
+
+- `on_failure` (`reserve` only): `release` (default: a failed call costs nothing) or `commit`.
+
+
+A problem in `resources` (a negative amount, `measured` for another name, `on_failure` on another kind) makes the tool fail to load. `agents-exe describe-tool` shows the parsed list.
+
+**Reporting.** When a call has a `reported` resource, a `oneshot` tool is given `AGENT_RESOURCE_REPORT`, the path of a fresh file in a private directory. It writes one JSON object of amounts there before it exits:
+
+```bash
+echo '{"usd": 0.12, "page_loads": 3}' > "$AGENT_RESOURCE_REPORT"
+```
+
+Non-numeric and negative values are ignored. The file is read and removed once the call is over, whatever its outcome. It works under `runtime.sandbox` (its directory is writable) and inside a session sandbox (it is in the instance's `/tmp`). A `stream` or `service` tool adds `"resources": {...}` to its output events instead; amounts add up across events, and those of a `service` event after its call settled are reported as they come.
+
 ### Protocol v2: capabilities with ordered backends
 
 The same capability can be served by several tool binaries. An agent declares it in `bashToolboxes`, preferred backend first:

@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">agents-exe</title><id>https://lucasdicioccio.github.io/agents-exe/atom.xml</id><updated>2026-12-09T23:10:56Z</updated><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows.html</id><title type="text">Plan: Durable Workflows for agents-exe</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/durable-workflows.md"&gt;&lt;code&gt;todos/durable-workflows.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">agents-exe</title><id>https://lucasdicioccio.github.io/agents-exe/atom.xml</id><updated>2026-12-10T12:37:56Z</updated><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows.html</id><title type="text">Plan: Durable Workflows for agents-exe</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/durable-workflows.md"&gt;&lt;code&gt;todos/durable-workflows.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="plan-durable-workflows-for-agents-exe"&gt;Plan: Durable Workflows for agents-exe&lt;/h2&gt;
 &lt;p&gt;Status: implemented, Phases 1 to 8 (2026-09-08), see
 &lt;a href="/agents-exe/specs-durable-workflows.progress.html"&gt;&lt;code&gt;todos/durable-workflows.progress.md&lt;/code&gt;&lt;/a&gt;. This
@@ -363,7 +363,7 @@ A UUID is safer for external workers and database keys; an index is smaller and 
 &lt;/li&gt;
 &lt;/ol&gt;
 &lt;p&gt;This milestone delivers the requested primitives without yet building Docker runners or Postgres backends.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows.html" rel="alternate"/><summary type="text">Status: implemented, Phases 1 to 8 (2026-09-08), see</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-web-server-embedding.html</id><title type="text">Spec: embedding agents-exe in a web server</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/web-server-embedding.md"&gt;&lt;code&gt;todos/web-server-embedding.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows.html" rel="alternate"/><summary type="text">Status: implemented, Phases 1 to 8 (2026-09-08), see</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-web-server-embedding.html</id><title type="text">Spec: embedding agents-exe in a web server</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/web-server-embedding.md"&gt;&lt;code&gt;todos/web-server-embedding.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="spec-embedding-agents-exe-in-a-web-server"&gt;Spec: embedding agents-exe in a web server&lt;/h2&gt;
 &lt;p&gt;Status: implemented. Phases 1 to 13 and database agents with tools and
 helpers are done (2026-09-19 to 2026-10-03); what is left is under
@@ -1577,7 +1577,7 @@ It is plain HTML and JavaScript in one document, with no build step.
 &lt;li&gt;&lt;code&gt;documentation/durable-workflows-howto.md&lt;/code&gt;, &lt;code&gt;documentation/async-tool-calls.md&lt;/code&gt;, &lt;code&gt;documentation/sessions.md&lt;/code&gt;
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-web-server-embedding.html" rel="alternate"/><summary type="text">Status: implemented. Phases 1 to 13 and database agents with tools and</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs.html</id><title type="text">Specs</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="specs"&gt;Specs&lt;/h2&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-web-server-embedding.html" rel="alternate"/><summary type="text">Status: implemented. Phases 1 to 13 and database agents with tools and</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs.html</id><title type="text">Specs</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="specs"&gt;Specs&lt;/h2&gt;
 &lt;p&gt;The &lt;code&gt;todos/&lt;/code&gt; directory holds the design documents behind the larger
 features (durable workflows, asynchronous tool calls, the session mailbox,
 partial application of tool arguments, the standalone server) and their
@@ -1621,7 +1621,7 @@ canonical source, and may be ahead of what is published here.&lt;/p&gt;
 &lt;li&gt;&lt;a href="/agents-exe/specs-web-server-embedding.progress.html"&gt;&lt;strong&gt;Web server embedding — Implementation Progress&lt;/strong&gt;&lt;/a&gt;, &lt;em&gt;Status:&lt;/em&gt; Phases 1 to 12 complete, and this log stops there. Phase 13
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs.html" rel="alternate"/><summary type="text">The design documents under todos/, each headed by a Status line saying what of it has shipped.</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-bash-tools-v2.html</id><title type="text">Spec: bash tools v2, long-running tool processes</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/bash-tools-v2.md"&gt;&lt;code&gt;todos/bash-tools-v2.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs.html" rel="alternate"/><summary type="text">The design documents under todos/, each headed by a Status line saying what of it has shipped.</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-bash-tools-v2.html</id><title type="text">Spec: bash tools v2, long-running tool processes</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/bash-tools-v2.md"&gt;&lt;code&gt;todos/bash-tools-v2.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="spec-bash-tools-v2-long-running-tool-processes"&gt;Spec: bash tools v2, long-running tool processes&lt;/h2&gt;
 &lt;p&gt;Status: proposal, 2026-09-25, from issue #539 and a robot-chat conversation
 the same day. The v1 protocol (&lt;code&gt;documentation/binary-tool.md&lt;/code&gt;)
@@ -2044,7 +2044,7 @@ transient failures if the tool declares which exit codes mean “try
 another” (&lt;code&gt;fallback_on&lt;/code&gt;), or is the model seeing the failure enough?
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-bash-tools-v2.html" rel="alternate"/><summary type="text">Status: proposal, 2026-09-25, from issue &amp;#35;539 and a robot-chat conversation</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-tool-partial-application.html</id><title type="text">Spec: partial application of tool arguments</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/tool-partial-application.md"&gt;&lt;code&gt;todos/tool-partial-application.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-bash-tools-v2.html" rel="alternate"/><summary type="text">Status: proposal, 2026-09-25, from issue &amp;#35;539 and a robot-chat conversation</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-tool-partial-application.html</id><title type="text">Spec: partial application of tool arguments</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/tool-partial-application.md"&gt;&lt;code&gt;todos/tool-partial-application.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="spec-partial-application-of-tool-arguments"&gt;Spec: partial application of tool arguments&lt;/h2&gt;
 &lt;p&gt;Status: implemented. Phases 1-7 and §8.4 (&lt;code&gt;derive_agent&lt;/code&gt;) done as of 2026-09-21
 (PR #569), the Phase 2 and Phase 4 leftovers since. Open: &lt;code&gt;fork&lt;/code&gt; on session
@@ -3171,7 +3171,7 @@ narrowing within a session (§8.4, &lt;code&gt;9e12c9b&lt;/code&gt;), and &lt;co
 &lt;li&gt;&lt;code&gt;todo&lt;/code&gt;: “partial-application of tool values”.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-tool-partial-application.html" rel="alternate"/><summary type="text">Status: implemented. Phases 1-7 and §8.4 (`derive_agent`) done as of 2026-09-21</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-async-tool-calls-progress.html</id><title type="text">Async Tool Calls Implementation Progress</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/async-tool-calls-progress.md"&gt;&lt;code&gt;todos/async-tool-calls-progress.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-tool-partial-application.html" rel="alternate"/><summary type="text">Status: implemented. Phases 1-7 and §8.4 (`derive_agent`) done as of 2026-09-21</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-async-tool-calls-progress.html</id><title type="text">Async Tool Calls Implementation Progress</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/async-tool-calls-progress.md"&gt;&lt;code&gt;todos/async-tool-calls-progress.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="async-tool-calls-implementation-progress"&gt;Async Tool Calls Implementation Progress&lt;/h2&gt;
 &lt;p&gt;Status: all phases done (&lt;code&gt;7850f2e&lt;/code&gt;). Tracing for async calls, left out at
 the time, came later (PR #617, &lt;code&gt;211b168&lt;/code&gt;): see “Since then” below.
@@ -4020,7 +4020,7 @@ the agent JSON schema for async.
 &lt;li&gt;Clarify whether MCP / OpenAPI tools can stream into the progress callback.
 &lt;/li&gt;
 &lt;/ol&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-async-tool-calls-progress.html" rel="alternate"/><summary type="text">Status: all phases done (`7850f2e`). Tracing for async calls, left out at</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html</id><title type="text">Spec: optional buckette integration (a fleet of agents under one budget)</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/buckette-integration.md"&gt;&lt;code&gt;todos/buckette-integration.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-async-tool-calls-progress.html" rel="alternate"/><summary type="text">Status: all phases done (`7850f2e`). Tracing for async calls, left out at</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html</id><title type="text">Spec: optional buckette integration (a fleet of agents under one budget)</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/buckette-integration.md"&gt;&lt;code&gt;todos/buckette-integration.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="spec-optional-buckette-integration-a-fleet-of-agents-under-one-budget"&gt;Spec: optional buckette integration (a fleet of agents under one budget)&lt;/h2&gt;
 &lt;p&gt;Status: proposal, 2026-11-23, asked for by the owner in the project chat;
 revised 2026-11-24 with the owner’s answers (see “Decisions (2026-11-24)”).
@@ -4169,7 +4169,7 @@ allowance, per customer); an agent names the one it spends from.&lt;/p&gt;
 &lt;div class="code code--highlighted"&gt;&lt;div class="sourceCode"&gt;&lt;pre class="sourceCode"&gt;&lt;code class="sourceCode"&gt;&lt;span id="1"&gt;&lt;a href="#1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;agentsDirectories&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="ot"&gt;[&lt;/span&gt;&lt;span class="st"&gt;&amp;quot;./agents/&amp;quot;&lt;/span&gt;&lt;span class="ot"&gt;]&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
 &lt;span id="2"&gt;&lt;a href="#2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;buckette&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt;&lt;/span&gt;
 &lt;span id="3"&gt;&lt;a href="#3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;url&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;https://euw1-tpm52cdn-tomme.api.buckette.co&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
-&lt;span id="4"&gt;&lt;a href="#4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;key&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt;&lt;span class="dt"&gt;&amp;quot;tag&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;ApiKeySource&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;contents&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;buckette&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;},&lt;/span&gt;&lt;/span&gt;
+&lt;span id="4"&gt;&lt;a href="#4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;key&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt;&lt;span class="dt"&gt;&amp;quot;tag&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;ApiKey&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;contents&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;buckette&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;},&lt;/span&gt;&lt;/span&gt;
 &lt;span id="5"&gt;&lt;a href="#5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;bucket&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;5f0c...&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
 &lt;span id="6"&gt;&lt;a href="#6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;class&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;batch&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
 &lt;span id="7"&gt;&lt;a href="#7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;agentClasses&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt;&lt;span class="dt"&gt;&amp;quot;re-index&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;backfill&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;web-search&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;batch&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;},&lt;/span&gt;&lt;/span&gt;
@@ -4348,8 +4348,9 @@ until it next idles (final answer, pause, stop, failure).&lt;/p&gt;
 &lt;code&gt;rrvAmounts = hold&lt;/code&gt;, &lt;code&gt;rrvClass&lt;/code&gt;, &lt;code&gt;rrvExpiresAt = now + ttlSeconds&lt;/code&gt;,
 &lt;code&gt;rrvTransactionId = &amp;quot;&amp;lt;sessionId&amp;gt;:run:&amp;lt;n&amp;gt;&amp;quot;&lt;/code&gt; and the metadata of §3.&lt;/p&gt;
 &lt;ul&gt;
-&lt;li&gt;&lt;code&gt;ReserveSuccess&lt;/code&gt;: the run starts. The reservation id is stored in the
-session (a new optional &lt;code&gt;budget&lt;/code&gt; object in the session file), so a
+&lt;li&gt;&lt;code&gt;ReserveSuccess&lt;/code&gt;: the run starts. The reservation is tied to the
+session (as built: found again by the hold’s &lt;code&gt;session&lt;/code&gt; metadata, see
+“Delivery 1 as built”), so a
 restarted process settles the same hold instead of taking another.
 &lt;/li&gt;
 &lt;li&gt;&lt;code&gt;ReserveShortfall&lt;/code&gt;: the run does not start, and nothing was spent
@@ -4886,6 +4887,137 @@ key). → 3
 &lt;/ol&gt;
 &lt;p&gt;Slices 1 to 4 put a fleet under monitoring; 5 and 6 pace it; 7 to 11 are
 the tool and sub-agent halves and can go in parallel after 5.&lt;/p&gt;
+&lt;h3 id="delivery-1-as-built-2026-12-10"&gt;Delivery 1 as built (2026-12-10)&lt;/h3&gt;
+&lt;p&gt;Slices 1 to 6 shipped together (feature &lt;code&gt;d4b7de7e&lt;/code&gt;). What differs from the
+text above, and why, and how the features that landed since this spec was
+written (&lt;code&gt;todos/helper-call-modes.md&lt;/code&gt;, &lt;code&gt;todos/session-sandbox.md&lt;/code&gt;) meet it.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Changes to the design&lt;/strong&gt;&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Holds are found again by session metadata, not by a &lt;code&gt;budget&lt;/code&gt; object
+in the session file&lt;/strong&gt; (§4.1, slice 5). Every reserve carries
+&lt;code&gt;metadata.session&lt;/code&gt;; a run that finds no open run in memory first lists
+&lt;code&gt;GET /buckets/:id/reservations?status=active&amp;amp;metadata=session:&amp;lt;id&amp;gt;&lt;/code&gt; and
+adopts (and refreshes) a hold it finds. This covers a restart and a
+reserve whose answer was lost, works the same for file sessions, SQLite
+and Postgres, and adds nothing to the session formats. The session file
+carries no &lt;code&gt;budget&lt;/code&gt; object.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;An &lt;code&gt;ask&lt;/code&gt; decision is recorded in the event stream and the trace&lt;/strong&gt;
+(&lt;code&gt;budget.decision&lt;/code&gt; with the author), not in the session (§4.4). The
+event field is &lt;code&gt;needs_decision&lt;/code&gt; (the protocol’s events are snake case).
+The decision is &lt;code&gt;POST /v1/sessions/:id/budget-decision&lt;/code&gt;
+&lt;code&gt;{&amp;quot;decision&amp;quot;: &amp;quot;retry&amp;quot; | &amp;quot;unreserved&amp;quot; | &amp;quot;stop&amp;quot;, &amp;quot;turns&amp;quot;: N}&lt;/code&gt;, the
+&lt;code&gt;DecideBudget&lt;/code&gt; command of the runner protocol, and in the TUI &lt;code&gt;M-g&lt;/code&gt;
+(retry) and &lt;code&gt;M-u&lt;/code&gt; (unreserved, N from the editor, default 1). A one-shot
+run has nobody to ask: &lt;code&gt;ask&lt;/code&gt; is &lt;code&gt;stop&lt;/code&gt; there (exit 75).
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;atStart: &amp;quot;degrade&amp;quot;&lt;/code&gt; is refused at load&lt;/strong&gt; instead of acting as &lt;code&gt;stop&lt;/code&gt;,
+and &lt;code&gt;midRun: &amp;quot;degrade&amp;quot;&lt;/code&gt; needs a &lt;code&gt;wrapUp&lt;/code&gt;: a configuration that cannot do
+what it says fails &lt;code&gt;check&lt;/code&gt;.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;The key’s JSON tag is &lt;code&gt;&amp;quot;ApiKey&amp;quot;&lt;/code&gt;&lt;/strong&gt; (&lt;code&gt;{&amp;quot;tag&amp;quot;: &amp;quot;ApiKey&amp;quot;, &amp;quot;contents&amp;quot;: &amp;quot;&amp;lt;id&amp;gt;&amp;quot;}&lt;/code&gt;), the existing &lt;code&gt;SecretSource&lt;/code&gt; encoding; &lt;code&gt;Given&lt;/code&gt; and &lt;code&gt;ParamSource&lt;/code&gt;
+are refused.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;check --probe --json&lt;/code&gt;&lt;/strong&gt; prints &lt;code&gt;{&amp;quot;tools&amp;quot;: [...], &amp;quot;budgets&amp;quot;: [...]}&lt;/code&gt;
+when buckette is configured, the former array otherwise.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;The probe tells a class-limited key&lt;/strong&gt; by asking &lt;code&gt;/check&lt;/code&gt; for a class
+no bucket declares: &lt;code&gt;class_not_allowed&lt;/code&gt; means the key is limited,
+&lt;code&gt;unknown_class&lt;/code&gt; that it is not (§2.4’s &lt;code&gt;akiClasses&lt;/code&gt; is not readable with
+a run-time key).
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Helper call modes&lt;/strong&gt; (&lt;code&gt;todos/helper-call-modes.md&lt;/code&gt;)&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;A &lt;strong&gt;tail call&lt;/strong&gt; (§5.6 there) keeps the session and so its run: the hold
+stays while the new frame’s agent spends from the same bucket and class;
+otherwise the next completion settles it and the new frame reserves its
+own (&lt;code&gt;&amp;quot;frame changed&amp;quot;&lt;/code&gt;). An agent without &lt;code&gt;budget&lt;/code&gt; in the new frame
+spends nothing from it.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Compaction&lt;/strong&gt; by the agent itself goes through its &lt;code&gt;complete&lt;/code&gt;, so the
+summary is paid by the run like any completion. A summariser that is a
+helper is a child (slice 10).
+&lt;/li&gt;
+&lt;li&gt;A &lt;strong&gt;detached helper&lt;/strong&gt; (mode b) is a session of its own: under its own
+&lt;code&gt;budget&lt;/code&gt; it reserves its own run under its own class. An &lt;strong&gt;archive&lt;/strong&gt;
+holds nothing.
+&lt;/li&gt;
+&lt;li&gt;Until slice 10, an &lt;strong&gt;in-tool helper&lt;/strong&gt; is budgeted only by its own
+&lt;code&gt;budget&lt;/code&gt;; D7 (“absent &lt;code&gt;delegation&lt;/code&gt; means &lt;code&gt;inherit&lt;/code&gt;”) applies from
+slice 10. &lt;em&gt;Open question for the owner&lt;/em&gt;: whether D7 also covers a
+detached helper without a &lt;code&gt;budget&lt;/code&gt; of its own, which outlives its
+caller’s run and so cannot be carved from its hold.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Session sandboxes&lt;/strong&gt; (&lt;code&gt;todos/session-sandbox.md&lt;/code&gt;): no interaction. A
+sandbox is not a budget dimension; a later slice may declare instance time
+as a resource of the session.&lt;/p&gt;
+&lt;h3 id="delivery-2-as-built-2026-12-10"&gt;Delivery 2 as built (2026-12-10)&lt;/h3&gt;
+&lt;p&gt;Slices 7, 8, 9 and 12 shipped together (feature &lt;code&gt;6c7071d9&lt;/code&gt;). What differs
+from §6 and §10, and why.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Where the budget acts.&lt;/strong&gt; A call’s &lt;code&gt;budget&lt;/code&gt; decorators (the agent’s
+wrappers, plus one made from the tool’s own &lt;code&gt;describe&lt;/code&gt; or &lt;code&gt;_meta&lt;/code&gt;
+declaration, placed first so the agent’s wrappers override it) are
+merged into one before the call runs: per resource name, the last one
+wins; the last &lt;code&gt;onRefused&lt;/code&gt; wins; the longest &lt;code&gt;WithTimeout&lt;/code&gt; sets the hold’s
+expiry. The merged budget acts once, right after the last before hook and
+cache decorator, outside &lt;code&gt;WithRetries&lt;/code&gt; and &lt;code&gt;WithTimeout&lt;/code&gt;. It is an agent
+field (&lt;code&gt;Session.Base.Agent.ctxToolBudget&lt;/code&gt;), set by the agent factory only
+for an agent with a &lt;code&gt;budget&lt;/code&gt; on a process with buckette; without it the
+decorator is a no-op, as before.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Transaction ids&lt;/strong&gt; are &lt;code&gt;&amp;lt;session&amp;gt;:tool:&amp;lt;call id&amp;gt;:&amp;lt;uuid&amp;gt;&lt;/code&gt;, not
+&lt;code&gt;&amp;lt;session&amp;gt;:&amp;lt;call id&amp;gt;&lt;/code&gt; (§6.4): buckette keeps a transaction id unique, and
+a call run again after its hold was given back needs a new one. The
+&lt;code&gt;:tool:&lt;/code&gt; tells a tool hold from a run hold (delivery 1’s adoption of a
+run’s hold skips tool holds). The hold is found again by its
+&lt;strong&gt;metadata&lt;/strong&gt; &lt;code&gt;toolCall=&amp;lt;session&amp;gt;:&amp;lt;call id&amp;gt;&lt;/code&gt;, not by an id kept on the
+tracked call: like delivery 1, nothing is added to the session formats.
+A call run again after a restart adopts its own hold; holds of a
+session that no call of this process owns are given back
+(&lt;code&gt;budget.released&lt;/code&gt;) at the session’s first completion in reserve mode,
+once per process.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;tools.unmapped: &amp;quot;error&amp;quot;&lt;/code&gt; is checked at the first call, not at load&lt;/strong&gt;
+(§6.3): loading does not talk to buckette. The bucket’s dimensions are
+read once per bucket; a resource on a missing dimension is then ignored
+with &lt;code&gt;budget.unmapped&lt;/code&gt; (once per agent and dimension) or refuses the call
+under &lt;code&gt;&amp;quot;error&amp;quot;&lt;/code&gt;. &lt;code&gt;check --probe&lt;/code&gt; reports both ahead of time (an error
+under &lt;code&gt;&amp;quot;error&amp;quot;&lt;/code&gt;).
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;tools.waitSeconds&lt;/code&gt;&lt;/strong&gt; (default 60) bounds &lt;code&gt;onRefused: &amp;quot;wait&amp;quot;&lt;/code&gt;; §6.5
+named &lt;code&gt;waitSeconds&lt;/code&gt; without saying where it lives.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;stop&lt;/code&gt;&lt;/strong&gt; tells the model and stops the run at its next completion,
+with the refusal (&lt;code&gt;midRun&lt;/code&gt; stage), as §4.4 does.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;A &lt;code&gt;budget&lt;/code&gt; decorator on an agent without &lt;code&gt;budget&lt;/code&gt;&lt;/strong&gt; fails &lt;code&gt;check&lt;/code&gt;
+(&lt;code&gt;resources&lt;/code&gt; are validated there too), rather than being ignored.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Measured names&lt;/strong&gt;: &lt;code&gt;calls&lt;/code&gt; and &lt;code&gt;wall_seconds&lt;/code&gt; for every tool,
+&lt;code&gt;stdout_bytes&lt;/code&gt; and &lt;code&gt;stdin_bytes&lt;/code&gt; for &lt;code&gt;oneshot&lt;/code&gt; bash tools. A &lt;code&gt;measured&lt;/code&gt;
+resource of another name is a load error.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Reports that come late.&lt;/strong&gt; A &lt;code&gt;service&lt;/code&gt; event’s &lt;code&gt;&amp;quot;resources&amp;quot;&lt;/code&gt; after its
+call settled are reported (&lt;code&gt;Partial&lt;/code&gt;) as they come.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Where a report cannot come from.&lt;/strong&gt; A call run by an isolation worker
+(&lt;code&gt;--tool-isolation&lt;/code&gt;) or as another user (&lt;code&gt;run_as&lt;/code&gt;) is given no
+&lt;code&gt;AGENT_RESOURCE_REPORT&lt;/code&gt; and cannot report: its &lt;code&gt;reported&lt;/code&gt; resources
+fall back (§6.1). In a session sandbox the report file is made, read and
+removed inside the instance (&lt;code&gt;/tmp/agents-exe-report-&amp;lt;uuid&amp;gt;&lt;/code&gt;).
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;&lt;code&gt;settleEvery&lt;/code&gt;&lt;/strong&gt; (slice 12): after N completions the run’s hold is
+committed and a new one is taken before the next completion; a refusal
+there is a &lt;code&gt;midRun&lt;/code&gt; refusal.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Server events.&lt;/strong&gt; Tool budget actions are traces (&lt;code&gt;budget.reserved&lt;/code&gt;,
+&lt;code&gt;budget.settled&lt;/code&gt;, …), logged by &lt;code&gt;agents-server&lt;/code&gt; like delivery 1’s; a
+&lt;code&gt;resources&lt;/code&gt; field on stream events is slice 13’s fleet surface.
+&lt;/li&gt;
+&lt;/ul&gt;
 &lt;h3 id="design-principles"&gt;Design principles&lt;/h3&gt;
 &lt;ul&gt;
 &lt;li&gt;&lt;strong&gt;D1. Three mechanisms, nothing else:&lt;/strong&gt; reporting (&lt;code&gt;consume&lt;/code&gt;, &lt;code&gt;Partial&lt;/code&gt;),
@@ -4953,7 +5085,7 @@ raised Q15 to Q17, which the owner answered the same day (chat,
 &lt;tr&gt;&lt;td&gt;Q16&lt;/td&gt;&lt;td&gt;Where a child's lower class is named (from Q12, Q13)&lt;/td&gt;&lt;td&gt;Per agent slug in the process's &lt;code&gt;agentClasses&lt;/code&gt;: one class per helper per process; a second slug is the workaround (as proposed).&lt;/td&gt;&lt;td&gt;§2.2, §7.2&lt;/td&gt;&lt;/tr&gt;
 &lt;tr&gt;&lt;td&gt;Q17&lt;/td&gt;&lt;td&gt;A standalone page for the &lt;code&gt;buckette/resources&lt;/code&gt; &lt;code&gt;_meta&lt;/code&gt; convention (from Q10)&lt;/td&gt;&lt;td&gt;No: this spec (§6.2) is the reference for now; no page in buckette's documentation.&lt;/td&gt;&lt;td&gt;§6.2, slice 9&lt;/td&gt;&lt;/tr&gt;
 &lt;/table&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html" rel="alternate"/><summary type="text">Status: proposal, 2026-11-23, asked for by the owner in the project chat;</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-os-as-standalone-server.html</id><title type="text">Spec: the OS as a standalone server (TUI and web UI as clients)</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/os-as-standalone-server.md"&gt;&lt;code&gt;todos/os-as-standalone-server.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-buckette-integration.html" rel="alternate"/><summary type="text">Status: proposal, 2026-11-23, asked for by the owner in the project chat;</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-os-as-standalone-server.html</id><title type="text">Spec: the OS as a standalone server (TUI and web UI as clients)</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/os-as-standalone-server.md"&gt;&lt;code&gt;todos/os-as-standalone-server.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="spec-the-os-as-a-standalone-server-tui-and-web-ui-as-clients"&gt;Spec: the OS as a standalone server (TUI and web UI as clients)&lt;/h2&gt;
 &lt;p&gt;Status: implemented. Phases 0 to 5 landed on 2026-09-23 and 2026-09-24
 (&lt;code&gt;8de2a64&lt;/code&gt;..&lt;code&gt;771c988&lt;/code&gt;, PR #571); what was left is listed, with what has
@@ -5610,7 +5742,7 @@ Phases 0 and 1.
 goes with D1.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-os-as-standalone-server.html" rel="alternate"/><summary type="text">Status: implemented. Phases 0 to 5 landed on 2026-09-23 and 2026-09-24</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-web-server-embedding.progress.html</id><title type="text">Web server embedding — Implementation Progress</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/web-server-embedding.progress.md"&gt;&lt;code&gt;todos/web-server-embedding.progress.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-os-as-standalone-server.html" rel="alternate"/><summary type="text">Status: implemented. Phases 0 to 5 landed on 2026-09-23 and 2026-09-24</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-web-server-embedding.progress.html</id><title type="text">Web server embedding — Implementation Progress</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/web-server-embedding.progress.md"&gt;&lt;code&gt;todos/web-server-embedding.progress.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="web-server-embedding--implementation-progress"&gt;Web server embedding — Implementation Progress&lt;/h2&gt;
 &lt;p&gt;Progress tracker for &lt;code&gt;todos/web-server-embedding.md&lt;/code&gt;.&lt;/p&gt;
 &lt;p&gt;Status: Phases 1 to 12 complete, and this log stops there. Phase 13
@@ -6130,7 +6262,7 @@ server is &lt;code&gt;agents-exe mcp-server&lt;/code&gt;, and its tool
 &lt;/ul&gt;
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-web-server-embedding.progress.html" rel="alternate"/><summary type="text">Status: Phases 1 to 12 complete, and this log stops there. Phase 13</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-bash-tools-subcommands.html</id><title type="text">Spec: bash tools with subcommands</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/bash-tools-subcommands.md"&gt;&lt;code&gt;todos/bash-tools-subcommands.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-web-server-embedding.progress.html" rel="alternate"/><summary type="text">Status: Phases 1 to 12 complete, and this log stops there. Phase 13</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-bash-tools-subcommands.html</id><title type="text">Spec: bash tools with subcommands</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/bash-tools-subcommands.md"&gt;&lt;code&gt;todos/bash-tools-subcommands.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="spec-bash-tools-with-subcommands"&gt;Spec: bash tools with subcommands&lt;/h2&gt;
 &lt;p&gt;Status: implemented, 2026-11-22 (projectz feature &lt;code&gt;d2726aa5&lt;/code&gt;). Extends the v1
 protocol (&lt;code&gt;documentation/binary-tool.md&lt;/code&gt;) and makes §1.3 (&lt;code&gt;commands&lt;/code&gt;) of
@@ -6219,7 +6351,7 @@ the recorded call named.
 &lt;li&gt;Tests: &lt;code&gt;test/BashSubcommandsTests.hs&lt;/code&gt;.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-bash-tools-subcommands.html" rel="alternate"/><summary type="text">Status: implemented, 2026-11-22 (projectz feature `d2726aa5`). Extends the v1</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-helper-call-modes.html</id><title type="text">Spec: helper call modes (return, detached, tail call) and compaction</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/helper-call-modes.md"&gt;&lt;code&gt;todos/helper-call-modes.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-bash-tools-subcommands.html" rel="alternate"/><summary type="text">Status: implemented, 2026-11-22 (projectz feature `d2726aa5`). Extends the v1</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-helper-call-modes.html</id><title type="text">Spec: helper call modes (return, detached, tail call) and compaction</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/helper-call-modes.md"&gt;&lt;code&gt;todos/helper-call-modes.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="spec-helper-call-modes-return-detached-tail-call-and-compaction"&gt;Spec: helper call modes (return, detached, tail call) and compaction&lt;/h2&gt;
 &lt;p&gt;Status: Delivery 1 (detached helpers, mode (b)) and Delivery 2 (tail calls
 and compaction, mode (c)) are built: see §10 for what they do differently
@@ -7214,7 +7346,7 @@ protocol), &lt;code&gt;todos/async-tool-calls.md&lt;/code&gt;, &lt;code&gt;todos
 (narrowing, fork with parameters), &lt;code&gt;todos/bash-tools-v2.md&lt;/code&gt; (the &lt;code&gt;processes&lt;/code&gt;
 tool, processes owned by a session), &lt;code&gt;todos/buckette-integration.md&lt;/code&gt;
 (sub-agent budgets), &lt;code&gt;documentation/agents-server.md&lt;/code&gt;.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-helper-call-modes.html" rel="alternate"/><summary type="text">Status: Delivery 1 (detached helpers, mode (b)) and Delivery 2 (tail calls</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows.progress.html</id><title type="text">Durable Workflows — Implementation Progress</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/durable-workflows.progress.md"&gt;&lt;code&gt;todos/durable-workflows.progress.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-helper-call-modes.html" rel="alternate"/><summary type="text">Status: Delivery 1 (detached helpers, mode (b)) and Delivery 2 (tail calls</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows.progress.html</id><title type="text">Durable Workflows — Implementation Progress</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/durable-workflows.progress.md"&gt;&lt;code&gt;todos/durable-workflows.progress.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="durable-workflows--implementation-progress"&gt;Durable Workflows — Implementation Progress&lt;/h2&gt;
 &lt;p&gt;Progress tracker for &lt;code&gt;todos/durable-workflows.md&lt;/code&gt;.&lt;/p&gt;
 &lt;p&gt;Status: Phases 1 to 8 and the how-to addendum complete (2026-09-08). A log:
@@ -8065,7 +8197,7 @@ resolving name clashes with the session-layer &lt;code&gt;ToolCallState&lt;/code
 &lt;li&gt;Test suite &lt;code&gt;agents-tests&lt;/code&gt; passes, including all durable-workflow tests.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows.progress.html" rel="alternate"/><summary type="text">Status: Phases 1 to 8 and the how-to addendum complete (2026-09-08). A log:</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-async-tool-calls.html</id><title type="text">Asynchronous / Interruptible Tool Calls</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/async-tool-calls.md"&gt;&lt;code&gt;todos/async-tool-calls.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows.progress.html" rel="alternate"/><summary type="text">Status: Phases 1 to 8 and the how-to addendum complete (2026-09-08). A log:</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-async-tool-calls.html</id><title type="text">Asynchronous / Interruptible Tool Calls</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/async-tool-calls.md"&gt;&lt;code&gt;todos/async-tool-calls.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="asynchronous--interruptible-tool-calls"&gt;Asynchronous / Interruptible Tool Calls&lt;/h2&gt;
 &lt;p&gt;Status: implemented (&lt;code&gt;7850f2e&lt;/code&gt;), all phases; see
 &lt;code&gt;todos/async-tool-calls-progress.md&lt;/code&gt; for what was built and what was left
@@ -8504,7 +8636,7 @@ the table under “Success Criteria Status” of
 &lt;li&gt;[ ] &lt;code&gt;get_tool_call_status&lt;/code&gt; returns &lt;code&gt;orphaned&lt;/code&gt; for calls referenced in history that no longer exist.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-async-tool-calls.html" rel="alternate"/><summary type="text">Status: implemented (`7850f2e`), all phases; see</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows-cli-start-plan.html</id><title type="text">Plan: Durable execution from the CLI</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/durable-workflows-cli-start-plan.md"&gt;&lt;code&gt;todos/durable-workflows-cli-start-plan.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-async-tool-calls.html" rel="alternate"/><summary type="text">Status: implemented (`7850f2e`), all phases; see</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows-cli-start-plan.html</id><title type="text">Plan: Durable execution from the CLI</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/durable-workflows-cli-start-plan.md"&gt;&lt;code&gt;todos/durable-workflows-cli-start-plan.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="plan-durable-execution-from-the-cli"&gt;Plan: Durable execution from the CLI&lt;/h2&gt;
 &lt;p&gt;Status: implemented. &lt;code&gt;agents-exe session start&lt;/code&gt; and &lt;code&gt;session step&lt;/code&gt; exist next
 to &lt;code&gt;pause&lt;/code&gt;, &lt;code&gt;resume&lt;/code&gt;, &lt;code&gt;pending&lt;/code&gt;, &lt;code&gt;complete&lt;/code&gt; and &lt;code&gt;run-isolated&lt;/code&gt;, and
@@ -8879,7 +9011,7 @@ handlers.
 &lt;li&gt;&lt;code&gt;src/System/Agents/Session/Loop.hs&lt;/code&gt; — &lt;code&gt;runAsync&lt;/code&gt; and &lt;code&gt;runStepM&lt;/code&gt;.
 &lt;/li&gt;
 &lt;/ul&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows-cli-start-plan.html" rel="alternate"/><summary type="text">Status: implemented. `agents-exe session start` and `session step` exist next</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-session-mailbox.html</id><title type="text">Spec: the session mailbox (agent-to-agent mail, suspended tool calls, interrupts, tool-call wrappers)</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/session-mailbox.md"&gt;&lt;code&gt;todos/session-mailbox.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows-cli-start-plan.html" rel="alternate"/><summary type="text">Status: implemented. `agents-exe session start` and `session step` exist next</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-session-mailbox.html</id><title type="text">Spec: the session mailbox (agent-to-agent mail, suspended tool calls, interrupts, tool-call wrappers)</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/session-mailbox.md"&gt;&lt;code&gt;todos/session-mailbox.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="spec-the-session-mailbox-agent-to-agent-mail-suspended-tool-calls-interrupts-tool-call-wrappers"&gt;Spec: the session mailbox (agent-to-agent mail, suspended tool calls, interrupts, tool-call wrappers)&lt;/h2&gt;
 &lt;p&gt;Status: implemented. Phases 0 to 6 landed on 2026-09-22 in PR #570
 (&lt;code&gt;02301b0&lt;/code&gt;..&lt;code&gt;5eb02e9&lt;/code&gt;); see “Phases” for the commit of each. Supersedes the
@@ -9397,7 +9529,7 @@ only thing the server adds.&lt;/p&gt;
 &lt;p&gt;&lt;code&gt;documentation/async-tool-calls.md&lt;/code&gt;, &lt;code&gt;documentation/durable-workflows-howto.md&lt;/code&gt;,
 &lt;code&gt;documentation/agents-server.md&lt;/code&gt;, &lt;code&gt;todos/async-tool-calls.md&lt;/code&gt;,
 &lt;code&gt;todos/tool-partial-application.md&lt;/code&gt; (bindings, §5.2 fork).&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-session-mailbox.html" rel="alternate"/><summary type="text">Status: implemented. Phases 0 to 6 landed on 2026-09-22 in PR &amp;#35;570</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-session-sandbox.html</id><title type="text">Spec: sessions that carry a sandbox (podman, later a VM) in lockstep</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/session-sandbox.md"&gt;&lt;code&gt;todos/session-sandbox.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-session-mailbox.html" rel="alternate"/><summary type="text">Status: implemented. Phases 0 to 6 landed on 2026-09-22 in PR &amp;#35;570</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-session-sandbox.html</id><title type="text">Spec: sessions that carry a sandbox (podman, later a VM) in lockstep</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/session-sandbox.md"&gt;&lt;code&gt;todos/session-sandbox.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="spec-sessions-that-carry-a-sandbox-podman-later-a-vm-in-lockstep"&gt;Spec: sessions that carry a sandbox (podman, later a VM) in lockstep&lt;/h2&gt;
 &lt;p&gt;Status: built by the core delivery (projectz feature 6a5feef2,
 https://github.com/lucasdicioccio/agents-exe/pull/670); proposal of
@@ -10422,7 +10554,7 @@ processes owned by a session, ordered backends), &lt;code&gt;todos/session-mailb
 (&lt;code&gt;Session.Isolation&lt;/code&gt;, the per-call runners), &lt;code&gt;todos/os-as-standalone-server.md&lt;/code&gt;
 (the runner protocol), &lt;code&gt;documentation/agents-server.md&lt;/code&gt;,
 &lt;code&gt;documentation/binary-tool.md&lt;/code&gt;.&lt;/p&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-session-sandbox.html" rel="alternate"/><summary type="text">Status: built by the core delivery (projectz feature 6a5feef2,</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-tramaj-serve-ui.html</id><title type="text">Spec: tramaj in the serve UI, and a tool that teaches the served agent tramaj</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/tramaj-serve-ui.md"&gt;&lt;code&gt;todos/tramaj-serve-ui.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-session-sandbox.html" rel="alternate"/><summary type="text">Status: built by the core delivery (projectz feature 6a5feef2,</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-tramaj-serve-ui.html</id><title type="text">Spec: tramaj in the serve UI, and a tool that teaches the served agent tramaj</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/tramaj-serve-ui.md"&gt;&lt;code&gt;todos/tramaj-serve-ui.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="spec-tramaj-in-the-serve-ui-and-a-tool-that-teaches-the-served-agent-tramaj"&gt;Spec: tramaj in the serve UI, and a tool that teaches the served agent tramaj&lt;/h2&gt;
 &lt;p&gt;Status: proposal, 2026-11-23, asked for by the owner in the project chat.
 Nothing here is implemented. Four decisions were made by the owner before
@@ -11028,7 +11160,7 @@ Should the tramaj-hs standard library the server already loads for agent
 files also be available in the page (it would have to be bundled too)?
 &lt;/li&gt;
 &lt;/ol&gt;
-&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-tramaj-serve-ui.html" rel="alternate"/><summary type="text">Status: proposal, 2026-11-23, asked for by the owner in the project chat.</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-salmon-preview-deployment.html</id><title type="text">Spec: a salmon-driven preview deployment of agents-server</title><updated>2026-12-09T23:10:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/salmon-preview-deployment.md"&gt;&lt;code&gt;todos/salmon-preview-deployment.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/specs-tramaj-serve-ui.html" rel="alternate"/><summary type="text">Status: proposal, 2026-11-23, asked for by the owner in the project chat.</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/specs-salmon-preview-deployment.html</id><title type="text">Spec: a salmon-driven preview deployment of agents-server</title><updated>2026-12-10T12:37:56Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/salmon-preview-deployment.md"&gt;&lt;code&gt;todos/salmon-preview-deployment.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="spec-a-salmon-driven-preview-deployment-of-agents-server"&gt;Spec: a salmon-driven preview deployment of agents-server&lt;/h2&gt;
 &lt;p&gt;Status: proposal, 2026-10-03. Nothing implemented. A design pass with a
 recommendation; the points marked &lt;strong&gt;Decide&lt;/strong&gt; need the owner before any

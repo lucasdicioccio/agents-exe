@@ -1,0 +1,70 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - The dev fleet&#39;s budget, live</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/budget-monitor.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, budgets, buckette, monitor, dashboard, embed, example"><meta name="description" content="What the agents-exe development fleet spends, live from buckette: a public monitor embedded in this page with no key, and how to make one for your own fleet."><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - The dev fleet&#39;s budget, live"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="What the agents-exe development fleet spends, live from buckette: a public monitor embedded in this page with no key, and how to make one for your own fleet."><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - The dev fleet&#39;s budget, live"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/budget-monitor.html"><meta property="og:description" content="What the agents-exe development fleet spends, live from buckette: a public monitor embedded in this page with no key, and how to make one for your own fleet."><meta name="article:published_time" content="2026-12-10T12:00:00Z"><meta name="article:modified_time" content="2026-12-10T12:00:00Z"><meta name="ks:article_json" content="/agents-exe/json/budget-monitor.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/budget-monitor.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-10T12:00:00Z","datePublished":"2026-12-10T12:00:00Z","description":"What the agents-exe development fleet spends, live from buckette: a public monitor embedded in this page with no key, and how to make one for your own fleet.","headline":"The dev fleet's budget, live","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/budget-monitor.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="budgets"><meta name="article:tag" content="buckette"><meta name="article:tag" content="monitor"><meta name="article:tag" content="dashboard"><meta name="article:tag" content="embed"><meta name="article:tag" content="example"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";#agents-exe-dev-fleet { margin: 1.5em 0; }#agents-exe-dev-fleet iframe { width: 100%; border: 0; }</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="search-box" data-base-path="/agents-exe"><script type="text/javascript" src="/agents-exe/js/search-box.js" async></script></div></nav><div class="main"><article><header class="heading"><h1>The dev fleet&#39;s budget, live</h1><p>On <span>Thu, 10 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 356 words, 1 code snippets, 4 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/docs-budgets.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">3/31</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/docs-sqq-dag.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><h2 id="the-dev-fleets-budget-live">The dev fleet’s budget, live</h2>
+<p>The agents that develop and test agents-exe report what they use to a
+<a href="https://buckette.co">buckette</a> bucket, as the <a href="/agents-exe/docs-budgets.html">budgets guide</a>
+describes: every completion is one <strong>turn</strong>, its <strong>tokens</strong>, and an
+estimated <strong>cost</strong> in usd. Runs <strong>reserve</strong> tokens before they start, from a
+daily allowance shared by two classes: <code>interactive</code> work, and <code>batch</code> work,
+which must leave the last 500 000 tokens of the day to the interactive kind.</p>
+<p>The monitor below reads that bucket live, in your browser. It is a public
+view: the page holds no API key, only a publication key (<code>bp_...</code>) that
+buckette made to be public. It can read this dashboard’s buckets and
+nothing else, and the owner can withdraw it at any time.</p>
+<!-- embed:begin -->
+<div id="agents-exe-dev-fleet"></div>
+<script src="https://embed.buckette.co/embed/v1/loader.js"></script>
+<script>
+  Buckette.embed(document.getElementById("agents-exe-dev-fleet"), {
+    core: "https://euw1-tpm52cdn-tomme.api.buckette.co",
+    publication: "bp_6e4vCsrACKwMB0zPkHL3ng",
+    theme: "auto"
+  });
+</script>
+<!-- embed:end -->
+<h3 id="what-it-shows">What it shows</h3>
+<ul>
+<li><strong>Balances now</strong>: what is left of today’s token allowance, what turns
+and usd have been counted, and what running reservations hold at this
+moment. A second bucket, the one the live tests of the integration use,
+is shown next to it.
+</li>
+<li><strong>Tokens and cost per day</strong>, over the last 30 days.
+</li>
+<li><strong>Turns and tokens per day, by class</strong>: what <code>interactive</code> and <code>batch</code>
+runs used.
+</li>
+<li><strong>Today’s pacing</strong>: the allowance burning down to the next reset at
+00:00 UTC, one line per class, with the floor below which <code>batch</code> is
+refused.
+</li>
+<li><strong>Given, used and refused</strong>, and <strong>refusals</strong>: what each bucket was
+credited, what it consumed, and what it refused over 30 days.
+</li>
+</ul>
+<p>A run whose reservation is refused does not show in the refusals: buckette
+counts refused consumes there, and a refused reservation consumes nothing.
+agents-exe traces it (<code>budget.refused</code>) and stops the run with exit code 75.</p>
+<h3 id="making-one-for-your-own-fleet">Making one for your own fleet</h3>
+<p>Everything this page uses is in the repository, under
+<a href="https://github.com/lucasdicioccio/agents-exe/tree/main/examples/buckette-public-monitor"><code>examples/buckette-public-monitor/</code></a>:</p>
+<ul>
+<li><code>dashboard.json</code>: the dashboard, in the format of buckette’s monitor
+export (a name, a comment and widgets on a 12-column grid);
+</li>
+<li><code>now.tramaj</code>: the template of the “Balances now” table;
+</li>
+<li><code>setup.py</code>: creates the bucket, stores the dashboard and publishes it,
+and runs again safely to bring the tenant in line with the files;
+</li>
+<li><code>publication.json</code>: what it published, all of it public.
+</li>
+</ul>
+<p>The steps, with the tenant’s admin key in an env file
+(<code>BUCKETTE_ENDPOINT</code> and <code>BUCKETTE_API_KEY</code>):</p>
+<pre><code class="language-sh">python3 examples/buckette-public-monitor/setup.py --env ~/.config/agents-exe/buckette-dev.env \
+    --extra-root &lt;another bucket to show&gt; --update-page
+</code></pre>
+<p>Then point agents-exe at the bucket (<code>buckette.bucket</code> in
+<code>agents-exe.cfg.json</code>, or <code>--budget-bucket</code>) with a run-time key, and give
+your agents a <code>budget</code>. The <a href="/agents-exe/docs-budgets.html#a-public-monitor">budgets guide</a>
+has the details.</p>
+</section></div><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>
