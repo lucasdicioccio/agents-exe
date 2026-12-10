@@ -4,6 +4,12 @@
 
 ### New Features
 
+#### Session mailbox: see pending mail, cancel or purge it
+- `agents-server`/`serve`: `GET /v1/sessions/:id/mail` also answers `unread` and `lanes` (`{normal, interrupt}`, each `{unread, limit}`); `DELETE /v1/sessions/:id/mail` purges a session's pending mail and `DELETE /v1/sessions/:id/mail/:mail` cancels one envelope (owner only, like the other session routes; `404 unknown_mail`). Each dropped envelope is a `mail.dropped` event, on the recipient's stream and on the sending session's
+- The mailbox bound counts unread mail only (it used to count every envelope a session ever received, so a long session ended up refusing all mail), and `interrupt` mail has its own lane of 16, so a session whose normal lane (256) is full can still be interrupted; control mail and finished calls stay unbounded and are never dropped
+- Chat page: a **mail N** header button opens the session's mailbox (per-envelope Cancel, Purge all), and a `mailbox_full` refusal offers to open or purge it; works at phone widths. TUI: `Meta+M` (`open-mailbox`) opens the same view
+- Library: `Mailbox.mbMarkRead`, `mbDrop`; `MailStore.msDelete`; `MailLane`, `mailLane`, `laneCounts`, `mailboxMaxInterrupts`; `Runner.dropMail`, `Client.dropMail`, `Command.DropMail`, `EventBody.MailDropped`, `RunnerError.UnknownMail`
+
 #### Budgets with buckette (delivery 3: helpers and the fleet)
 - Optional and off by default. A helper (`prompt_agent_*` call/return or detached, `spawn-session`) spends a share of its caller's budget, taken before it starts: `budget.delegation` per helper or `default`: `allocation` or `fraction` (with `max`) carved from the caller's hold and given back when the call ends, `"inherit"` (also no entry: a budgeted caller is never escaped through a helper), `"none"`. A helper past its share is stopped and the call answers `sub-agent stopped: ...` with what it produced; a share that cannot be taken answers `sub-agent not started: ...` per `delegation.onRefused` (`tell`, `wait`, `stop`, `defer` as `tell`)
 - A helper the process gives a lower class (`agentClasses`, checked against the bucket's class floors) takes a reservation of its own under that class (`carve: "reserve"`); `carve: "split"` splits a child bucket for the call, held from with an optional scoped key (`scopedKey`), reclaimed at the end. A detached helper holds a reservation of its own per run, sized by its entry or its caller's `run.hold`. A tail call's new agent without `budget` spends from the run it continues

@@ -136,6 +136,7 @@ import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Map.Strict (Map)
 import Data.Maybe (fromMaybe)
+import qualified Data.Text as Text
 import Prod.Tracer (Tracer)
 
 import System.Agents.Base (ConversationId)
@@ -350,6 +351,11 @@ bridgeRunnerEvents client chan sub = loop
             archives <- archiveChain (8 :: Int) archive
             writeBChan chan (AppEvent_SessionContinued (sessionIdToConversationId sid) archives fromAgent toAgent reason)
         Protocol.CompactionSkipped msg -> writeBChan chan (AppEvent_ShowStatus StatusWarning ("Not continued: " <> msg))
+        -- Pending mail was cancelled or purged: said once, on the recipient's event.
+        Protocol.MailDropped to _ n _ reason _
+            | ev.evSession == Just to ->
+                writeBChan chan (AppEvent_ShowStatus StatusInfo ("Mail #" <> Text.pack (show n) <> " " <> reason <> " before it was read"))
+            | otherwise -> pure ()
         -- @todos/session-sandbox.md@ §10: the sandbox's state changes.
         Protocol.SandboxChanged kind fields ->
             let detail = case KeyMap.lookup "detail" fields of

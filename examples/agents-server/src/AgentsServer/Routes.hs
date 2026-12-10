@@ -162,10 +162,29 @@ type SessionsAPI =
                                 :> ReqBody '[JSON] MailPostBody
                                 :> Post '[JSON] RawJson
                             :<|> Summary "This session's mail"
-                                :> Description "Every envelope ever accepted, oldest first, or only the unread ones."
+                                :> Description
+                                    "Every envelope accepted and not dropped, oldest first, or only the unread \
+                                    \(pending) ones, with how many are unread against each bound."
                                 :> "mail"
                                 :> QueryParam "unread" Bool
                                 :> Get '[JSON] MailListBody
+                            :<|> Summary "Purge this session's pending mail"
+                                :> Description
+                                    "Drops every unread envelope before the session reads it, e.g. when a \
+                                    \full mailbox refuses an interrupt (429 mailbox_full). Each dropped envelope \
+                                    \emits a mail.dropped event, on the session's stream and on the sender's \
+                                    \when another session sent it. Mail a run is reading at that moment may \
+                                    \still be delivered."
+                                :> "mail"
+                                :> Delete '[JSON] MailDroppedBody
+                            :<|> Summary "Cancel one pending mail"
+                                :> Description
+                                    "Drops one unread envelope, by its id, before the session reads it. 404 \
+                                    \unknown_mail when it is not pending (already read, or dropped). Emits \
+                                    \mail.dropped like a purge."
+                                :> "mail"
+                                :> Capture "mail" Text
+                                :> Delete '[JSON] MailDroppedBody
                             :<|> Summary "Set parameter values without running"
                                 :> Description
                                     "Sets session-scope values, e.g. to rotate a credential or to supply \

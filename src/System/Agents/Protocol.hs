@@ -81,8 +81,10 @@ import System.Agents.Session.Base (
     DeferredCallView,
     Envelope,
     MailBody,
+    MessageId (..),
     Priority,
     Receipt,
+    Sender,
     Session,
     SessionId (..),
     SessionStatus (..),
@@ -152,6 +154,7 @@ eventKind = \case
     CompactionSkipped{} -> "compaction.skipped"
     SandboxChanged k _ -> "sandbox." <> k
     BudgetEvent k _ -> "budget." <> k
+    MailDropped{} -> "mail.dropped"
 
 {- | The body of an 'Event'. Every constructor that used to carry a
 'SessionId' (the old @SessionEvent@) no longer does: it is 'evSession'
@@ -228,6 +231,14 @@ data EventBody
       decision was taken) and its fields.
       -}
       BudgetEvent Text Aeson.Object
+    | {- | Mail was dropped unread: an operator cancelled it or purged the
+      mailbox (@DELETE \/v1\/sessions\/:id\/mail@). The session the mail was
+      for, the mail's id, its sequence number, its sender, why
+      (@cancelled@ or @purged@) and who dropped it (the owner, when known).
+      Emitted on the recipient's stream, and on the sender's when the sender
+      is another session, so the sender can see its mail was not delivered.
+      -}
+      MailDropped SessionId MessageId Int Sender Text (Maybe Text)
     deriving (Show, Eq)
 
 instance Aeson.ToJSON Event where
@@ -284,6 +295,8 @@ bodyPairs = \case
     CompactionSkipped msg -> ["message" .= msg]
     SandboxChanged _ fields -> [(k, v) | (k, v) <- KeyMap.toList fields]
     BudgetEvent _ fields -> [(k, v) | (k, v) <- KeyMap.toList fields]
+    MailDropped to mid n from reason by ->
+        ["to_session_id" .= to, "mail_id" .= mid, "mail_seq" .= n, "from" .= from, "reason" .= reason, "by" .= by]
   where
     metaPairs meta = case Aeson.toJSON meta of
         Aeson.Object o -> KeyMap.toList o
@@ -311,6 +324,7 @@ bodyFromKindAndObject kind o = case kind of
     "hook.failed" -> HookFailed <$> o .: "message"
     "session.continued" -> SessionContinued <$> o .: "archive" <*> o .:? "from_agent" <*> o .:? "to_agent" <*> o .: "reason"
     "compaction.skipped" -> CompactionSkipped <$> o .: "message"
+    "mail.dropped" -> MailDropped <$> o .: "to_session_id" <*> o .: "mail_id" <*> o .: "mail_seq" <*> o .: "from" <*> o .: "reason" <*> o .:? "by"
     _ | Just k <- Text.stripPrefix "sandbox." kind -> pure (SandboxChanged k (KeyMap.filterWithKey (\key _ -> key `notElem` ["kind", "seq", "session_id", "owner"]) o))
     _ | Just k <- Text.stripPrefix "budget." kind -> pure (BudgetEvent k (KeyMap.filterWithKey (\key _ -> key `notElem` ["kind", "seq", "session_id", "owner"]) o))
     other -> fail ("unknown event kind: " <> Text.unpack other)
@@ -453,6 +467,8 @@ data RunnerError
       SandboxUnavailable Text Text
     | -- | A budget decision for a process without buckette configuration.
       BudgetNotConfigured SessionId
+    | -- | No pending (unread) mail with this id in the session's mailbox.
+      UnknownMail SessionId MessageId
     | {- | A 'RunnerClient' helper ('System.Agents.Host.Client') got a
       'Reply' of the wrong shape for the 'Command' it sent -- a bug in the
       dispatch table ('inProcessClient'\/a future @httpClient@), not
@@ -492,6 +508,7 @@ runnerErrorCode = \case
     ContinueRefused _ -> "continue_refused"
     SandboxUnavailable code _ -> code
     BudgetNotConfigured _ -> "budget_not_configured"
+    UnknownMail{} -> "unknown_mail"
     UnexpectedReply -> "unexpected_reply"
     TransportError _ -> "transport_error"
 
@@ -510,7 +527,7 @@ runnerErrorMessage = \case
     ForbiddenParams names -> "process-scope or pinned parameter(s) cannot be set here: " <> Text.intercalate ", " names
     InvalidParams names -> "secret parameter(s) must be given as strings: " <> Text.intercalate ", " names
     MissingRequiredParams names -> "required parameter(s) not bound: " <> Text.intercalate ", " names
-    MailboxRejected sid -> "session " <> showId sid <> " has too much unread mail; try again later"
+    MailboxRejected sid -> "session " <> showId sid <> " has too much unread mail; try again later, or cancel or purge its pending mail"
     ToolNameClash names -> "session tool name(s) already taken by the agent's tools, or declared twice: " <> Text.intercalate ", " names
     UnknownTurn sid idx -> "session " <> showId sid <> " has no turn at index " <> Text.pack (show idx)
     NarrowingLost sid ->
@@ -520,6 +537,7 @@ runnerErrorMessage = \case
     ContinueRefused why -> why
     SandboxUnavailable _ msg -> msg
     BudgetNotConfigured sid -> "session " <> showId sid <> ": this server has no buckette configuration, so there is no budget to decide about"
+    UnknownMail sid (MessageId mid) -> "session " <> showId sid <> " has no pending mail " <> UUID.toText mid <> " to drop (already read or dropped; control mail and finished calls are never dropped)"
     UnexpectedReply -> "the runner answered with a reply of the wrong shape for this command"
     TransportError msg -> msg
   where
@@ -573,6 +591,7 @@ runnerErrorFromKnownCode code msg = case code of
     "sandbox_failed" -> Just (SandboxUnavailable code msg)
     "sandbox_elsewhere" -> Just (SandboxUnavailable code msg)
     "budget_not_configured" -> Just (BudgetNotConfigured placeholderSessionId)
+    "unknown_mail" -> Just (UnknownMail placeholderSessionId (MessageId UUID.nil))
     "unexpected_reply" -> Just UnexpectedReply
     "transport_error" -> Just (TransportError msg)
     _ -> Nothing
@@ -904,6 +923,10 @@ data Command
     | Pause SessionId
     | SendMail SessionId Priority MailBody
     | ListMail SessionId Bool
+    | {- | Drop a session's pending mail unread: the one with this id, or
+      all of it ('Nothing'). Answers the dropped envelopes ('RMail').
+      -}
+      DropMail SessionId (Maybe MessageId)
     | -- | Source session, turn index (newest-first, 'Nothing' = whole
       -- session), new agent slug ('Nothing' keeps the source's).
       ForkSession SessionId (Maybe Int) (Maybe Text)
@@ -952,6 +975,7 @@ commandTag = \case
     Pause{} -> "pause"
     SendMail{} -> "send_mail"
     ListMail{} -> "list_mail"
+    DropMail{} -> "drop_mail"
     ForkSession{} -> "fork_session"
     ContinueSession{} -> "continue_session"
     DecideBudget{} -> "decide_budget"
@@ -983,6 +1007,7 @@ commandPairs = \case
     Pause sid -> ["session_id" .= sid]
     SendMail sid priority body -> ["session_id" .= sid, "priority" .= priority, "body" .= body]
     ListMail sid unreadOnly -> ["session_id" .= sid, "unread" .= unreadOnly]
+    DropMail sid mid -> ["session_id" .= sid, "mail_id" .= mid]
     ForkSession sid atTurn newAgent -> ["session_id" .= sid, "at_turn" .= atTurn, "agent" .= newAgent]
     ContinueSession sid params ->
         ["session_id" .= sid, "agent" .= params.cnAgent, "prompt" .= params.cnPrompt, "params" .= params.cnParams, "compact" .= params.cnCompact]
@@ -1010,6 +1035,7 @@ instance Aeson.FromJSON Command where
             "pause" -> Pause <$> o .: "session_id"
             "send_mail" -> SendMail <$> o .: "session_id" <*> o .: "priority" <*> o .: "body"
             "list_mail" -> ListMail <$> o .: "session_id" <*> o .: "unread"
+            "drop_mail" -> DropMail <$> o .: "session_id" <*> o .:? "mail_id"
             "fork_session" -> ForkSession <$> o .: "session_id" <*> o .:? "at_turn" <*> o .:? "agent"
             "continue_session" ->
                 ContinueSession

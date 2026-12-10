@@ -1100,6 +1100,25 @@ data Core = Core
 | `Meta+Enter` | Send message |
 | `Ctrl+E` | Pause/unpause conversation |
 
+### Mailbox
+
+`Meta+M` (`open-mailbox`) opens the focused session's mailbox: the mail it has
+not read yet, oldest first, with its sender, kind, time and a preview. Use it
+when a message or an interrupt is refused with "too much unread mail" (the
+status line then names the key). The same view as the chat page's, over the
+same API (`agents-server.md`, "Pending mail: see, cancel, purge"), whether the
+runner is embedded or attached.
+
+| Key (mailbox open) | Action |
+|-----|--------|
+| `Up` / `Down` (`k` / `j`) | Select an envelope |
+| `Del` / `d` | Cancel the selected envelope: it is never delivered |
+| `P` twice | Purge all pending mail |
+| `R` | Reload |
+| `Esc` / `q` | Close |
+
+Control mail and finished tool calls are never dropped.
+
 ### File Attachments
 
 | Key | Action |

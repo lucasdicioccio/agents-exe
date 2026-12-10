@@ -579,6 +579,10 @@ mkPostgresMailStoreAs me pool = do
                 signal c me MailAccepted sid
                 pure stored
             , msLoad = \sid -> with $ \c -> loadMail c sid
+            , msDelete = \sid mids -> with $ \c ->
+                mapM_
+                    (\mid -> void $ execute c "DELETE FROM session_mail WHERE session_id = ? AND id = ?" (sessionIdText sid, messageIdText mid))
+                    mids
             }
 
 {- | Append an envelope, and answer with it as stored.

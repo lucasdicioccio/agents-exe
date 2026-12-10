@@ -37,6 +37,7 @@ module AgentsServer.Types (
     DeferredCallBody (..),
     MailPostBody (..),
     MailListBody (..),
+    MailDroppedBody (..),
     ForkBody (..),
     ContinueBody (..),
     BudgetDecisionBody (..),
@@ -435,10 +436,19 @@ instance ToSchema MailPostBody where
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
--- | @GET \/v1\/sessions\/:id\/mail@: this session's mail, oldest first.
-newtype MailListBody = MailListBody
+{- | @GET \/v1\/sessions\/:id\/mail@: this session's mail, oldest first,
+with how much of it is unread against the mailbox's bounds.
+-}
+data MailListBody = MailListBody
     { mlMail :: [RawJson]
     -- ^ Each is an Envelope: @{id, seq, from, priority, hops, sentAt, body}@.
+    , mlUnread :: Int
+    -- ^ How many envelopes are unread (pending), whatever @unread@ asked.
+    , mlLanes :: RawJson
+    {- ^ @{normal: {unread, limit}, interrupt: {unread, limit}}@: what counts
+    against each bound. A lane at its limit refuses mail with 429
+    @mailbox_full@.
+    -}
     }
     deriving (Show, Eq, Generic)
 
@@ -457,7 +467,36 @@ instance ToSchema MailListBody where
                     "Each is an Envelope: {id, seq, from, priority, hops, sentAt, body}. \
                     \See the Mail section of documentation/agents-server.md."
                 )
+            , ("unread", says "How many envelopes are unread (pending), whatever unread asked.")
+            ,
+                ( "lanes"
+                , says
+                    "{normal: {unread, limit}, interrupt: {unread, limit}}: the unread mail counted \
+                    \against each bound. Control mail and finished calls count against none. A lane at \
+                    \its limit refuses new mail of that lane with 429 mailbox_full."
+                )
             ]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
+
+{- | @DELETE \/v1\/sessions\/:id\/mail[\/:mail]@: the pending mail that
+was dropped unread.
+-}
+newtype MailDroppedBody = MailDroppedBody
+    { mdDropped :: [RawJson]
+    -- ^ Each is an Envelope, as @GET .../mail@ lists them.
+    }
+    deriving (Show, Eq, Generic)
+
+instance Aeson.ToJSON MailDroppedBody where
+    toJSON = Aeson.genericToJSON (bodyOptions 2)
+
+instance Aeson.FromJSON MailDroppedBody where
+    parseJSON = Aeson.genericParseJSON (bodyOptions 2)
+
+instance ToSchema MailDroppedBody where
+    declareNamedSchema p =
+        withFieldDocs
+            [("dropped", says "The envelopes dropped unread, as GET .../mail lists them; each emitted a mail.dropped event.")]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
 {- | @POST \/v1\/sessions\/:id\/fork@ (G6). @at_turn@ is a 0-based index into

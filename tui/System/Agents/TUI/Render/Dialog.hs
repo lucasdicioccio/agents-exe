@@ -12,6 +12,8 @@ import Brick.Widgets.FileBrowser (renderFileBrowser)
 import Control.Lens ((^.))
 import qualified Data.Text as Text
 
+import System.Agents.Session.Base (Envelope (..), Priority (..))
+import System.Agents.TUI.Event.Mailbox (mailPreview, senderLabel)
 import System.Agents.TUI.FileBrowserNav (browserHint, browserStatusLine)
 import System.Agents.TUI.Render.Attributes
 import System.Agents.TUI.Types
@@ -49,3 +51,38 @@ renderFileBrowserDialog st =
                             , txt ""
                             , txt (browserHint fb)
                             ]
+
+{- | The mailbox overlay ('System.Agents.TUI.Event.Mailbox'): the session's
+pending mail, oldest first, the selected one highlighted.
+-}
+renderMailboxDialog :: MailboxView -> Widget N
+renderMailboxDialog mv =
+    center $
+        withAttr dialogAttr $
+            borderWithLabel (txt (" Mailbox: " <> mv.mvTitle <> " (" <> Text.pack (show (length mv.mvMail)) <> " pending) ")) $
+                hLimit 100 $
+                    vBox
+                        [ txt "Mail this session has not read yet. Cancelled mail is never delivered; its sender is told."
+                        , txt ""
+                        , vLimit 20 $ viewport MailboxViewport Vertical $ vBox rows
+                        , txt ""
+                        , txt $
+                            if mv.mvConfirmPurge
+                                then "Press P again to purge all pending mail; any other key keeps it"
+                                else "Up/Down: select  Del/d: cancel selected  P: purge all  R: reload  Esc: close"
+                        ]
+  where
+    rows
+        | null mv.mvMail = [txt "Nothing pending."]
+        | otherwise = zipWith row [0 ..] mv.mvMail
+    row :: Int -> Envelope -> Widget N
+    row i e =
+        let (kind, preview) = mailPreview e.envBody
+            line =
+                "#" <> Text.pack (show e.envSeq) <> "  " <> senderLabel e.envFrom <> "  " <> kind
+                    <> (if e.envPriority == Interrupt then " [interrupt]" else "")
+                    <> "  " <> Text.pack (take 19 (show e.envSentAt))
+            body = Text.take 160 (Text.unwords (Text.words preview))
+            selected = i == mv.mvSelected
+            w = vBox [txt ((if selected then "> " else "  ") <> line), padLeft (Pad 4) (txt (if Text.null body then " " else body))]
+         in if selected then visible (withAttr draftSelectedAttr w) else w

@@ -79,6 +79,7 @@ module System.Agents.TUI.Event.Conversation (
     addConversationToCore,
     markOwnedSession,
     reportRunnerResult,
+    runnerErrorText,
     readCore,
     clearEditorAndAttachments,
 ) where
@@ -106,7 +107,7 @@ import System.Agents.Base (ConversationId (..))
 import System.Agents.Budget.Types (Decision (..))
 import qualified System.Agents.Host.Client as Client
 import System.Agents.OS.Events (ToolCallActivity)
-import System.Agents.Protocol (ContinueParams (..), NewMessage (..), RunMode (..), RunnerError, runnerErrorMessage)
+import System.Agents.Protocol (ContinueParams (..), NewMessage (..), RunMode (..), RunnerError (..), runnerErrorMessage)
 import System.Agents.Session.Base (ContinueReason (..), DeferredCallView, Session (..), SessionId, SessionRelation (..), SessionStatus (..))
 import System.Agents.SessionStore (SessionMeta (..), conversationIdToSessionId, sessionIdToConversationId)
 import System.Agents.TUI.ToolCallActivity (applyToolCallActivity)
@@ -220,12 +221,20 @@ markOwnedSession sid = do
     liftIO $ atomically $ modifyTVar coreRef $ \c ->
         c{_coreOwnedSessions = Set.insert sid (c ^. coreOwnedSessions)}
 
+{- | A runner error for the status line: its message, and for a full
+mailbox, the key that opens the mailbox to cancel or purge pending mail.
+-}
+runnerErrorText :: RunnerError -> Text.Text
+runnerErrorText err = case err of
+    MailboxRejected _ -> runnerErrorMessage err <> " (Meta+M opens the mailbox)"
+    _ -> runnerErrorMessage err
+
 {- | Surface a 'RunnerClient' result the way every command handler does:
 an error never drops silently (it becomes a status-line error), a success
 refreshes the conversation's status from the returned 'SessionMeta'.
 -}
 reportRunnerResult :: Text.Text -> Either RunnerError SessionMeta -> EventM N TuiState ()
-reportRunnerResult _ (Left err) = showStatus StatusError (runnerErrorMessage err)
+reportRunnerResult _ (Left err) = showStatus StatusError (runnerErrorText err)
 reportRunnerResult okMsg (Right meta) = do
     updateConversationStatus (sessionIdToConversationId meta.smSessionId) (statusFromSessionStatus meta.smStatus)
     showStatus StatusInfo okMsg
@@ -245,7 +254,7 @@ handleNewConversationFromEditor _tracer = do
             core <- readCore
             result <- liftIO $ Client.createSession (core ^. coreClient) slug Nothing Nothing (core ^. coreParams)
             case result of
-                Left err -> showStatus StatusError (runnerErrorMessage err)
+                Left err -> showStatus StatusError (runnerErrorText err)
                 Right meta -> do
                     let conv = mkConversation meta Nothing False Nothing 0
                     addConversationToCore conv
@@ -294,7 +303,7 @@ handleRestoredConversation tracer = do
                             core <- readCore
                             forked <- liftIO $ Client.forkSession (core ^. coreClient) sid Nothing (Just slug)
                             case forked of
-                                Left err -> showStatus StatusError (runnerErrorMessage err)
+                                Left err -> showStatus StatusError (runnerErrorText err)
                                 Right meta -> do
                                     markOwnedSession meta.smSessionId
                                     runConversation tracer slug meta.smSessionId
@@ -313,7 +322,7 @@ runConversation _tracer slug sid = do
     core <- readCore
     result <- liftIO $ Client.getSession (core ^. coreClient) sid
     case result of
-        Left err -> showStatus StatusError (runnerErrorMessage err)
+        Left err -> showStatus StatusError (runnerErrorText err)
         Right (sess, meta) -> do
             let conv = mkConversation meta (Just sess) False Nothing 0
             addConversationToCore conv
@@ -366,7 +375,7 @@ sendMessageTo conv interrupt = do
                                 (Just UntilBlocked)
                                 (core ^. coreParams)
                     case result of
-                        Left err -> showStatus StatusError (runnerErrorMessage err)
+                        Left err -> showStatus StatusError (runnerErrorText err)
                         Right meta -> do
                             clearEditorAndAttachments conv
                             updateConversationStatus (conversationId conv) (statusFromSessionStatus meta.smStatus)
@@ -497,7 +506,7 @@ shipDraftIfAny convId = do
                         (Just UntilBlocked)
                         (core ^. coreParams)
             case result of
-                Left err -> showStatus StatusError (runnerErrorMessage err)
+                Left err -> showStatus StatusError (runnerErrorText err)
                 Right meta -> do
                     setConversationDraft convId emptyDraft
                     updateConversationStatus convId (statusFromSessionStatus meta.smStatus)
@@ -771,7 +780,7 @@ handleContinueWithAgent = do
                         (conversationSessionId conv)
                         (ContinueParams (Just (tuiSlug agent)) (Just prompt) (core ^. coreParams) False)
             case result of
-                Left err -> showStatus StatusError (runnerErrorMessage err)
+                Left err -> showStatus StatusError (runnerErrorText err)
                 Right _ -> do
                     clearEditorAndAttachments conv
                     markOwnedSession (conversationSessionId conv)
@@ -794,7 +803,7 @@ handleOpenArchive =
                     then handleNewConversation (sessionIdToConversationId archiveId)
                     else
                         liftIO (Client.getSession (core ^. coreClient) archiveId) >>= \case
-                            Left err -> showStatus StatusError (runnerErrorMessage err)
+                            Left err -> showStatus StatusError (runnerErrorText err)
                             Right (sess, meta) -> do
                                 let archive = mkConversation meta (Just sess) True (Just (conversationId conv)) (conversationSubcallDepth conv + 1)
                                 addConversationToCore archive{conversationName = conversationName archive <> " (archive)"}

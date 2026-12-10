@@ -103,6 +103,7 @@ data EventName
     | EventAnswerPending
     | EventSelectPending
     | EventFailPending
+    | EventOpenMailbox
     | EventCycleTabForward
     | EventCycleTabBackward
     | EventCycleFocusForward
@@ -152,6 +153,7 @@ eventNameToText EventSendDraftNow = "send-draft-now"
 eventNameToText EventAnswerPending = "answer-pending"
 eventNameToText EventSelectPending = "select-pending"
 eventNameToText EventFailPending = "fail-pending"
+eventNameToText EventOpenMailbox = "open-mailbox"
 eventNameToText EventCycleTabForward = "next-tab"
 eventNameToText EventCycleTabBackward = "prev-tab"
 eventNameToText EventCycleFocusForward = "next-focus"
@@ -200,6 +202,7 @@ eventNameFromText "send-draft-now" = Just EventSendDraftNow
 eventNameFromText "answer-pending" = Just EventAnswerPending
 eventNameFromText "select-pending" = Just EventSelectPending
 eventNameFromText "fail-pending" = Just EventFailPending
+eventNameFromText "open-mailbox" = Just EventOpenMailbox
 eventNameFromText "next-tab" = Just EventCycleTabForward
 eventNameFromText "prev-tab" = Just EventCycleTabBackward
 eventNameFromText "next-focus" = Just EventCycleFocusForward
@@ -455,6 +458,7 @@ defaultKeyMapping =
             , (EventAnswerPending, [KeyBinding (KeyChar 'y') ctrlModifier])
             , (EventSelectPending, [KeyBinding (KeyChar 'o') ctrlModifier])
             , (EventFailPending, [KeyBinding (KeyChar 'w') ctrlModifier])
+            , (EventOpenMailbox, [KeyBinding (KeyChar 'm') metaModifier])
             , (EventCycleTabForward, [KeyBinding (KeyChar ']') ctrlModifier])
             , (EventCycleTabBackward, [KeyBinding (KeyChar '[') ctrlModifier])
             , (EventCycleFocusForward, [KeyBinding KeyTab noModifiers])
@@ -646,6 +650,10 @@ generateHelpContent keymap =
     , "  " <> formatBindings EventSelectPending <> " - Select the next pending call (the first one is selected by default)"
     , "  " <> formatBindings EventAnswerPending <> " - Answer the selected pending call; type the result, then send"
     , "  " <> formatBindings EventFailPending <> " - Fail the selected pending call; the editor's text, if any, is the reason"
+    , ""
+    , "Mailbox (mail the session has not read yet):"
+    , "  " <> formatBindings EventOpenMailbox <> " - Open the focused session's mailbox: Up/Down select, Delete cancels one,"
+    , "      P purges all (press twice), R reloads, Esc closes. Cancelled mail is never delivered"
     , ""
     , "Session Navigation & Forking:"
     , "  " <> formatBindings EventEnterTurnNavigation <> " - Enter turn navigation mode (when on conversation)"

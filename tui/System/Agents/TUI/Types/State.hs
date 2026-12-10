@@ -50,6 +50,8 @@ module System.Agents.TUI.Types.State (
     historyDirty,
     answeringPendingCall,
     selectedPendingToken,
+    mailboxView,
+    MailboxView (..),
     initUIState,
 
     -- * TUI State
@@ -80,7 +82,7 @@ import qualified Data.Vector as Vector
 import System.Agents.Base (ConversationId (..))
 import System.Agents.Host.Client (RunnerClient)
 import System.Agents.Media.Types (MediaAttachment)
-import System.Agents.Session.Base (ContinuationToken, DeferredCallView, SessionId)
+import System.Agents.Session.Base (ContinuationToken, DeferredCallView, Envelope, SessionId)
 import System.Agents.SessionStore (SessionMeta)
 import System.Agents.Tools.Params.Types (ParamName)
 import System.Agents.TUI.Buffer (Buffer)
@@ -158,6 +160,21 @@ initCore mode client params =
 -- UI State
 -------------------------------------------------------------------------------
 
+{- | The mailbox overlay: a session's pending (unread) mail, to cancel one
+envelope or purge them all ('System.Agents.TUI.Event.Mailbox').
+-}
+data MailboxView = MailboxView
+    { mvSession :: SessionId
+    , mvTitle :: Text
+    -- ^ The conversation's name, for the overlay's border.
+    , mvMail :: [Envelope]
+    -- ^ The pending mail, oldest first, as last loaded.
+    , mvSelected :: Int
+    -- ^ Index into 'mvMail' of the envelope Delete cancels.
+    , mvConfirmPurge :: Bool
+    -- ^ Purge was pressed once: a second press purges, any other key does not.
+    }
+
 {- | UI-specific state for the TUI.
 
 This contains all the visual/interaction state that doesn't need
@@ -228,6 +245,8 @@ data UIState = UIState
     ('System.Agents.Host.Client.completeCall') instead of posting a normal
     message, then clears this back to 'Nothing'.
     -}
+    , _mailboxView :: Maybe MailboxView
+    -- ^ The mailbox overlay, when it is open.
     , _selectedPendingToken :: Maybe ContinuationToken
     {- ^ The Pending panel's selection: the continuation token of the call
     that answer-pending and fail-pending act on ('selectedPendingCall' falls
@@ -286,6 +305,7 @@ initUIState helpText agents sessions =
         , _historyDirty = True
         , _answeringPendingCall = Nothing
         , _selectedPendingToken = Nothing
+        , _mailboxView = Nothing
         }
 
 -------------------------------------------------------------------------------

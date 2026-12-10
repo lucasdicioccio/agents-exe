@@ -21,6 +21,10 @@ module System.Agents.Session.Mailbox (
     newInMemoryMailbox,
     awaitMail,
     mailboxMaxUnread,
+    mailboxMaxInterrupts,
+    MailLane (..),
+    mailLane,
+    laneCounts,
     MailStore (..),
     newDurableMailbox,
     MailboxInfo (..),
@@ -56,6 +60,8 @@ import System.Agents.SessionSandbox.Spec (HelperSandbox)
 
 import System.Agents.Session.Types (
     CallMode (..),
+    MessageId,
+    Priority (..),
     ContinueReason (..),
     Cursor,
     Envelope (..),
@@ -87,13 +93,78 @@ data Mailbox = Mailbox
     {- ^ Pick up mail that another process accepted for this session in the
     durable store. Does nothing for an in-memory mailbox.
     -}
+    , mbMarkRead :: Cursor -> IO ()
+    {- ^ Record that the session has read everything up to this cursor (its
+    stored 'mailCursor'). Nothing is removed: the history stays readable
+    with 'mbUnread' @0@. Only the bound ('mailboxMaxUnread') uses it, so
+    that it counts unread mail, not every envelope ever accepted. Never
+    moves backwards.
+    -}
+    , mbDrop :: Cursor -> Maybe [MessageId] -> IO [Envelope]
+    {- ^ Remove pending mail, unread past the given cursor, before the
+    session reads it: the envelopes with these ids ('Nothing': all of them).
+    Control mail and finished calls ('LaneExempt') are never removed.
+    Answers what was removed; an id that is not pending is skipped. A
+    durable mailbox also deletes them from its store, so a later load does
+    not bring them back. Mail a run is folding into a turn at that moment
+    may still be delivered: the caller passes the stored cursor.
+    -}
     }
 
--- | Default bound on unread envelopes a mailbox holds before refusing new
--- mail with 'MailboxFull'. 'Control' and 'ToolCallFinished' are exempt (the
--- backpressure must never itself block cancellation or a completed call).
+{- | Default bound on unread envelopes of the normal lane a mailbox holds
+before refusing new mail with 'MailboxFull'. Control mail and finished calls
+are exempt, and 'Interrupt' mail has its own lane ('mailboxMaxInterrupts'):
+the backpressure must never itself block cancellation, an interrupt or a
+completed call. See 'MailLane'.
+-}
 mailboxMaxUnread :: Int
 mailboxMaxUnread = 256
+
+{- | Bound on unread 'Interrupt' mail, in its own lane: a person or an agent
+can still interrupt a session whose normal lane is full, but cannot flood it
+with interrupts either.
+-}
+mailboxMaxInterrupts :: Int
+mailboxMaxInterrupts = 16
+
+{- | Which bound an envelope counts against. Control instructions (pause,
+resume, stop, cancel calls, continue) and finished tool calls are 'LaneExempt':
+refusing them would keep a session from being stopped, or lose a result.
+'Interrupt' mail is 'LaneInterrupt', bounded by 'mailboxMaxInterrupts'.
+Everything else is 'LaneNormal', bounded by 'mailboxMaxUnread'.
+-}
+data MailLane = LaneNormal | LaneInterrupt | LaneExempt
+    deriving (Show, Eq, Ord)
+
+-- | The lane of a piece of mail, from its priority and body.
+mailLane :: Priority -> MailBody -> MailLane
+mailLane priority body
+    | exemptFromBound body = LaneExempt
+    | priority == Interrupt = LaneInterrupt
+    | otherwise = LaneNormal
+
+{- | How many of the given envelopes count against the normal and the
+interrupt lanes, for an operator's view of a mailbox.
+-}
+laneCounts :: [Envelope] -> (Int, Int)
+laneCounts es =
+    ( length [() | e <- es, mailLane e.envPriority e.envBody == LaneNormal]
+    , length [() | e <- es, mailLane e.envPriority e.envBody == LaneInterrupt]
+    )
+
+{- | Why an envelope is refused, if it is: too many hops, or its lane is
+full among the unread envelopes (those past the read mark).
+-}
+refusal :: Cursor -> Seq Envelope -> Outgoing -> Maybe SendError
+refusal mark es outgoing
+    | outgoing.outHops > maxMailHops = Just TooManyHops
+    | otherwise = case mailLane outgoing.outPriority outgoing.outBody of
+        LaneExempt -> Nothing
+        LaneInterrupt | interrupts >= mailboxMaxInterrupts -> Just MailboxFull
+        LaneNormal | normal >= mailboxMaxUnread -> Just MailboxFull
+        _ -> Nothing
+  where
+    (normal, interrupts) = laneCounts (Foldable.toList (Seq.filter (\e -> e.envSeq > mark) es))
 
 {- | Default bound on 'envHops'\/'outHops' (§5): together with
 'mailboxMaxUnread' and the @wait@ tool's timeout cap, this is what keeps two
@@ -119,26 +190,28 @@ newInMemoryMailbox :: IO Mailbox
 newInMemoryMailbox = do
     envelopesVar <- newTVarIO Seq.empty
     nextSeqVar <- newTVarIO 1
+    markVar <- newTVarIO 0
     pure
         Mailbox
-            { mbSend = sendImpl envelopesVar nextSeqVar
+            { mbSend = sendImpl envelopesVar nextSeqVar markVar
             , mbUnread = unreadImpl envelopesVar
             , mbTrim = trimImpl envelopesVar
             , mbSync = pure ()
+            , mbMarkRead = markReadImpl markVar
+            , mbDrop = \cur ids -> atomically (dropFromFront envelopesVar cur ids)
             }
 
-sendImpl :: TVar (Seq Envelope) -> TVar Int -> Outgoing -> IO (Either SendError Receipt)
-sendImpl envelopesVar nextSeqVar outgoing = do
+sendImpl :: TVar (Seq Envelope) -> TVar Int -> TVar Cursor -> Outgoing -> IO (Either SendError Receipt)
+sendImpl envelopesVar nextSeqVar markVar outgoing = do
     mid <- maybe newMessageId pure outgoing.outId
     now <- getCurrentTime
     atomically $ do
         es <- readTVar envelopesVar
+        mark <- readTVar markVar
         case Foldable.find ((== mid) . envId) es of
             Just existing -> pure $ Right $ Receipt mid existing.envSeq True
             Nothing
-                | outgoing.outHops > maxMailHops -> pure $ Left TooManyHops
-                | Seq.length es >= mailboxMaxUnread && not (exemptFromBound outgoing.outBody) ->
-                    pure $ Left MailboxFull
+                | Just refused <- refusal mark es outgoing -> pure $ Left refused
                 | otherwise -> do
                         n <- readTVar nextSeqVar
                         writeTVar nextSeqVar (n + 1)
@@ -172,6 +245,10 @@ front on session load.
 data MailStore = MailStore
     { msAppend :: SessionId -> Envelope -> IO Envelope
     , msLoad :: SessionId -> IO [Envelope]
+    , msDelete :: SessionId -> [MessageId] -> IO ()
+    {- ^ Delete these envelopes of a session ('mbDrop'): mail cancelled or
+    purged before it was read. Ids it does not hold are ignored.
+    -}
     }
 
 {- | A durable mailbox (Phase 3): 'msLoad's a session's mail once to seed an
@@ -192,8 +269,9 @@ newDurableMailbox store sid = do
     let nextSeq = 1 + Foldable.foldl' (\acc e -> max acc e.envSeq) 0 persisted
     nextSeqVar <- newTVarIO nextSeq
     trimmedVar <- newTVarIO 0
+    markVar <- newTVarIO 0
     lock <- newMVar ()
-    let front = DurableFront store sid envelopesVar nextSeqVar trimmedVar
+    let front = DurableFront store sid envelopesVar nextSeqVar trimmedVar markVar
     pure
         Mailbox
             { mbSend = durableSendImpl lock front
@@ -202,6 +280,14 @@ newDurableMailbox store sid = do
                 atomically $ modifyTVar' trimmedVar (max cur)
                 trimImpl envelopesVar cur
             , mbSync = withMVar lock $ \() -> mergeFromStore front
+            , mbMarkRead = markReadImpl markVar
+            , mbDrop = \cur ids -> withMVar lock $ \() -> do
+                es <- readTVarIO envelopesVar
+                let doomed = Foldable.toList (Seq.filter (droppable cur ids) es)
+                -- The store first: once the front forgets an envelope, a
+                -- merge would bring it back from a store that still has it.
+                when (not (null doomed)) $ store.msDelete sid (map envId doomed)
+                atomically (dropFromFront envelopesVar cur ids)
             }
 
 -- | The in-memory front of a durable mailbox.
@@ -212,6 +298,8 @@ data DurableFront = DurableFront
     , dfNextSeq :: TVar Int
     , dfTrimmed :: TVar Cursor
     -- ^ Envelopes at or below this cursor were trimmed; a merge leaves them out.
+    , dfReadMark :: TVar Cursor
+    -- ^ 'mbMarkRead': what the bound does not count.
     }
 
 {- | Add to the front what the store holds and the front does not: mail
@@ -235,12 +323,11 @@ durableSendImpl lock front outgoing = withMVar lock $ \() -> do
     mid <- maybe newMessageId pure outgoing.outId
     now <- getCurrentTime
     es <- readTVarIO front.dfEnvelopes
+    mark <- readTVarIO front.dfReadMark
     case Foldable.find ((== mid) . envId) es of
         Just existing -> pure $ Right $ Receipt mid existing.envSeq True
         Nothing
-            | outgoing.outHops > maxMailHops -> pure $ Left TooManyHops
-            | Seq.length es >= mailboxMaxUnread && not (exemptFromBound outgoing.outBody) ->
-                pure $ Left MailboxFull
+            | Just refused <- refusal mark es outgoing -> pure $ Left refused
             | otherwise -> do
                 n <- readTVarIO front.dfNextSeq
                 let envelope =
@@ -267,6 +354,28 @@ durableSendImpl lock front outgoing = withMVar lock $ \() -> do
                         -- envelope, so a reader's cursor never skips mail.
                         mergeFromStore front
                         pure $ Right $ Receipt mid stored.envSeq False
+
+markReadImpl :: TVar Cursor -> Cursor -> IO ()
+markReadImpl markVar cur = atomically $ modifyTVar' markVar (max cur)
+
+{- | Whether 'mbDrop' removes an envelope: unread past the cursor, named,
+and counted against a lane. Control instructions and finished calls are
+never dropped: the first are the operator's own way to stop a session, and
+dropping the second would lose a result a call is waiting on.
+-}
+droppable :: Cursor -> Maybe [MessageId] -> Envelope -> Bool
+droppable cur ids e =
+    e.envSeq > cur
+        && mailLane e.envPriority e.envBody /= LaneExempt
+        && maybe True (e.envId `elem`) ids
+
+-- | Remove what 'droppable' says from an in-memory front; answer it.
+dropFromFront :: TVar (Seq Envelope) -> Cursor -> Maybe [MessageId] -> STM [Envelope]
+dropFromFront envelopesVar cur ids = do
+    es <- readTVar envelopesVar
+    let (doomed, kept) = Seq.partition (droppable cur ids) es
+    writeTVar envelopesVar kept
+    pure (Foldable.toList doomed)
 
 unreadImpl :: TVar (Seq Envelope) -> Cursor -> STM [Envelope]
 unreadImpl envelopesVar cur = do

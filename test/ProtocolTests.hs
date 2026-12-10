@@ -24,6 +24,7 @@ import System.Agents.Session.Types (
     LlmToolCall (..),
     MailBody (..),
     Priority (..),
+    MessageId (..),
     Reason (..),
     Receipt (..),
     Sender (..),
@@ -99,6 +100,12 @@ tests =
             eventRoundTripAt parent (SubcallFailed child "boom")
         , testCase "Event: ToolCallProgressed" toolCallProgressedTest
         , testCase "Event: HookFailed" (eventRoundTrip (HookFailed "before hook returned invalid JSON"))
+        , testCase "Event: MailDropped" $ do
+            to <- newSessionId
+            from <- newSessionId
+            mid <- newMessageId
+            eventRoundTripAt to (MailDropped to mid 7 (FromSession from (Just "helper")) "cancelled" (Just "alice"))
+            eventRoundTripAt from (MailDropped to mid 7 (FromUser Nothing) "purged" Nothing)
         , testCase "eventKind matches every kind string" eventKindTest
         , testCase "RunnerStats" (roundTrip (RunnerStats 3 1 Nothing)), testCase "RunnerStats with sandboxes" (roundTrip (RunnerStats 3 1 (Just (SandboxTotals "h" 2 8 5 1024 Nothing 3 (Just 60) 300))))
         , testCase "AgentParameter" $ do
@@ -243,6 +250,7 @@ runnerErrorCodeTest :: Assertion
 runnerErrorCodeTest = do
     sid <- newSessionId
     token <- newContinuationToken
+    mid <- newMessageId
     mapM_
         checkCode
         [ UnknownAgent "slug"
@@ -259,6 +267,7 @@ runnerErrorCodeTest = do
         , MailboxRejected sid
         , ToolNameClash ["get_weather"]
         , UnknownTurn sid 3
+        , UnknownMail sid mid
         ]
   where
     checkCode e = do
@@ -278,6 +287,7 @@ eventKindTest = do
     eventKind (TextDelta "x") @?= "text.delta"
     eventKind (SessionDeleted sid) @?= "session.deleted"
     eventKind (HookFailed "x") @?= "hook.failed"
+    eventKind (MailDropped sid (MessageId UUID.nil) 1 (FromUser Nothing) "purged" Nothing) @?= "mail.dropped"
 
 -------------------------------------------------------------------------------
 -- Command / Reply
@@ -287,6 +297,7 @@ eventKindTest = do
 commandRoundTripTest :: Assertion
 commandRoundTripTest = do
     sid <- newSessionId
+    mid <- newMessageId
     parent <- newSessionId
     token <- newContinuationToken
     let msg = NewMessage "hi" [] False
@@ -304,6 +315,8 @@ commandRoundTripTest = do
         , SendMail sid Normal (Control StopRun)
         , SendMail sid Interrupt (UserMessage (UserQuery "hi" []))
         , ListMail sid True
+        , DropMail sid Nothing
+        , DropMail sid (Just mid)
         , ForkSession sid (Just 2) (Just "other-agent")
         , ForkSession sid Nothing Nothing
         , ListSessions allSessionsQuery{sqOwner = Just "alice"}

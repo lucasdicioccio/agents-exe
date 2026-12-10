@@ -113,6 +113,8 @@ data WidgetName
       FilePathInputWidget
     | -- | For the inline buffer list below the message editor
       BufferListWidget
+    | -- | The mailbox overlay's list of pending mail
+      MailboxViewport
     deriving (Show, Eq, Ord)
 
 -- | Type alias for widget names.

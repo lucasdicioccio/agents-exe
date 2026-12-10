@@ -84,7 +84,7 @@ import UnliftIO.Exception (tryAny)
 import System.Agents.Host.Client (RunnerClient (..), Subscription (..))
 import System.Agents.Host.Runner (ReplayUnavailable (..))
 import System.Agents.Protocol
-import System.Agents.Session.Base (ContinuationToken (..), SessionId (..), sessionRelationText, sessionStatusText)
+import System.Agents.Session.Base (ContinuationToken (..), SessionId (..), messageIdText, sessionRelationText, sessionStatusText)
 import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..))
 import System.Agents.Tools.Params.Types (ParamName)
 
@@ -315,6 +315,8 @@ dispatch t = \case
         post (session sid ["mail"]) [] (Aeson.object ["body" .= body, "priority" .= priority]) (\_ v -> RReceipt <$> Aeson.parseJSON v)
     ListMail sid unreadOnly ->
         get (session sid ["mail"]) [("unread", boolText unreadOnly)] (\_ -> Aeson.withObject "mail" $ \o -> RMail <$> o .: "mail")
+    DropMail sid target ->
+        send "DELETE" (session sid (["mail"] <> [messageIdText mid | Just mid <- [target]])) [] Nothing (\_ -> Aeson.withObject "dropped" $ \o -> RMail <$> o .: "dropped")
     ForkSession sid atTurn newAgent ->
         post (session sid ["fork"]) [] (Aeson.object ["at_turn" .= atTurn, "agent" .= newAgent]) viewMeta
     ContinueSession sid params ->
@@ -416,6 +418,7 @@ refineError cmd = \case
     NarrowingLost _ | Just sid <- cmdSession -> NarrowingLost sid
     SessionArchived _ | Just sid <- cmdSession -> SessionArchived sid
     UnknownTurn _ _ | ForkSession sid (Just idx) _ <- cmd -> UnknownTurn sid idx
+    UnknownMail _ _ | DropMail sid (Just mid) <- cmd -> UnknownMail sid mid
     UnknownAgent _ | Just slug <- cmdAgent -> UnknownAgent slug
     UnknownToken _ | CompleteCall token _ _ _ <- cmd -> UnknownToken token
     TokenAlreadyCompleted _ | CompleteCall token _ _ _ <- cmd -> TokenAlreadyCompleted token
@@ -432,6 +435,7 @@ refineError cmd = \case
         Pause sid -> Just sid
         SendMail sid _ _ -> Just sid
         ListMail sid _ -> Just sid
+        DropMail sid _ -> Just sid
         ForkSession sid _ _ -> Just sid
         ContinueSession sid _ -> Just sid
         DecideBudget sid _ -> Just sid
