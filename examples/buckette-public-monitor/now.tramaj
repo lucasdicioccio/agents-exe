@@ -1,0 +1,8 @@
+@dims = ["tokens", "turns", "usd"]
+@rows = fold($dims, [], (acc, d) => $acc <> map(filter($ctx.buckets, (b) => has($b.bucketResources, $d)), (b) => {"name": $b.bucketTitle, "dim": $d, "r": lookup($b.bucketResources, $d, {})}))
+@fmt = (d, x) => branch(format-number(real($x), 0, ","), eq($d, "usd"), format-number(real($x), 4, ","))
+@figure = (row) => branch("left: " <> $fmt($row.dim, $row.r.raCurrent), eq($row.r.raMode, "Reporting"), "counted: " <> $fmt($row.dim, negate(real($row.r.raCurrent))))
+.table(
+  .thead(.tr(.th("Bucket"), .th("Dimension"), .th("Allowance left, or counted so far"), .th("Held by running reservations"), .th("Mode"))),
+  .tbody(map($rows, (row) => .tr(.td($row.name), .td($row.dim), .td($figure($row)), .td($fmt($row.dim, $row.r.raReserved)), .td($row.r.raMode))))
+)

@@ -1,0 +1,10 @@
+{
+  "core": "https://euw1-tpm52cdn-tomme.api.buckette.co",
+  "publication": "bp_6e4vCsrACKwMB0zPkHL3ng",
+  "publicationId": "7e48ad20-5a20-4350-8899-1c1ce8f9a5f1",
+  "dashboard": "agents-exe-dev-fleet",
+  "buckets": [
+    "65166ba6-a565-4e18-9b5d-4990b2dbe881",
+    "819d685f-d770-4967-9b66-21c3eb10a7ca"
+  ]
+}

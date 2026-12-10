@@ -55,6 +55,9 @@ to help you choose where to start.
   as tool providers.
 - [**Export and import**](/docs-export-import.html): moving sessions and
   agents between stores.
+- [**Budgets**](/docs-budgets.html): report a fleet's usage to
+  [buckette](https://buckette.co), reserve before a run, and pace runs by
+  class. The dev fleet's own budget is [live on a public monitor](/budget-monitor.html).
 
 ## Tools and agents
 

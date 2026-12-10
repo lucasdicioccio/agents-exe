@@ -14,6 +14,11 @@
 - Library: `System.Agents.Budget.{Types,Ledger,Http,Memory,Run,Probe,Agents,Options,Trace}` (an in-memory ledger with class floors for tests); `Base.Agent.budget`; `Session.Types.WithBudget` decorator (parsed, acted on in a later delivery); `EventBody.BudgetEvent`; `Command.DecideBudget`; `RunnerError.BudgetNotConfigured`; `Runner.decideBudget`, `settleBudget`; `Client.decideBudget`; `ConfigLoader.rcBuckette`
 - See `documentation/budgets.md` and `todos/buckette-integration.md` ("Delivery 1 as built")
 
+#### Budgets: a public monitor of the dev fleet
+- `examples/buckette-public-monitor/`: a buckette dashboard (`dashboard.json`, `now.tramaj`) and an idempotent `setup.py` that creates the dev fleet's bucket (`turns` and `usd` counted, `tokens` a daily allowance, classes `interactive` and `batch`), stores the dashboard and publishes it with an embed publication, whose key is public by design. `publication.json` records what was published
+- The website's [dev fleet's budget](https://lucasdicioccio.github.io/agents-exe/budget-monitor.html) page embeds it live, with no API key in the page; linked from the docs index and the home page
+- See `documentation/budgets.md` (A public monitor)
+
 #### Serve web UI: tool calls in `<details>`
 - The chat page (`agents-exe serve`, `agents-server`) shows each tool call as a collapsed `<details>` naming the tool and how it went (result size, `running`, `deferred`, `failed`, `error`); opened, it shows the arguments and the whole result, JSON indented, in a scrolling box. Errors (a `Failed` call, an `{"error": ...}` result, an MCP `isError`) are marked in red
 - Live, after a reload and in archives alike: results come from the session's turns (`userToolResponses`, or `trackedToolCalls` while calls are out), with no API change. Opened calls stay open, and a reader who scrolled up keeps their place, across the redraw each turn causes
