@@ -20,6 +20,7 @@ module System.Agents.CLI.DescribeTool (
     OutputFormat (..),
 ) where
 
+import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Encode.Pretty as Aeson
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Text (Text)
@@ -112,6 +113,13 @@ printPrettyDescription desc = do
         Just behavior -> do
             Text.putStrLn ""
             Text.putStrLn $ "Empty result behavior: " <> Text.pack (show behavior)
+    if null info.scriptResources
+        then pure ()
+        else do
+            -- @todos/buckette-integration.md@ §6.1: acted on only for an agent with a budget.
+            Text.putStrLn ""
+            Text.putStrLn "Resources (acted on for an agent with a budget):"
+            mapM_ (\r -> Text.putStrLn ("  - " <> Text.decodeUtf8With lenientDecode (LByteString.toStrict (Aeson.encode r)))) info.scriptResources
     if null info.scriptCommands
         then pure ()
         else do

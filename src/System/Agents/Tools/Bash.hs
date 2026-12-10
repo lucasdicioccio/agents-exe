@@ -59,7 +59,7 @@ module System.Agents.Tools.Bash (
 import Control.Concurrent.Async (concurrently, mapConcurrently, race, waitCatch, withAsync, cancel, wait)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, readMVar, tryPutMVar)
-import Control.Exception (IOException, handle, onException)
+import Control.Exception (IOException, finally, handle, onException, try)
 import Control.Monad (forM_, unless, void, when)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as ByteStringChar8
@@ -77,8 +77,11 @@ import Data.Text as Text
 import Data.Text.Encoding as Text
 import Data.Text.Encoding.Error (lenientDecode)
 import Data.UUID (toString)
+import qualified Data.UUID as UUID
+import qualified Data.UUID.V4 as UUID
+import qualified Data.Map.Strict as Map
 import Prod.Tracer (Tracer, runTracer)
-import System.Directory (listDirectory)
+import System.Directory (createDirectory, getTemporaryDirectory, listDirectory, removeDirectoryRecursive)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -127,7 +130,9 @@ import System.Agents.Tools.ScriptProcess (
     renderStreamResult,
     ringEvents,
  )
+import System.Agents.SessionSandbox.Backend (plainExec)
 import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..), insideRuntimeConfig)
+import System.Agents.Tools.ResourceReport (ResourceReporter (..), eventResources, parseResourceAmounts, resourceReportEnvVar)
 import System.Agents.Tools.ScriptRuntime (
     Launch (..),
     RuntimeTimeout (..),
@@ -704,11 +709,11 @@ runValueWithOptions opts cfg tracer script mCtx val = do
                 pure (Left (ScriptServiceError path "a service tool is started through its tool registration (System.Agents.Tools.ScriptService.startService), not run to completion"))
               Just p | p.processMode == ModeStream ->
                 runStreamValue opts cfg tracer script mCtx p path args (buildToolEnvironment mCtx baseEnv) envArgs input
-              _ -> do
+              _ -> withResourceReportFile mCtx $ \reportEnv -> do
                ran <- case scriptRuntimeOf script.scriptInfo of
                    Nothing -> do
                        -- Create the process with the modified environment
-                       let toolEnv = envArgs ++ buildToolEnvironment mCtx baseEnv
+                       let toolEnv = envArgs ++ buildToolEnvironment mCtx baseEnv ++ reportEnv
                        wrapped <- inSessionSandbox mCtx path (Launch path args toolEnv Nothing)
                        case wrapped of
                          Left problem -> pure (Left problem)
@@ -723,7 +728,7 @@ runValueWithOptions opts cfg tracer script mCtx val = do
                                        let onLine = reportEventLine report counter p.processOutput
                                        runProcessReportingEvents report (Just onLine) process input
                    Just rt -> do
-                       prepared <- prepareSandboxedLaunch cfg mCtx path rt args (buildToolEnvironment mCtx baseEnv) envArgs
+                       prepared <- prepareSandboxedLaunch cfg mCtx path rt args (buildToolEnvironment mCtx baseEnv ++ reportEnv) envArgs
                        case prepared of
                            Left problem -> pure (Left problem)
                            Right launch -> do
@@ -740,6 +745,14 @@ runValueWithOptions opts cfg tracer script mCtx val = do
                    Left runtimeErr -> pure (Left runtimeErr)
                    Right (code, out, err) -> do
                        runTracer tracer (RunCommandStopped path args code out err)
+                       -- §6.1: the runtime's own measures, for a budgeted call.
+                       forM_ (mCtx >>= ctxResourceReporter) $ \reporter ->
+                           reporter.rrMeasured
+                               ( Map.fromList
+                                   [ ("stdout_bytes", fromIntegral (ByteString.length out))
+                                   , ("stdin_bytes", fromIntegral (ByteString.length input))
+                                   ]
+                               )
                        if code /= ExitSuccess
                            then pure $ Left $ ScriptExecutionError path code err
                            else
@@ -761,6 +774,64 @@ runValueWithOptions opts cfg tracer script mCtx val = do
                                            | otherwise -> renderOutput p.processOutput out
                                 in
                                    pure $ Right framed
+
+{- | The file a budgeted @oneshot@ call may write its resource report to
+(@todos/buckette-integration.md@ §6.1), named by @AGENT_RESOURCE_REPORT@:
+given only when the call's budget has a @reported@ resource. The tool
+writes one JSON object of amounts there before it exits; once the call is
+over, it is read, sent to the call's budget and removed, whatever the
+call's outcome.
+
+On the host it is in a fresh directory of its own (mode 700) under the
+temporary directory, which a @runtime.sandbox@ makes writable
+('System.Agents.Tools.ScriptRuntime.prepareLaunch'). Inside a session
+sandbox (@todos/session-sandbox.md@ §9) the directory is made, read and
+removed inside the instance, through the session's sandbox, so the tool
+writes where it runs.
+-}
+withResourceReportFile :: Maybe ToolExecutionContext -> ([(String, String)] -> IO a) -> IO a
+withResourceReportFile mCtx k = case mCtx >>= ctxResourceReporter of
+    Just reporter | reporter.rrWantsFile -> do
+        u <- UUID.toString <$> UUID.nextRandom
+        let name = "agents-exe-report-" <> u
+        active <- maybe (pure False) (.sshActive) sandbox
+        case sandbox of
+            Just hook | active -> do
+                let dir = "/tmp" </> name
+                    file = dir </> "report.json"
+                    collect = do
+                        out <- inside hook ["sh", "-c", "cat \"$1\" 2>/dev/null; rm -rf \"$2\"", "agents-exe-report", file, dir]
+                        forM_ (out >>= parseReport) reporter.rrReported
+                _ <- inside hook ["mkdir", "-m", "700", "-p", dir]
+                k [(resourceReportEnvVar, file)] `finally` collect
+            _ -> do
+                tmp <- getTemporaryDirectory
+                let dir = tmp </> name
+                    file = dir </> "report.json"
+                    collect = do
+                        content <- try (ByteString.readFile file)
+                        case content of
+                            Right bytes -> forM_ (parseReport bytes) reporter.rrReported
+                            Left (_ :: IOException) -> pure ()
+                        void (try (removeDirectoryRecursive dir) :: IO (Either IOException ()))
+                createDirectory dir
+                Posix.setFileMode dir Posix.ownerModes
+                k [(resourceReportEnvVar, file)] `finally` collect
+    _ -> k []
+  where
+    sandbox = mCtx >>= ctxSessionSandbox
+    parseReport bytes = Aeson.decodeStrict (ByteStringChar8.strip bytes) >>= parseResourceAmounts
+    inside :: SessionSandboxHook -> [String] -> IO (Maybe ByteString)
+    inside hook argv = do
+        wrapped <- hook.sshExec (plainExec argv)
+        case wrapped of
+            Left _ -> pure Nothing
+            Right l -> do
+                r <- try (readCreateProcessWithExitCode (proc l.launchCommand l.launchArgs){env = Just l.launchEnv, cwd = l.launchCwd} ByteString.empty)
+                pure $ case r of
+                    Right (ExitSuccess, out, _) -> Just out
+                    Right _ -> Nothing
+                    Left (_ :: IOException) -> Nothing
 
 {- | A launch as the session's sandbox runs it (@todos/session-sandbox.md@
 §9), when the call's session has one; unchanged otherwise. Fails closed: a
@@ -875,6 +946,10 @@ runStreamValue opts cfg tracer script mCtx p path args toolEnv envArgs input = d
                 onEvent ev = do
                     n <- modifyMVar counter (\c -> pure (c + 1, c + 1))
                     modifyMVar_ ring (pure . pushEvent ev)
+                    -- Slice 12: an event's @"resources"@, for a budgeted call.
+                    case (ev, mCtx >>= ctxResourceReporter) of
+                        (OutputEvent v, Just reporter) -> forM_ (eventResources v) reporter.rrReported
+                        _ -> pure ()
                     report $
                         Aeson.object
                             [ "stream" Aeson..= ("stdout" :: Text)

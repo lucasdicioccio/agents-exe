@@ -964,6 +964,7 @@ mkAgentWithWorld world mode policy =
         , ctxContinueAs = Nothing
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
+        , ctxToolBudget = Nothing
         }
 
 -------------------------------------------------------------------------------

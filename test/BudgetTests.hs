@@ -6,7 +6,25 @@ the in-memory ledger, and the run logic of 'budgetComplete' (report,
 reserve, grow, max, settle, refusals, waiting, degrade, unreachable, dry
 run, @ask@ grants), plus the HTTP client's answer parsers.
 -}
-module BudgetTests (budgetTestSuite) where
+module BudgetTests (
+    budgetTestSuite,
+
+    -- * Fixtures, reused by "ToolBudgetTests"
+    Fixture (..),
+    fixture,
+    fixtureWith,
+    baseCfg,
+    bucket,
+    agentBudget,
+    parseBudget,
+    holdsOf,
+    currentTokens,
+    completion,
+    model,
+    step,
+    liveTenant,
+    Live (..),
+) where
 
 import Control.Concurrent.STM (readTVarIO)
 import Control.Exception (finally, try)
@@ -430,7 +448,7 @@ liveScenario lv = do
     env <- newBudgetEnv ledger cfg False (Tracer (\t -> modifyIORef traces (t :)))
     budget <- either fail pure (parseBudget reserveJson)
     -- The probe finds nothing wrong with the bucket and the classes.
-    findings <- probe ledger cfg [ProbeAgent "live-agent" budget (Right lv.lvBucket) (Just "interactive")]
+    findings <- probe ledger cfg [ProbeAgent "live-agent" budget (Right lv.lvBucket) (Just "interactive") []]
     assertBool (Text.unpack (renderFindings findings)) (not (probeFailed findings))
     -- A run reserves, debits and settles: no hold of the session is left.
     sid <- UUID.toText <$> UUID.nextRandom

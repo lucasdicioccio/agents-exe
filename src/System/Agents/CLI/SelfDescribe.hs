@@ -62,3 +62,4 @@ handleSelfDescribe opts _apiKeysFile = do
                 Nothing
                 Nothing
                 False
+                [] -- No resources

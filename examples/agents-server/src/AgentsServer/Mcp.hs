@@ -142,6 +142,7 @@ agentTool slug node =
                     ]
             )
         )
+        Nothing
 
 callTool :: McpContext -> Aeson.Value -> IO (Either RpcError Aeson.Value)
 callTool ctx params = case Aeson.parseMaybe parseCall params of

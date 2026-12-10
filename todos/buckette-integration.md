@@ -983,6 +983,61 @@ written (`todos/helper-call-modes.md`, `todos/session-sandbox.md`) meet it.
 sandbox is not a budget dimension; a later slice may declare instance time
 as a resource of the session.
 
+## Delivery 2 as built (2026-12-10)
+
+Slices 7, 8, 9 and 12 shipped together (feature `6c7071d9`). What differs
+from §6 and §10, and why.
+
+* **Where the budget acts.** A call's `budget` decorators (the agent's
+  wrappers, plus one made from the tool's own `describe` or `_meta`
+  declaration, placed first so the agent's wrappers override it) are
+  merged into one before the call runs: per resource name, the last one
+  wins; the last `onRefused` wins; the longest `WithTimeout` sets the hold's
+  expiry. The merged budget acts once, right after the last before hook and
+  cache decorator, outside `WithRetries` and `WithTimeout`. It is an agent
+  field (`Session.Base.Agent.ctxToolBudget`), set by the agent factory only
+  for an agent with a `budget` on a process with buckette; without it the
+  decorator is a no-op, as before.
+* **Transaction ids** are `<session>:tool:<call id>:<uuid>`, not
+  `<session>:<call id>` (§6.4): buckette keeps a transaction id unique, and
+  a call run again after its hold was given back needs a new one. The
+  `:tool:` tells a tool hold from a run hold (delivery 1's adoption of a
+  run's hold skips tool holds). The hold is found again by its
+  **metadata** `toolCall=<session>:<call id>`, not by an id kept on the
+  tracked call: like delivery 1, nothing is added to the session formats.
+  A call run again after a restart adopts its own hold; holds of a
+  session that no call of this process owns are given back
+  (`budget.released`) at the session's first completion in reserve mode,
+  once per process.
+* **`tools.unmapped: "error"` is checked at the first call, not at load**
+  (§6.3): loading does not talk to buckette. The bucket's dimensions are
+  read once per bucket; a resource on a missing dimension is then ignored
+  with `budget.unmapped` (once per agent and dimension) or refuses the call
+  under `"error"`. `check --probe` reports both ahead of time (an error
+  under `"error"`).
+* **`tools.waitSeconds`** (default 60) bounds `onRefused: "wait"`; §6.5
+  named `waitSeconds` without saying where it lives.
+* **`stop`** tells the model and stops the run at its next completion,
+  with the refusal (`midRun` stage), as §4.4 does.
+* **A `budget` decorator on an agent without `budget`** fails `check`
+  (`resources` are validated there too), rather than being ignored.
+* **Measured names**: `calls` and `wall_seconds` for every tool,
+  `stdout_bytes` and `stdin_bytes` for `oneshot` bash tools. A `measured`
+  resource of another name is a load error.
+* **Reports that come late.** A `service` event's `"resources"` after its
+  call settled are reported (`Partial`) as they come.
+* **Where a report cannot come from.** A call run by an isolation worker
+  (`--tool-isolation`) or as another user (`run_as`) is given no
+  `AGENT_RESOURCE_REPORT` and cannot report: its `reported` resources
+  fall back (§6.1). In a session sandbox the report file is made, read and
+  removed inside the instance (`/tmp/agents-exe-report-<uuid>`).
+* **`settleEvery`** (slice 12): after N completions the run's hold is
+  committed and a new one is taken before the next completion; a refusal
+  there is a `midRun` refusal.
+* **Server events.** Tool budget actions are traces (`budget.reserved`,
+  `budget.settled`, ...), logged by `agents-server` like delivery 1's; a
+  `resources` field on stream events is slice 13's fleet surface.
+
 ## Design principles
 
 * **D1. Three mechanisms, nothing else:** reporting (`consume`, `Partial`),

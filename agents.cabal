@@ -51,6 +51,7 @@ library agents-lib
                     , System.Agents.Budget.Options
                     , System.Agents.Budget.Probe
                     , System.Agents.Budget.Run
+                    , System.Agents.Budget.Tools
                     , System.Agents.Budget.Trace
                     , System.Agents.Budget.Types
                     , System.Agents.CLI.Aliases
@@ -176,6 +177,7 @@ library agents-lib
                     , System.Agents.Tools.ScriptCheck
                     , System.Agents.Tools.Capability
                     , System.Agents.Tools.Landlock
+                    , System.Agents.Tools.ResourceReport
                     , System.Agents.Tools.ScriptTypes
                     , System.Agents.Tools.Secrets
                     , System.Agents.Tools.Skills.Types
@@ -671,6 +673,7 @@ test-suite agents-tests
                     , SessionPrintTests
                     , SkillsTests
                     , BudgetTests
+                    , ToolBudgetTests
                     , SpectateTests
                     , ToolNotFoundTests
                     , ToolPortalTests

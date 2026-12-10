@@ -138,6 +138,7 @@ mkAsyncAgent policy =
         , ctxContinueAs = Nothing
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
+        , ctxToolBudget = Nothing
         }
 
 -- | Like 'mkAsyncAgent', in synchronous mode. Used for the sync-path

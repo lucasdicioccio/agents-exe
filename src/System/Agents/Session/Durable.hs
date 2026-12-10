@@ -39,6 +39,9 @@ module System.Agents.Session.Durable (
     ToolMiddleware,
     WrapperEnv (..),
     defaultWrapperEnv,
+    BudgetedCall (..),
+    BudgetMiddleware,
+    budgetedCallOf,
     interpretDecorator,
     applyDecorators,
     mkToolInvoker,
@@ -82,6 +85,7 @@ import System.IO (hClose, hSetBinaryMode)
 import System.Process (StdStream (..), createProcess, proc, std_err, std_in, std_out, waitForProcess)
 import System.Timeout (timeout)
 
+import System.Agents.Budget.Types (ResourceDecl (..), ResourceKind (..), ToolOnRefused)
 import System.Agents.OS.Events (OSEmission (..))
 import System.Agents.Session.Async (AsyncToolResponse (..), newContinuationToken)
 import System.Agents.Session.Isolation (
@@ -176,11 +180,56 @@ data WrapperEnv = WrapperEnv
     'HookTool' hook always fails (and so, per D7, denies for 'before' /
     passes through for 'after').
     -}
+    , weBudget :: Maybe BudgetMiddleware
+    {- ^ What acts on a call's 'WithBudget' decorators
+    (@todos/buckette-integration.md@ §6, "System.Agents.Budget.Tools"):
+    set for an agent with a @budget@ on a process with buckette. 'Nothing'
+    (no budget, @--no-budget@, no buckette): 'WithBudget' changes nothing.
+    -}
     }
 
--- | A 'WrapperEnv' with no cache and no tool-invocation hook configured.
+-- | A 'WrapperEnv' with no cache, no tool-invocation hook and no budget configured.
 defaultWrapperEnv :: WrapperEnv
-defaultWrapperEnv = WrapperEnv{weCache = Nothing, weInvokeTool = Nothing}
+defaultWrapperEnv = WrapperEnv{weCache = Nothing, weInvokeTool = Nothing, weBudget = Nothing}
+
+{- | The budget of one call, from all the 'WithBudget' decorators its
+disposition carries (§6.3), merged: the tool's own declaration (@describe@,
+an MCP @_meta@) comes first, then the agent's wrappers, and for each
+resource name the last one wins; @"kind": "none"@ silences a name.
+-}
+data BudgetedCall = BudgetedCall
+    { bcResources :: [ResourceDecl]
+    -- ^ The merged resources, @none@ removed.
+    , bcOnRefused :: Maybe ToolOnRefused
+    -- ^ The last decorator's @onRefused@, if any.
+    , bcTimeoutSeconds :: Maybe Int
+    -- ^ The longest 'WithTimeout' of the call, which a hold must outlive (§6.4).
+    }
+    deriving (Show, Eq)
+
+{- | Act on a call's budget around it: hold before, settle after (§6.4), or
+refuse it (§6.5). Installed by "System.Agents.AgentFactory".
+-}
+type BudgetMiddleware = BudgetedCall -> ToolMiddleware
+
+-- | The merged budget of a call's decorators, when one of them is 'WithBudget'.
+budgetedCallOf :: [Decorator] -> Maybe BudgetedCall
+budgetedCallOf decorators = case [(rs, o) | WithBudget rs o <- decorators] of
+    [] -> Nothing
+    budgets ->
+        let merged = foldl (\acc (rs, _) -> foldl (\m r -> insertByName r m) acc rs) [] budgets
+            insertByName :: ResourceDecl -> [ResourceDecl] -> [ResourceDecl]
+            insertByName r m = filter (\x -> x.rdName /= r.rdName) m <> [r]
+            onRefused = case [o | (_, Just o) <- budgets] of
+                [] -> Nothing
+                os -> Just (last os)
+            timeouts = [t | WithTimeout t <- decorators]
+         in Just
+                BudgetedCall
+                    { bcResources = filter (\r -> r.rdKind /= KindNone) merged
+                    , bcOnRefused = onRefused
+                    , bcTimeoutSeconds = if null timeouts then Nothing else Just (maximum timeouts)
+                    }
 
 {- | Build a 'weInvokeTool' hook from an agent's raw tool-dispatch function
 (its @toolCall@), wrapping a name and JSON arguments into the OpenAI-style
@@ -234,9 +283,9 @@ interpretDecorator env dec next ctx call = case dec of
     -- 'System.Agents.Session.Step.relaunchLostCalls'); a call that runs is
     -- not changed by it.
     WithRerunOnRestart _times -> next ctx call
-    -- Tool budgets are a later delivery of @todos/buckette-integration.md@
-    -- (slices 7 to 9): the decorator is parsed and validated, and a call
-    -- runs as if it were not there.
+    -- Tool budgets (@todos/buckette-integration.md@ §6) act once per call,
+    -- all of a call's 'WithBudget' decorators merged: 'applyDecorators'
+    -- places them. Alone, or without a budget configured, it changes nothing.
     WithBudget _ _ -> next ctx call
     WithTimeout seconds -> do
         result <- timeout (max 0 seconds * 1000000) (next ctx call)
@@ -505,7 +554,27 @@ decorator in the list is the outermost, matching how 'flattenDisposition'
 orders decorators from a (possibly nested) 'Decorate'.
 -}
 applyDecorators :: WrapperEnv -> [Decorator] -> Exec -> Exec
-applyDecorators env decorators base = foldr (interpretDecorator env) base decorators
+applyDecorators env decorators base = case (env.weBudget, budgetedCallOf decorators) of
+    (Just budget, Just bc) ->
+        -- §6.4: the call's budget, all its 'WithBudget' decorators merged,
+        -- acts once, right inside the last before-hook or cache (a denied
+        -- call or a cache hit costs nothing) and outside everything else, so
+        -- that retries happen inside the one reservation (Q8).
+        let (gates, rest) = splitAfterLastGate decorators
+         in foldr (interpretDecorator env) (budget bc (foldr (interpretDecorator env) base rest)) gates
+    _ -> foldr (interpretDecorator env) base decorators
+  where
+    splitAfterLastGate ds =
+        let gateIx = [i | (i, d) <- zip [0 :: Int ..] ds, isGate d]
+            cut = if null gateIx then 0 else maximum gateIx + 1
+         in (filter (not . isBudget) (take cut ds), filter (not . isBudget) (drop cut ds))
+    isGate d = case d of
+        WithBeforeHook _ -> True
+        WithCache _ -> True
+        _ -> False
+    isBudget d = case d of
+        WithBudget _ _ -> True
+        _ -> False
 
 -------------------------------------------------------------------------------
 -- Executor interface

@@ -52,6 +52,7 @@ module System.Agents.Tools.ScriptService (
     sendToolSuffix,
 ) where
 
+import System.Agents.Tools.ResourceReport (ResourceReporter (..), eventResources)
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM
@@ -193,6 +194,11 @@ data ServiceHandle = ServiceHandle
     , svcMail :: Maybe (Outgoing -> IO ())
     , svcMailLock :: MVar ()
     , svcOptions :: ServiceOptions
+    , svcResources :: Maybe ResourceReporter
+    {- ^ The budget of the call that started the service
+    (@todos/buckette-integration.md@ slice 12): an output event's
+    @"resources"@ goes there, during the call and after it.
+    -}
     }
 
 handleId :: ServiceHandle -> Text
@@ -331,6 +337,7 @@ startService opts cfg registry@(ProcessRegistry regVar) toolName script ctx val 
                             <*> pure (mailDelivery ctx)
                             <*> newMVar ()
                             <*> pure opts
+                            <*> pure ctx.ctxResourceReporter
                     atomically $ modifyTVar' regVar (Map.insert pid h)
                     let input = Text.encodeUtf8 stdinText
                     readyVar <- newEmptyTMVarIO
@@ -481,6 +488,9 @@ readStderr h hErr = loop
 onEvent :: ServiceHandle -> OutputEvent -> IO ()
 onEvent h ev = do
     now <- getCurrentTime
+    case (ev, h.svcResources) of
+        (OutputEvent v, Just reporter) -> mapM_ reporter.rrReported (eventResources v)
+        _ -> pure ()
     atomically $ do
         n <- (+ 1) <$> readTVar h.svcSeq
         writeTVar h.svcSeq n

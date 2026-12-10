@@ -74,6 +74,7 @@ import System.Agents.SessionSandbox.Hook (SessionSandboxHook)
 import System.Agents.Session.Types (Envelope, Session, SessionId, ToolCallId, TrackedToolCall, TurnId)
 import System.Agents.Tools.Bindings.Types (DerivedNarrowing (..), ScopedBinding (..))
 import System.Agents.Tools.Params.Types (ParamValue (..), Params)
+import System.Agents.Tools.ResourceReport (ResourceReporter)
 
 -------------------------------------------------------------------------------
 -- Call Stack Entry
@@ -402,6 +403,12 @@ data ToolExecutionContext = ToolExecutionContext
     else. Like 'ctxSessionToolCalls', recomputed fresh wherever this
     context is built from a live session; empty when built without one.
     -}
+    , ctxResourceReporter :: Maybe ResourceReporter
+    {- ^ @todos/buckette-integration.md@ §6.1, §6.2: set by a budgeted call
+    ("System.Agents.Budget.Tools") for the call it runs, so the tool runtime
+    can report what the call used in the tool's own names
+    ("System.Agents.Tools.ResourceReport"). 'Nothing' everywhere else.
+    -}
     }
     deriving (Generic)
 
@@ -532,6 +539,7 @@ instance FromJSON ToolExecutionContext where
             <*> pure Map.empty
             <*> pure []
             <*> pure Map.empty
+            <*> pure Nothing
 
 
 {- | Serializable subset of 'ToolExecutionContext' suitable for durable
@@ -616,6 +624,7 @@ hydrateContextSnapshot portal mWorld snap =
         , ctxParams = tecsParams snap
         , ctxInheritedBindings = tecsInheritedBindings snap
         , ctxDerivedNarrowings = Map.empty
+        , ctxResourceReporter = Nothing
         }
 -------------------------------------------------------------------------------
 -- Construction Helpers
@@ -662,6 +671,7 @@ mkToolExecutionContext sessId convId tId mAgentId mSession portal stack maxDepth
         , ctxParams = Map.empty
         , ctxInheritedBindings = []
         , ctxDerivedNarrowings = Map.empty
+        , ctxResourceReporter = Nothing
         }
 
 {- | Create a minimal 'ToolExecutionContext' with only required identifiers.
@@ -716,6 +726,7 @@ mkMinimalContext sessId convId tId portal =
         , ctxParams = Map.empty
         , ctxInheritedBindings = []
         , ctxDerivedNarrowings = Map.empty
+        , ctxResourceReporter = Nothing
         }
 
 {- | Create a root-level context for the start of agent execution (depth 0).
@@ -778,6 +789,7 @@ mkRootContext sessId convId tId mAgentId mSession portal maxDepth =
         , ctxParams = Map.empty
         , ctxInheritedBindings = []
         , ctxDerivedNarrowings = Map.empty
+        , ctxResourceReporter = Nothing
         }
 
 {- | Create a context with tool portal support.
@@ -842,6 +854,7 @@ mkPortalContext sessId convId tId mAgentId mSession stack maxDepth portal allowe
         , ctxParams = Map.empty
         , ctxInheritedBindings = []
         , ctxDerivedNarrowings = Map.empty
+        , ctxResourceReporter = Nothing
         }
 
 {- | Create a nested context for subcall execution with OS integration.

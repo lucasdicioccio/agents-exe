@@ -253,7 +253,7 @@ handleMsg tracer req (CallToolRequestMsg callTool) = do
     let rsp =
             respond
                 req
-                (Mcp.CallToolResult [toolCallContent res] Nothing)
+                (Mcp.CallToolResult [toolCallContent res] Nothing Nothing)
     Rpc.sendResponse rsp
 
 {- | Run the root agent of a tree on a query, without storing sessions.
@@ -339,6 +339,7 @@ callExpertTool mcpName tree =
                             ]
                     )
                 )
+                Nothing
 
 extractPrompt :: Mcp.CallToolRequest -> Maybe Text
 extractPrompt (Mcp.CallToolRequest _ Nothing) = Nothing

@@ -616,6 +616,10 @@ prepareLaunch ::
     IO (Either String Launch)
 prepareLaunch cfg path r args baseEnv argEnv = do
     let toolDir = takeDirectory path
+        -- The directory of a budgeted call's resource report
+        -- (@todos/buckette-integration.md@ §6.1): writable inside the
+        -- sandbox, so that a confined tool can still report.
+        reportDirs = [takeDirectory f | Just f <- [lookup "AGENT_RESOURCE_REPORT" baseEnv]]
     envdirVars <- case r.runtimeEnvdir of
         Nothing -> pure (Right [])
         Just name -> case cfg.envdirRoot of
@@ -636,7 +640,7 @@ prepareLaunch cfg path r args baseEnv argEnv = do
             resolved <- resolveSandbox cfg path sb
             case resolved of
                 Left problem -> pure (Left problem)
-                Right UseBwrap -> pure (Right ("bwrap", bwrapArgs toolDir rundir sb <> ["--", path] <> args))
+                Right UseBwrap -> pure (Right ("bwrap", bwrapArgs toolDir rundir sb <> concat [["--bind", d, d] | d <- reportDirs] <> ["--", path] <> args))
                 Right UseLandlock -> do
                     -- agents-exe itself is the launcher (see
                     -- "System.Agents.Tools.Landlock"); paths are made
@@ -644,7 +648,7 @@ prepareLaunch cfg path r args baseEnv argEnv = do
                     self <- getExecutablePath
                     absTool <- makeAbsolute path
                     absDir <- makeAbsolute toolDir
-                    pure (Right (self, landlockLauncherArgs (landlockRules absDir sb) absTool args))
+                    pure (Right (self, landlockLauncherArgs (landlockRules absDir sb <> [LandlockRule AccessWrite d False | d <- reportDirs]) absTool args))
     pure $ do
         vars <- envdirVars
         () <- mkRundir

@@ -176,6 +176,8 @@ module System.Agents.Session.Base (
     Exec,
     ToolMiddleware,
     WrapperEnv (..),
+    BudgetedCall (..),
+    BudgetMiddleware,
     defaultWrapperEnv,
     interpretDecorator,
     applyDecorators,
@@ -266,6 +268,8 @@ import System.Agents.Session.Durable (
     IsolationResultStatus (..),
     ToolCallPolicy,
     ToolExecutor (..),
+    BudgetMiddleware,
+    BudgetedCall (..),
     ToolMiddleware,
     WrapperEnv (..),
     applyDecorators,
@@ -542,6 +546,12 @@ data Agent r = Agent
     result of a round of attached tool calls, instead of a separate user
     message. Opt-in; 'False' (the default) leaves R1's mail folding
     unchanged.
+    -}
+    , ctxToolBudget :: Maybe BudgetMiddleware
+    {- ^ @todos/buckette-integration.md@ §6: what acts on the @budget@
+    decorators of this agent's tool calls. Set by
+    "System.Agents.AgentFactory" for an agent with a @budget@ on a process
+    with buckette; 'Nothing' (the default) leaves those decorators inert.
     -}
     }
     deriving (Functor)
@@ -828,7 +838,7 @@ executeCallSync agent ctx call = do
         ToolComplete result -> pure result
         ToolYield{} -> pure $ TextResponse "tool call yielded unexpectedly under a synchronous executor"
   where
-    wrapperEnv = WrapperEnv{weCache = agent.ctxToolCache, weInvokeTool = Just (mkToolInvoker agent.toolCall ctx)}
+    wrapperEnv = WrapperEnv{weCache = agent.ctxToolCache, weInvokeTool = Just (mkToolInvoker agent.toolCall ctx), weBudget = agent.ctxToolBudget}
     (decorators, _base) = flattenDisposition (agent.ctxToolCallPolicy ctx call)
     baseExec ctx' call' = ToolComplete <$> baseExecSync ctx' call'
     baseExecSync ctx' call' =

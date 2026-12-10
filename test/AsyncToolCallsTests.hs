@@ -1920,4 +1920,5 @@ mkAgent world strategy tool =
         , ctxContinueAs = Nothing
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
+        , ctxToolBudget = Nothing
         }
