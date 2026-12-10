@@ -4,6 +4,16 @@
 
 ### New Features
 
+#### Budgets with buckette (delivery 1: configuration, reporting, run reservations)
+- Optional and off by default. A `buckette` block in `agents-exe.cfg.json` (`url`, `key` as a `SecretSource` (`Given` refused), `bucket`, `class`, `agentClasses`, `labels`, `onUnreachable`, `timeoutMs`, `retries`) or the global flags `--buckette-url`, `--buckette-key`, `--budget-bucket`, `--budget-class`, `--agent-class SLUG=CLASS`, `--budget-on-unreachable`, `--budget-dry-run`, `--no-budget` (also on `agents-server`) connect a process to a buckette tenant
+- A new `budget` field on agents: `mode: "report"` reports each completion's usage (`turns`, provider `tokens` fields, `cost` per million tokens, metadata) in the background, estimating from bytes when the provider gives no usage; `mode: "reserve"` holds `run.hold` before a run, debits completions locally, grows the hold (`grow`, capped by `max`), refreshes it at half its `ttlSeconds` and settles what was used however the run ends. An agent file carries no class; a `class` key is refused at load
+- Refusals keep `budget_exhausted` apart from `budget_protected` (a class floor). `onRefused`: `waitSeconds` (sleeping until buckette's ETA), then `stop`, `ask` or (mid-run) `degrade` (one wrap-up completion without tools, paid by `wrapUp`). A refused session is paused with the reason; `agents-exe run` exits 75. `onUnreachable: closed|open`
+- `ask`: event `budget.refused` with `needs_decision`, `POST /v1/sessions/:id/budget-decision` (`retry`, `unreserved` with `turns`, `stop`), the `DecideBudget` protocol command, TUI keys `M-g` and `M-u`
+- An agent with a `budget` fails to load on a process without buckette unless `--no-budget`. `check` validates budgets; `check --probe` asks the tenant (reachability, the key's scopes and class limit, every configured class, each agent's bucket, dimensions, modes, classes, reservation policy) and prints a **Budgets** section, or `{"tools", "budgets"}` with `--json`
+- Traces `budget.*` in the JSON log (`BudgetTrace`). A restarted process finds a session's hold again by its `session` metadata
+- Library: `System.Agents.Budget.{Types,Ledger,Http,Memory,Run,Probe,Agents,Options,Trace}` (an in-memory ledger with class floors for tests); `Base.Agent.budget`; `Session.Types.WithBudget` decorator (parsed, acted on in a later delivery); `EventBody.BudgetEvent`; `Command.DecideBudget`; `RunnerError.BudgetNotConfigured`; `Runner.decideBudget`, `settleBudget`; `Client.decideBudget`; `ConfigLoader.rcBuckette`
+- See `documentation/budgets.md` and `todos/buckette-integration.md` ("Delivery 1 as built")
+
 #### Serve web UI: tool calls in `<details>`
 - The chat page (`agents-exe serve`, `agents-server`) shows each tool call as a collapsed `<details>` naming the tool and how it went (result size, `running`, `deferred`, `failed`, `error`); opened, it shows the arguments and the whole result, JSON indented, in a scrolling box. Errors (a `Failed` call, an `{"error": ...}` result, an MCP `isError`) are marked in red
 - Live, after a reload and in archives alike: results come from the session's turns (`userToolResponses`, or `trackedToolCalls` while calls are out), with no API change. Opened calls stay open, and a reader who scrolled up keeps their place, across the redraw each turn causes

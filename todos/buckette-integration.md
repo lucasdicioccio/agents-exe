@@ -152,7 +152,7 @@ In `agents-exe.cfg.json`, or as flags that win over it:
 { "agentsDirectories": ["./agents/"],
   "buckette": {
     "url": "https://euw1-tpm52cdn-tomme.api.buckette.co",
-    "key": {"tag": "ApiKeySource", "contents": "buckette"},
+    "key": {"tag": "ApiKey", "contents": "buckette"},
     "bucket": "5f0c...",
     "class": "batch",
     "agentClasses": {"re-index": "backfill", "web-search": "batch"},
@@ -366,8 +366,9 @@ Before the first completion: `POST /buckets/<b>/reservations` with
 `rrvAmounts = hold`, `rrvClass`, `rrvExpiresAt = now + ttlSeconds`,
 `rrvTransactionId = "<sessionId>:run:<n>"` and the metadata of §3.
 
-* `ReserveSuccess`: the run starts. The reservation id is stored in the
-  session (a new optional `budget` object in the session file), so a
+* `ReserveSuccess`: the run starts. The reservation is tied to the
+  session (as built: found again by the hold's `session` metadata, see
+  "Delivery 1 as built"), so a
   restarted process settles the same hold instead of taking another.
 * `ReserveShortfall`: the run does not start, and nothing was spent
   (§4.4). This is the point of the pacer: a run that does not fit is told
@@ -921,6 +922,66 @@ Each is one PR. "→" is a dependency.
 
 Slices 1 to 4 put a fleet under monitoring; 5 and 6 pace it; 7 to 11 are
 the tool and sub-agent halves and can go in parallel after 5.
+
+## Delivery 1 as built (2026-12-10)
+
+Slices 1 to 6 shipped together (feature `d4b7de7e`). What differs from the
+text above, and why, and how the features that landed since this spec was
+written (`todos/helper-call-modes.md`, `todos/session-sandbox.md`) meet it.
+
+**Changes to the design**
+
+* **Holds are found again by session metadata, not by a `budget` object
+  in the session file** (§4.1, slice 5). Every reserve carries
+  `metadata.session`; a run that finds no open run in memory first lists
+  `GET /buckets/:id/reservations?status=active&metadata=session:<id>` and
+  adopts (and refreshes) a hold it finds. This covers a restart and a
+  reserve whose answer was lost, works the same for file sessions, SQLite
+  and Postgres, and adds nothing to the session formats. The session file
+  carries no `budget` object.
+* **An `ask` decision is recorded in the event stream and the trace**
+  (`budget.decision` with the author), not in the session (§4.4). The
+  event field is `needs_decision` (the protocol's events are snake case).
+  The decision is `POST /v1/sessions/:id/budget-decision`
+  `{"decision": "retry" | "unreserved" | "stop", "turns": N}`, the
+  `DecideBudget` command of the runner protocol, and in the TUI `M-g`
+  (retry) and `M-u` (unreserved, N from the editor, default 1). A one-shot
+  run has nobody to ask: `ask` is `stop` there (exit 75).
+* **`atStart: "degrade"` is refused at load** instead of acting as `stop`,
+  and `midRun: "degrade"` needs a `wrapUp`: a configuration that cannot do
+  what it says fails `check`.
+* **The key's JSON tag is `"ApiKey"`** (`{"tag": "ApiKey", "contents":
+  "<id>"}`), the existing `SecretSource` encoding; `Given` and `ParamSource`
+  are refused.
+* **`check --probe --json`** prints `{"tools": [...], "budgets": [...]}`
+  when buckette is configured, the former array otherwise.
+* **The probe tells a class-limited key** by asking `/check` for a class
+  no bucket declares: `class_not_allowed` means the key is limited,
+  `unknown_class` that it is not (§2.4's `akiClasses` is not readable with
+  a run-time key).
+
+**Helper call modes** (`todos/helper-call-modes.md`)
+
+* A **tail call** (§5.6 there) keeps the session and so its run: the hold
+  stays while the new frame's agent spends from the same bucket and class;
+  otherwise the next completion settles it and the new frame reserves its
+  own (`"frame changed"`). An agent without `budget` in the new frame
+  spends nothing from it.
+* **Compaction** by the agent itself goes through its `complete`, so the
+  summary is paid by the run like any completion. A summariser that is a
+  helper is a child (slice 10).
+* A **detached helper** (mode b) is a session of its own: under its own
+  `budget` it reserves its own run under its own class. An **archive**
+  holds nothing.
+* Until slice 10, an **in-tool helper** is budgeted only by its own
+  `budget`; D7 ("absent `delegation` means `inherit`") applies from
+  slice 10. *Open question for the owner*: whether D7 also covers a
+  detached helper without a `budget` of its own, which outlives its
+  caller's run and so cannot be carved from its hold.
+
+**Session sandboxes** (`todos/session-sandbox.md`): no interaction. A
+sandbox is not a budget dimension; a later slice may declare instance time
+as a resource of the session.
 
 ## Design principles
 
