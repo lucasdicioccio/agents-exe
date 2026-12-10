@@ -1589,6 +1589,21 @@ uiPageTest = do
             , "'/v1/sessions/' + id + '/name', {method: 'PUT'"
             , "JSON.stringify({name: name || null})"
             , "body.readonly #rename"
+            , -- phones: the message box has a row of its own, the actions
+              -- scroll under it, and bubbles never outgrow the screen
+              "id='actions'"
+            , "#composer{grid-column:1/-1}"
+            , "#actions{gap:6px;min-width:0;overflow-x:auto;"
+            , "overflow-wrap:anywhere"
+            , "height:100dvh"
+            , "function growPrompt()"
+            , -- an agent's markdown: pipe tables and code blocks, drawn from
+              -- nodes and scrolling sideways when wide
+              "function markdown(text)"
+            , "d.appendChild(markdown(r.responseText || ''))"
+            , "box.className = 'md-table'"
+            , ".md-table{margin:8px 0;max-width:100%;overflow-x:auto}"
+            , ".msg pre{margin:8px 0;padding:10px 12px;overflow-x:auto;"
             ]
         -- The script's statements are balanced: a cheap guard against a
         -- literal cut short in the Haskell source.
