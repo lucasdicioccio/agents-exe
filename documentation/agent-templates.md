@@ -104,6 +104,37 @@ can read.
 A declared `default` is not seen by the template: only values the operator
 supplied are in `$ctx`.
 
+### Parameters a session supplies (`serve`, `agents-server`)
+
+The server is different: a root agent file that is a template reading
+parameters the operator did not supply does not fail to load. Each new
+session supplies them instead, and gets the agent its values evaluate to:
+
+- `GET /v1/agents` lists the agent with `template_parameters`, one
+  `{name, required, description, default, proposed}` per value to supply,
+  in the order `parameters` declares them. The description comes from the
+  declaration, `default` only from a literal one (`{"tag": "Given", ...}`),
+  to pre-fill a form; `proposed` is empty for now. The parameters are found
+  as the binary finds them, so one read only in a `branch` arm that never
+  runs is still asked for.
+- `POST /v1/sessions` takes them in `template_params`, an object of name to
+  value. A JSON string is what `--set NAME=VALUE` passes; any other JSON
+  value is what `--set-json` passes. The operator's own values are still
+  there, and cannot be overridden.
+- The values are pinned: kept with the session (`template_params` on the
+  session), and used again when it resumes, is recovered after a restart or
+  is forked. One agent tree is loaded per distinct set of values, and kept
+  until the server stops.
+
+The web UI asks for them in a form after **New chat**, before the first
+message, and shows a session's values read-only behind its `config` badge.
+To learn the agent's slug and declarations, the server evaluates the
+template once with a placeholder for each missing value (an empty string,
+else `0`, `false`, `[]`, `{}`, `null`); a template none of them evaluates
+fails to load, and so does one whose slug depends on its parameters when a
+session gives the values. Continuing a session into such an agent
+(`continue` with `agent`) is refused: start a new session with it.
+
 ## Libraries
 
 A library is a tramaj file whose top-level bindings other programs read:

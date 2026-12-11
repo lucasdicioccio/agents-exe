@@ -47,6 +47,7 @@ module System.Agents.Host.Runner (
     createSessionAsWithParent,
     createSessionSecured,
     createSessionWithTools,
+    createSessionWithTemplate,
     updateSessionSecurity,
     spawnSession,
     sessionOwner,
@@ -131,7 +132,7 @@ import Data.Unique (Unique, newUnique)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUIDv4
-import Data.List (nub)
+import Data.List (nub, sortOn)
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -227,6 +228,7 @@ import System.Agents.Tools.Params.Types (
     ParamValue (..),
     Params,
     ProcessValue (..),
+    TemplateParam (..),
  )
 
 -------------------------------------------------------------------------------
@@ -1100,6 +1102,7 @@ serverRunSubagent runner rootNode parentSid slug narrowing prompt = do
                                 { soRelation = Just (if detached then RelationDetached else RelationCall)
                                 , soHelperCall = if detached || narrowed || isJust narrowing.snSandbox then Just call else Nothing
                                 , soAdjust = if narrowed then Just (applyNarrowing narrowing) else Nothing
+                                , soTemplateParams = Map.empty
                                 }
                     result <-
                         createSessionForNodeAt
@@ -1552,7 +1555,7 @@ agentNodeFor runner meta = case meta.smAgent of
         case viaParent of
             Just node -> pure (Just node)
             Nothing ->
-                lookupAgent runner.srHost slug >>= \case
+                sessionRootNode runner m slug >>= \case
                     Just node -> pure (Just node)
                     Nothing | depth > 0 -> viaArchive depth m slug
                     Nothing -> pure Nothing
@@ -1573,6 +1576,40 @@ agentNodeFor runner meta = case meta.smAgent of
             _ -> pure Nothing
 
     backend = runner.srHost.hostBackend
+
+{- | The root agent a new session runs, by slug, with the values its
+@.tramaj@ template needs when it is a 'TemplateAgent' (@template_params@).
+Values for any other agent are refused, as are values a template does not
+ask for, and a template without all of its values.
+-}
+rootNodeFor :: SessionRunner -> Text -> Map ParamName Aeson.Value -> IO (Either RunnerError OSAgentNode)
+rootNodeFor runner slug values = case lookupTemplateAgent runner.srHost slug of
+    Just ta -> case checkTemplateValues ta values of
+        Left err -> pure (Left err)
+        Right () -> either (Left . TemplateFailed) Right <$> instantiateTemplateAgent ta values
+    Nothing
+        | not (Map.null values) -> pure $ Left $ UnknownTemplateParams (Map.keys values)
+        | otherwise -> maybe (Left (UnknownAgent slug)) Right <$> lookupAgent runner.srHost slug
+
+-- | Whether the values are exactly what a template agent asks for.
+checkTemplateValues :: TemplateAgent -> Map ParamName Aeson.Value -> Either RunnerError ()
+checkTemplateValues ta values
+    | not (null unknown) = Left (UnknownTemplateParams unknown)
+    | not (null missing) = Left (TemplateParamsRequired missing)
+    | otherwise = Right ()
+  where
+    names = map (.tpName) ta.taParams
+    unknown = [n | n <- Map.keys values, n `notElem` names]
+    missing = [n | n <- names, not (Map.member n values)]
+
+{- | The root agent of a stored session, by slug: a template agent with the
+values pinned on the session ('smTemplateParams'), any other agent from the
+host's registry.
+-}
+sessionRootNode :: SessionRunner -> SessionMeta -> Text -> IO (Maybe OSAgentNode)
+sessionRootNode runner meta slug = case lookupTemplateAgent runner.srHost slug of
+    Just _ -> either (const Nothing) Just <$> rootNodeFor runner slug meta.smTemplateParams
+    Nothing -> lookupAgent runner.srHost slug
 
 -- | The parameters an agent declares.
 nodeParameterDecls :: OSAgentNode -> [ParameterDecl]
@@ -1898,7 +1935,10 @@ resolveContinueTarget runner live meta target mNarrowing = do
                 itself = current >>= \node -> if Base.slug node.osNodeConfig == slug then Just node else Nothing
             pure $ case handed <|> helper <|> fromRegistry <|> itself of
                 Just node -> Right (slug, node, False)
-                Nothing -> Left ("no such agent: " <> slug)
+                Nothing
+                    | Just _ <- lookupTemplateAgent runner.srHost slug ->
+                        Left (slug <> " is an agent template whose parameters a new session supplies: start a new session with it instead")
+                    | otherwise -> Left ("no such agent: " <> slug)
 
 {- | Post a 'ContinueAs' request to a session's own mailbox, keeping what
 cannot travel with it in memory.
@@ -2105,7 +2145,9 @@ continueSession runner sid params =
                     pure $ Left $ ContinueRefused "a \"prompt\" is required, unless \"compact\" is set"
                 | otherwise ->
                     resolveContinueTarget runner live meta (if params.cnCompact then Nothing else params.cnAgent) Nothing >>= \case
-                        Left err -> pure $ Left $ maybe (ContinueRefused err) UnknownAgent (if params.cnCompact then Nothing else params.cnAgent)
+                        Left err -> pure $ Left $ case (if params.cnCompact then Nothing else params.cnAgent) of
+                            Just slug | Nothing <- lookupTemplateAgent runner.srHost slug -> UnknownAgent slug
+                            _ -> ContinueRefused err
                         Right (slug, node, same) ->
                             (if same then pure [] else sessionToolClashes node meta.smTools) >>= \case
                                 clashes@(_ : _) -> pure $ Left $ ToolNameClash clashes
@@ -2566,9 +2608,22 @@ tools already have, or one declared twice, is refused ('ToolNameClash').
 -}
 createSessionWithTools :: SessionRunner -> Maybe SessionId -> Maybe Text -> Text -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> SessionSecurity -> [Base.DeclaredToolSpec] -> IO (Either RunnerError SessionMeta)
 createSessionWithTools runner parent owner slug message mode supplied security tools =
-    lookupAgent runner.srHost slug >>= \case
-        Nothing -> pure $ Left $ UnknownAgent slug
-        Just node ->
+    createSessionWithTemplate runner parent owner slug message mode supplied security tools Map.empty
+
+{- | 'createSessionWithTools' with the values of the parameters the agent's
+@.tramaj@ template reads and the operator did not supply
+(@POST \/v1\/sessions@ @template_params@, see 'TemplateAgent'): the
+template is evaluated with them, as @--set-json@ would pass them, and they
+are pinned on the session ('smTemplateParams'), so that a restart, an
+eviction or a fork rebuilds the same agent. Refused for an agent that is
+not such a template (@unknown_template_params@), and for a template
+without all of them (@template_params_required@).
+-}
+createSessionWithTemplate :: SessionRunner -> Maybe SessionId -> Maybe Text -> Text -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> SessionSecurity -> [Base.DeclaredToolSpec] -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
+createSessionWithTemplate runner parent owner slug message mode supplied security tools templateValues =
+    rootNodeFor runner slug templateValues >>= \case
+        Left err -> pure $ Left err
+        Right node ->
             sessionToolClashes node tools >>= \case
                 clashes@(_ : _) -> pure $ Left $ ToolNameClash clashes
                 [] -> do
@@ -2577,10 +2632,11 @@ createSessionWithTools runner parent owner slug message mode supplied security t
                     -- of its own next to it (@todos/helper-call-modes.md@
                     -- §7.1): detached, and silent, since nothing asked for
                     -- its answers.
-                    let origin = case parent of
-                            Nothing -> plainOrigin
+                    let base = plainOrigin{soTemplateParams = templateValues}
+                        origin = case parent of
+                            Nothing -> base
                             Just _ ->
-                                plainOrigin
+                                base
                                     { soRelation = Just RelationDetached
                                     , soHelperCall = Just (helperCallInfo noNarrowing{snReport = ReportNone})
                                     }
@@ -2616,11 +2672,13 @@ data SessionOrigin = SessionOrigin
     -- ^ What the helper call that creates it adds, as stored with the session.
     , soAdjust :: Maybe (RunnerAgent -> RunnerAgent)
     -- ^ The call's narrowing, applied to the built agent.
+    , soTemplateParams :: Map ParamName Aeson.Value
+    -- ^ The values its agent's template was evaluated with ('smTemplateParams').
     }
 
 -- | A session nothing narrows and with no recorded relation.
 plainOrigin :: SessionOrigin
-plainOrigin = SessionOrigin Nothing Nothing Nothing
+plainOrigin = SessionOrigin Nothing Nothing Nothing Map.empty
 
 {- | Like 'createSessionSecured', given an already-resolved 'OSAgentNode'
 instead of a slug to look up on the host's root registry, a session id
@@ -2661,6 +2719,7 @@ createSessionForNodeAt runner sid parent owner slug node origin security tools m
                             , smTools = tools
                             , smRelation = origin.soRelation
                             , smHelperCall = origin.soHelperCall
+                            , smTemplateParams = origin.soTemplateParams
                             }
                 sandboxOnCreate runner sid parent origin.soRelation (origin.soHelperCall >>= (.hciSandbox)) node
                 sessionAgent runner live meta0 >>= \case
@@ -3212,9 +3271,9 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
     resolveAgent :: Session -> SessionMeta -> IO (Either RunnerError SessionMeta)
     resolveAgent sourceSess sourceMeta = case newAgentSlug of
         Just slug ->
-            lookupAgent runner.srHost slug >>= \case
-                Nothing -> pure $ Left $ UnknownAgent slug
-                Just node ->
+            rootNodeFor runner slug (keptTemplateParams sourceMeta slug) >>= \case
+                Left err -> pure $ Left err
+                Right node ->
                     -- The fork keeps the source's own tools: they must not
                     -- clash with the new agent's either.
                     sessionToolClashes node sourceMeta.smTools >>= \case
@@ -3223,6 +3282,13 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
         Nothing -> case sourceMeta.smAgent of
             Nothing -> pure $ Left $ UnknownAgent ""
             Just slug -> doFork sourceSess sourceMeta slug
+
+    -- A fork that keeps the agent keeps the values its template was
+    -- evaluated with; another agent starts without any.
+    keptTemplateParams :: SessionMeta -> Text -> Map ParamName Aeson.Value
+    keptTemplateParams sourceMeta slug
+        | sourceMeta.smAgent == Just slug = sourceMeta.smTemplateParams
+        | otherwise = Map.empty
 
     doFork :: Session -> SessionMeta -> Text -> IO (Either RunnerError SessionMeta)
     doFork sourceSess sourceMeta slug = do
@@ -3254,6 +3320,7 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
                     , smParent = forkParent
                     , smParams = sourceMeta.smParams
                     , smTools = sourceMeta.smTools
+                    , smTemplateParams = keptTemplateParams sourceMeta slug
                     }
         withLive runner newSid $ \live -> do
             atomically $ writeTVar live.lsParams (Map.map (\v -> ParamValue v False) sourceMeta.smParams)
@@ -3382,13 +3449,56 @@ a superset of what @GET \/v1\/agents@ used to answer with).
 listAgents :: SessionRunner -> IO [AgentDescriptor]
 listAgents runner = do
     agents <- hostAllAgents runner.srHost
-    mapM (uncurry (agentDescriptor runner)) (Map.toList agents)
+    loaded <- mapM (uncurry (agentDescriptor runner)) (Map.toList agents)
+    let templates = map (templateDescriptor runner) (Map.elems runner.srHost.hostTemplateAgents)
+    pure $ sortOn (.adSlug) (loaded <> templates)
 
 -- | One root agent's descriptor, by slug; 'Nothing' if there is none.
 getAgent :: SessionRunner -> Text -> IO (Maybe AgentDescriptor)
 getAgent runner slug = do
     agents <- hostAllAgents runner.srHost
-    mapM (agentDescriptor runner slug) (Map.lookup slug agents)
+    case Map.lookup slug agents of
+        Just found -> Just <$> agentDescriptor runner slug found
+        Nothing -> pure $ templateDescriptor runner <$> lookupTemplateAgent runner.srHost slug
+
+{- | A template agent's descriptor ('TemplateAgent'): what its template
+describes with placeholder values, the parameters a session supplies under
+@template_parameters@, and its other parameters. No tools or helpers: they
+are loaded per session.
+-}
+templateDescriptor :: SessionRunner -> TemplateAgent -> AgentDescriptor
+templateDescriptor runner ta =
+    AgentDescriptor
+        { adSlug = ta.taSlug
+        , adDescription = Base.announce cfg
+        , adModel = Base.modelName cfg
+        , adSystemPrompt = Base.systemPrompt cfg
+        , adSource = "file"
+        , adTools = []
+        , adParameters = map toParam decls
+        , adHelpers = []
+        , adUpdatedAt = Nothing
+        , adUpdatedBy = Nothing
+        , adConfig = Nothing
+        , adTemplateParams = ta.taParams
+        }
+  where
+    cfg = ta.taAgent
+    host = runner.srHost
+    pinnedNames = Set.fromList [n | (n, pv) <- Map.toList host.hostProcessParams, pv.pvPinned]
+    templateNames = map (.tpName) ta.taParams
+    decls = [d | d <- fromMaybe [] (Base.parameters cfg), d.paramName `notElem` templateNames]
+    toParam :: ParameterDecl -> AgentParameter
+    toParam d =
+        AgentParameter
+            { apName = d.paramName
+            , apDescription = d.paramDescription
+            , apSecret = d.paramSecret
+            , apScope = d.paramScope
+            , apRequired = d.paramRequired
+            , apBound = Map.member d.paramName host.hostProcessParams || isJust d.paramDefault
+            , apPinned = d.paramScope == ScopeProcess || d.paramName `Set.member` pinnedNames
+            }
 
 -- | Build one agent's 'AgentDescriptor' from its live 'OSAgentNode'.
 agentDescriptor :: SessionRunner -> Text -> (AgentSource, OSAgentNode) -> IO AgentDescriptor
@@ -3439,6 +3549,7 @@ agentDescriptor runner slug (source, node) = do
             , adUpdatedAt = updatedAt
             , adUpdatedBy = updatedBy
             , adConfig = config
+            , adTemplateParams = []
             }
 
 {- | Wait until the session's active run stops, or the timeout expires.

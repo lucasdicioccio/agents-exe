@@ -95,7 +95,7 @@ import System.Agents.Session.Base (
  )
 import System.Agents.SessionStore (SessionMeta, SessionQuery, VersionConflict (..))
 import System.Agents.Tools.Activation (Activation)
-import System.Agents.Tools.Params.Types (ParamName, ParamScope)
+import System.Agents.Tools.Params.Types (ParamName, ParamScope, TemplateParam)
 
 -------------------------------------------------------------------------------
 -- Sequence numbers
@@ -432,6 +432,14 @@ data RunnerError
       InvalidParams [ParamName]
     | -- | Required parameters still unbound once caller-supplied values are merged in.
       MissingRequiredParams [ParamName]
+    | {- | Parameters the agent's @.tramaj@ template reads, with no value from
+      the operator and none in the request's @template_params@.
+      -}
+      TemplateParamsRequired [ParamName]
+    | -- | @template_params@ names the agent's template does not ask for.
+      UnknownTemplateParams [ParamName]
+    | -- | The agent's template did not load with the values given, and why.
+      TemplateFailed Text
     | -- | The session's mailbox refused the message (full, per 'mailboxMaxUnread').
       MailboxRejected SessionId
     | {- | Tools declared for one session (@POST \/v1\/sessions@ @tools@)
@@ -500,6 +508,9 @@ runnerErrorCode = \case
     ForbiddenParams _ -> "forbidden_params"
     InvalidParams _ -> "invalid_params"
     MissingRequiredParams _ -> "params_required"
+    TemplateParamsRequired _ -> "template_params_required"
+    UnknownTemplateParams _ -> "unknown_template_params"
+    TemplateFailed _ -> "template_failed"
     MailboxRejected _ -> "mailbox_full"
     ToolNameClash _ -> "tool_name_clash"
     UnknownTurn{} -> "unknown_turn"
@@ -527,6 +538,9 @@ runnerErrorMessage = \case
     ForbiddenParams names -> "process-scope or pinned parameter(s) cannot be set here: " <> Text.intercalate ", " names
     InvalidParams names -> "secret parameter(s) must be given as strings: " <> Text.intercalate ", " names
     MissingRequiredParams names -> "required parameter(s) not bound: " <> Text.intercalate ", " names
+    TemplateParamsRequired names -> "the agent's template needs a value for: " <> Text.intercalate ", " names <> " (template_params)"
+    UnknownTemplateParams names -> "the agent's template does not ask for: " <> Text.intercalate ", " names
+    TemplateFailed why -> "the agent's template did not load with these values: " <> why
     MailboxRejected sid -> "session " <> showId sid <> " has too much unread mail; try again later, or cancel or purge its pending mail"
     ToolNameClash names -> "session tool name(s) already taken by the agent's tools, or declared twice: " <> Text.intercalate ", " names
     UnknownTurn sid idx -> "session " <> showId sid <> " has no turn at index " <> Text.pack (show idx)
@@ -582,6 +596,9 @@ runnerErrorFromKnownCode code msg = case code of
     "forbidden_params" -> Just (ForbiddenParams [])
     "invalid_params" -> Just (InvalidParams [])
     "params_required" -> Just (MissingRequiredParams [])
+    "template_params_required" -> Just (TemplateParamsRequired [])
+    "unknown_template_params" -> Just (UnknownTemplateParams [])
+    "template_failed" -> Just (TemplateFailed msg)
     "mailbox_full" -> Just (MailboxRejected placeholderSessionId)
     "tool_name_clash" -> Just (ToolNameClash [])
     "unknown_turn" -> Just (UnknownTurn placeholderSessionId 0)
@@ -853,6 +870,12 @@ data AgentDescriptor = AgentDescriptor
     -- ^ 'Just' only for a @database@ agent, when it has an owner.
     , adConfig :: Maybe Aeson.Value
     -- ^ The stored configuration, for a @database@ agent.
+    , adTemplateParams :: [TemplateParam]
+    {- ^ For an agent file that is a @.tramaj@ template reading parameters
+    the operator did not supply: what a new session has to supply
+    (@template_params@ on @POST \/v1\/sessions@). Empty for any other agent.
+    Such an agent lists no tools or helpers: it is only loaded per session.
+    -}
     }
     deriving (Show, Eq)
 
@@ -871,6 +894,7 @@ instance Aeson.ToJSON AgentDescriptor where
                 <> ["updated_at" .= t | Just t <- [a.adUpdatedAt]]
                 <> ["updated_by" .= t | Just t <- [a.adUpdatedBy]]
                 <> ["config" .= c | Just c <- [a.adConfig]]
+                <> ["template_parameters" .= a.adTemplateParams | not (null a.adTemplateParams)]
 
 instance Aeson.FromJSON AgentDescriptor where
     parseJSON = Aeson.withObject "AgentDescriptor" $ \o ->
@@ -886,6 +910,7 @@ instance Aeson.FromJSON AgentDescriptor where
             <*> o .:? "updated_at"
             <*> o .:? "updated_by"
             <*> o .:? "config"
+            <*> (fromMaybe [] <$> o .:? "template_parameters")
 
 -------------------------------------------------------------------------------
 -- Commands and replies (Phase 3a)

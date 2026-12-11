@@ -344,6 +344,7 @@ runServer opts logger = do
                         , "port" .= opts.soPort
                         , "socket" .= opts.soSocket
                         , "agents" .= Map.keys host.hostAgents
+                        , "template_agents" .= Map.keys host.hostTemplateAgents
                         , "admin_owners" .= opts.soAdminOwners
                         , "database" .= redactDatabase opts.soDatabase
                         , "authentication" .= (maybe "none" (const "bearer") auth :: String)

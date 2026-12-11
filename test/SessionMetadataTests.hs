@@ -14,6 +14,7 @@ import qualified Data.ByteString.Lazy as LBS
 import Data.Either (isLeft)
 import Data.List (sort)
 import Data.Maybe (isJust)
+import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEnc
 import Data.Time (getCurrentTime)
@@ -221,12 +222,28 @@ migrationTests =
             -- a session without tools does not mention them
             let none = (freshSessionMeta sess.sessionId now)
             KeyMap.member "tools" (case Aeson.toJSON none of Aeson.Object o -> o; _ -> KeyMap.empty) @?= False
+        , testCase "a session's pinned template values survive a store, a reload and an update, and are serialized" $ do
+            conn <- open ":memory:"
+            backend <- mkSqliteSessionStore conn
+            sess <- readySession
+            now <- getCurrentTime
+            let values = Map.fromList [("persona", Aeson.String "a pirate"), ("limit", Aeson.Number 3)]
+                meta0 = (freshSessionMeta sess.sessionId now){smTemplateParams = values}
+            Right stored <- backend.sbCompareAndStore meta0 sess
+            Just (_, loaded) <- backend.sbLoadMeta sess.sessionId
+            loaded.smTemplateParams @?= values
+            Right _ <- backend.sbCompareAndStore loaded{smStatus = StatusIdle} sess
+            Just (_, again) <- backend.sbLoadMeta sess.sessionId
+            again.smTemplateParams @?= values
+            Aeson.fromJSON (Aeson.toJSON stored) @?= Aeson.Success stored
+            let none = freshSessionMeta sess.sessionId now
+            KeyMap.member "template_params" (case Aeson.toJSON none of Aeson.Object o -> o; _ -> KeyMap.empty) @?= False
         , testCase "migrations run once" $ do
             conn <- open ":memory:"
             initializeSessionSchema conn
             initializeSessionSchema conn
             versions <- query_ conn "SELECT version FROM schema_migrations WHERE component = 'sessions' ORDER BY version" :: IO [Only Int]
-            map fromOnly versions @?= [1, 2, 3, 4, 5, 6, 7, 8]
+            map fromOnly versions @?= [1, 2, 3, 4, 5, 6, 7, 8, 9]
         ]
 
 -------------------------------------------------------------------------------

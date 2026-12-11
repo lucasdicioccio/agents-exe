@@ -4,6 +4,12 @@
 
 ### New Features
 
+#### Serve mode: agent template parameters as a form on New chat, pinned per session
+- `agents-server`/`serve`: a root agent file that is a `.tramaj` template reading parameters the operator did not supply (`--set`, `--params-file`, ...) no longer fails the start. `GET /v1/agents` lists it with `template_parameters` (`{name, required, description, default, proposed}`, from the agent's `parameters`; `proposed` is empty for now), and `POST /v1/sessions` takes the values in `template_params`, passed to the template as `--set-json` would (a JSON string as `--set`). `422 template_params_required`, `unknown_template_params`, `template_failed`
+- The values are pinned: stored with the session (`template_params` on its metadata; SQLite migration 9, Postgres migration 8) and used again on resume, recovery after a restart and fork. One agent tree is loaded per distinct set of values. Continuing a session into such an agent is refused (`continue_refused`)
+- Chat page: after **New chat** with such an agent, a form asks for the values (pre-filled from a literal default; a JSON switch per field) before the first message; an open session shows its values read-only behind a `config` badge. Works at phone widths
+- Library: `Template.probeTemplate`, `TemplateProbe`; `Params.Types.TemplateParam`; `Host.TemplateAgent`, `hostTemplateAgents`, `lookupTemplateAgent`, `instantiateTemplateAgent`; `Runner.createSessionWithTemplate`; `SessionMeta.smTemplateParams`; `AgentDescriptor.adTemplateParams`; `RunnerError.TemplateParamsRequired`, `UnknownTemplateParams`, `TemplateFailed`
+
 #### Budgets: isolated and run_as tool calls report what they used
 - A budgeted call under `--isolate-tools` is charged what its worker reports instead of its declared amount: the envelope has `"reportResources": true`, and the result envelope may carry `"resources"` (the tool's report) and `"measured"` (the worker's measures). A bash tool with `runtime.run_as` can write its `AGENT_RESOURCE_REPORT` (directory mode 711, file pre-made under a random name, mode 622)
 - The declared amount stays the cap and the fallback: a `reserve` reported above it commits it (new trace `budget.report_clamped`); a worker that crashes, is killed, exits with an error, answers for another token or sends a malformed report costs it (`budget.report_missing`). An error envelope that carries a report is a failed call (`on_failure`)
