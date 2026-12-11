@@ -376,6 +376,7 @@
 
 ### Bug Fixes
 
+- Compaction: the session's byte count (`sessionTotalBytes`, which `compaction.trigger.contextBytes` is compared to) counts the system prompt and tool catalogue once, from the newest user turn. Every tool-response turn records them, and the count added them again on every tool round: with a 65 KB tool catalogue a 400 KB trigger fired after five tool rounds, on a request of about 85 KB, and again every few rounds after each compaction. Stored sessions are counted the new way too; the per-turn records are unchanged. Library: `Session.Types.promptAndToolsBytes`, `systemPromptBytes` and `toolsBytes` moved there from `Session.Step`
 - Session runner: shutting down waits for runs that had already stopped but were still in their last steps (the report to a detached helper's parent). Before, the database could close under them (`SQLite3 returned ErrorBusy while attempting to perform close`)
 - `agents-server`: `runServer` puts back the process's SIGTERM and SIGINT handlers when it returns, so a process that goes on after it still stops on a signal
 - Stored agents: their tool files are written through a close-on-exec descriptor. A process spawned at the same moment by another thread inherited the descriptor, and running the tool failed with `Text file busy` for as long as that process lived

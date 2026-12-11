@@ -40,6 +40,7 @@ import System.Agents.Host.Runner
 import System.Agents.Protocol (ContinueParams (..), Event (..), EventBody (..), runnerErrorCode)
 import System.Agents.Session.Base hiding (SessionProgress (..))
 import System.Agents.Session.Continue
+import System.Agents.Session.Step (calculateLlmTurnByteUsage, calculateUserTurnByteUsage)
 import System.Agents.Session.Mailbox (ContinueCall (..), Mailbox (..), newDurableMailbox, noNarrowing)
 import System.Agents.SessionStore hiding (listSessions)
 import System.Agents.ToolRegistration (ToolRegistration (..), registerSystemTools)
@@ -59,6 +60,7 @@ tests =
             , testCase "restrictions: alone in its turn, nothing running unless abandoned" restrictionsTest
             , testCase "the archive id is stable, and differs per request and per session" archiveIdTest
             , testCase "the compaction threshold, and the floor a failure leaves" thresholdTest
+            , testCase "the session's bytes count the prompt and tool catalogue once, not once per tool round" sessionBytesTest
             , testCase "ContinueAs control mail and continuedFrom round-trip as JSON" jsonTest
             , testCase "a lost tail call's result becomes an error" tailCallLostTest
             , testCase "the last unanswered user message is found, and rendered in the summary request" unansweredTest
@@ -139,6 +141,60 @@ thresholdTest = do
     compactionDue 400 440 440 @?= True
     nextCompactionFloor 5 @?= 6
     compactionDue 0 0 1000 @?= False
+
+{- | Feature d0d5d3ab: every tool-response turn records the system prompt and
+the whole tool catalogue in its byte usage, and 'sessionTotalBytes' summed
+those records as they were. With a 65 KB catalogue a 400 KB trigger fired
+after five tool rounds although the request was ~85 KB. A session built the
+way 'System.Agents.Session.Step' records turns must count them once.
+-}
+sessionBytesTest :: Assertion
+sessionBytesTest = do
+    let sPrompt = SystemPrompt (Text.replicate 500 "p") -- 2000 bytes
+        -- 25 tools of about 2.6 KB each, like projectz's toolbox.
+        sTools =
+            [ SystemTool (V0 (Aeson.object ["name" Aeson..= ("tool_" <> Text.pack (show n)), "description" Aeson..= Text.replicate 2600 "d"]))
+            | n <- [1 .. 25 :: Int]
+            ]
+        overhead = promptAndToolsBytes sPrompt sTools
+        query = Just (UserQuery (Text.replicate 50 "q") [])
+        first = UserTurn (UserTurnContent sPrompt sTools query [] []) (Just (calculateUserTurnByteUsage sPrompt sTools query []))
+        llmResp = LlmResponse Nothing Nothing Aeson.Null Nothing
+        -- One tool round: the call, then its answer of `size` characters.
+        round_ :: Int -> Int -> [Turn]
+        round_ size n =
+            let aCall = call ("c" <> Text.pack (show n)) "io_projectz_show" "{}"
+                answer = TextResponse (Text.replicate size "r")
+             in [ UserTurn (UserTurnContent sPrompt sTools Nothing [(aCall, answer)] []) (Just (calculateUserTurnByteUsage sPrompt sTools Nothing [answer]))
+                , LlmTurn (LlmTurnContent llmResp [aCall]) (Just (calculateLlmTurnByteUsage llmResp [aCall]))
+                ]
+        -- The session after n rounds, newest turn first.
+        after size n = Session (concatMap (round_ size) [n, n - 1 .. 1] ++ [first]) (sidN 1) Nothing (TurnId UUID.nil) (Just 2) Nothing 0 Nothing
+        -- What the turns hold beyond the prompt and catalogue.
+        content size n = sum [stepTotalBytes u | t <- (after size n).turns, Just u <- [usageOf t]] - (n + 1) * overhead
+        usageOf (UserTurn _ u) = u
+        usageOf (LlmTurn _ u) = u
+        usageOf (PartialUserTurn _ u) = u
+        -- The first round at which a 400 KB trigger fires, checked before each completion.
+        firesAt measure size = take 1 [n | n <- [0 .. 15], compactionDue 400_000 0 (measure (after size n))]
+        oldSum :: Session -> Int
+        oldSum s = sum [stepTotalBytes u | t <- s.turns, Just u <- [usageOf t]]
+    assertBool ("the catalogue is about 65 KB: " <> show overhead) (overhead > 60_000 && overhead < 70_000)
+    -- The prompt and the catalogue once, plus everything else.
+    sessionTotalBytes (after 1000 0) @?= overhead + content 1000 0
+    sessionTotalBytes (after 1000 15) @?= overhead + content 1000 15
+    -- 15 rounds of 4 KB answers stay far under 400 KB: no compaction at all.
+    assertBool (show (sessionTotalBytes (after 1000 15))) (sessionTotalBytes (after 1000 15) < 150_000)
+    firesAt sessionTotalBytes 1000 @?= []
+    -- The old sum fired at round 5, when the request was ~85 KB.
+    firesAt oldSum 1000 @?= [5]
+    -- With 40 KB answers the real request nears 400 KB at round 9, and it fires there.
+    firesAt sessionTotalBytes 10_000 @?= [9]
+    -- A newer user turn with a different catalogue is the one counted.
+    let smaller = SystemPrompt "short"
+        latest = UserTurn (UserTurnContent smaller [] Nothing [] []) (Just (calculateUserTurnByteUsage smaller [] Nothing []))
+        grown = (after 1000 3){turns = latest : (after 1000 3).turns}
+    sessionTotalBytes grown @?= sessionTotalBytes (after 1000 3) - overhead + promptAndToolsBytes smaller []
 
 jsonTest :: Assertion
 jsonTest = do

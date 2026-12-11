@@ -110,6 +110,9 @@ module System.Agents.Session.Types (
     StepByteUsage (..),
     calculateStepByteUsage,
     sessionTotalBytes,
+    promptAndToolsBytes,
+    systemPromptBytes,
+    toolsBytes,
 
     -- * Content types
     SystemPrompt (..),
@@ -157,6 +160,7 @@ import qualified Data.ByteString.Lazy as LByteString
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
+import Data.Maybe (fromMaybe)
 import Data.Time (UTCTime)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
@@ -1716,25 +1720,72 @@ calculateStepByteUsage input output reasoning tool mTokenUsage =
         , stepTokenUsage = mTokenUsage
         }
 
-{- | Calculate total bytes for an entire session.
-Returns the sum of all step totals across all turns.
+{- | The bytes of a session's context: what the next request carries.
+
+Every user turn records its system prompt and tool catalogue in its own
+'stepInputBytes' ('System.Agents.Session.Step.calculateUserTurnByteUsage'),
+but a request sends them once, not once per earlier turn. So they are
+counted here once, from the newest user turn, and taken out of every other
+user turn's total. Summing the step totals as they are counts them again on
+every tool round, which made a 400 KB compaction trigger fire every few
+rounds with a large tool catalogue, long before the request neared it.
+
+The sessions stored before this change read the same way: the per-turn
+records are unchanged, only their sum is.
 -}
 sessionTotalBytes :: Session -> Int
 sessionTotalBytes session =
-    sum
-        [ stepTotalBytes usage
-        | turn <- session.turns
-        , usage <- maybeToList (turnByteUsage turn)
-        ]
+    sum [stepTotalBytes usage - fromMaybe 0 overhead | (usage, overhead) <- measured]
+        + case [o | (_, Just o) <- measured] of
+            (newest : _) -> newest
+            [] -> 0
   where
-    maybeToList :: Maybe a -> [a]
-    maybeToList Nothing = []
-    maybeToList (Just x) = [x]
+    -- Newest first, as the turns are: each measured turn and, for a user
+    -- turn, the prompt and tool catalogue it counted (never more than its
+    -- input bytes).
+    measured :: [(StepByteUsage, Maybe Int)]
+    measured =
+        [ (usage, min usage.stepInputBytes <$> turnOverhead turn)
+        | turn <- session.turns
+        , Just usage <- [turnByteUsage turn]
+        ]
 
     turnByteUsage :: Turn -> Maybe StepByteUsage
     turnByteUsage (UserTurn _ usage) = usage
     turnByteUsage (LlmTurn _ usage) = usage
     turnByteUsage (PartialUserTurn _ usage) = usage
+
+    turnOverhead :: Turn -> Maybe Int
+    turnOverhead (UserTurn c _) = Just (promptAndToolsBytes c.userPrompt c.userTools)
+    turnOverhead (PartialUserTurn c _) = Just (promptAndToolsBytes c.pUserPrompt c.pUserTools)
+    turnOverhead (LlmTurn _ _) = Nothing
+
+-- | The bytes of a system prompt and a tool catalogue, as a user turn counts them.
+promptAndToolsBytes :: SystemPrompt -> [SystemTool] -> Int
+promptAndToolsBytes sPrompt sTools = systemPromptBytes sPrompt + toolsBytes sTools
+
+-- | Calculate bytes for system prompt.
+systemPromptBytes :: SystemPrompt -> Int
+systemPromptBytes (SystemPrompt txt) = Text.length txt * 4 -- Approximate UTF-8 max bytes per char
+
+-- | Calculate bytes for tools list.
+toolsBytes :: [SystemTool] -> Int
+toolsBytes tools = sum (map toolDefBytes tools)
+
+-- | Calculate bytes for a single tool definition.
+toolDefBytes :: SystemTool -> Int
+toolDefBytes (SystemTool (V0 val)) = fromIntegral (LByteString.length (Aeson.encode val))
+toolDefBytes (SystemTool (V1 def)) =
+    let nameBytes = Text.length def.name * 4
+        descBytes = Text.length def.description * 4
+        -- Properties contribute to size
+        propsBytes = sum (map propertyBytes def.properties)
+     in nameBytes + descBytes + propsBytes + 100 -- Base overhead
+
+-- | Estimate bytes for a property definition.
+propertyBytes :: ParamProperty -> Int
+propertyBytes _ = 50 -- Rough estimate per property
+
 
 -------------------------------------------------------------------------------
 -- Core content types
