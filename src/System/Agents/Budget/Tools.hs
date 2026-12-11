@@ -374,6 +374,13 @@ toolBudgetMiddleware env ab sid bc next ctx call
         ActualReported -> missingIfNothing (Map.lookup x.rsDecl.rdName reported)
       where
         missingIfNothing = \case
+            -- the declared bound is a reserve's cap, whatever was reported
+            Just v
+                | x.rsKind == KindReserve
+                , Just bound <- x.rsDeclared
+                , v > bound -> do
+                    budgetTrace env (BudgetReportClamped sid toolName callId x.rsDecl.rdName v bound)
+                    pure (Just bound)
             Just v -> pure (Just v)
             Nothing -> do
                 budgetTrace env (BudgetReportMissing sid toolName callId x.rsDecl.rdName)

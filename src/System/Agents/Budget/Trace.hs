@@ -70,6 +70,10 @@ data BudgetTrace
       BudgetReleased {btSession :: Text, btBucket :: BucketId, btReservation :: ReservationId, btWhy :: Text}
     | -- | A @reported@ resource the tool did not report (§6.1).
       BudgetReportMissing {btSession :: Text, btTool :: Text, btCall :: Text, btResource :: Text}
+    | {- | A @reserve@ resource whose actual amount (reported or measured) is
+      above its declared bound: the bound is committed instead.
+      -}
+      BudgetReportClamped {btSession :: Text, btTool :: Text, btCall :: Text, btResource :: Text, btActual :: Double, btBound :: Double}
     | -- | An MCP tool's @_meta["buckette/resources"]@ that does not parse (§6.2).
       BudgetMetaIgnored {btTool :: Text, btWhy :: Text}
     | -- | A tool resource whose dimension the bucket lacks (§6.3, @unmapped: "ignore"@).
@@ -116,6 +120,7 @@ budgetTraceEvent = \case
     BudgetToolRefusal{} -> "budget.refused"
     BudgetReleased{} -> "budget.released"
     BudgetReportMissing{} -> "budget.report_missing"
+    BudgetReportClamped{} -> "budget.report_clamped"
     BudgetMetaIgnored{} -> "budget.meta_ignored"
     BudgetUnmapped{} -> "budget.unmapped"
     BudgetCarved{} -> "budget.carved"
@@ -169,6 +174,7 @@ instance ToJSON BudgetTrace where
                         <> catMaybes [("floor" .=) <$> fl, ("eta" .=) . etaText <$> eta]
                 BudgetReleased sess b r why -> ["session" .= sess, "bucket" .= b, "reservation" .= r, "why" .= why]
                 BudgetReportMissing sess tool call r -> ["session" .= sess, "tool" .= tool, "tool_call" .= call, "resource" .= r]
+                BudgetReportClamped sess tool call r a b -> ["session" .= sess, "tool" .= tool, "tool_call" .= call, "resource" .= r, "actual" .= a, "bound" .= b]
                 BudgetMetaIgnored tool why -> ["tool" .= tool, "why" .= why]
                 BudgetUnmapped b tool r d -> ["bucket" .= b, "tool" .= tool, "resource" .= r, "dimension" .= d]
                 BudgetCarved sess child kind a -> ["session" .= sess, "child" .= child, "kind" .= kind, "allocation" .= a]

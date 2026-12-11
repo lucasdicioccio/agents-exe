@@ -1026,11 +1026,16 @@ from §6 and §10, and why.
   resource of another name is a load error.
 * **Reports that come late.** A `service` event's `"resources"` after its
   call settled are reported (`Partial`) as they come.
-* **Where a report cannot come from.** A call run by an isolation worker
-  (`--tool-isolation`) or as another user (`run_as`) is given no
-  `AGENT_RESOURCE_REPORT` and cannot report: its `reported` resources
-  fall back (§6.1). In a session sandbox the report file is made, read and
-  removed inside the instance (`/tmp/agents-exe-report-<uuid>`).
+* **Reports across a boundary** (feature b7946871, after delivery 3). A
+  call run by an isolation worker (`--isolate-tools`) reports in its
+  result envelope (`"resources"`, `"measured"`; the input envelope says
+  `"reportResources": true`). A call run as another user (`run_as`) writes
+  `AGENT_RESOURCE_REPORT` like any other: the directory is mode 711 and
+  the file, pre-made under a random name, mode 622. The declared amount
+  stays the cap (`budget.report_clamped`) and the fallback when nothing
+  trustworthy comes back (`budget.report_missing`). In a session sandbox
+  the report file is made, read and removed inside the instance
+  (`/tmp/agents-exe-report-<uuid>`).
 * **`settleEvery`** (slice 12): after N completions the run's hold is
   committed and a new one is taken before the next completion; a refusal
   there is a `midRun` refusal.
@@ -1098,9 +1103,9 @@ differs from §7, §9 and §10, and why.
   `/buckets/:id/periods` (by class). **`budget init`** reads the admin key
   from an environment variable only, and writes the minted key to the
   `--api-keys` file (mode 600), never to the output.
-* **Not built: usage through the isolation envelope.** Calls under
-  `--tool-isolation` or `run_as` still cannot report actual usage (delivery
-  2); whether they should is an open question for the owner.
+* **Usage through the isolation envelope**: the owner decided they shall
+  report (2026-12-11); built afterwards, see "Reports across a boundary"
+  under delivery 2.
 * **Live checks** were skipped for this delivery: the dev tenant's key had
   expired. The in-memory ledger covers carve, inherit, lower class, split
   with a scoped key, detached shares, `announce`, the session view,

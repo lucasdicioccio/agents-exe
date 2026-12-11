@@ -1556,6 +1556,12 @@ on stdout:
 {"token": "<the same uuid>", "status": "error", "error": "what went wrong"}
 ```
 
+For a budgeted call the envelope also has `"reportResources": true`, and
+the result envelope may carry what the call used: `"resources"` (what the
+tool reported) and `"measured"` (the worker's measures), both objects of
+non-negative numbers. Without them the call is charged its declared amount
+([budgets.md](budgets.md#one-call), "Where a tool runs").
+
 The image, or the executable, is yours to provide: this repository ships no
 worker. It has to hold whatever the tools need (the scripts of a bash
 toolbox, the MCP server to start) and to find the tool from its name.
