@@ -590,6 +590,7 @@ runnerErrorFromKnownCode code msg = case code of
     "continue_refused" -> Just (ContinueRefused msg)
     "sandbox_failed" -> Just (SandboxUnavailable code msg)
     "sandbox_elsewhere" -> Just (SandboxUnavailable code msg)
+    "sandbox_recover_refused" -> Just (SandboxUnavailable code msg)
     "budget_not_configured" -> Just (BudgetNotConfigured placeholderSessionId)
     "unknown_mail" -> Just (UnknownMail placeholderSessionId (MessageId UUID.nil))
     "unexpected_reply" -> Just UnexpectedReply
@@ -939,6 +940,15 @@ data Command
       (@todos/buckette-integration.md@ §4.4).
       -}
       DecideBudget SessionId Decision
+    | {- | What recovering the session's sandbox would do
+      (@GET \/v1\/sessions\/:id\/sandbox\/recover@). Answers 'RJson'.
+      -}
+      SandboxRecoveryPlan SessionId
+    | {- | Recover the session's sandbox: the choice (@keep@ or @discard@),
+      and the run mode to resume the session in after, if any
+      (@POST \/v1\/sessions\/:id\/sandbox\/recover@). Answers 'RJson'.
+      -}
+      RecoverSandbox SessionId Text (Maybe RunMode)
     | ListSessions SessionQuery
     | GetSession SessionId
     | ListAgents
@@ -979,6 +989,8 @@ commandTag = \case
     ForkSession{} -> "fork_session"
     ContinueSession{} -> "continue_session"
     DecideBudget{} -> "decide_budget"
+    SandboxRecoveryPlan{} -> "sandbox_recovery_plan"
+    RecoverSandbox{} -> "recover_sandbox"
     ListSessions{} -> "list_sessions"
     GetSession{} -> "get_session"
     ListAgents -> "list_agents"
@@ -1012,6 +1024,8 @@ commandPairs = \case
     ContinueSession sid params ->
         ["session_id" .= sid, "agent" .= params.cnAgent, "prompt" .= params.cnPrompt, "params" .= params.cnParams, "compact" .= params.cnCompact]
     DecideBudget sid decision -> ["session_id" .= sid, "decision" .= decision]
+    SandboxRecoveryPlan sid -> ["session_id" .= sid]
+    RecoverSandbox sid choice mode -> ["session_id" .= sid, "choice" .= choice, "resume" .= mode]
     ListSessions query -> ["query" .= query]
     GetSession sid -> ["session_id" .= sid]
     ListAgents -> []
@@ -1042,6 +1056,8 @@ instance Aeson.FromJSON Command where
                     <$> o .: "session_id"
                     <*> (ContinueParams <$> o .:? "agent" <*> o .:? "prompt" <*> paramsField o <*> (maybe False id <$> o .:? "compact"))
             "decide_budget" -> DecideBudget <$> o .: "session_id" <*> o .: "decision"
+            "sandbox_recovery_plan" -> SandboxRecoveryPlan <$> o .: "session_id"
+            "recover_sandbox" -> RecoverSandbox <$> o .: "session_id" <*> o .: "choice" <*> o .:? "resume"
             "list_sessions" -> ListSessions <$> o .: "query"
             "get_session" -> GetSession <$> o .: "session_id"
             "list_agents" -> pure ListAgents
@@ -1071,6 +1087,8 @@ data Reply
     | RStats RunnerStats
     | -- | 'awaitRun': the latest metadata, and whether a run is still active.
       RAwait SessionMeta Bool
+    | -- | A document the server answers as is (a sandbox recovery's plan or outcome).
+      RJson Aeson.Value
     deriving (Show, Eq)
 
 replyTag :: Reply -> Text
@@ -1086,6 +1104,7 @@ replyTag = \case
     RUnit -> "unit"
     RStats{} -> "stats"
     RAwait{} -> "await"
+    RJson{} -> "json"
 
 instance Aeson.ToJSON Reply where
     toJSON reply = withFields (Aeson.object (replyPairs reply)) ["reply" .= replyTag reply]
@@ -1103,6 +1122,7 @@ replyPairs = \case
     RUnit -> []
     RStats stats -> ["stats" .= stats]
     RAwait meta active -> ["session" .= meta, "active" .= active]
+    RJson v -> ["value" .= v]
 
 instance Aeson.FromJSON Reply where
     parseJSON = Aeson.withObject "Reply" $ \o -> do
@@ -1119,4 +1139,5 @@ instance Aeson.FromJSON Reply where
             "unit" -> pure RUnit
             "stats" -> RStats <$> o .: "stats"
             "await" -> RAwait <$> o .: "session" <*> o .: "active"
+            "json" -> RJson <$> o .: "value"
             other -> fail ("unknown reply: " <> Text.unpack other)

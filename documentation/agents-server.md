@@ -1765,15 +1765,21 @@ paths), its snapshots, the disk they use and the limits in force (404
 `no_sandbox` when the session has none). `POST
 /v1/sessions/:id/sandbox/stop` applies the idle step now; `POST
 /v1/sessions/:id/sandbox/snapshot {"label"?}` takes a snapshot
-(`reason: manual`). A delete's plan counts `sandbox_instances` and
+(`reason: manual`). `GET /v1/sessions/:id/sandbox/recover` says what
+recovering a stuck sandbox would do (its state, last error, last good
+snapshot, and what `keep` and `discard` each keep and lose), and `POST
+/v1/sessions/:id/sandbox/recover {"choice": "keep" | "discard", "resume"?}`
+does it, never deleting a snapshot (`session-sandboxes.md`, "Recovering a
+stuck sandbox"). A delete's plan counts `sandbox_instances` and
 `sandbox_snapshots`. Events on the session's feed: `sandbox.started`
 (`from`: `image`, `stopped` or a snapshot id), `sandbox.snapshotted`
 (`snapshot`, `kind`, `reason`, `size_bytes`, `seconds`), `sandbox.stopped`,
-`sandbox.removed`, `sandbox.failed` (`step`, `detail`), each with `host`.
+`sandbox.removed`, `sandbox.failed` (`step`, `detail`), `sandbox.recovered`
+(`choice`, `started_from`, ...), each with `host`.
 The TUI shows them in its status bar and as a `[sandbox running]` (stopped,
 snapshotted, failed) badge on the conversation; the serve web UI shows the
 state as a badge in the header and, in the history view, the snapshot each
-archive holds. `agents-exe tui --session-sandbox podman` (and the same
+archive holds. The badge opens the recovery panel (TUI: `Meta+R`). `agents-exe tui --session-sandbox podman` (and the same
 options) gives the TUI's embedded runner the backend. `agents-exe check
 --probe` reports whether podman is usable and each declared image is in the
 local store (exit 2 when not).

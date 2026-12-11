@@ -36,6 +36,8 @@ module System.Agents.Host.Client (
     sendMail,
     listMail,
     dropMail,
+    sandboxRecoveryPlan,
+    recoverSandbox,
     forkSession,
     listSessions,
     getSession,
@@ -67,6 +69,7 @@ import System.Agents.Session.Base (
     SessionId,
     UserToolResponse,
  )
+import qualified System.Agents.SessionSandbox.Manager as Sandbox
 import System.Agents.SessionStore (SessionMeta, SessionQuery)
 import System.Agents.Tools.Params.Types (ParamName)
 
@@ -136,6 +139,11 @@ inProcessClient owner runner =
             wrap RMail <$> Runner.listMail runner sid unreadOnly
         DropMail sid target ->
             wrap RMail <$> Runner.dropMail runner sid owner target
+        SandboxRecoveryPlan sid ->
+            wrap RJson <$> Runner.sandboxRecoveryPlan runner sid
+        RecoverSandbox sid choice mode -> case Sandbox.parseRecoverChoice choice of
+            Nothing -> pure (Left (SandboxUnavailable "sandbox_recover_refused" ("choice must be keep or discard, not " <> choice)))
+            Just c -> wrap RJson <$> Runner.recoverSessionSandbox runner sid c mode
         ForkSession sid atTurn newAgent ->
             wrap RSessionMeta <$> Runner.forkSession runner owner sid atTurn newAgent
         ContinueSession sid params ->
@@ -258,6 +266,24 @@ dropMail client sid target =
   where
     asMail (RMail es) = Just es
     asMail _ = Nothing
+
+{- | What recovering a session's sandbox would do (@todos/session-sandbox.md@
+§8): the document @GET /v1/sessions/:id/sandbox/recover@ answers.
+-}
+sandboxRecoveryPlan :: RunnerClient -> SessionId -> IO (Either RunnerError Aeson.Value)
+sandboxRecoveryPlan client sid = expect asJson <$> client.rcCommand (SandboxRecoveryPlan sid)
+
+{- | Recover a session's sandbox, keeping (@keep@) or discarding
+(@discard@) the instance's recent file changes, then resume the session
+in the given mode, if any. Answers the outcome document.
+-}
+recoverSandbox :: RunnerClient -> SessionId -> Text -> Maybe RunMode -> IO (Either RunnerError Aeson.Value)
+recoverSandbox client sid choice mode = expect asJson <$> client.rcCommand (RecoverSandbox sid choice mode)
+
+asJson :: Reply -> Maybe Aeson.Value
+asJson = \case
+    RJson v -> Just v
+    _ -> Nothing
 
 -- | Fork a session at a turn (G6); 'Nothing' new agent keeps the source's.
 forkSession :: RunnerClient -> SessionId -> Maybe Int -> Maybe Text -> IO (Either RunnerError SessionMeta)

@@ -90,6 +90,7 @@ fakeSandbox host store = do
                             pure (Right (SnapshotRef "fake" host name, Just (fromIntegral (100 + Map.size i.fbFiles))))
                 , sbDropSnapshot = \r -> atomically $ Right () <$ modifyTVar' snaps (Map.delete r.snName)
                 , sbListSnapshots = map (SnapshotRef "fake" host) . Map.keys <$> readTVarIO snaps
+                , sbSnapshotExists = \r -> Map.member r.snName <$> readTVarIO snaps
                 , sbExec = \_ _ -> Launch "true" [] [] Nothing
                 }
     pure (FakeSandbox b insts snaps failCreate)

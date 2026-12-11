@@ -129,6 +129,7 @@ import System.Agents.TUI.Event.Draft
 import System.Agents.TUI.Event.Navigation hiding (handleForkAtTurn)
 import System.Agents.TUI.Event.Pending
 import System.Agents.TUI.Event.Mailbox (handleMailboxKey, handleOpenMailbox)
+import System.Agents.TUI.Event.Recover (handleOpenRecover, handleRecoverKey)
 import System.Agents.TUI.KeyMapping (
     EventName (..),
     KeyMapping,
@@ -161,6 +162,7 @@ import System.Agents.TUI.Types (
     agentList,
     attachmentDialogState,
     mailboxView,
+    recoverView,
     auxiliaryTasks,
     bufferFocus,
     buffers,
@@ -273,9 +275,11 @@ tui_appHandleEvent tracer ev = do
         AttachmentDialogClosed -> do
             mNavState <- use (tuiUI . turnNavigation)
             mMailbox <- use (tuiUI . mailboxView)
-            case (mMailbox, ev) of
-                -- The mailbox overlay takes the keys; events still flow.
-                (Just _, VtyEvent vtyEv) -> handleMailboxKey vtyEv
+            mRecover <- use (tuiUI . recoverView)
+            case (mRecover, mMailbox, ev) of
+                -- An overlay takes the keys; events still flow.
+                (Just _, _, VtyEvent vtyEv) -> handleRecoverKey vtyEv
+                (_, Just _, VtyEvent vtyEv) -> handleMailboxKey vtyEv
                 _ -> case mNavState of
                     Just navState -> handleTurnNavigationEventWithSubcalls tracer navState ev
                     Nothing -> handleNormalEvent tracer ev
@@ -482,6 +486,10 @@ handleNormalEvent tracer ev = do
             | matchesEvent keymap EventOpenMailbox vtyEv -> do
                 resetQuitConfirmation
                 handleOpenMailbox
+        VtyEvent vtyEv
+            | matchesEvent keymap EventRecoverSandbox vtyEv -> do
+                resetQuitConfirmation
+                handleOpenRecover
         VtyEvent vtyEv
             | matchesEvent keymap EventFailPending vtyEv -> do
                 resetQuitConfirmation

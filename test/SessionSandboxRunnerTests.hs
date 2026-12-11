@@ -12,6 +12,8 @@ module SessionSandboxRunnerTests (tests) where
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO, writeTVar)
 import Control.Monad (forM, forM_, void)
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as Key
+import qualified Data.Aeson.KeyMap as KeyMap
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -71,6 +73,11 @@ tests =
             , testCase "a fork child's writes do not reach the parent, nor the parent's the child" forkChildTest
             ]
         , testCase "agents-exe run: the session file carries the sandbox to the next run, which restores it" runFileTest
+        , testGroup
+            "recovering a stuck sandbox (§8)"
+            [ testCase "stuck in ready: keep is refused with no instance; discard and resume runs the message" stuckReadyTest
+            , testCase "stuck in failed: keep and resume keeps the edit and answers" stuckFailedTest
+            ]
         ]
 
 -------------------------------------------------------------------------------
@@ -544,3 +551,87 @@ runFileTest = withSystemTempDirectory "run-sandbox" $ \dir -> do
     OneShot.runSandboxAfter mgr2 sid latest Nothing
     Map.null <$> readTVarIO fs.fsInstances >>= (@?= True)
     Map.null <$> readTVarIO fs.fsSnapshots >>= (@?= True)
+
+-------------------------------------------------------------------------------
+-- Recovering a stuck sandbox (§8)
+-------------------------------------------------------------------------------
+
+field :: [Text] -> Aeson.Value -> Maybe Aeson.Value
+field [] v = Just v
+field (k : ks) (Aeson.Object o) = KeyMap.lookup (Key.fromText k) o >>= field ks
+field _ _ = Nothing
+
+{- | Stuck in @ready@: the instance vanished and a new one cannot be
+created, so a message is stored and its run refused. The plan says so;
+keep is refused (nothing left to keep); discard with resume runs it.
+-}
+stuckReadyTest :: Assertion
+stuckReadyTest = do
+    lead <- testNode "{\"slug\": \"lead\", \"sessionSandbox\": {\"image\": \"img\"}}"
+    withFakeHost [lead] (\_ _ -> answer "ok") $ \fs mgr host ->
+        withSessionRunner host $ \runner -> do
+            meta <- expectRight =<< createSession runner "lead" (message "first") (Just UntilBlocked)
+            let sid = meta.smSessionId
+            waitUntil $ idleWith runner sid ((== 1) . length . answers)
+            inst <- instanceOf mgr sid
+            -- stopped at idle, then the container vanished
+            Just r <- recordOf mgr sid
+            mgr.smStore.sstPut sid r{recState = SbStopped}
+            atomically $ do
+                modifyTVar' fs.fsInstances (Map.delete inst)
+                writeTVar fs.fsFailCreate True
+            res <- postMessage runner sid (message "second") (Just UntilBlocked) Map.empty
+            either (Just . runnerErrorCode) (const Nothing) res @?= Just "sandbox_failed"
+            plan <- expectRight =<< sandboxRecoveryPlan runner sid
+            field ["session_status"] plan @?= Just "ready"
+            field ["stuck"] plan @?= Just (Aeson.Bool True)
+            field ["sandbox_state"] plan @?= Just "failed"
+            assertBool "last error" (maybe False (\case Aeson.String t -> "refused by the fake" `Text.isInfixOf` t; _ -> False) (field ["last_error"] plan))
+            field ["choices", "keep", "available"] plan @?= Just (Aeson.Bool False)
+            kept <- recoverSessionSandbox runner sid RecoverKeep (Just UntilBlocked)
+            either (Just . runnerErrorCode) (const Nothing) kept @?= Just "sandbox_recover_refused"
+            atomically $ writeTVar fs.fsFailCreate False
+            out <- expectRight =<< recoverSessionSandbox runner sid RecoverDiscard (Just UntilBlocked)
+            field ["started"] out @?= Just (Aeson.Bool True)
+            field ["choice"] out @?= Just "discard"
+            waitUntil $ idleWith runner sid ((== 2) . length . answers)
+
+{- | Stuck in @failed@: the run failed and the sandbox is marked failed;
+keep with resume restarts from a snapshot of the instance with the edit,
+and resumes the session, logged as a trace.
+-}
+stuckFailedTest :: Assertion
+stuckFailedTest = do
+    lead <- testNode "{\"slug\": \"lead\", \"sessionSandbox\": {\"image\": \"img\"}}"
+    broken <- newIORef False
+    traces <- newIORef []
+    let complete _ c
+            | "break" `Text.isInfixOf` promptText c = do
+                once <- readIORef broken
+                if once then answer "fixed" else writeIORef broken True >> ioError (userError "the model is down")
+            | otherwise = answer "ok"
+    withFakeHost [lead] complete $ \fs mgr host0 -> do
+        let host = host0{hostTracer = Tracer (\t -> modifyIORef' traces (t :))}
+        withSessionRunner host $ \runner -> do
+            meta <- expectRight =<< createSession runner "lead" (message "first") (Just UntilBlocked)
+            let sid = meta.smSessionId
+            waitUntil $ idleWith runner sid ((== 1) . length . answers)
+            inst <- instanceOf mgr sid
+            _ <- expectRight =<< snapshotSessionSandbox runner sid (Just "good")
+            fakeWrite fs inst "/work/edit" "since the snapshot" >>= (@?= True)
+            _ <- expectRight =<< postMessage runner sid (message "break") (Just UntilBlocked) Map.empty
+            waitUntil $ maybe False ((== StatusFailed) . (.smStatus) . snd) <$> getSession runner sid
+            Just r <- recordOf mgr sid
+            mgr.smStore.sstPut sid r{recState = SbFailed, recDetail = Just "sandbox_failed: exec: boom"}
+            plan <- expectRight =<< sandboxRecoveryPlan runner sid
+            field ["session_status"] plan @?= Just "failed"
+            field ["stuck"] plan @?= Just (Aeson.Bool True)
+            field ["last_error"] plan @?= Just "sandbox_failed: exec: boom"
+            field ["choices", "keep", "available"] plan @?= Just (Aeson.Bool True)
+            out <- expectRight =<< recoverSessionSandbox runner sid RecoverKeep (Just UntilBlocked)
+            field ["started"] out @?= Just (Aeson.Bool True)
+            waitUntil $ idleWith runner sid ((== ["fixed", "ok"]) . answers)
+            inst' <- instanceOf mgr sid
+            fakeFileOf fs inst' "/work/edit" >>= (@?= Just "since the snapshot")
+            ts <- readIORef traces
+            assertBool "logged" (not (null [() | HostSandboxRecovered s "keep" (Right _) <- ts, s == sid]))

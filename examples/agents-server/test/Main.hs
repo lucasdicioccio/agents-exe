@@ -55,6 +55,9 @@ import qualified System.Agents.Tools.ScriptRuntime as ScriptRuntime
 import System.Agents.AgentFactory (Completion)
 import System.Agents.Host
 import System.Agents.Host.Runner (withSessionRunner)
+import System.Agents.SessionSandbox.Backend (SandboxHostId (..))
+import System.Agents.SessionSandbox.Fake (FakeSandbox (..), fakeSandbox)
+import System.Agents.SessionSandbox.Manager (defaultSandboxConfig)
 import System.Agents.Session.Base (LlmCompletion (..), LlmResponse (..), LlmToolCall (..))
 
 main :: IO ()
@@ -101,6 +104,7 @@ main =
             , testCase "POST and GET /v1/sessions/:id/mail send and list mail" mailRouteTest
             , testCase "DELETE /v1/sessions/:id/mail cancels and purges pending mail, and reports it" mailDropTest
             , testCase "a full mailbox refuses normal mail but not an interrupt; a purge frees it" mailboxFullTest
+            , testCase "GET and POST /v1/sessions/:id/sandbox/recover: plan, discard, keep, refusals, events" sandboxRecoverRouteTest
             , testCase "declared tools: listed, always deferred, completed by continuation, answered" declaredToolsTest
             , testCase "session tools: declared on create, deferred, kept across a restart, inherited by fork" sessionToolsTest
             , testCase "POST /v1/sessions/:id/fork forks whole, at a turn, with a new agent, and refuses bad input" forkRouteTest
@@ -627,6 +631,59 @@ mailboxFullTest = withServer "{}" mockCompletion $ \srv -> do
     map (textField "tag" . field "body") (arrayField "mail" left) @?= ["control"]
     (accepted, _) <- call srv "POST" mailPath (Just (agentMail "normal" "after the purge"))
     accepted @?= 202
+
+{- | Recovering a stuck sandbox through the API (@todos/session-sandbox.md@
+§8), on the in-memory fake: the plan says the state, the last error and
+what each choice keeps or loses; discard and keep each restart it and emit
+@sandbox.recovered@; a bad choice is a 400, keep with no instance a 409,
+and another user sees no such session.
+-}
+sandboxRecoverRouteTest :: Assertion
+sandboxRecoverRouteTest = do
+    fs <- fakeSandbox (SandboxHostId "here") "default"
+    let tokens = authTokensFromList [("alice-token", "alice"), ("bob-token", "bob")]
+        setup = SessionSandboxSetup (const fs.fsBackend) (Just "here") defaultSandboxConfig
+        adjust c = c{hcCompletion = Just (const mockCompletion), hcSessionSandbox = Just setup}
+    withServerConfig (Just tokens) "{\"sessionSandbox\": {\"image\": \"img\"}}" adjust id $ \anonymous -> do
+        let alice = anonymous{srvToken = Just "alice-token"}
+            bob = anonymous{srvToken = Just "bob-token"}
+        (_, view) <- call alice "POST" "/v1/sessions" (Just (createBody [("run", "none")]))
+        let sid = textField "session_id" view
+            path = "/v1/sessions/" <> sid <> "/sandbox/recover"
+        (got, plan) <- call alice "GET" path Nothing
+        got @?= 200
+        (field "sandbox_state" plan, field "busy" plan) @?= ("none", Aeson.Bool False)
+        field "available" (field "keep" (field "choices" plan)) @?= Aeson.Bool False
+        field "starts_from" (field "discard" (field "choices" plan)) @?= "the image img"
+        -- keep has nothing to keep yet: a conflict, not a failure
+        (refused, err) <- call alice "POST" path (Just (Aeson.object ["choice" .= ("keep" :: Text)]))
+        (refused, field "error" err) @?= (409, "sandbox_recover_refused")
+        (bad, _) <- call alice "POST" path (Just (Aeson.object ["choice" .= ("maybe" :: Text)]))
+        bad @?= 400
+        -- another user: no such session
+        (hiddenGet, hiddenErr) <- call bob "GET" path Nothing
+        (hiddenGet, field "error" hiddenErr) @?= (404, "unknown_session")
+        (hiddenPost, _) <- call bob "POST" path (Just (Aeson.object ["choice" .= ("discard" :: Text)]))
+        hiddenPost @?= 404
+        withEventsAt alice ("/v1/sessions/" <> sid <> "/events") $ \next -> do
+            (discarded, out) <- call alice "POST" path (Just (Aeson.object ["choice" .= ("discard" :: Text)]))
+            (discarded, field "started" out, field "started_from" out) @?= (200, Aeson.Bool True, "image")
+            ev <- untilKind next "sandbox.recovered"
+            (field "choice" ev, field "previous_state" ev) @?= ("discard", "none")
+            -- now there is an instance: keep commits it and restarts from the snapshot
+            (_, plan2) <- call alice "GET" path Nothing
+            field "available" (field "keep" (field "choices" plan2)) @?= Aeson.Bool True
+            (kept, out2) <- call alice "POST" path (Just (Aeson.object ["choice" .= ("keep" :: Text)]))
+            kept @?= 200
+            field "started_from" out2 @?= field "snapshot_taken" out2
+            ev2 <- untilKind next "sandbox.recovered"
+            field "choice" ev2 @?= "keep"
+        (_, status) <- call alice "GET" ("/v1/sessions/" <> sid <> "/sandbox") Nothing
+        length (arrayField "snapshots" status) @?= 1
+  where
+    untilKind next kind = do
+        (k, v) <- next
+        if k == kind then pure v else untilKind next kind
 
 {- | Continue in place (@todos/helper-call-modes.md@ §5.6, §6): the session
 keeps its id and gets a new frame, its turns go to an archive that default
@@ -1667,6 +1724,13 @@ uiPageTest = do
               "id='sandbox'"
             , "'/v1/sessions/' + id + '/sandbox'"
             , "'sandbox.stopped'"
+            , -- a stuck sandbox: the badge opens the recovery panel, which says
+              -- what each choice keeps or loses before acting
+              "function showRecover()"
+            , "'/sandbox/recover'"
+            , "JSON.stringify({choice: choice, resume: resume})"
+            , ".choice{flex:1 1 260px;"
+            , "'sandbox.recovered'"
             , "JSON.stringify({compact: true})"
             , "JSON.stringify({agent, prompt: text, params: paramValues(['session', 'message'])})"
             , -- live: the session's feed redraws on a new frame, and says why

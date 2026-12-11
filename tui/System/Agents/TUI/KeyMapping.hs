@@ -104,6 +104,7 @@ data EventName
     | EventSelectPending
     | EventFailPending
     | EventOpenMailbox
+    | EventRecoverSandbox
     | EventCycleTabForward
     | EventCycleTabBackward
     | EventCycleFocusForward
@@ -154,6 +155,7 @@ eventNameToText EventAnswerPending = "answer-pending"
 eventNameToText EventSelectPending = "select-pending"
 eventNameToText EventFailPending = "fail-pending"
 eventNameToText EventOpenMailbox = "open-mailbox"
+eventNameToText EventRecoverSandbox = "recover-sandbox"
 eventNameToText EventCycleTabForward = "next-tab"
 eventNameToText EventCycleTabBackward = "prev-tab"
 eventNameToText EventCycleFocusForward = "next-focus"
@@ -203,6 +205,7 @@ eventNameFromText "answer-pending" = Just EventAnswerPending
 eventNameFromText "select-pending" = Just EventSelectPending
 eventNameFromText "fail-pending" = Just EventFailPending
 eventNameFromText "open-mailbox" = Just EventOpenMailbox
+eventNameFromText "recover-sandbox" = Just EventRecoverSandbox
 eventNameFromText "next-tab" = Just EventCycleTabForward
 eventNameFromText "prev-tab" = Just EventCycleTabBackward
 eventNameFromText "next-focus" = Just EventCycleFocusForward
@@ -459,6 +462,7 @@ defaultKeyMapping =
             , (EventSelectPending, [KeyBinding (KeyChar 'o') ctrlModifier])
             , (EventFailPending, [KeyBinding (KeyChar 'w') ctrlModifier])
             , (EventOpenMailbox, [KeyBinding (KeyChar 'm') metaModifier])
+            , (EventRecoverSandbox, [KeyBinding (KeyChar 'r') metaModifier])
             , (EventCycleTabForward, [KeyBinding (KeyChar ']') ctrlModifier])
             , (EventCycleTabBackward, [KeyBinding (KeyChar '[') ctrlModifier])
             , (EventCycleFocusForward, [KeyBinding KeyTab noModifiers])
@@ -654,6 +658,11 @@ generateHelpContent keymap =
     , "Mailbox (mail the session has not read yet):"
     , "  " <> formatBindings EventOpenMailbox <> " - Open the focused session's mailbox: Up/Down select, Delete cancels one,"
     , "      P purges all (press twice), R reloads, Esc closes. Cancelled mail is never delivered"
+    , ""
+    , "Sandbox recovery (a session stuck in failed or ready on its sandbox):"
+    , "  " <> formatBindings EventRecoverSandbox <> " - Show the sandbox's state, last error and what each choice keeps or loses:"
+    , "      K keeps recent edits (snapshot, then restart from it), D discards them (restart from the"
+    , "      last good snapshot); press twice to confirm. A toggles resuming the session after, Esc closes"
     , ""
     , "Session Navigation & Forking:"
     , "  " <> formatBindings EventEnterTurnNavigation <> " - Enter turn navigation mode (when on conversation)"

@@ -339,6 +339,7 @@ library agents-tui
                     , System.Agents.TUI.Event.Draft
                     , System.Agents.TUI.Event.Navigation
                     , System.Agents.TUI.Event.Mailbox
+                    , System.Agents.TUI.Event.Recover
                     , System.Agents.TUI.Event.Pending
                     , System.Agents.TUI.FileBrowserNav
                     , System.Agents.TUI.KeyMapping

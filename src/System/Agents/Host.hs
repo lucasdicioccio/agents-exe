@@ -260,6 +260,12 @@ data HostTrace
       declared).
       -}
       HostSandboxDeclarationIgnored !SessionId !Text !Text !Text
+    | {- | An operator recovered a session's sandbox
+      (@POST \/v1\/sessions\/:id\/sandbox\/recover@): the session, the
+      choice (@keep@ or @discard@), and where it started from (a snapshot
+      id or @image@), or why it failed.
+      -}
+      HostSandboxRecovered !SessionId !Text !(Either Text Text)
     deriving (Show)
 
 data HostError

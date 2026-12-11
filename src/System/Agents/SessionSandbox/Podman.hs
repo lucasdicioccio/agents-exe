@@ -218,7 +218,7 @@ podmanBackend cfg =
                 depth <- layersOf ref
                 -- §6.4: a long chain is flattened into one layer
                 let squash = ["--squash" | maybe False (\n -> n + 1 >= cfg.pcSquashAtLayers) depth]
-                r <- podman "snapshot" (["commit", "--pause", "-q"] <> squash <> ["--change", "LABEL " <> Text.unpack labelHost <> "=" <> Text.unpack (hostIdText cfg.pcHost), Text.unpack ref.irName, image])
+                r <- podman "snapshot" (["commit", "--pause", "-q"] <> squash <> ["--change", "LABEL " <> Text.unpack labelHost <> "=" <> Text.unpack (hostIdText cfg.pcHost), "--change", "LABEL " <> Text.unpack labelStore <> "=" <> Text.unpack cfg.pcStoreId, Text.unpack ref.irName, image])
                 case r of
                     Left e -> pure (Left e)
                     Right _ -> do
@@ -230,10 +230,14 @@ podmanBackend cfg =
                 Left (SandboxFailed _ msg) | "image not known" `Text.isInfixOf` msg -> Right ()
                 other -> () <$ other
         , sbListSnapshots = do
-            r <- podman "list-snapshots" ["images", "--filter", "label=" <> Text.unpack labelHost <> "=" <> Text.unpack (hostIdText cfg.pcHost), "--format", "{{.Repository}}:{{.Tag}}"]
+            -- Both labels: a snapshot of another store on this host, or one
+            -- committed before snapshots carried the store's label, is never
+            -- listed, so reconciliation never drops it.
+            r <- podman "list-snapshots" ["images", "--filter", "label=" <> Text.unpack labelHost <> "=" <> Text.unpack (hostIdText cfg.pcHost), "--filter", "label=" <> Text.unpack labelStore <> "=" <> Text.unpack cfg.pcStoreId, "--format", "{{.Repository}}:{{.Tag}}"]
             pure $ case r of
                 Left _ -> []
                 Right out -> [SnapshotRef "podman" cfg.pcHost (Text.strip l) | l <- Text.lines (Text.pack out), "localhost/agents-exe/" `Text.isPrefixOf` Text.strip l]
+        , sbSnapshotExists = \ref -> either (const False) (const True) <$> podman "snapshot-exists" ["image", "exists", Text.unpack ref.snName]
         , sbExec = \ref req -> supervisedExec cfg.pcExecutable ref.irName req
         }
   where

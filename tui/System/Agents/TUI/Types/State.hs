@@ -52,6 +52,8 @@ module System.Agents.TUI.Types.State (
     selectedPendingToken,
     mailboxView,
     MailboxView (..),
+    recoverView,
+    RecoverView (..),
     initUIState,
 
     -- * TUI State
@@ -175,6 +177,20 @@ data MailboxView = MailboxView
     -- ^ Purge was pressed once: a second press purges, any other key does not.
     }
 
+{- | The sandbox recovery overlay ('System.Agents.TUI.Event.Recover'): what
+recovering the session's stuck sandbox would do, and the choice to make.
+-}
+data RecoverView = RecoverView
+    { rvSession :: SessionId
+    , rvTitle :: Text
+    , rvPlan :: Maybe Aeson.Value
+    -- ^ @GET /v1/sessions/:id/sandbox/recover@, as last loaded.
+    , rvConfirm :: Maybe Text
+    -- ^ A choice (@keep@ or @discard@) pressed once: a second press makes it.
+    , rvResume :: Bool
+    -- ^ Resume the session after the recovery.
+    }
+
 {- | UI-specific state for the TUI.
 
 This contains all the visual/interaction state that doesn't need
@@ -247,6 +263,8 @@ data UIState = UIState
     -}
     , _mailboxView :: Maybe MailboxView
     -- ^ The mailbox overlay, when it is open.
+    , _recoverView :: Maybe RecoverView
+    -- ^ The sandbox recovery overlay, when it is open.
     , _selectedPendingToken :: Maybe ContinuationToken
     {- ^ The Pending panel's selection: the continuation token of the call
     that answer-pending and fail-pending act on ('selectedPendingCall' falls
@@ -306,6 +324,7 @@ initUIState helpText agents sessions =
         , _answeringPendingCall = Nothing
         , _selectedPendingToken = Nothing
         , _mailboxView = Nothing
+        , _recoverView = Nothing
         }
 
 -------------------------------------------------------------------------------

@@ -364,6 +364,7 @@ bridgeRunnerEvents client chan sub = loop
                 level = if kind == "failed" then StatusWarning else StatusInfo
                 state = case kind of
                     "started" -> Just "running"
+                    "recovered" -> Just (if KeyMap.lookup "started" fields == Just (Aeson.Bool True) then "running" else "failed")
                     "removed" -> Nothing
                     other -> Just other
              in do

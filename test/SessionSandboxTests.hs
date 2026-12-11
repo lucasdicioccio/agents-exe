@@ -35,6 +35,11 @@ import System.Agents.Session.Types (SessionId (..))
 import System.Agents.SessionSandbox.Backend
 import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..), insideRuntimeConfig)
 import System.Agents.SessionSandbox.Manager
+import qualified System.Agents.SessionSandbox.Fake as Fake
+import Control.Concurrent (forkIO)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import qualified Data.UUID
 import System.Agents.SessionSandbox.Podman
 import System.Agents.SessionSandbox.Spec
 import System.Agents.SessionSandbox.Store
@@ -72,6 +77,7 @@ tests =
         , placementTests
         , limitsTests
         , lifecycleTests
+        , recoveryTests
         , toolFsTests
         , podmanTests
         ]
@@ -233,6 +239,7 @@ fakeBackend host = do
                             pure (Right (SnapshotRef "fake" h name, Just 1000))
                 , sbDropSnapshot = \r -> atomically $ Right () <$ modifyTVar' snaps (Set.delete r.snName)
                 , sbListSnapshots = map (SnapshotRef "fake" h) . Set.toList <$> readTVarIO snaps
+                , sbSnapshotExists = \r -> Set.member r.snName <$> readTVarIO snaps
                 , sbExec = \r req -> Launch "fake-exec" (Text.unpack r.irName : req.erArgv) [] req.erWorkdir
                 }
     pure (FakeBackend b insts snaps failCreate failSnap)
@@ -467,6 +474,206 @@ lifecycleTests =
   where
     replicateM3 f = sequence [f, f, f]
     isSuffixOfList suffix xs = reverse suffix == take (length suffix) (reverse xs)
+
+-------------------------------------------------------------------------------
+-- Recovering a stuck sandbox (§8)
+-------------------------------------------------------------------------------
+
+-- | A manager on the in-memory fake with files, and a list of the events it emitted.
+withFiles :: (Fake.FakeSandbox -> SandboxManager -> IORef [SandboxEvent] -> IO a) -> IO a
+withFiles k = do
+    fs <- Fake.fakeSandbox (SandboxHostId "here") "default"
+    st <- mkMemorySandboxStore
+    mgr <- newSandboxManager defaultSandboxConfig (singleHost fs.fsBackend) st
+    evs <- newIORef []
+    setSandboxEmitter mgr (\e -> modifyIORef' evs (e :))
+    k fs mgr evs
+
+{- | A session whose sandbox ran, took snapshot @s1@ after turn 1, then got
+a file written after it, and is now stuck: @failed@, with a last error.
+-}
+stuckAfterEdit :: Fake.FakeSandbox -> SandboxManager -> IO (SessionId, Text, SnapshotRow)
+stuckAfterEdit fs mgr = do
+    sid <- newSid
+    _ <- createRecord mgr sid (defaultSandboxSpec "img") False
+    Right inst <- ensureRunning mgr sid
+    void (Fake.fakeWrite fs inst.irName "/work/before" "in s1")
+    Right s1 <- snapshotNow mgr sid ReasonManual Nothing 1
+    void (Fake.fakeWrite fs inst.irName "/work/after" "an edit since s1")
+    Just r <- recordOf mgr sid
+    mgr.smStore.sstPut sid r{recState = SbFailed, recDetail = Just "sandbox_failed: start: boom"}
+    pure (sid, inst.irName, s1)
+
+recoveredEvents :: IORef [SandboxEvent] -> IO [Aeson.Object]
+recoveredEvents evs = do
+    es <- readIORef evs
+    pure [e.sevFields | e <- reverse es, e.sevKind == "recovered"]
+
+recoveryTests :: TestTree
+recoveryTests =
+    testGroup
+        "recovering a stuck sandbox"
+        [ testCase "stuck failed: the plan says the state, the last error, and what each choice keeps or loses" $ withFiles $ \fs mgr _ -> do
+            (sid, _, s1) <- stuckAfterEdit fs mgr
+            Right p <- recoveryPlan mgr sid
+            p.rpRecord.recState @?= SbFailed
+            p.rpRecord.recDetail @?= Just "sandbox_failed: start: boom"
+            p.rpInstanceStatus @?= Just InstanceRunning
+            fmap (.snapId) p.rpLastGood @?= Just s1.snapId
+            p.rpKeep.ceAvailable @?= Right ()
+            p.rpDiscard.ceAvailable @?= Right ()
+            assertBool "discard says it loses the edits since s1" (any (s1.snapId `Text.isInfixOf`) p.rpDiscard.ceLoses)
+            assertBool "keep loses no file" (not (any ("file" `Text.isInfixOf`) p.rpKeep.ceLoses))
+            -- the plan changed nothing
+            stateOf mgr sid >>= (@?= Just SbFailed)
+        , testCase "keep: a snapshot of the instance, then a new instance from it with every file" $ withFiles $ \fs mgr evs -> do
+            (sid, _, s1) <- stuckAfterEdit fs mgr
+            Right o <- recoverSandbox mgr sid RecoverKeep 2
+            Just taken <- pure o.roSnapshotTaken
+            o.roStartedFrom @?= taken
+            Right inst <- pure o.roStarted
+            Fake.fakeFileOf fs inst.irName "/work/after" >>= (@?= Just "an edit since s1")
+            Fake.fakeFileOf fs inst.irName "/work/before" >>= (@?= Just "in s1")
+            stateOf mgr sid >>= (@?= Just SbRunning)
+            snaps <- readTVarIO fs.fsSnapshots
+            rows <- mgr.smStore.sstSnapshots
+            -- nothing was dropped: s1 is still there, next to the recovery's
+            assertBool "s1 kept" (Map.member s1.snapRef snaps)
+            [(r.snapReason, r.snapParent) | r <- rows, r.snapId == taken] @?= [(ReasonRecover, Just s1.snapId)]
+            notice <- takeNotice mgr sid
+            assertBool "the model is told" (maybe False ("keeping file changes" `Text.isInfixOf`) notice)
+            [e] <- recoveredEvents evs
+            KeyMap.lookup "choice" e @?= Just "keep"
+            KeyMap.lookup "previous_state" e @?= Just "failed"
+            KeyMap.lookup "started" e @?= Just (Aeson.Bool True)
+        , testCase "discard: the last good snapshot again, the edits since are gone, no snapshot dropped" $ withFiles $ \fs mgr evs -> do
+            (sid, _, s1) <- stuckAfterEdit fs mgr
+            before <- readTVarIO fs.fsSnapshots
+            Right o <- recoverSandbox mgr sid RecoverDiscard 2
+            o.roSnapshotTaken @?= Nothing
+            o.roStartedFrom @?= s1.snapId
+            Right inst <- pure o.roStarted
+            Fake.fakeFileOf fs inst.irName "/work/after" >>= (@?= Nothing)
+            Fake.fakeFileOf fs inst.irName "/work/before" >>= (@?= Just "in s1")
+            readTVarIO fs.fsSnapshots >>= (@?= before)
+            Map.size <$> readTVarIO fs.fsInstances >>= (@?= 1)
+            notice <- takeNotice mgr sid
+            assertBool "the model is told" (maybe False ("discarding recent file changes" `Text.isInfixOf`) notice)
+            [e] <- recoveredEvents evs
+            KeyMap.lookup "choice" e @?= Just "discard"
+        , testCase "the instance is gone: keep is refused and changes nothing; discard restarts" $ withFiles $ \fs mgr _ -> do
+            (sid, old, s1) <- stuckAfterEdit fs mgr
+            atomically $ modifyTVar' fs.fsInstances (Map.delete old)
+            Right p <- recoveryPlan mgr sid
+            p.rpInstanceStatus @?= Just InstanceUnknown
+            assertBool "keep unavailable" (isLeft p.rpKeep.ceAvailable)
+            Left (SandboxFailed "recover" _) <- recoverSandbox mgr sid RecoverKeep 2
+            Just r <- recordOf mgr sid
+            r.recState @?= SbFailed
+            Right o <- recoverSandbox mgr sid RecoverDiscard 2
+            o.roStartedFrom @?= s1.snapId
+        , testCase "a missing snapshot: discard falls back to the newest one the backend still has, rows kept" $ withFiles $ \fs mgr _ -> do
+            (sid, _, s1) <- stuckAfterEdit fs mgr
+            -- a newer snapshot whose image vanished behind the server's back
+            Just r <- recordOf mgr sid
+            mgr.smStore.sstPut sid r{recState = SbRunning}
+            Right s2 <- snapshotNow mgr sid ReasonManual Nothing 2
+            Just r2 <- recordOf mgr sid
+            mgr.smStore.sstPut sid r2{recState = SbFailed}
+            atomically $ modifyTVar' fs.fsSnapshots (Map.delete s2.snapRef)
+            Right p <- recoveryPlan mgr sid
+            fmap (.snapId) p.rpLastGood @?= Just s1.snapId
+            p.rpMissing @?= [s2.snapId]
+            assertBool "said" (any (s2.snapId `Text.isInfixOf`) p.rpDiscard.ceLoses)
+            Right o <- recoverSandbox mgr sid RecoverDiscard 2
+            o.roStartedFrom @?= s1.snapId
+            assertBool "started" (isRight o.roStarted)
+            rows <- mgr.smStore.sstSnapshots
+            map (.snapId) rows @?= [s1.snapId, s2.snapId]
+        , testCase "no snapshot at all: discard starts from the image" $ withFiles $ \fs mgr _ -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec "img") False
+            Right inst <- ensureRunning mgr sid
+            void (Fake.fakeWrite fs inst.irName "/work/f" "x")
+            Right p <- recoveryPlan mgr sid
+            p.rpLastGood @?= Nothing
+            p.rpDiscard.ceStartsFrom @?= "the image img"
+            Right o <- recoverSandbox mgr sid RecoverDiscard 0
+            o.roStartedFrom @?= "image"
+            Right inst' <- pure o.roStarted
+            Fake.fakeFileOf fs inst'.irName "/work/f" >>= (@?= Nothing)
+        , testCase "a failed keep snapshot leaves the instance and its files as they were" $ withManager defaultSandboxConfig $ \fb mgr -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec "img") False
+            Right inst <- ensureRunning mgr sid
+            atomically $ writeTVar fb.fbFailSnapshot True
+            Left _ <- recoverSandbox mgr sid RecoverKeep 1
+            Map.member inst.irName <$> readTVarIO fb.fbInstances >>= (@?= True)
+            fmap (.recInstance) <$> recordOf mgr sid >>= (@?= Just (Just inst))
+        , testCase "retention keeps a recovery's snapshot and the last good one before it" $ withFiles $ \fs mgr _ -> do
+            (sid, _, s1) <- stuckAfterEdit fs mgr
+            Just r <- recordOf mgr sid
+            mgr.smStore.sstPut sid r{recSpec = r.recSpec{specSnapshotKeep = Just 0}}
+            Right o <- recoverSandbox mgr sid RecoverKeep 2
+            Just taken <- pure o.roSnapshotTaken
+            -- the next run moves on: newer snapshots, then retention
+            forM_ [3, 4 :: Int] $ \n -> void (snapshotNow mgr sid ReasonManual Nothing n)
+            _ <- applyRetention mgr sid
+            rows <- map (.snapId) <$> mgr.smStore.sstSnapshots
+            assertBool (show rows) (s1.snapId `elem` rows && taken `elem` rows)
+        , testCase "a concurrent reconcile waits for the recovery, and drops nothing it took" $ do
+            fs <- Fake.fakeSandbox (SandboxHostId "here") "default"
+            committed <- newEmptyMVar
+            let slow =
+                    fs.fsBackend
+                        { sbSnapshot = \i k n -> do
+                            res <- fs.fsBackend.sbSnapshot i k n
+                            -- the image exists and has no row yet: a stray to a reconcile
+                            putMVar committed ()
+                            threadDelay 300000
+                            pure res
+                        }
+            st <- mkMemorySandboxStore
+            mgr <- newSandboxManager defaultSandboxConfig (singleHost slow) st
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec "img") False
+            Right inst <- ensureRunning mgr sid
+            void (Fake.fakeWrite fs inst.irName "/work/f" "keep me")
+            done <- newEmptyMVar
+            _ <- forkIO (recoverSandbox mgr sid RecoverKeep 1 >>= putMVar done)
+            takeMVar committed
+            rep <- reconcile mgr
+            Right o <- takeMVar done
+            Just taken <- pure o.roSnapshotTaken
+            rep.rrDroppedSnapshots @?= []
+            Just row <- (\rows -> lookup taken [(x.snapId, x) | x <- rows]) <$> st.sstSnapshots
+            Map.member row.snapRef <$> readTVarIO fs.fsSnapshots >>= (@?= True)
+            -- the reconcile saw the recovery's result: a running instance, adopted
+            rep.rrAdopted @?= [sid]
+        , testCase "reconciliation keeps an unrecorded snapshot of a session it still has, drops one of none" $ withFiles $ \fs mgr _ -> do
+            sid <- newSid
+            gone <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec "img") False
+            let name s = sidText' s <> ":snap_000000000000"
+            atomically $ modifyTVar' fs.fsSnapshots (Map.insert (name sid) Map.empty . Map.insert (name gone) Map.empty)
+            rep <- reconcile mgr
+            rep.rrKeptSnapshots @?= [name sid]
+            rep.rrDroppedSnapshots @?= [name gone]
+            Map.keys <$> readTVarIO fs.fsSnapshots >>= (@?= [name sid])
+        , testCase "a session with no sandbox, or one elsewhere, cannot be recovered" $ withFiles $ \_ mgr _ -> do
+            sid <- newSid
+            r <- recoveryPlan mgr sid
+            assertBool "no sandbox" (isLeft r)
+            other <- newSid
+            mgr.smStore.sstPut other (recordOn "elsewhere")
+            Left e <- recoverSandbox mgr other RecoverDiscard 0
+            e @?= SandboxElsewhere (SandboxHostId "elsewhere")
+        ]
+  where
+    sidText' = sidOf
+
+sidOf :: SessionId -> Text
+sidOf (SessionId u) = Data.UUID.toText u
 
 -------------------------------------------------------------------------------
 -- ToolFs
@@ -937,4 +1144,41 @@ podmanTests =
             void (b.sbStop inst)
             rep <- reconcile mgr
             rep.rrStopped @?= [sid]
+        , testCase "recovery: keep commits the container and restarts with the edit; discard drops it; snapshots stay" $ withPodman $ \mgr b -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
+            void (execIn mgr sid ["sh", "-c", "echo good > /work/f"])
+            Right s1 <- snapshotNow mgr sid ReasonManual Nothing 1
+            void (execIn mgr sid ["sh", "-c", "echo edit >> /work/f"])
+            Just r <- recordOf mgr sid
+            mgr.smStore.sstPut sid r{recState = SbFailed, recDetail = Just "sandbox_failed: start: boom"}
+            Right kept <- recoverSandbox mgr sid RecoverKeep 2
+            assertBool "started" (isRight kept.roStarted)
+            (_, out1, _) <- execIn mgr sid ["cat", "/work/f"]
+            out1 @?= "good\nedit\n"
+            -- the commit carries this store's label, so this store lists it
+            Just taken <- pure kept.roSnapshotTaken
+            Just row <- (\rows -> lookup taken [(x.snapId, x) | x <- rows]) <$> mgr.smStore.sstSnapshots
+            listed <- map (.snName) <$> b.sbListSnapshots
+            assertBool "listed" (row.snapRef `elem` listed && s1.snapRef `elem` listed)
+            void (execIn mgr sid ["sh", "-c", "echo later >> /work/f"])
+            Right gone <- recoverSandbox mgr sid RecoverDiscard 3
+            gone.roStartedFrom @?= taken
+            (_, out2, _) <- execIn mgr sid ["cat", "/work/f"]
+            out2 @?= "good\nedit\n"
+            forM_ [s1.snapRef, row.snapRef] $ \ref -> b.sbSnapshotExists (SnapshotRef "podman" b.sbHost ref) >>= (@?= True)
+        , testCase "reconciliation never lists, so never drops, another store's snapshot on this host" $ withPodman $ \mgr b -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
+            Right inst <- ensureRunning mgr sid
+            -- a snapshot of another store's session on this host (a commit
+            -- copies the container's labels: the store's is overridden)
+            other <- newSid
+            let image = "localhost/agents-exe/" <> Text.unpack (sidOf other) <> ":snap_foreign0000"
+            (c, _, e) <- readProcessWithExitCode "podman" ["commit", "-q", "--change", "LABEL agents-exe.store=another-store", Text.unpack inst.irName, image] ""
+            assertBool e (c == ExitSuccess)
+            rep <- reconcile mgr
+            rep.rrDroppedSnapshots @?= []
+            b.sbSnapshotExists (SnapshotRef "podman" b.sbHost (Text.pack image)) >>= (@?= True)
+            void (readProcessWithExitCode "podman" ["rmi", "-f", image] "")
         ]

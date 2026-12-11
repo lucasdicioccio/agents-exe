@@ -172,7 +172,12 @@ data SandboxBackend = SandboxBackend
     -- ^ The snapshot and its size in bytes, when known.
     , sbDropSnapshot :: SnapshotRef -> IO (Either SandboxError ())
     , sbListSnapshots :: IO [SnapshotRef]
-    -- ^ Every snapshot this host took, for reconciliation.
+    {- ^ Every snapshot this host took for this store, for reconciliation.
+    A snapshot it cannot tell is this store's is not listed, so that
+    reconciliation never drops it.
+    -}
+    , sbSnapshotExists :: SnapshotRef -> IO Bool
+    -- ^ Whether the backend still has this snapshot (a recovery's check, §8).
     , sbExec :: InstanceRef -> ExecRequest -> Launch
     -- ^ The host command that runs this argv inside.
     }

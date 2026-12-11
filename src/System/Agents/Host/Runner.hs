@@ -89,6 +89,8 @@ module System.Agents.Host.Runner (
     sessionSandboxStatus,
     stopSessionSandbox,
     snapshotSessionSandbox,
+    sandboxRecoveryPlan,
+    recoverSessionSandbox,
     sandboxIdleTick,
 
     -- * Deletion
@@ -3994,6 +3996,90 @@ snapshotSessionSandbox runner sid label = withSandboxOf runner sid $ \mgr -> do
     Sandbox.snapshotNow mgr sid ReasonManual label turnCount >>= \case
         Left e -> pure (Left (sandboxRunnerError e))
         Right row -> pure (Right (Aeson.toJSON row))
+
+{- | @GET /v1/sessions/:id/sandbox/recover@: what a recovery of the
+session's sandbox would do, for the operator to read before choosing
+(@todos/session-sandbox.md@ §8): the session's status, the sandbox's state
+and last error, the last good snapshot, and what @keep@ and @discard@ each
+keep and lose. @busy@ says a run uses the sandbox now, which a recovery
+refuses.
+-}
+sandboxRecoveryPlan :: SessionRunner -> SessionId -> IO (Either RunnerError Aeson.Value)
+sandboxRecoveryPlan runner sid = withSandboxOf runner sid $ \mgr ->
+    Sandbox.recoveryPlan mgr sid >>= \case
+        Left e -> pure (Left (sandboxRunnerError e))
+        Right plan -> do
+            meta <- fmap snd <$> runner.srHost.hostBackend.sbLoadMeta sid
+            busy <- sandboxBusy runner mgr plan.rpOwner
+            let stuck =
+                    not busy
+                        && ( maybe False ((`elem` [StatusFailed, StatusReady]) . (.smStatus)) meta
+                                || plan.rpRecord.recState `elem` [SbFailed, SbLost]
+                           )
+                extra =
+                    KeyMap.fromList
+                        [ ("session_status", Aeson.toJSON ((.smStatus) <$> meta))
+                        , ("session_status_detail", Aeson.toJSON (meta >>= (.smStatusDetail)))
+                        , ("busy", Aeson.toJSON busy)
+                        , ("stuck", Aeson.toJSON stuck)
+                        ]
+            pure $ Right $ case Aeson.toJSON plan of
+                Aeson.Object o -> Aeson.Object (KeyMap.union extra o)
+                other -> other
+
+{- | @POST /v1/sessions/:id/sandbox/recover {choice, resume?}@: recover the
+session's sandbox as the operator chose ('Sandbox.recoverSandbox'), under
+the session's lock and only when no run uses the sandbox (409
+@run_in_progress@ otherwise), then, with a run mode, resume the session.
+Answers the outcome, with @resumed@ (the metadata) or @resume_error@.
+-}
+recoverSessionSandbox :: SessionRunner -> SessionId -> Sandbox.RecoverChoice -> Maybe RunMode -> IO (Either RunnerError Aeson.Value)
+recoverSessionSandbox runner sid choice resumeMode = withSandboxOf runner sid $ \mgr -> do
+    recovered <- unlessArchive runner sid $ withLive runner sid $ \live -> withIdle runner live $ \sess _ -> do
+        owner <- maybe sid fst <$> Sandbox.ownerOf mgr sid
+        busy <- sandboxBusy runner mgr owner
+        if busy
+            then pure (Left (RunInProgress owner))
+            else do
+                res <- Sandbox.recoverSandbox mgr sid choice (length sess.turns)
+                runTracer runner.srHost.hostTracer $
+                    HostSandboxRecovered sid (Sandbox.recoverChoiceText choice) (either (Left . sandboxErrorText) (Right . (.roStartedFrom)) res)
+                pure (either (Left . recoverError) Right res)
+    case recovered of
+        Left e -> pure (Left e)
+        Right outcome -> do
+            resumed <- for resumeMode $ \mode -> resume runner sid mode Map.empty
+            pure $ Right $ case Aeson.toJSON outcome of
+                Aeson.Object o ->
+                    Aeson.Object $
+                        KeyMap.union
+                            ( KeyMap.fromList
+                                [ ("resumed", maybe Aeson.Null (either (const Aeson.Null) Aeson.toJSON) resumed)
+                                , ("resume_error", maybe Aeson.Null (either (Aeson.toJSON . runnerErrorMessage) (const Aeson.Null)) resumed)
+                                ]
+                            )
+                            o
+                other -> other
+
+-- | A choice the sandbox cannot take now is a conflict, not a failure.
+recoverError :: SandboxError -> RunnerError
+recoverError = \case
+    SandboxFailed "recover" why -> SandboxUnavailable "sandbox_recover_refused" why
+    e -> sandboxRunnerError e
+
+{- | Whether a session using this owner's instance (the owner, or a @share@
+helper of it) runs now, here or in another process.
+-}
+sandboxBusy :: SessionRunner -> Sandbox.SandboxManager -> SessionId -> IO Bool
+sandboxBusy runner mgr owner = do
+    recs <- mgr.smStore.sstList
+    let users = owner : [s | (s, r) <- recs, r.recSharedFrom == Just owner]
+    or <$> mapM running users
+  where
+    running s = do
+        live <- lookupLive runner s
+        active <- maybe (pure False) (fmap isJust . readTVarIO . (.lsRun)) live
+        if active then pure True else heldElsewhere runner s
 
 withSandboxOf :: SessionRunner -> SessionId -> (Sandbox.SandboxManager -> IO (Either RunnerError a)) -> IO (Either RunnerError a)
 withSandboxOf runner sid k =

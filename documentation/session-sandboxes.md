@@ -181,7 +181,8 @@ A model that set something up and finds it gone otherwise loops on it.
 A snapshot is a `podman commit` of the container to a local image. Only the
 `filesystem` kind exists: files come back, processes do not. Snapshots are
 rows of the store, each with the turn count of its session, its reason
-(`idle`, `continue`, `fork`, `helper-fork`, `shutdown`, `manual`), its
+(`idle`, `continue`, `fork`, `helper-fork`, `shutdown`, `manual`,
+`recover`), its
 parent snapshot and its size. That is what lets the lineage of a session
 cover its files and not only its turns:
 
@@ -203,9 +204,63 @@ The model can take a restore point itself: the System Toolbox capability
 **Retention.** A snapshot that a session, an archive or a fork points at is
 never dropped, nor a session's newest while it is the only copy of the
 files. Beyond that a session keeps its `snapshot.keep` newest and drops
-those older than `snapshot.maxAgeSeconds`. Each restore and snapshot adds a
+those older than `snapshot.maxAgeSeconds`. A recovery's snapshot, and the
+last good snapshot it was taken after, are kept until the session is
+deleted (see below). Each restore and snapshot adds a
 layer to the image; a snapshot whose image would reach 100 layers is
 committed with `--squash` into one.
+
+## Recovering a stuck sandbox
+
+A session can get stuck on its sandbox: its status says `failed` (a run
+failed) or `ready` (a message waits and every run is refused with
+`sandbox_failed`), and the sandbox's state says `failed` or `lost`, with
+the backend's message as its last error. Recovering it is an operator's
+action, with an explicit choice about the files of the current container:
+
+| choice | what it does | keeps | loses |
+|---|---|---|---|
+| `keep` | commits the container as a snapshot (`reason: recover`), removes it, and starts a new container from that snapshot | every file, including the changes since the last snapshot | processes (service processes, MCP servers) and what they held in memory |
+| `discard` | removes the container and starts from the last good snapshot: the newest of the session's chain that the backend still has, or the image when there is none | the files as they were in that snapshot | every file change made since, and processes |
+
+`keep` needs a container: when podman no longer has it (the state is
+`lost`, or someone removed it), there is nothing left to keep and the
+choice is refused (`409 sandbox_recover_refused`); `discard` is always
+possible. When `keep`'s commit fails, the container is left as it was.
+
+Before acting, `GET /v1/sessions/:id/sandbox/recover` (or the panel of the
+serve web UI and the TUI) shows the session's status, the sandbox's state,
+the container and whether podman still has it, the last error, the last
+good snapshot, the snapshots the record names that podman no longer has,
+and for each choice where it restarts from and what it keeps and loses.
+Nothing changes until `POST .../sandbox/recover {"choice": "keep" |
+"discard", "resume"?: true}`; with `resume`, the session's run starts
+again after, as a `resume` would.
+
+What a recovery never does:
+
+- **delete a snapshot.** `keep` adds one; `discard` removes the container
+  only. A recovery's snapshot and the one it was taken after are exempt
+  from retention until the session is deleted. A snapshot row whose image
+  is gone stays in the store; `discard` skips it and says so.
+- **run during a reconciliation.** Recoveries and the startup
+  reconciliation (`sandbox.reconciled`) take one lock, so a snapshot a
+  recovery has committed and not yet recorded is never seen as a stray.
+- **run while a run uses the sandbox** (the session's or a `share`
+  helper's): `409 run_in_progress`; cancel or pause it first.
+
+Each recovery is a `sandbox.recovered` event on the session's feed
+(`choice`, `previous_state`, `previous_error`, `snapshot_taken`,
+`started_from`, `started`, `detail`) and a `sandbox.recovered` line in the
+server log; the model is told at its next run, in one generated line,
+whether its recent file changes were kept or discarded.
+
+**Reconciliation keeps what someone may want.** At start, a podman image
+with no row is dropped only when it carries this store's label and its
+session has no record here; an image of a session that still has a record
+is kept and reported as `kept` in `sandbox.reconciled`, and an image of
+another store on the same host (another server, or one committed before
+snapshots carried the store's label) is never listed, so never dropped.
 
 ## Helpers: share, fork, fresh, none
 
@@ -349,11 +404,14 @@ and snapshots are removed at the end of the run.
 | `GET /v1/sessions/:id/sandbox` | the record (without host paths), its snapshots, the disk they use and the limits; `404 no_sandbox` when the session has none |
 | `POST /v1/sessions/:id/sandbox/stop` | applies the idle step now |
 | `POST /v1/sessions/:id/sandbox/snapshot` `{"label"?}` | takes a snapshot (`reason: manual`) |
+| `GET /v1/sessions/:id/sandbox/recover` | what recovering the sandbox would do: the session's status, the sandbox's state, last error, last good snapshot, `busy`, `stuck`, and per choice `available`, `starts_from`, `keeps`, `loses` |
+| `POST /v1/sessions/:id/sandbox/recover` `{"choice", "resume"?, "mode"?}` | recovers it (`keep` or `discard`) and starts it; `resume` resumes the session after. Answers `started`, `started_from`, `snapshot_taken`, `start_error`, `resumed` or `resume_error`. `409 run_in_progress`, `409 sandbox_recover_refused`, `503 sandbox_failed` |
 
 Events on the session's feed, each with `host`: `sandbox.started` (`from`:
 `image`, `stopped` or a snapshot id), `sandbox.snapshotted` (`snapshot`,
 `kind`, `reason`, `size_bytes`, `seconds`), `sandbox.stopped`,
-`sandbox.removed`, `sandbox.failed` (`step`, `detail`). `GET /healthz`
+`sandbox.removed`, `sandbox.failed` (`step`, `detail`), `sandbox.recovered`
+(see above). `GET /healthz`
 reports under `sandboxes` the instances running, the snapshots, their bytes
 and the limits in force. A delete's plan counts `sandbox_instances` and
 `sandbox_snapshots`.
@@ -361,7 +419,10 @@ and the limits in force. A delete's plan counts `sandbox_instances` and
 The TUI shows the events in its status bar and a `[sandbox running]`
 (stopped, snapshotted, failed) badge on the conversation; the serve web UI
 shows the state in the header and, in the history view, the snapshot each
-archive holds.
+archive holds. Clicking the header's sandbox badge (marked `recover` when
+the sandbox or the session is stuck) opens the recovery panel, one card per
+choice, stacked on a phone; in the TUI, Meta+R opens the same view (K keeps,
+D discards, each pressed twice; A toggles resuming after).
 
 ## Limits
 

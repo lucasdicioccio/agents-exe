@@ -42,6 +42,16 @@ module System.Agents.SessionSandbox.Manager (
     shutdownSandboxes,
     reconcile,
     ReconcileReport (..),
+
+    -- * Recovery (§8)
+    RecoverChoice (..),
+    recoverChoiceText,
+    parseRecoverChoice,
+    ChoiceEffect (..),
+    RecoveryPlan (..),
+    RecoveryOutcome (..),
+    recoveryPlan,
+    recoverSandbox,
     takeNotice,
     forkRecord,
     archiveSnapshot,
@@ -194,6 +204,12 @@ data SandboxManager = SandboxManager
     -- ^ Instances in which bwrap was found usable, by name.
     , smIdleFailures :: TVar (Map.Map SessionId (Int, UTCTime))
     -- ^ Failed idle steps, for the backoff (§8).
+    , smReconcileLock :: MVar ()
+    {- ^ Held by 'reconcile' and by 'recoverSandbox', so that a recovery
+    never runs while reconciliation compares the records with what the
+    backend has: a snapshot a recovery has committed and not yet recorded
+    would look like a stray to it.
+    -}
     }
 
 newSandboxManager :: SandboxConfig -> SandboxHosts -> SandboxStore -> IO SandboxManager
@@ -203,6 +219,7 @@ newSandboxManager cfg hosts st =
         <*> newTVarIO (\_ -> pure ())
         <*> newTVarIO Set.empty
         <*> newTVarIO Map.empty
+        <*> newMVar ()
 
 setSandboxEmitter :: SandboxManager -> (SandboxEvent -> IO ()) -> IO ()
 setSandboxEmitter mgr f = atomically $ writeTVar mgr.smEmit f
@@ -818,10 +835,13 @@ applyRetentionLocked mgr sid = do
             recs <- mgr.smStore.sstList
             let lim = sandboxLimits mgr.smConfig r.recSpec
                 pointed = Set.fromList (mapMaybe ((.recSnapshot) . snd) recs)
+                -- a recovery's snapshot, and the one it was taken after (the
+                -- last good one), are kept until the session is deleted
+                recovered = Set.fromList (concat [s.snapId : maybe [] pure s.snapParent | s <- rows, s.snapReason == ReasonRecover])
                 mine = sortOn (Down . (.snapCreatedAt)) [s | s <- rows, s.snapSession == sid]
                 beyondKeep = map snd (filter ((>= lim.slKeep) . fst) (zip [0 :: Int ..] mine))
                 tooOld = [s | Just age <- [lim.slMaxAgeSeconds], s <- drop 1 mine, diffUTCTime now s.snapCreatedAt > fromIntegral age]
-                victims = [s | s <- nubById (beyondKeep <> tooOld), not (Set.member s.snapId pointed)]
+                victims = [s | s <- nubById (beyondKeep <> tooOld), not (Set.member s.snapId pointed), not (Set.member s.snapId recovered)]
             dropped <- forM victims (dropSnapshot mgr)
             pure (length (filter id dropped))
   where
@@ -895,17 +915,22 @@ data ReconcileReport = ReconcileReport
     , rrLost :: [SessionId]
     , rrRemovedInstances :: [Text]
     , rrDroppedSnapshots :: [Text]
+    , rrKeptSnapshots :: [Text]
+    {- ^ Snapshots with no row whose session still has a record here: kept,
+    since the session's owner may still want them.
+    -}
     }
     deriving (Show, Eq)
 
 {- | At server start (§8): compare the records of this host with what the
 backend has, by label. Instances and snapshots of another host are never
-touched.
+touched, and neither is a snapshot of a session that still has a record
+('rrKeptSnapshots'). A recovery waits for it ('smReconcileLock').
 -}
 reconcile :: SandboxManager -> IO ReconcileReport
 reconcile mgr = case localBackend mgr of
-    Left _ -> pure (ReconcileReport [] [] [] [] [])
-    Right b -> do
+    Left _ -> pure (ReconcileReport [] [] [] [] [] [])
+    Right b -> withMVar mgr.smReconcileLock $ \() -> do
         recs <- mgr.smStore.sstList
         listed <- b.sbList
         let ours = [(inst, lbl) | (inst, lbl) <- listed, lbl.ilHost == Just (hostIdText mgr.smHosts.shLocal), lbl.ilStore == Just mgr.smConfig.scStoreId]
@@ -933,7 +958,11 @@ reconcile mgr = case localBackend mgr of
         rows <- mgr.smStore.sstSnapshots
         images <- b.sbListSnapshots
         let rowRefs = Set.fromList [s.snapRef | s <- rows]
-            strays = [ref | ref <- images, not (Set.member ref.snName rowRefs)]
+            recorded = Set.fromList (map fst recs)
+            stillWanted ref = maybe False (`Set.member` recorded) (snapshotSession ref)
+            unknown = [ref | ref <- images, not (Set.member ref.snName rowRefs)]
+            kept = filter stillWanted unknown
+            strays = filter (not . stillWanted) unknown
         dropped <- forM strays $ \ref -> ref.snName <$ b.sbDropSnapshot ref
         let os = catMaybes outcomes
         pure
@@ -943,7 +972,327 @@ reconcile mgr = case localBackend mgr of
                 , rrLost = [s | Right (Right s) <- os]
                 , rrRemovedInstances = removed
                 , rrDroppedSnapshots = dropped
+                , rrKeptSnapshots = map (.snName) kept
                 }
+
+{- | The session a snapshot was taken for, from its name (@<session>:<id>@,
+after the backend's prefix: 'takeSnapshot').
+-}
+snapshotSession :: SnapshotRef -> Maybe SessionId
+snapshotSession ref = SessionId <$> UUID.fromText (Text.takeWhileEnd (/= '/') (Text.takeWhile (/= ':') ref.snName))
+
+-------------------------------------------------------------------------------
+-- Recovery (§8)
+-------------------------------------------------------------------------------
+
+{- | What an operator's recovery of a stuck sandbox does with the files of
+its current instance.
+-}
+data RecoverChoice
+    = {- | Commit the instance as a snapshot (@reason: recover@), then start
+      a new instance from it: every file is kept.
+      -}
+      RecoverKeep
+    | {- | Remove the instance and start from the last good snapshot (the
+      newest one the backend still has), or from the image when there is
+      none: the file changes made since are lost.
+      -}
+      RecoverDiscard
+    deriving (Show, Eq)
+
+recoverChoiceText :: RecoverChoice -> Text
+recoverChoiceText = \case
+    RecoverKeep -> "keep"
+    RecoverDiscard -> "discard"
+
+parseRecoverChoice :: Text -> Maybe RecoverChoice
+parseRecoverChoice = \case
+    "keep" -> Just RecoverKeep
+    "discard" -> Just RecoverDiscard
+    _ -> Nothing
+
+instance Aeson.ToJSON RecoverChoice where
+    toJSON = Aeson.String . recoverChoiceText
+
+-- | What one choice would do, said before acting.
+data ChoiceEffect = ChoiceEffect
+    { ceAvailable :: Either Text ()
+    -- ^ Why the choice cannot be made, when it cannot.
+    , ceStartsFrom :: Text
+    , ceKeeps :: [Text]
+    , ceLoses :: [Text]
+    }
+    deriving (Show, Eq)
+
+instance Aeson.ToJSON ChoiceEffect where
+    toJSON c =
+        Aeson.object
+            [ "available" .= either (const False) (const True) c.ceAvailable
+            , "unavailable_because" .= either Just (const Nothing) c.ceAvailable
+            , "starts_from" .= c.ceStartsFrom
+            , "keeps" .= c.ceKeeps
+            , "loses" .= c.ceLoses
+            ]
+
+-- | A stuck sandbox as a recovery sees it, and what each choice would do.
+data RecoveryPlan = RecoveryPlan
+    { rpOwner :: SessionId
+    -- ^ The session that holds the instance (a @share@ helper's owner).
+    , rpRecord :: SandboxRecord
+    , rpInstanceStatus :: Maybe InstanceStatus
+    -- ^ What the backend says of the recorded instance; 'Nothing' when none is recorded.
+    , rpLastGood :: Maybe SnapshotRow
+    -- ^ The newest snapshot of the record's chain that the backend still has.
+    , rpMissing :: [Text]
+    -- ^ Newer snapshots the record names that the backend no longer has.
+    , rpKeep :: ChoiceEffect
+    , rpDiscard :: ChoiceEffect
+    }
+    deriving (Show, Eq)
+
+instance Aeson.ToJSON RecoveryPlan where
+    toJSON p =
+        Aeson.object
+            [ "owner_session_id" .= p.rpOwner
+            , "sandbox_state" .= p.rpRecord.recState
+            , "last_error" .= p.rpRecord.recDetail
+            , "instance"
+                .= ( (\i st -> Aeson.object ["name" .= i.irName, "status" .= instanceStatusText st])
+                        <$> p.rpRecord.recInstance
+                        <*> p.rpInstanceStatus
+                   )
+            , "last_good_snapshot" .= p.rpLastGood
+            , "missing_snapshots" .= p.rpMissing
+            , "choices" .= Aeson.object ["keep" .= p.rpKeep, "discard" .= p.rpDiscard]
+            ]
+
+instanceStatusText :: InstanceStatus -> Text
+instanceStatusText = \case
+    InstanceRunning -> "running"
+    InstanceStopped -> "stopped"
+    InstanceUnknown -> "missing"
+
+-- | What a recovery did.
+data RecoveryOutcome = RecoveryOutcome
+    { roChoice :: RecoverChoice
+    , roOwner :: SessionId
+    , roPreviousState :: SandboxState
+    , roPreviousDetail :: Maybe Text
+    , roSnapshotTaken :: Maybe Text
+    -- ^ 'RecoverKeep': the snapshot of the instance.
+    , roStartedFrom :: Text
+    -- ^ A snapshot id, or @image@.
+    , roStarted :: Either Text InstanceRef
+    {- ^ The new instance, or why it did not start (then the record is
+    @failed@ and the next run tries again from the same place).
+    -}
+    , roRecord :: SandboxRecord
+    }
+    deriving (Show, Eq)
+
+instance Aeson.ToJSON RecoveryOutcome where
+    toJSON o =
+        Aeson.object
+            [ "choice" .= o.roChoice
+            , "owner_session_id" .= o.roOwner
+            , "previous_state" .= o.roPreviousState
+            , "previous_error" .= o.roPreviousDetail
+            , "snapshot_taken" .= o.roSnapshotTaken
+            , "started_from" .= o.roStartedFrom
+            , "started" .= either (const False) (const True) o.roStarted
+            , "start_error" .= either Just (const Nothing) o.roStarted
+            , "record" .= redactRecord o.roRecord
+            ]
+
+{- | What a recovery of this session's sandbox would do, for the operator to
+read before choosing. Takes no lock and changes nothing.
+-}
+recoveryPlan :: SandboxManager -> SessionId -> IO (Either SandboxError RecoveryPlan)
+recoveryPlan mgr sid =
+    ownerOf mgr sid >>= \case
+        Nothing -> pure (Left (SandboxFailed "recover" "this session has no sandbox"))
+        Just (owner, r) -> withLocalRecord mgr r $ \b -> Right <$> planFor mgr b owner r
+
+withLocalRecord :: SandboxManager -> SandboxRecord -> (SandboxBackend -> IO (Either SandboxError a)) -> IO (Either SandboxError a)
+withLocalRecord mgr r k = case sandboxPlacement mgr.smHosts r of
+    Elsewhere h -> pure (Left (SandboxElsewhere h))
+    Movable _ -> pure (Left (SandboxElsewhere r.recHost))
+    Here -> either (pure . Left) k (localBackend mgr)
+
+planFor :: SandboxManager -> SandboxBackend -> SessionId -> SandboxRecord -> IO RecoveryPlan
+planFor mgr b owner r = do
+    istatus <- traverse b.sbStatus r.recInstance
+    rows <- mgr.smStore.sstSnapshots
+    let byId = Map.fromList [(s.snapId, s) | s <- rows]
+        chain = go (8192 :: Int) r.recSnapshot
+          where
+            go n (Just i) | n > 0, Just s <- Map.lookup i byId = s : go (n - 1) s.snapParent
+            go _ _ = []
+        own = sortOn (Down . (.snapCreatedAt)) [s | s <- rows, s.snapSession == owner]
+        candidates = dedupe (.snapId) (chain <> own)
+        -- the record names a snapshot whose row is gone
+        rowless = [i | Just i <- [r.recSnapshot], not (Map.member i byId)]
+    (missing, good) <- firstExisting candidates
+    let lastGoodText = maybe ("the image " <> r.recSpec.specImage) describe good
+        hasInstance = istatus `elem` map Just [InstanceRunning, InstanceStopped]
+        processes = "processes running in the sandbox (service processes, MCP servers) and what they hold in memory"
+        keep =
+            ChoiceEffect
+                { ceAvailable = case (r.recInstance, istatus) of
+                    (Just _, Just st) | st /= InstanceUnknown -> Right ()
+                    (Just inst, _) -> Left ("the instance " <> inst.irName <> " is gone from the backend: there are no file changes left to keep; discard restarts from " <> lastGoodText)
+                    (Nothing, _) -> Left ("the sandbox has no instance: there are no file changes since " <> lastGoodText <> " to keep")
+                , ceStartsFrom = "a snapshot of the current instance, taken now"
+                , ceKeeps = ["every file of the instance, with the changes made since " <> lastGoodText, "every snapshot: none is deleted"]
+                , ceLoses = [processes]
+                }
+        discard =
+            ChoiceEffect
+                { ceAvailable = Right ()
+                , ceStartsFrom = lastGoodText
+                , ceKeeps = ["the files as they were in " <> lastGoodText, "every snapshot: none is deleted"]
+                , ceLoses =
+                    [ "every file change made in the instance since " <> lastGoodText
+                    | hasInstance
+                    ]
+                        <> [ "the snapshots the backend no longer has (" <> Text.intercalate ", " (missing <> rowless) <> "): their files were already gone"
+                           | not (null (missing <> rowless))
+                           ]
+                        <> [processes | hasInstance]
+                }
+    pure (RecoveryPlan owner r istatus good (rowless <> missing) keep discard)
+  where
+    describe :: SnapshotRow -> Text
+    describe s =
+        "snapshot "
+            <> s.snapId
+            <> ( if s.snapTurnCount >= 0
+                    then " (taken after turn " <> Text.pack (show s.snapTurnCount) <> ")"
+                    else " (taken at " <> snapshotReasonText s.snapReason <> ")"
+               )
+    dedupe :: (SnapshotRow -> Text) -> [SnapshotRow] -> [SnapshotRow]
+    dedupe f = go Set.empty
+      where
+        go :: Set.Set Text -> [SnapshotRow] -> [SnapshotRow]
+        go _ [] = []
+        go seen (x : xs)
+            | Set.member (f x) seen = go seen xs
+            | otherwise = x : go (Set.insert (f x) seen) xs
+    firstExisting :: [SnapshotRow] -> IO ([Text], Maybe SnapshotRow)
+    firstExisting = go []
+      where
+        go :: [Text] -> [SnapshotRow] -> IO ([Text], Maybe SnapshotRow)
+        go acc [] = pure (reverse acc, Nothing)
+        go acc (s : rest) = do
+            there <- b.sbSnapshotExists (SnapshotRef s.snapBackend s.snapHost s.snapRef)
+            if there then pure (reverse acc, Just s) else go (s.snapId : acc) rest
+
+{- | Recover a session's sandbox (@POST /v1/sessions/:id/sandbox/recover@),
+as the operator chose, then start it again. Waits for a reconciliation in
+progress ('smReconcileLock') and holds the sandbox's lock. Never drops a
+snapshot: 'RecoverKeep' adds one, and keeps the instance when the snapshot
+fails; 'RecoverDiscard' removes the instance only. Emits
+@sandbox.recovered@ with the choice. The caller makes sure no run uses the
+sandbox.
+-}
+recoverSandbox :: SandboxManager -> SessionId -> RecoverChoice -> Int -> IO (Either SandboxError RecoveryOutcome)
+recoverSandbox mgr sid choice turnCount =
+    ownerOf mgr sid >>= \case
+        Nothing -> pure (Left (SandboxFailed "recover" "this session has no sandbox"))
+        Just (owner, _) -> withMVar mgr.smReconcileLock $ \() -> withSandboxLock mgr owner $ do
+            mgr.smStore.sstGet owner >>= \case
+                Nothing -> pure (Left (SandboxFailed "recover" "this session has no sandbox"))
+                Just r -> withLocalRecord mgr r $ \b -> do
+                    plan <- planFor mgr b owner r
+                    case choice of
+                        RecoverKeep -> case (plan.rpKeep.ceAvailable, r.recInstance) of
+                            (Right (), Just inst) -> do
+                                stopServersIn mgr owner
+                                procs <- stopProcessesIn mgr owner "sandbox recovered"
+                                takeSnapshot mgr b owner r inst ReasonRecover (Just "recover: keep") turnCount >>= \case
+                                    -- the instance is left as it is
+                                    Left e -> failedRecovery r e
+                                    Right row -> do
+                                        -- never remove what was not saved: the snapshot is recorded first
+                                        _ <- b.sbRemove inst
+                                        atomically $ modifyTVar' mgr.smBwrapChecked (Set.delete inst.irName)
+                                        let r' = r{recState = SbSnapshotted, recInstance = Nothing, recSnapshot = Just row.snapId, recDetail = Nothing, recLastRunEnded = Nothing, recStoppedProcesses = r.recStoppedProcesses <> procs}
+                                        mgr.smStore.sstPut owner r'
+                                        restart b owner r r' (Just row.snapId) row.snapId $
+                                            "[sandbox recovered by an operator, keeping file changes: it was restarted from a snapshot of its instance taken now. Files are as they were. "
+                                                <> processesLine (r.recStoppedProcesses <> procs)
+                                                <> "]"
+                            (Left why, _) -> failedRecovery r (SandboxFailed "recover" why)
+                            (Right (), Nothing) -> failedRecovery r (SandboxFailed "recover" "the sandbox has no instance")
+                        RecoverDiscard -> do
+                            stopServersIn mgr owner
+                            procs <- stopProcessesIn mgr owner "sandbox recovered"
+                            removed <- maybe (pure (Right ())) b.sbRemove r.recInstance
+                            case removed of
+                                Left e -> failedRecovery r e
+                                Right () -> do
+                                    for_ r.recInstance $ \inst -> atomically $ modifyTVar' mgr.smBwrapChecked (Set.delete inst.irName)
+                                    let good = plan.rpLastGood
+                                        r' =
+                                            r
+                                                { recState = if isJust good then SbSnapshotted else SbNone
+                                                , recInstance = Nothing
+                                                , recSnapshot = (.snapId) <$> good
+                                                , recDetail = Nothing
+                                                , recLastRunEnded = Nothing
+                                                , recStoppedProcesses = r.recStoppedProcesses <> procs
+                                                }
+                                        from = maybe "image" (.snapId) good
+                                        whence = case good of
+                                            Just s -> "the snapshot taken after turn " <> Text.pack (show s.snapTurnCount) <> ". Every file change made since that snapshot is gone."
+                                            Nothing -> "the image " <> r.recSpec.specImage <> ", with no snapshot to restore. Every file change made in the sandbox is gone."
+                                    mgr.smStore.sstPut owner r'
+                                    restart b owner r r' Nothing from $
+                                        "[sandbox recovered by an operator, discarding recent file changes: it was restarted from "
+                                            <> whence
+                                            <> " "
+                                            <> processesLine (r.recStoppedProcesses <> procs)
+                                            <> "]"
+  where
+    failedRecovery :: SandboxRecord -> SandboxError -> IO (Either SandboxError RecoveryOutcome)
+    failedRecovery r e = do
+        emitEv mgr sid "failed" r.recHost ["step" .= ("recover" :: Text), "choice" .= choice, "detail" .= sandboxErrorText e]
+        pure (Left e)
+
+    restart :: SandboxBackend -> SessionId -> SandboxRecord -> SandboxRecord -> Maybe Text -> Text -> Text -> IO (Either SandboxError RecoveryOutcome)
+    restart b owner r r' taken from line = do
+        started <- startLocked mgr b owner r'
+        cur <- fromMaybe r' <$> mgr.smStore.sstGet owner
+        -- the next run tells the model what the recovery did (§6.3)
+        let cur' = case started of
+                Left e -> cur{recState = if cur.recState == SbRunning then SbRunning else SbFailed, recDetail = Just (sandboxErrorText e), recLostSince = Just line}
+                Right _ -> cur{recLostSince = Just line}
+        mgr.smStore.sstPut owner cur'
+        emitEv
+            mgr
+            owner
+            "recovered"
+            r.recHost
+            [ "choice" .= choice
+            , "previous_state" .= r.recState
+            , "previous_error" .= r.recDetail
+            , "snapshot_taken" .= taken
+            , "started_from" .= (from :: Text)
+            , "started" .= either (const False) (const True) started
+            , "detail" .= either (Just . sandboxErrorText) (const Nothing) started
+            ]
+        pure $
+            Right
+                RecoveryOutcome
+                    { roChoice = choice
+                    , roOwner = owner
+                    , roPreviousState = r.recState
+                    , roPreviousDetail = r.recDetail
+                    , roSnapshotTaken = taken
+                    , roStartedFrom = from
+                    , roStarted = either (Left . sandboxErrorText) Right started
+                    , roRecord = cur'
+                    }
 
 -------------------------------------------------------------------------------
 -- Tools

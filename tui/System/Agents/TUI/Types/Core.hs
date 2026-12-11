@@ -115,6 +115,8 @@ data WidgetName
       BufferListWidget
     | -- | The mailbox overlay's list of pending mail
       MailboxViewport
+    | -- | The sandbox recovery overlay's text
+      RecoverViewport
     deriving (Show, Eq, Ord)
 
 -- | Type alias for widget names.
