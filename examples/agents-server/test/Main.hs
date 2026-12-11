@@ -1763,6 +1763,14 @@ uiPageTest = do
             , "overflow-wrap:anywhere"
             , "height:100dvh"
             , "function growPrompt()"
+            , -- and keep Send, Attach and Interrupt in the row: Cancel, Pause
+              -- and Resume go in a menu button that closes on Escape
+              "#cancel-attached,#pause,#resume{display:none}"
+            , "aria-haspopup='menu' aria-expanded='false' aria-controls='more-menu'"
+            , "<div id='more-menu' role='menu' aria-labelledby='more' hidden>"
+            , "data-for='pause'"
+            , "function closeMore(refocus)"
+            , "$('#' + it.dataset.for).click()"
             , -- an agent's markdown: pipe tables and code blocks, drawn from
               -- nodes and scrolling sideways when wide
               "function markdown(text, depth)"
