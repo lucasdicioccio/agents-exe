@@ -23,9 +23,10 @@ module System.Agents.AgentStore (
     materializeToolFiles,
 ) where
 
+import Control.Exception (bracket)
 import Control.Monad (foldM, forM_)
 import qualified Data.Aeson as Aeson
-import qualified Data.ByteString as ByteString
+import Data.ByteString.Unsafe (unsafeUseAsCStringLen)
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -38,6 +39,8 @@ import Database.SQLite.Simple (Connection, Only (..), execute, execute_, query, 
 import Database.SQLite.Simple.QQ (sql)
 import System.Directory (createDirectoryIfMissing, getPermissions, setOwnerExecutable, setPermissions)
 import System.FilePath (isAbsolute, splitDirectories, takeDirectory, (</>))
+import Foreign.Ptr (castPtr, plusPtr)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (WriteOnly), closeFd, defaultFileFlags, fdWriteBuf, openFd)
 
 import qualified System.Agents.Base as Base
 import System.Agents.SessionStore (Migration (..), runMigrations)
@@ -147,6 +150,12 @@ resolveHelpers available root = Map.elems <$> go [Base.slug root] Map.empty root
 configuration that loads its bash tools from there. Every file is made
 executable, and the directories the configuration names exist afterwards,
 so that a tool directory without files is an empty toolbox.
+
+Each file is written through a close-on-exec descriptor: another thread of
+the process may spawn a process meanwhile (a session's tool, an MCP
+server), and a child that inherited a descriptor open for writing on the
+file would make running it fail with @ETXTBSY@ ("Text file busy") for
+as long as that child lives.
 -}
 materializeToolFiles :: FilePath -> StoredAgent -> IO Base.Agent
 materializeToolFiles dir sa = do
@@ -154,7 +163,7 @@ materializeToolFiles dir sa = do
     forM_ (Map.toList sa.saFiles) $ \(path, contents) -> do
         let target = dir </> path
         createDirectoryIfMissing True (takeDirectory target)
-        ByteString.writeFile target (TextEnc.encodeUtf8 contents)
+        writeFileCloseOnExec target (TextEnc.encodeUtf8 contents)
         perms <- getPermissions target
         setPermissions target (setOwnerExecutable True perms)
     forM_ toolDirs $ createDirectoryIfMissing True . (dir </>)
@@ -164,6 +173,16 @@ materializeToolFiles dir sa = do
             , Base.bashToolboxes = map inDir <$> Base.bashToolboxes agent
             }
   where
+    writeFileCloseOnExec target bytes =
+        bracket
+            (openFd target WriteOnly defaultFileFlags{creat = Just 0o600, trunc = True, cloexec = True})
+            closeFd
+            (\fd -> unsafeUseAsCStringLen bytes $ \(ptr, len) -> writeAll fd (castPtr ptr) (fromIntegral len))
+    writeAll fd ptr len
+        | len <= 0 = pure ()
+        | otherwise = do
+            written <- fdWriteBuf fd ptr len
+            writeAll fd (ptr `plusPtr` fromIntegral written) (len - written)
     agent = sa.saConfig
     toolDirs =
         [d | Just d <- [Base.toolDirectory agent]]

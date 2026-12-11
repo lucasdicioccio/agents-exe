@@ -606,6 +606,7 @@ test-suite agents-server-tests
                       temporary,
                       prodapi,
                       text,
+                      unix,
                       vector,
                       wai,
                       warp

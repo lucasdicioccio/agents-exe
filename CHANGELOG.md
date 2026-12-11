@@ -371,6 +371,10 @@
 
 ### Bug Fixes
 
+- Session runner: shutting down waits for runs that had already stopped but were still in their last steps (the report to a detached helper's parent). Before, the database could close under them (`SQLite3 returned ErrorBusy while attempting to perform close`)
+- `agents-server`: `runServer` puts back the process's SIGTERM and SIGINT handlers when it returns, so a process that goes on after it still stops on a signal
+- Stored agents: their tool files are written through a close-on-exec descriptor. A process spawned at the same moment by another thread inherited the descriptor, and running the tool failed with `Text file busy` for as long as that process lived
+- `agents-server-tests` runs one test at a time by default (`-j` or `TASTY_NUM_THREADS` override). With tests run in parallel, the GHC 9.10 runtime could leave threads blocked forever on a black hole (GHC issue #26324). The suite also stops on SIGTERM now, and exits after 300 seconds if it is still running
 - The Lua toolbox's `MaxMemoryMB` is now enforced: a script that allocates past the limit fails with "Lua script exceeded the memory limit of N MB" instead of growing until the host runs out of memory
 - Background tool calls: a result is sent to the model once. In a session with a mailbox (TUI, one-shot, server) each finished call was also rendered as mail, so its result appeared a second time; and a result the model had read with `get-tool-call-status` was repeated by the delivery notice, which now says `result already read with get-tool-call-status`
 - `cancel-tool-call` (and `CancelCalls` mail) stops a call's thread even when the session was resumed with a newly built agent; before, it only marked the call cancelled and the thread kept running
