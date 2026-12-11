@@ -28,6 +28,7 @@ module System.Agents.Session.Isolation (
     IsolationEnvelope (..),
     IsolationResultEnvelope (..),
     IsolationResultStatus (..),
+    IsolationUsage (..),
 
     -- * Envelope helpers
     mkIsolationEnvelope,
@@ -36,6 +37,9 @@ module System.Agents.Session.Isolation (
     parseIsolationResultEnvelope,
     parseIsolationResultEnvelopeLBS,
 
+    -- * Usage across the boundary
+    executeReporting,
+
     -- * Concrete runners
     localProcessRunner,
     dockerRunner,
@@ -43,9 +47,13 @@ module System.Agents.Session.Isolation (
 ) where
 
 import Control.Exception (SomeException, evaluate, try)
+import Control.Monad (forM_, when)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Types as Aeson.Types
 import qualified Data.ByteString.Lazy as LBS
+import Data.Either (isLeft)
+import Data.Map.Strict (Map)
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEnc
@@ -66,6 +74,7 @@ import System.Agents.Session.Types (
     UserToolResponse (..),
  )
 import System.Agents.Tools.Context (ToolExecutionContextSnapshot)
+import System.Agents.Tools.ResourceReport (ResourceReporter (..), parseResourceAmounts)
 
 -------------------------------------------------------------------------------
 -- Runner abstraction
@@ -89,7 +98,26 @@ data DeploymentRunner = DeploymentRunner
     { drName :: Text
     -- ^ Human-readable runner name (e.g., "docker", "local-process")
     , drExecute :: IsolationEnvelope -> IO (Either IsolationError UserToolResponse)
+    , drExecuteWithUsage :: IsolationEnvelope -> IO (Either IsolationError UserToolResponse, Maybe IsolationUsage)
+    {- ^ 'drExecute', with what the worker said the call used: 'Just' only
+    when a result envelope for this call came back (exit 0, the same token)
+    with @resources@ or @measured@. A crash, a kill, a timeout, an envelope
+    that does not parse or names another token give 'Nothing'.
+    -}
     }
+
+{- | What an isolated call used, as its worker reported it in the result
+envelope (@todos/buckette-integration.md@ §6.1): the tool's own report
+(@resources@, what a bash tool writes to @AGENT_RESOURCE_REPORT@ or an MCP
+result's @_meta["buckette/resources"]@) and the worker's measures
+(@measured@, e.g. @stdout_bytes@). Amounts that are not non-negative
+numbers are dropped, as for a report on the host.
+-}
+data IsolationUsage = IsolationUsage
+    { iuReported :: Maybe (Map Text Double)
+    , iuMeasured :: Maybe (Map Text Double)
+    }
+    deriving (Show, Eq)
 
 -------------------------------------------------------------------------------
 -- Envelope types
@@ -105,9 +133,13 @@ Serialised form:
   "toolCall": { "function": { "name": "..." }, "arguments": { ... } },
   "contextSnapshot": { ... },
   "policy": { "tag": "runIsolated", "spec": { "tag": "docker", "image": "..." } },
-  "reason": "..."         -- optional, omitted when absent
+  "reason": "...",        -- optional, omitted when absent
+  "reportResources": true -- optional, omitted when false
 }
 @
+
+@reportResources@ says the call is budgeted: the result envelope should
+carry what it used (see 'IsolationResultEnvelope').
 
 The @policy@ field uses the same serialisation as 'ToolCallDisposition'
 (see "System.Agents.Session.Types"). The exact shape of the @spec@ depends
@@ -123,6 +155,8 @@ data IsolationEnvelope = IsolationEnvelope
     , ieDisposition :: ToolCallDisposition
     -- ^ The isolation policy decision (wrapped as @policy@ in JSON).
     , ieReason :: Maybe Text
+    , ieReportResources :: Bool
+    -- ^ The call is budgeted: its worker should report what it used.
     }
     deriving (Show, Eq)
 
@@ -135,6 +169,7 @@ instance Aeson.ToJSON IsolationEnvelope where
             , "policy" Aeson..= envelope.ieDisposition
             ]
                 ++ ["reason" Aeson..= r | Just r <- [envelope.ieReason]]
+                ++ ["reportResources" Aeson..= True | envelope.ieReportResources]
 
 instance Aeson.FromJSON IsolationEnvelope where
     parseJSON = Aeson.withObject "IsolationEnvelope" $ \v ->
@@ -144,6 +179,7 @@ instance Aeson.FromJSON IsolationEnvelope where
             <*> v Aeson..: "contextSnapshot"
             <*> v Aeson..: "policy"
             <*> v Aeson..:? "reason"
+            <*> (maybe False id <$> v Aeson..:? "reportResources")
 
 -- | Build an input envelope for an isolated call.
 mkIsolationEnvelope ::
@@ -160,6 +196,7 @@ mkIsolationEnvelope token call ctxSnap disp mReason =
         , ieContextSnapshot = ctxSnap
         , ieDisposition = disp
         , ieReason = mReason
+        , ieReportResources = False
         }
 
 {- | Lifecycle status of an isolated execution result.
@@ -192,12 +229,24 @@ Failure form:
 @
 { "token": "<uuid>", "status": "error", "error": "..." }
 @
+
+Either form may also carry what the call used, for its budget:
+
+@
+{ ..., "resources": { "usd": 0.12 }, "measured": { "stdout_bytes": 512 } }
+@
+
+@resources@ is the tool's own report, @measured@ the worker's measures.
+Both are optional. A value that is not an object of non-negative numbers
+is no report, not a failed call.
 -}
 data IsolationResultEnvelope = IsolationResultEnvelope
     { ireToken :: ContinuationToken
     , ireStatus :: IsolationResultStatus
     , ireResult :: Maybe UserToolResponse
     , ireError :: Maybe Text
+    , ireResources :: Maybe (Map Text Double)
+    , ireMeasured :: Maybe (Map Text Double)
     }
     deriving (Show, Eq)
 
@@ -207,6 +256,8 @@ instance Aeson.ToJSON IsolationResultEnvelope where
             ["token" Aeson..= envelope.ireToken, "status" Aeson..= envelope.ireStatus]
                 ++ ["result" Aeson..= r | Just r <- [envelope.ireResult]]
                 ++ ["error" Aeson..= e | Just e <- [envelope.ireError]]
+                ++ ["resources" Aeson..= r | Just r <- [envelope.ireResources]]
+                ++ ["measured" Aeson..= m | Just m <- [envelope.ireMeasured]]
 
 instance Aeson.FromJSON IsolationResultEnvelope where
     parseJSON = Aeson.withObject "IsolationResultEnvelope" $ \v ->
@@ -215,6 +266,8 @@ instance Aeson.FromJSON IsolationResultEnvelope where
             <*> v Aeson..: "status"
             <*> v Aeson..:? "result"
             <*> v Aeson..:? "error"
+            <*> (fmap (>>= parseResourceAmounts) (v Aeson..:? "resources"))
+            <*> (fmap (>>= parseResourceAmounts) (v Aeson..:? "measured"))
 
 -- | Build a success result envelope.
 mkIsolationSuccessEnvelope :: ContinuationToken -> UserToolResponse -> IsolationResultEnvelope
@@ -224,6 +277,8 @@ mkIsolationSuccessEnvelope token result =
         , ireStatus = IsolationSuccess
         , ireResult = Just result
         , ireError = Nothing
+        , ireResources = Nothing
+        , ireMeasured = Nothing
         }
 
 -- | Build a failure result envelope.
@@ -234,6 +289,8 @@ mkIsolationErrorEnvelope token err =
         , ireStatus = IsolationFailure
         , ireResult = Nothing
         , ireError = Just err
+        , ireResources = Nothing
+        , ireMeasured = Nothing
         }
 
 -- | Parse a result envelope from a raw JSON value.
@@ -271,7 +328,8 @@ localProcessRunner :: FilePath -> DeploymentRunner
 localProcessRunner workerPath =
     DeploymentRunner
         { drName = "local-process"
-        , drExecute = runExternalProcess (proc workerPath []) "local process"
+        , drExecute = fmap fst . runExternalProcess (proc workerPath []) "local process"
+        , drExecuteWithUsage = runExternalProcess (proc workerPath []) "local process"
         }
 
 {- | Run a Docker container to execute an isolated tool call.
@@ -287,7 +345,8 @@ dockerRunner :: Text -> DeploymentRunner
 dockerRunner image =
     DeploymentRunner
         { drName = "docker"
-        , drExecute = runExternalProcess (proc "docker" ["run", "--rm", "-i", Text.unpack image]) "docker"
+        , drExecute = fmap fst . runExternalProcess (proc "docker" ["run", "--rm", "-i", Text.unpack image]) "docker"
+        , drExecuteWithUsage = runExternalProcess (proc "docker" ["run", "--rm", "-i", Text.unpack image]) "docker"
         }
 
 {- | Future placeholder for serverless / FaaS execution.
@@ -300,11 +359,11 @@ functionRunner :: DeploymentRunner
 functionRunner =
     DeploymentRunner
         { drName = "function-runner"
-        , drExecute = const $
-                pure $
-                    Left $
-                        IsolationError "functionRunner is a future placeholder for serverless/FaaS execution and is not yet implemented"
+        , drExecute = const (pure notImplemented)
+        , drExecuteWithUsage = const (pure (notImplemented, Nothing))
         }
+  where
+    notImplemented = Left $ IsolationError "functionRunner is a future placeholder for serverless/FaaS execution and is not yet implemented"
 
 -------------------------------------------------------------------------------
 -- Shared external-process implementation
@@ -315,7 +374,7 @@ runExternalProcess ::
     CreateProcess ->
     Text ->
     IsolationEnvelope ->
-    IO (Either IsolationError UserToolResponse)
+    IO (Either IsolationError UserToolResponse, Maybe IsolationUsage)
 runExternalProcess baseCp label envelope = do
     let inputJson = LBS.toStrict $ Aeson.encode envelope
     result <- try $ do
@@ -344,32 +403,66 @@ runExternalProcess baseCp label envelope = do
                 ioError $ userError "failed to create process pipes"
     case result of
         Left (e :: SomeException) ->
-            pure $ Left $ IsolationError $ "failed to start " <> label <> ": " <> Text.pack (show e)
+            pure (Left $ IsolationError $ "failed to start " <> label <> ": " <> Text.pack (show e), Nothing)
         Right (out, err, exitCode) -> do
             let errTxt = Text.strip $ TextEnc.decodeUtf8 $ LBS.toStrict err
             case exitCode of
                 ExitFailure code ->
-                    pure $
-                        Left $
+                    pure
+                        ( Left $
                             IsolationError $
                                 label <> " exited with code " <> Text.pack (show code)
                                     <> (if Text.null errTxt then "" else ": " <> errTxt)
+                        , Nothing
+                        )
                 ExitSuccess ->
                     case parseIsolationResultEnvelopeLBS out of
-                        Left parseErr -> pure $ Left parseErr
-                        Right resultEnv -> validateResult envelope.ieToken resultEnv
+                        Left parseErr -> pure (Left parseErr, Nothing)
+                        Right resultEnv -> pure (validateResult envelope.ieToken resultEnv)
   where
     validateResult inputToken resultEnv
         | resultEnv.ireToken /= inputToken =
-            pure $ Left $ IsolationError "result envelope token does not match input token"
+            (Left $ IsolationError "result envelope token does not match input token", Nothing)
         | otherwise =
-            case resultEnv.ireStatus of
-                IsolationFailure ->
-                    pure $ Left $ IsolationError $ maybe "unknown error" id resultEnv.ireError
-                IsolationSuccess ->
-                    case resultEnv.ireResult of
-                        Nothing -> pure $ Left $ IsolationError "success envelope missing result field"
-                        Just response -> pure $ Right response
+            let usage = case (resultEnv.ireResources, resultEnv.ireMeasured) of
+                    (Nothing, Nothing) -> Nothing
+                    (r, m) -> Just (IsolationUsage r m)
+             in case resultEnv.ireStatus of
+                    IsolationFailure ->
+                        (Left $ IsolationError $ maybe "unknown error" id resultEnv.ireError, usage)
+                    IsolationSuccess ->
+                        case resultEnv.ireResult of
+                            Nothing -> (Left $ IsolationError "success envelope missing result field", usage)
+                            Just response -> (Right response, usage)
+
+{- | Run an isolated call and hand what its worker said it used to the
+call's budget (@todos/buckette-integration.md@ §6.1), the way a tool on the
+host reports through its 'ResourceReporter':
+
+* the envelope asks for a report (@reportResources@) when there is a
+  reporter;
+* the result envelope's @resources@ go to 'rrReported' and its @measured@
+  to 'rrMeasured';
+* a call the worker answered with @status: "error"@ and a usage report
+  failed ('rrFailed'), as a tool that exits with an error on the host.
+
+Without a trustworthy report (the worker crashed, was killed, timed out, or
+answered something that is not a result envelope for this call) nothing is
+reported: the budget falls back to the declared bound and traces
+@budget.report_missing@. It also caps what is reported at that bound.
+-}
+executeReporting ::
+    DeploymentRunner ->
+    Maybe ResourceReporter ->
+    IsolationEnvelope ->
+    IO (Either IsolationError UserToolResponse)
+executeReporting runner mReporter envelope = do
+    (result, usage) <- runner.drExecuteWithUsage envelope{ieReportResources = isJust mReporter}
+    forM_ mReporter $ \reporter -> forM_ usage $ \u -> do
+        forM_ u.iuReported reporter.rrReported
+        forM_ u.iuMeasured reporter.rrMeasured
+        when (isLeft result) reporter.rrFailed
+    pure result
 
 -- | Fully evaluate a lazy bytestring so handles can be closed safely.
 evaluateLBS :: LBS.ByteString -> IO ()

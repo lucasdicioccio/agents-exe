@@ -35,6 +35,7 @@ module System.Agents.Tools.Bash (
     RunOptions (..),
     defaultRunOptions,
     runValueWithOptions,
+    withResourceReportFile,
 
     -- * Environment and context
     sessionIdEnvVar,
@@ -72,7 +73,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Either (partitionEithers)
 import Data.List as List
-import Data.Maybe (maybeToList)
+import Data.Maybe (isJust, maybeToList)
 import Data.Text as Text
 import Data.Text.Encoding as Text
 import Data.Text.Encoding.Error (lenientDecode)
@@ -709,7 +710,7 @@ runValueWithOptions opts cfg tracer script mCtx val = do
                 pure (Left (ScriptServiceError path "a service tool is started through its tool registration (System.Agents.Tools.ScriptService.startService), not run to completion"))
               Just p | p.processMode == ModeStream ->
                 runStreamValue opts cfg tracer script mCtx p path args (buildToolEnvironment mCtx baseEnv) envArgs input
-              _ -> withResourceReportFile mCtx $ \reportEnv -> do
+              _ -> withResourceReportFile (isJust (scriptRuntimeOf script.scriptInfo >>= runtimeRunAs)) mCtx $ \reportEnv -> do
                ran <- case scriptRuntimeOf script.scriptInfo of
                    Nothing -> do
                        -- Create the process with the modified environment
@@ -784,13 +785,18 @@ call's outcome.
 
 On the host it is in a fresh directory of its own (mode 700) under the
 temporary directory, which a @runtime.sandbox@ makes writable
-('System.Agents.Tools.ScriptRuntime.prepareLaunch'). Inside a session
+('System.Agents.Tools.ScriptRuntime.prepareLaunch'). A tool that runs as
+another user (@runtime.run_as@, the first argument) cannot write there: for
+it the directory is mode 711 (entered, never listed) and holds the file,
+made beforehand under a random name with mode 622, so that the tool's user
+can write it and only this process read it. Such a tool writes into the
+file; it cannot create one next to it. Inside a session
 sandbox (@todos/session-sandbox.md@ §9) the directory is made, read and
 removed inside the instance, through the session's sandbox, so the tool
 writes where it runs.
 -}
-withResourceReportFile :: Maybe ToolExecutionContext -> ([(String, String)] -> IO a) -> IO a
-withResourceReportFile mCtx k = case mCtx >>= ctxResourceReporter of
+withResourceReportFile :: Bool -> Maybe ToolExecutionContext -> ([(String, String)] -> IO a) -> IO a
+withResourceReportFile otherUser mCtx k = case mCtx >>= ctxResourceReporter of
     Just reporter | reporter.rrWantsFile -> do
         u <- UUID.toString <$> UUID.nextRandom
         let name = "agents-exe-report-" <> u
@@ -806,8 +812,9 @@ withResourceReportFile mCtx k = case mCtx >>= ctxResourceReporter of
                 k [(resourceReportEnvVar, file)] `finally` collect
             _ -> do
                 tmp <- getTemporaryDirectory
+                fileName <- if otherUser then (<> ".json") . UUID.toString <$> UUID.nextRandom else pure "report.json"
                 let dir = tmp </> name
-                    file = dir </> "report.json"
+                    file = dir </> fileName
                     collect = do
                         content <- try (ByteString.readFile file)
                         case content of
@@ -815,7 +822,12 @@ withResourceReportFile mCtx k = case mCtx >>= ctxResourceReporter of
                             Left (_ :: IOException) -> pure ()
                         void (try (removeDirectoryRecursive dir) :: IO (Either IOException ()))
                 createDirectory dir
-                Posix.setFileMode dir Posix.ownerModes
+                if otherUser
+                    then do
+                        Posix.setFileMode dir (Posix.ownerModes `Posix.unionFileModes` Posix.groupExecuteMode `Posix.unionFileModes` Posix.otherExecuteMode)
+                        ByteString.writeFile file ByteString.empty
+                        Posix.setFileMode file (Posix.ownerReadMode `Posix.unionFileModes` Posix.ownerWriteMode `Posix.unionFileModes` Posix.groupWriteMode `Posix.unionFileModes` Posix.otherWriteMode)
+                    else Posix.setFileMode dir Posix.ownerModes
                 k [(resourceReportEnvVar, file)] `finally` collect
     _ -> k []
   where

@@ -95,6 +95,7 @@ import System.Agents.Session.Isolation (
     IsolationResultEnvelope (..),
     IsolationResultStatus (..),
     dockerRunner,
+    executeReporting,
     functionRunner,
     localProcessRunner,
     mkIsolationEnvelope,
@@ -751,7 +752,7 @@ isolatedExecutor policy runner inner =
     runIsolated disp ctx call = do
         token <- newContinuationToken
         let envelope = mkIsolationEnvelope token call (contextSnapshot ctx) disp Nothing
-        result <- drExecute runner envelope
+        result <- executeReporting runner (ctxResourceReporter ctx) envelope
         pure $ either (TextResponse . ("isolation error: " <>) . (\(IsolationError e) -> e)) id result
 
 -------------------------------------------------------------------------------

@@ -27,6 +27,7 @@ import Data.IORef
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import Data.Text (Text)
+import Data.Bits ((.&.))
 import Data.Time (UTCTime, addUTCTime, getCurrentTime)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEnc
@@ -36,7 +37,8 @@ import Prod.Tracer (Tracer (..))
 import System.Directory (doesDirectoryExist, findExecutable, getPermissions, setOwnerExecutable, setPermissions)
 import System.Exit (ExitCode (..))
 import System.Environment (getEnvironment)
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
+import qualified System.Posix.Files as Posix
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (proc, readCreateProcessWithExitCode, readProcessWithExitCode)
 import Test.Tasty
@@ -58,6 +60,10 @@ import System.Agents.Host.Runner (awaitRun, createSession, withSessionRunner)
 import qualified System.Agents.MCP.Base as Mcp
 import System.Agents.Protocol (RunMode (..))
 import System.Agents.Session.Base (SessionStatus (..))
+import System.Agents.Session.Isolation (IsolationEnvelope (..), IsolationResultEnvelope (..), IsolationResultStatus (..), localProcessRunner, mkIsolationEnvelope)
+import System.Agents.Session.Async (newContinuationToken)
+import System.Agents.Session.Types (IsolationSpec (..))
+import System.Agents.Tools.Isolated (ToolIsolation (..), isolateToolCalls)
 import System.Agents.Session.Durable (AsyncToolResponse (..), BudgetedCall (..), WrapperEnv (..), applyDecorators, budgetedCallOf, defaultWrapperEnv, flattenDisposition)
 import System.Agents.Session.Types (Decorator (..), ToolCallDisposition (..), HookTarget (..), LlmToolCall (..), SessionId (..), TurnId (..), UserToolResponse (..))
 import System.Agents.SessionSandbox.Backend (ExecRequest (..), SandboxHostId (..), singleHost)
@@ -72,7 +78,7 @@ import System.Agents.SessionStore (SessionMeta (..))
 import qualified System.Agents.ToolRegistration as ToolRegistration
 import qualified System.Agents.Tools.Base as ToolBase
 import qualified System.Agents.Tools.Bash as Bash
-import System.Agents.Tools.Context (ToolExecutionContext (..), mkMinimalContext)
+import System.Agents.Tools.Context (ToolExecutionContext (..), contextSnapshot, mkMinimalContext)
 import qualified System.Agents.Tools.McpToolbox as McpTools
 import System.Agents.Tools.ResourceReport (ResourceReporter (..), mcpResultResources)
 import System.Agents.Tools.ScriptRuntime (Launch (..), SandboxMechanism (..), ToolRuntimeConfig (..), defaultToolRuntimeConfig)
@@ -86,8 +92,9 @@ toolBudgetTestSuite =
         , middlewareTests
         , runtimeTests
         , mcpTests
+        , isolationTests
         , testCase "a session end to end: a bash tool's describe resources are held and settled" endToEndTest
-        , testGroup "live (skipped without the dev tenant)" [testCase "a tool call holds and settles on the dev tenant" liveToolTest]
+        , testGroup "live (skipped without the dev tenant)" [testCase "a tool call holds and settles on the dev tenant" liveToolTest, testCase "an isolated call reports its usage to the dev tenant" liveIsolatedTest]
         ]
 
 -------------------------------------------------------------------------------
@@ -626,6 +633,183 @@ podmanReportTest = do
                     Left _ -> pure ()
 
 -------------------------------------------------------------------------------
+-- Isolated calls: --isolate-tools and run_as report what they used
+-------------------------------------------------------------------------------
+
+isolationTests :: TestTree
+isolationTests =
+    testGroup
+        "isolated calls report their usage"
+        [ testCase "a result envelope carries resources and measures; a bad report is no report, not a failed call" $ do
+            token <- newContinuationToken
+            let parse :: LBS8.ByteString -> Either String IsolationResultEnvelope
+                parse = Aeson.eitherDecode
+                tok = Aeson.encode token
+            fmap (\e -> (e.ireResources, e.ireMeasured)) (parse (envelopeJson tok "\"status\":\"success\",\"result\":{\"type\":\"text\",\"content\":\"x\"},\"resources\":{\"usd\":0.12,\"bad\":-1,\"word\":\"x\"},\"measured\":{\"stdout_bytes\":3}"))
+                @?= Right (Just (Map.fromList [("usd", 0.12)]), Just (Map.fromList [("stdout_bytes", 3)]))
+            fmap (\e -> (e.ireStatus, e.ireResources)) (parse (envelopeJson tok "\"status\":\"success\",\"result\":{\"type\":\"text\",\"content\":\"x\"},\"resources\":\"lots\""))
+                @?= Right (IsolationSuccess, Nothing)
+            let env = mkIsolationEnvelope token (callNamed "call_1" "bash_r" "{}") (contextSnapshot ctx0) (RunIsolated (LocalProcess "/w")) Nothing
+            case Aeson.toJSON env{ieReportResources = True} of
+                Aeson.Object o -> KeyMap.lookup "reportResources" o @?= Just (Aeson.Bool True)
+                _ -> assertFailure "an object"
+            case Aeson.toJSON env of
+                Aeson.Object o -> KeyMap.member "reportResources" o @?= False
+                _ -> assertFailure "an object"
+            Aeson.eitherDecode (Aeson.encode env{ieReportResources = True}) @?= Right env{ieReportResources = True}
+        , testCase "--isolate-tools: the worker's report is committed, not the bound" $
+            isolatedCase (workerAnswering okResult ",\"resources\":{\"usd\":0.12}") $ \fx r -> do
+                responseText r @?= "isolated"
+                commits fx >>= (@?= [Map.fromList [("usd", 0.12)]])
+                noTrace fx isMissing
+        , testCase "--isolate-tools: a report above the bound is clamped to it, and traced" $
+            isolatedCase (workerAnswering okResult ",\"resources\":{\"usd\":2}") $ \fx _ -> do
+                commits fx >>= (@?= [Map.fromList [("usd", 0.5)]])
+                traces <- readIORef fx.fxTraces
+                [(t.btResource, t.btActual, t.btBound) | t@Trace.BudgetReportClamped{} <- traces] @?= [("usd", 2, 0.5)]
+        , testCase "--isolate-tools: a worker that reports nothing costs the bound, traced" $
+            fallsBack (workerAnswering okResult "")
+        , testCase "--isolate-tools: a worker that crashes costs the bound, even if it printed a report" $
+            fallsBack (workerAnswering okResult ",\"resources\":{\"usd\":0.1}" <> "exit 1\n")
+        , testCase "--isolate-tools: a killed worker costs the bound" $
+            fallsBack (workerAnswering okResult ",\"resources\":{\"usd\":0.1}" <> "kill -9 $$\n")
+        , testCase "--isolate-tools: a report for another call is not used" $
+            fallsBack (workerFor "\"$TOKEN-other\"" (okResult <> ",\"resources\":{\"usd\":0.1}"))
+        , testCase "--isolate-tools: a malformed report costs the bound" $
+            fallsBack (workerAnswering okResult ",\"resources\":{\"usd\":\"0.1\"}")
+        , testCase "--isolate-tools: an error the worker reports usage for fails the call (on_failure release)" $
+            isolatedCase (workerAnswering "\"status\":\"error\",\"error\":\"boom\"" ",\"resources\":{\"usd\":0.3}") $ \fx r -> do
+                assertBool (Text.unpack (responseText r)) ("isolation error: boom" `Text.isInfixOf` responseText r)
+                commits fx >>= (@?= [Map.fromList [("usd", 0)]])
+        , testCase "--isolate-tools in a podman container: the report crosses back (skipped without podman)" podmanIsolationTest
+        , testCase "run_as: the report file is writable by the tool's user and read only here" $ do
+            (r, rep, _) <- collector
+            Bash.withResourceReportFile True (Just ctx0{ctxResourceReporter = Just r}) $ \env -> case lookup "AGENT_RESOURCE_REPORT" env of
+                Nothing -> assertFailure "no report file"
+                Just file -> do
+                    dirMode <- (.&. 0o777) . Posix.fileMode <$> Posix.getFileStatus (takeDirectory file)
+                    fileMode <- (.&. 0o777) . Posix.fileMode <$> Posix.getFileStatus file
+                    (dirMode, fileMode) @?= (0o711, 0o622)
+                    asOther <- writeAsOtherUser file
+                    case asOther of
+                        Nothing -> do
+                            putStrLn "  (cross-user write skipped: no podman unshare/setpriv)"
+                            writeFile file "{\"usd\": 0.2}"
+                        Just (code, err) -> (code, err) @?= (ExitSuccess, "")
+            readIORef rep >>= (@?= Map.fromList [("usd", 0.2)])
+        , testCase "without run_as, the report directory stays private to this user" $ do
+            (r, rep, _) <- collector
+            Bash.withResourceReportFile False (Just ctx0{ctxResourceReporter = Just r}) $ \env -> case lookup "AGENT_RESOURCE_REPORT" env of
+                Nothing -> assertFailure "no report file"
+                Just file -> do
+                    dirMode <- (.&. 0o777) . Posix.fileMode <$> Posix.getFileStatus (takeDirectory file)
+                    dirMode @?= 0o700
+                    asOther <- writeAsOtherUser file
+                    case asOther of
+                        Nothing -> putStrLn "  (cross-user write skipped: no podman unshare/setpriv)"
+                        Just (code, _) -> assertBool "another user cannot write" (code /= ExitSuccess)
+            readIORef rep >>= (@?= Map.empty)
+        ]
+  where
+    okResult = "\"status\":\"success\",\"result\":{\"type\":\"text\",\"content\":\"isolated\"}"
+    envelopeJson tok rest = "{\"token\":" <> tok <> "," <> rest <> "}"
+    isMissing :: Trace.BudgetTrace -> Bool
+    isMissing = \case
+        Trace.BudgetReportMissing{} -> True
+        _ -> False
+    noTrace :: Fixture -> (Trace.BudgetTrace -> Bool) -> Assertion
+    noTrace fx p = readIORef fx.fxTraces >>= \ts -> assertBool "no such trace" (not (any p ts))
+    fallsBack :: String -> Assertion
+    fallsBack worker = isolatedCase worker $ \fx _ -> do
+        commits fx >>= (@?= [Map.fromList [("usd", 0.5)]])
+        traces <- readIORef fx.fxTraces
+        [t.btResource | t@Trace.BudgetReportMissing{} <- traces] @?= ["usd"]
+
+{- | A worker (a @/bin/sh@ script) that reads the envelope, refuses one that
+does not ask for a report, and answers @{"token": <token>, <body><extra>}@.
+-}
+workerAnswering :: String -> String -> String
+workerAnswering body extra = workerFor "\"$TOKEN\"" (body <> extra)
+
+workerFor :: String -> String -> String
+workerFor tokenExpr rest =
+    unlines
+        [ "#!/bin/sh"
+        , "IN=$(cat)"
+        , "TOKEN=$(printf '%s' \"$IN\" | sed -n 's/.*\"token\":\"\\([^\"]*\\)\".*/\\1/p' | head -1)"
+        , "case \"$IN\" in *'\"reportResources\":true'*) ;; *) echo 'no reportResources in the envelope' >&2; exit 3;; esac"
+        , "printf '{\"token\":\"%s\",%s}\\n' " <> tokenExpr <> " '" <> rest <> "'"
+        ]
+
+-- | One call of the reporting tool (@bash_r@, reserve 0.5 usd, reported) through @--isolate-tools@ and its budget.
+isolatedCase :: String -> (Fixture -> AsyncToolResponse -> Assertion) -> Assertion
+isolatedCase workerScript check = withSystemTempDirectory "tool-budget-isolated" $ \dir -> do
+    let t = dir </> "t"
+        worker = dir </> "worker"
+    writeTool t (reportingTool "")
+    writeTool worker workerScript
+    d <- loadTool defaultToolRuntimeConfig t
+    r <- isolatedCall worker (ToolRegistration.registerBashToolInLLM Nothing d)
+    uncurry (flip check) r
+
+isolatedCall :: FilePath -> ToolRegistration.ToolRegistration -> IO (AsyncToolResponse, Fixture)
+isolatedCall worker reg = do
+    fx <- newFixture
+    let ab = agentBudget fx reserveBudget
+        isolation = ToolIsolation (LocalProcess worker) (localProcessRunner worker)
+        inProcess _ _ = pure (TextResponse "ran in-process")
+        next ctx call = ToolComplete <$> isolateToolCalls (Just isolation) (pure [reg]) inProcess ctx call
+    r <- toolBudgetMiddleware fx.fxEnv ab "s1" (budgeted "[{\"name\": \"usd\", \"kind\": \"reserve\", \"amount\": 0.5, \"actual\": \"reported\"}]") next ctx0 (callNamed "call_1" "bash_r" "{}")
+    pure (r, fx)
+
+{- | The worker runs the call in a podman container (debian:bookworm-slim,
+no network), which answers the envelope: the report crosses a real
+container boundary back to the budget.
+-}
+podmanIsolationTest :: Assertion
+podmanIsolationTest = do
+    exe <- findExecutable "podman"
+    let image = "docker.io/library/debian:bookworm-slim"
+    present <- case exe of
+        Nothing -> pure False
+        Just _ -> (\(c, _, _) -> c == ExitSuccess) <$> readProcessWithExitCode "podman" ["image", "exists", image] ""
+    if not present
+        then putStrLn "  (skipped: no podman, or no debian:bookworm-slim)"
+        else withSystemTempDirectory "tool-budget-isolated" $ \dir -> do
+            let inner = dir </> "inner.sh"
+                t = dir </> "t"
+                worker = dir </> "worker"
+            writeFile inner (workerAnswering "\"status\":\"success\",\"result\":{\"type\":\"text\",\"content\":\"from podman\"}" ",\"resources\":{\"usd\":0.07},\"measured\":{\"stdout_bytes\":11}")
+            writeTool worker (unlines ["#!/bin/sh", "exec podman run --rm -i --network none " <> image <> " sh -c \"$(cat '" <> inner <> "')\""])
+            writeTool t (reportingTool "")
+            d <- loadTool defaultToolRuntimeConfig t
+            (r, fx) <- isolatedCall worker (ToolRegistration.registerBashToolInLLM Nothing d)
+            responseText r @?= "from podman"
+            commits fx >>= (@?= [Map.fromList [("usd", 0.07)]])
+
+{- | Writes @{"usd": 0.2}@ to a file as another user: uid 1000 of the
+rootless podman user namespace, who is neither this user nor in its group.
+'Nothing' when that cannot be set up here.
+-}
+writeAsOtherUser :: FilePath -> IO (Maybe (ExitCode, String))
+writeAsOtherUser file = do
+    podman <- findExecutable "podman"
+    setpriv <- findExecutable "setpriv"
+    case (podman, setpriv) of
+        (Just _, Just _) -> do
+            (ok, _, _) <- readProcessWithExitCode "podman" ["unshare", "true"] ""
+            if ok /= ExitSuccess
+                then pure Nothing
+                else do
+                    (code, _, err) <-
+                        readProcessWithExitCode
+                            "podman"
+                            ["unshare", "setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", "sh", "-c", "printf '{\"usd\": 0.2}' > \"$1\"", "sh", file]
+                            ""
+                    pure (Just (code, err))
+        _ -> pure Nothing
+
+-------------------------------------------------------------------------------
 -- MCP _meta
 -------------------------------------------------------------------------------
 
@@ -718,6 +902,35 @@ liveToolTest =
             let ab = AgentBudget "live-agent" "model" budget lv.lvBucket (Just "interactive")
                 next ctx _ = report (Map.fromList [("tokens", 7)]) ctx >> pure (ToolComplete (TextResponse "ok"))
             _ <- toolBudgetMiddleware env ab sid (budgeted "[{\"name\": \"tokens\", \"kind\": \"reserve\", \"amount\": 50, \"actual\": \"reported\"}]") next ctx0 (callNamed "call_1" "bash_t" "{}")
+            held <- ledger.lgActiveHolds lv.lvBucket ("toolCall", sid <> ":call_1")
+            fmap length held @?= Right 0
+            ts <- readIORef traces
+            [x.btCommitted | x@Trace.BudgetToolSettled{} <- ts] @?= [Map.fromList [("tokens", 7)]]
+
+{- | On the dev tenant: a call run by an isolation worker (a local process)
+reports 7 tokens in its result envelope; 7 are committed, not the 50
+reserved, and no hold is left. Skipped like 'liveToolTest'.
+-}
+liveIsolatedTest :: Assertion
+liveIsolatedTest =
+    liveTenant >>= \case
+        Nothing -> putStrLn "  (skipped: no dev tenant)"
+        Just lv -> withSystemTempDirectory "tool-budget-isolated" $ \dir -> do
+            ledger <- newHttpLedger (HttpLedgerConfig (Text.dropWhileEnd (== '/') lv.lvUrl) lv.lvKey 10000 2)
+            traces <- newIORef []
+            env <- newBudgetEnv ledger baseCfg{bkBucket = Just lv.lvBucket, bkClass = Just "interactive"} False (Tracer (\x -> modifyIORef traces (x :)))
+            budget <- either fail pure (parseBudget "{\"mode\": \"reserve\", \"report\": {\"tokens\": {\"total\": \"tokens\"}}, \"run\": {\"hold\": {\"tokens\": 100}}}")
+            sid <- UUID.toText <$> UUID.nextRandom
+            let t = dir </> "t"
+                worker = dir </> "worker"
+            writeTool t (reportingTool "")
+            writeTool worker (workerAnswering "\"status\":\"success\",\"result\":{\"type\":\"text\",\"content\":\"ok\"}" ",\"resources\":{\"tokens\":7}")
+            d <- loadTool defaultToolRuntimeConfig t
+            let ab = AgentBudget "live-agent" "model" budget lv.lvBucket (Just "interactive")
+                isolation = ToolIsolation (LocalProcess worker) (localProcessRunner worker)
+                reg = ToolRegistration.registerBashToolInLLM Nothing d
+                next ctx call = ToolComplete <$> isolateToolCalls (Just isolation) (pure [reg]) (\_ _ -> pure (TextResponse "ran in-process")) ctx call
+            _ <- toolBudgetMiddleware env ab sid (budgeted "[{\"name\": \"tokens\", \"kind\": \"reserve\", \"amount\": 50, \"actual\": \"reported\"}]") next ctx0 (callNamed "call_1" "bash_r" "{}")
             held <- ledger.lgActiveHolds lv.lvBucket ("toolCall", sid <> ":call_1")
             fmap length held @?= Right 0
             ts <- readIORef traces

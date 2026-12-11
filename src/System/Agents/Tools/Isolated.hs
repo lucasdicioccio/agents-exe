@@ -47,11 +47,12 @@ import System.Agents.Session.Base (
     newContinuationToken,
  )
 import qualified System.Agents.Session.Compat as SessionCompat
+import System.Agents.Session.Isolation (executeReporting)
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import System.Agents.Tools.Base (Tool (..), ToolDef (..))
 import System.Agents.Tools.Context (
     ToolCall (..),
-    ToolExecutionContext,
+    ToolExecutionContext (..),
     ToolPortal,
     ToolResult (..),
     contextSnapshot,
@@ -118,7 +119,8 @@ isolateToolCalls (Just isolation) getTools inProcess ctx call =
                 then do
                     token <- newContinuationToken
                     let envelope = mkIsolationEnvelope token call (contextSnapshot ctx) (RunIsolated isolation.tiSpec) Nothing
-                    result <- isolation.tiRunner.drExecute envelope
+                    -- What the worker says the call used goes to its budget.
+                    result <- executeReporting isolation.tiRunner (ctxResourceReporter ctx) envelope
                     pure $ case result of
                         Right response -> response
                         Left (IsolationError err) -> TextResponse ("isolation error: " <> err)

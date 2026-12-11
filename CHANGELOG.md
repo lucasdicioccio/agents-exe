@@ -4,6 +4,11 @@
 
 ### New Features
 
+#### Budgets: isolated and run_as tool calls report what they used
+- A budgeted call under `--isolate-tools` is charged what its worker reports instead of its declared amount: the envelope has `"reportResources": true`, and the result envelope may carry `"resources"` (the tool's report) and `"measured"` (the worker's measures). A bash tool with `runtime.run_as` can write its `AGENT_RESOURCE_REPORT` (directory mode 711, file pre-made under a random name, mode 622)
+- The declared amount stays the cap and the fallback: a `reserve` reported above it commits it (new trace `budget.report_clamped`); a worker that crashes, is killed, exits with an error, answers for another token or sends a malformed report costs it (`budget.report_missing`). An error envelope that carries a report is a failed call (`on_failure`)
+- Library: `Isolation.IsolationUsage`, `executeReporting`, `DeploymentRunner.drExecuteWithUsage`, `IsolationEnvelope.ieReportResources`, `IsolationResultEnvelope.ireResources`/`ireMeasured`; `Bash.withResourceReportFile` takes whether the tool runs as another user; `Trace.BudgetReportClamped`
+
 #### Session sandboxes: recover a session stuck in failed or ready
 - `agents-server`/`serve`: `GET /v1/sessions/:id/sandbox/recover` says what recovering a stuck sandbox would do (the session's status, the sandbox's state, container, last error, last good snapshot, snapshots podman no longer has, and for `keep` and `discard` what each keeps and loses); `POST /v1/sessions/:id/sandbox/recover {"choice": "keep" | "discard", "resume"?}` does it (owner only, like the other session routes). `keep` commits the container as a snapshot (`reason: recover`) and restarts from it; `discard` restarts from the last good snapshot the backend still has, or the image. `409 run_in_progress` while a run uses the sandbox, `409 sandbox_recover_refused` for `keep` with no container left
 - A recovery never deletes a snapshot: its own and the last good one before it are exempt from retention until the session is deleted; it waits for the startup reconciliation (one lock). Event `sandbox.recovered`, log line `sandbox.recovered`, and a generated line tells the model at its next run

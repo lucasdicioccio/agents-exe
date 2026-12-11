@@ -295,8 +295,39 @@ process left are given back at the session's next completion.
 **Where a tool runs.** The report file works on the host, under a
 `runtime.sandbox` (bubblewrap or Landlock: its directory is writable) and
 inside a session sandbox (the file is made and read inside the instance).
-A call run by an isolation worker (`--tool-isolation`) or as another user
-cannot report: its `reported` resources fall back as above.
+A call run by an isolation worker (`--isolate-tools`) reports through the
+worker: the envelope it is handed has `"reportResources": true` when the
+call is budgeted, and the worker puts what the call used in its result
+envelope, as `"resources"` (what the tool reported: its
+`AGENT_RESOURCE_REPORT`, an MCP result's `_meta["buckette/resources"]`)
+and `"measured"` (e.g. `stdout_bytes`):
+
+```json
+{"token": "<the same uuid>", "status": "success", "result": {"type": "text", "content": "sunny"},
+ "resources": {"usd": 0.12}, "measured": {"stdout_bytes": 5}}
+```
+
+A call run as another user (`runtime.run_as`) writes the same file as on
+the host: its directory is then mode 711 (entered, not listed) and holds the
+file, made beforehand under a random name with mode 622, so the tool's user
+can write it and only agents-exe read it. The tool writes into that file;
+it cannot create another one next to it. The temporary directory
+(`TMPDIR`, else `/tmp`) must be one that user can enter.
+
+The declared amount stays the cap and the fallback, whatever crossed the
+boundary:
+
+* A `reserve` resource reported above its declared amount commits the
+  amount, traced `budget.report_clamped` (with what was reported).
+* Nothing reported costs the bound, traced `budget.report_missing`: a
+  worker that crashed, was killed or timed out, exited with an error,
+  answered something that is not a result envelope for this call (another
+  token), or gave no `resources`; amounts that are not non-negative
+  numbers are dropped, and `"resources"` that is not an object is no
+  report.
+* A result envelope with `"status": "error"` that carries a report is a
+  failed call (`on_failure` applies), as a tool exiting with an error on
+  the host. Without a report, an error leaves the bound committed.
 
 ## Helpers: `delegation`
 
@@ -446,7 +477,7 @@ With `--log-json-file`, each budget action is a JSON line with an `event`:
 `budget.disabled`; for helpers `budget.carved`, `budget.returned`,
 `budget.delegated_reserved`, `budget.split`, `budget.reclaimed`; for tool calls `budget.reserved` and `budget.settled`
 (with `tool` and `tool_call`), `budget.refused`, `budget.released` (a hold
-a previous process left), `budget.report_missing`, `budget.meta_ignored`
+a previous process left), `budget.report_missing`, `budget.report_clamped`, `budget.meta_ignored`
 and `budget.unmapped`. `agents-server` logs them as log lines of that
 kind.
 
