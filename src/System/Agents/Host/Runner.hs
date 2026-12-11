@@ -116,10 +116,10 @@ module System.Agents.Host.Runner (
 ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (Async, async, cancel, waitCatch)
+import Control.Concurrent.Async (Async, async, asyncWithUnmask, cancel, waitCatch)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM
-import Control.Exception (Exception, SomeAsyncException, SomeException, bracket, displayException, finally, fromException, onException, throwIO, try)
+import Control.Exception (Exception, SomeAsyncException, SomeException, bracket, displayException, finally, fromException, mask_, onException, throwIO, try)
 import Control.Monad (filterM, forM, forM_, forever, join, unless, void, when)
 import qualified Data.Aeson as Aeson
 import Data.Aeson ((.=))
@@ -127,6 +127,7 @@ import Control.Applicative ((<|>))
 import Data.Dynamic (fromDynamic)
 import Data.Foldable (for_, toList)
 import Data.Traversable (for)
+import Data.Unique (Unique, newUnique)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUIDv4
@@ -289,6 +290,13 @@ data SessionRunner = SessionRunner
     -}
     , srBackground :: [Async ()]
     -- ^ The heartbeat and the signal worker; none without coordination.
+    , srTasks :: TVar (Map Unique (Async ()))
+    {- ^ Every run thread, and every report sent after a run, still going
+    ('spawnTracked'). A run clears 'lsRun' before its last steps (the
+    report to a detached helper's parent reads the database), so
+    'shutdownSessionRunner' waits for these too: otherwise the host's
+    database could close under them.
+    -}
     , srStopListening :: IO ()
     }
 
@@ -375,6 +383,7 @@ newSessionRunnerWith config host = do
     signals <- newTVarIO Set.empty
     remoteRunning <- newTVarIO Set.empty
     remoteEvents <- newTVarIO Set.empty
+    tasks <- newTVarIO Map.empty
     self <- newEmptyTMVarIO
     reaper <- async $ do
         runner <- atomically $ readTMVar self
@@ -410,7 +419,7 @@ newSessionRunnerWith config host = do
     unsink <- Budget.registerBudgetSink $ \t -> do
         mRunner <- atomically (tryReadTMVar self)
         for_ mRunner (`budgetEventOf` t)
-    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (background <> sandboxLoop) (stopListening >> unsink)
+    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (background <> sandboxLoop) tasks (stopListening >> unsink)
     atomically $ putTMVar self runner
     for_ host.hostSandbox $ \mgr ->
         Sandbox.setSandboxEmitter mgr $ \ev -> emit runner ev.sevSession (SandboxChanged ev.sevKind ev.sevFields)
@@ -487,6 +496,10 @@ shutdownSessionRunner runner = do
                     void $ cancelRunWith False runner live.lsSessionId
         mAgent <- readTVarIO live.lsAgent
         forM_ (mAgent >>= (.ctxAsyncEngine)) shutdownAsyncEngine
+    -- A run that stopped by itself before the shutdown may still be in its
+    -- last steps, outside 'lsRun' (see 'srTasks'): stop what is left and
+    -- wait for it, so nothing uses the stores once this returns.
+    cancelTracked runner
     -- @todos/session-sandbox.md@ §5: each running instance is treated as
     -- idle, within a bound; what is left is found again at the next start.
     for_ runner.srHost.hostSandbox $ \mgr -> Sandbox.shutdownSandboxes mgr 30
@@ -502,6 +515,33 @@ shutdownSessionRunner runner = do
                 writeTVar live.lsAgent (fmap (\a -> a{ctxAsyncEngine = Nothing}) mAgent)
                 writeTVar live.lsRun Nothing
             releaseRun runner live.lsSessionId
+
+{- | Start a thread that 'shutdownSessionRunner' waits for (see 'srTasks').
+The thread removes itself from 'srTasks' when it ends; it waits until it is
+listed first, so a thread that ends at once leaves nothing behind.
+-}
+spawnTracked :: SessionRunner -> IO () -> IO (Async ())
+spawnTracked runner action = do
+    key <- newUnique
+    let unlist = atomically $ do
+            tasks <- readTVar runner.srTasks
+            unless (Map.member key tasks) retry
+            writeTVar runner.srTasks (Map.delete key tasks)
+    mask_ $ do
+        handle <- asyncWithUnmask $ \unmask -> unmask action `finally` unlist
+        atomically $ modifyTVar' runner.srTasks (Map.insert key handle)
+        pure handle
+
+{- | Cancel every thread in 'srTasks', and wait for each, until none is left
+(a thread cancelled while it starts another leaves that one listed).
+-}
+cancelTracked :: SessionRunner -> IO ()
+cancelTracked runner = do
+    tasks <- readTVarIO runner.srTasks
+    unless (Map.null tasks) $ do
+        mapM_ cancel (Map.elems tasks)
+        atomically $ modifyTVar' runner.srTasks (`Map.difference` tasks)
+        cancelTracked runner
 
 withSessionRunner :: Host -> (SessionRunner -> IO a) -> IO a
 withSessionRunner host = bracket (newSessionRunner host) shutdownSessionRunner
@@ -842,7 +882,7 @@ failNarrowingLost runner live =
                     runTracer runner.srHost.hostTracer $ HostNarrowingLost meta.smSessionId
                     emit runner live.lsSessionId $ SessionFailed narrowingLostDetail
                     -- Not under this session's lock: the report takes the parent's.
-                    void $ async $ reportRunStopped runner live.lsSessionId False
+                    void $ spawnTracked runner $ reportRunStopped runner live.lsSessionId False
         _ -> pure ()
 
 -- | The status detail of a helper session that lost its secret narrowing.
@@ -1649,7 +1689,7 @@ startRun runner live mode overlay sess0 meta =
                             emit runner live.lsSessionId $ RunStarted mode
                             -- The run's first step waits for this lock, so lsRun is set
                             -- before the run can finish and clear it.
-                            handle <- async $ runLoop runner live mode agent
+                            handle <- spawnTracked runner $ runLoop runner live mode agent
                             atomically $ writeTVar live.lsRun (Just handle)
                             pure (Right meta')
 
@@ -3545,7 +3585,7 @@ recoverSession runner sid = withLive runner sid $ \live -> do
                         if narrowingLost
                             then do
                                 runTracer runner.srHost.hostTracer $ HostNarrowingLost meta.smSessionId
-                                void $ async $ reportRunStopped runner meta.smSessionId False
+                                void $ spawnTracked runner $ reportRunStopped runner meta.smSessionId False
                             else for_ detail $ \_ ->
                                 runTracer runner.srHost.hostTracer $ HostRecoveredParamsRequired meta.smSessionId lost
                         pure (Just meta.smSessionId)

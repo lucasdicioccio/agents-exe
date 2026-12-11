@@ -10,8 +10,8 @@ port, a mock LLM, and real HTTP requests.
 -}
 module Main (main) where
 
-import Control.Monad (forM, forM_, unless)
-import Control.Concurrent (threadDelay)
+import Control.Monad (forM, forM_, unless, when)
+import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.Async (async, wait)
 import qualified Control.Concurrent.Async as Async
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar)
@@ -39,10 +39,15 @@ import Network.Wai.Handler.Warp (testWithApplication)
 import Prod.Tracer (silent)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getPermissions, setOwnerExecutable, setPermissions)
 import System.FilePath ((</>))
+import System.Environment (lookupEnv, setEnv)
+import System.Exit (ExitCode (..), exitFailure, exitSuccess)
+import System.IO (hPutStrLn, stderr)
 import System.IO.Temp (withSystemTempDirectory)
+import System.Posix.Process (exitImmediately)
 import System.Timeout (timeout)
 import Test.Tasty
 import Test.Tasty.HUnit
+import Test.Tasty.Runners (parseOptions, tryIngredients)
 
 import AgentsServer.Api
 import AgentsServer.Auth (authTokensFromList, authenticate, bearerToken, loadAuthTokens, tokenDigest)
@@ -60,59 +65,91 @@ import System.Agents.SessionSandbox.Fake (FakeSandbox (..), fakeSandbox)
 import System.Agents.SessionSandbox.Manager (defaultSandboxConfig)
 import System.Agents.Session.Base (LlmCompletion (..), LlmResponse (..), LlmToolCall (..))
 
+{- | One test at a time unless @-j@ or @TASTY_NUM_THREADS@ says otherwise:
+the tests all start by entering the same top-level values, and with
+several of them doing so at once the GHC 9.10 runtime can lose the wakeup
+of threads blocked on a black hole (GHC issue #26324, fixed upstream after
+9.10.3), leaving tests blocked forever where no timeout or signal reaches
+them. A watchdog ends the process if the suite runs far longer than it
+ever should, so a hang that is left fails instead of waiting for a kill.
+
+The suite runs like 'defaultMain', without tasty's signal handlers: they
+turn SIGTERM into an exception for the main thread, whose clean-up then
+waits for every test thread, forever if one is stuck as above. Left to
+its default, SIGTERM ends the process.
+-}
 main :: IO ()
-main =
-    defaultMain $
-        testGroup
-            "agents-server"
-            [ testCase "events stream: snapshot, then each run until it stops" eventsFlowTest
-            , testCase "wait=true: blocked session, then final answer, no events needed" waitFlowTest
-            , testCase "event streams send keepalives" keepAliveTest
-            , testCase "listing pages by update time, deleting with a dry run" listDeleteTest
-            , testCase "agents and health" agentsHealthTest
-            , testCase "errors have a status and a code" errorsTest
-            , testCase "shutdown ends event streams and releases waiting requests" shutdownTest
-            , testCase "with tokens, callers need one and only see their own sessions" authTest
-            , testCase "sealed sessions and session tokens" sessionTokenTest
-            , testCase "tokens files hold hashed or plain tokens" tokensFileTest
-            , testCase "MCP over HTTP: initialize, list tools, call an agent" mcpTest
-            , testCase "MCP over HTTP: a call stopping on deferred calls reports the tokens" mcpDeferredTest
-            , testCase "MCP over HTTP: Agents-Param- headers and _meta set session params" mcpParamsTest
-            , testCase "PUT params, 409 params_required on lapsed params, fork with params" sessionParamsTest
-            , testCase "without authentication, non-local browser origins are refused" originTest
-            , testCase "CORS: preflight, matching origins, refused origins, SSE" corsTest
-            , testCase "CORS: --cors-origin '*' is refused at startup with --auth-tokens" corsWildcardStartupTest
-            , testCase "with --stream-tokens, answers arrive as text.delta events" streamingTest
-            , testCase "owners with their own API keys call the LLM with them, others with the shared ones" ownerApiKeysTest
-            , testCase "--owner-api-keys is refused at startup without --auth-tokens" ownerApiKeysStartupTest
-            , testCase "without an API keys file, the LLM is called without authentication" noApiKeysTest
-            , testCase "admins store agents, which serve sessions and MCP until deleted" storedAgentsTest
-            , testCase "a stored agent carries its bash tools and names stored helpers" storedAgentFilesTest
-            , testCase "a bash tool declaring runtime.sandbox loads only with --sandbox" sandboxOptionTest
-            , testCase "without admin owners, storing agents is disabled" agentEditsDisabledTest
-            , testCase "replacing or deleting a stored agent stops its MCP server" storedAgentMcpReleaseTest
-            , testCase "the openapi document covers every route and resolves" openApiTest
-            , testCase "the chat page is served only when it is enabled" uiPageTest
-            , testCase "the favicon is served without a token" faviconTest
-            , testCase "EventSource may carry its token as a query parameter" accessTokenTest
-            , testCase "an attached file is stored on the turn that carried it" mediaRoundTripTest
-            , testCase "--socket: /healthz answers over a Unix domain socket" socketHealthzTest
-            , testCase "reconnecting with Last-Event-ID replays exactly the missed events" reconnectLastEventIdTest
-            , testCase "GET /v1/events sees session.created and session.deleted" crossSessionEventsTest
-            , testCase "GET /v1/events is owner-scoped when auth is on" ownerScopedEventsTest
-            , testCase "POST /v1/sessions with no prompt creates an idle session with no turn" createNoPromptTest
-            , testCase "POST and GET /v1/sessions/:id/mail send and list mail" mailRouteTest
-            , testCase "DELETE /v1/sessions/:id/mail cancels and purges pending mail, and reports it" mailDropTest
-            , testCase "a full mailbox refuses normal mail but not an interrupt; a purge frees it" mailboxFullTest
-            , testCase "GET and POST /v1/sessions/:id/sandbox/recover: plan, discard, keep, refusals, events" sandboxRecoverRouteTest
-            , testCase "declared tools: listed, always deferred, completed by continuation, answered" declaredToolsTest
-            , testCase "session tools: declared on create, deferred, kept across a restart, inherited by fork" sessionToolsTest
-            , testCase "POST /v1/sessions/:id/fork forks whole, at a turn, with a new agent, and refuses bad input" forkRouteTest
-            , testCase "POST /v1/sessions/:id/continue: a new frame in place, the archive hidden, read-only and forkable" continueRouteTest
-            , testCase "named sessions: named on create, renamed and cleared, kept by runs, refused when invalid" renameRouteTest
-            , testCase "named sessions: only the owner renames, never a session token, never an archive" renameAuthTest
-            , markdownTests
-            ]
+main = do
+    threads <- lookupEnv "TASTY_NUM_THREADS"
+    when (threads == Nothing) $ setEnv "TASTY_NUM_THREADS" "1"
+    _ <- forkIO $ do
+        threadDelay (suiteLimitSeconds * 1_000_000)
+        hPutStrLn stderr ("agents-server-tests: still running after " <> show suiteLimitSeconds <> " seconds, giving up")
+        exitImmediately (ExitFailure 2)
+    opts <- parseOptions defaultIngredients tests
+    case tryIngredients defaultIngredients opts tests of
+        Nothing -> hPutStrLn stderr "agents-server-tests: no tasty ingredient agreed to run" >> exitFailure
+        Just run -> run >>= \ok -> if ok then exitSuccess else exitFailure
+
+-- | Far above the few seconds the suite takes.
+suiteLimitSeconds :: Int
+suiteLimitSeconds = 300
+
+tests :: TestTree
+tests =
+    testGroup
+        "agents-server"
+        [ testCase "events stream: snapshot, then each run until it stops" eventsFlowTest
+        , testCase "wait=true: blocked session, then final answer, no events needed" waitFlowTest
+        , testCase "event streams send keepalives" keepAliveTest
+        , testCase "listing pages by update time, deleting with a dry run" listDeleteTest
+        , testCase "agents and health" agentsHealthTest
+        , testCase "errors have a status and a code" errorsTest
+        , testCase "shutdown ends event streams and releases waiting requests" shutdownTest
+        , testCase "with tokens, callers need one and only see their own sessions" authTest
+        , testCase "sealed sessions and session tokens" sessionTokenTest
+        , testCase "tokens files hold hashed or plain tokens" tokensFileTest
+        , testCase "MCP over HTTP: initialize, list tools, call an agent" mcpTest
+        , testCase "MCP over HTTP: a call stopping on deferred calls reports the tokens" mcpDeferredTest
+        , testCase "MCP over HTTP: Agents-Param- headers and _meta set session params" mcpParamsTest
+        , testCase "PUT params, 409 params_required on lapsed params, fork with params" sessionParamsTest
+        , testCase "without authentication, non-local browser origins are refused" originTest
+        , testCase "CORS: preflight, matching origins, refused origins, SSE" corsTest
+        , testCase "CORS: --cors-origin '*' is refused at startup with --auth-tokens" corsWildcardStartupTest
+        , testCase "with --stream-tokens, answers arrive as text.delta events" streamingTest
+        , testCase "owners with their own API keys call the LLM with them, others with the shared ones" ownerApiKeysTest
+        , testCase "--owner-api-keys is refused at startup without --auth-tokens" ownerApiKeysStartupTest
+        , testCase "without an API keys file, the LLM is called without authentication" noApiKeysTest
+        , testCase "admins store agents, which serve sessions and MCP until deleted" storedAgentsTest
+        , testCase "a stored agent carries its bash tools and names stored helpers" storedAgentFilesTest
+        , -- It sets the process-wide tool runtime configuration, which every
+          -- other test's bash tools read: it runs once they have all finished.
+          after AllFinish "!/runtime.sandbox loads only with --sandbox/" $
+            testCase "a bash tool declaring runtime.sandbox loads only with --sandbox" sandboxOptionTest
+        , testCase "without admin owners, storing agents is disabled" agentEditsDisabledTest
+        , testCase "replacing or deleting a stored agent stops its MCP server" storedAgentMcpReleaseTest
+        , testCase "the openapi document covers every route and resolves" openApiTest
+        , testCase "the chat page is served only when it is enabled" uiPageTest
+        , testCase "the favicon is served without a token" faviconTest
+        , testCase "EventSource may carry its token as a query parameter" accessTokenTest
+        , testCase "an attached file is stored on the turn that carried it" mediaRoundTripTest
+        , testCase "--socket: /healthz answers over a Unix domain socket" socketHealthzTest
+        , testCase "reconnecting with Last-Event-ID replays exactly the missed events" reconnectLastEventIdTest
+        , testCase "GET /v1/events sees session.created and session.deleted" crossSessionEventsTest
+        , testCase "GET /v1/events is owner-scoped when auth is on" ownerScopedEventsTest
+        , testCase "POST /v1/sessions with no prompt creates an idle session with no turn" createNoPromptTest
+        , testCase "POST and GET /v1/sessions/:id/mail send and list mail" mailRouteTest
+        , testCase "DELETE /v1/sessions/:id/mail cancels and purges pending mail, and reports it" mailDropTest
+        , testCase "a full mailbox refuses normal mail but not an interrupt; a purge frees it" mailboxFullTest
+        , testCase "GET and POST /v1/sessions/:id/sandbox/recover: plan, discard, keep, refusals, events" sandboxRecoverRouteTest
+        , testCase "declared tools: listed, always deferred, completed by continuation, answered" declaredToolsTest
+        , testCase "session tools: declared on create, deferred, kept across a restart, inherited by fork" sessionToolsTest
+        , testCase "POST /v1/sessions/:id/fork forks whole, at a turn, with a new agent, and refuses bad input" forkRouteTest
+        , testCase "POST /v1/sessions/:id/continue: a new frame in place, the archive hidden, read-only and forkable" continueRouteTest
+        , testCase "named sessions: named on create, renamed and cleared, kept by runs, refused when invalid" renameRouteTest
+        , testCase "named sessions: only the owner renames, never a session token, never an archive" renameAuthTest
+        , markdownTests
+        ]
 
 -------------------------------------------------------------------------------
 -- Tests
@@ -730,7 +767,8 @@ continueRouteTest = withServer "{}" mockCompletion $ \srv -> do
     forkedStatus @?= 201
     field "relation" forked @?= Aeson.Null
     (posted, _) <- call srv "POST" ("/v1/sessions/" <> textField "session_id" forked <> "/messages") (Just (Aeson.object ["prompt" .= ("and now?" :: Text)]))
-    posted @?= 202
+    -- 202 while the run goes on, 200 if the mock LLM already ended it.
+    assertBool ("messages answers 200 or 202, got " <> show posted) (posted `elem` [200, 202])
     -- A compaction, on request: a second archive, chained to the first.
     (compacted, _) <- call srv "POST" (path "/continue") (Just (Aeson.object ["compact" .= True]))
     compacted @?= 200
@@ -1481,7 +1519,7 @@ storedAgentFilesTest = do
         (helperStatus, _) <- put "helper" []
         helperStatus @?= 201
         (created, boss) <- put "boss" ["toolDirectory" .= ("tools" :: Text), "files" .= files, helpers ["helper"], runSync]
-        created @?= 201
+        assertEqual ("storing the agent: " <> show boss) 201 created
         field "helpers" boss @?= Aeson.toJSON ["helper" :: Text]
         field "files" (field "config" boss) @?= files
         assertBool "the stored tool is listed" ("bash_greet" `elem` map (field "name") (arrayField "tools" boss))

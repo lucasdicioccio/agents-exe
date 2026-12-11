@@ -22,8 +22,9 @@ module AgentsServer.Server (
 
 import Control.Concurrent.Async (concurrently_)
 import Control.Exception (IOException, catch, finally, throwIO, try)
-import Control.Monad (forM_, void, when)
+import Control.Monad (forM_, join, when)
 import Data.Aeson ((.=))
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import qualified Data.Aeson as Aeson
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
@@ -290,6 +291,10 @@ On a signal the server stops accepting connections, ends event streams,
 answers waiting requests with the current state, gives open requests the
 grace period, then cancels active runs (storing their sessions) and closes
 the database.
+
+The SIGTERM and SIGINT handlers it installs are the process's own, so they
+are put back as they were when it returns, however it returns: a process
+that goes on after 'runServer' (a test suite) still stops on a signal.
 -}
 runServer :: ServerOptions -> Logger -> IO ()
 runServer opts logger = do
@@ -332,6 +337,7 @@ runServer opts logger = do
                         , envCorsOrigins = opts.soCorsOrigins
                         }
             mUnixSock <- traverse openUnixSocket opts.soSocket
+            restoreSignals <- newIORef (pure ())
             let started =
                     logLine logger "server.started" $
                         [ "bind" .= opts.soBind
@@ -355,21 +361,21 @@ runServer opts logger = do
                         . setPort opts.soPort
                         . setBeforeMainLoop started
                         . setGracefulShutdownTimeout (Just opts.soShutdownGrace)
-                        . setInstallShutdownHandler (onSignals env mUnixSock)
+                        . setInstallShutdownHandler (onSignals restoreSignals env mUnixSock)
                         $ defaultSettings
                 runTcp = runSettings settings (requestLogger logger (application env))
                 runUnix sock =
                     let unixSettings = setGracefulShutdownTimeout (Just opts.soShutdownGrace) defaultSettings
                      in runSettingsSocket unixSettings sock (requestLogger logger (application env))
                         `finally` closeUnixSocket sock opts.soSocket
-            case mUnixSock of
+            (`finally` join (atomicModifyIORef' restoreSignals (\restore -> (pure (), restore)))) $ case mUnixSock of
                 Nothing -> runTcp
                 Just sock -> concurrently_ runTcp (runUnix sock)
             logLine logger "server.stopping" []
     logLine logger "server.stopped" []
   where
-    onSignals :: ServerEnv -> Maybe Socket.Socket -> IO () -> IO ()
-    onSignals env mUnixSock closeSocket = do
+    onSignals :: IORef (IO ()) -> ServerEnv -> Maybe Socket.Socket -> IO () -> IO ()
+    onSignals restoreSignals env mUnixSock closeSocket = do
         let stop = do
                 logLine logger "server.signal" []
                 requestShutdown env
@@ -380,8 +386,10 @@ runServer opts logger = do
                 forM_ mUnixSock $ \sock -> try (Socket.close sock) >>= \case
                     Right () -> pure ()
                     Left (_ :: IOException) -> pure ()
-        void $ installHandler sigTERM (CatchOnce stop) Nothing
-        void $ installHandler sigINT (CatchOnce stop) Nothing
+        previousTerm <- installHandler sigTERM (CatchOnce stop) Nothing
+        previousInt <- installHandler sigINT (CatchOnce stop) Nothing
+        atomicModifyIORef' restoreSignals $ \earlier ->
+            (earlier >> installHandler sigTERM previousTerm Nothing >> installHandler sigINT previousInt Nothing >> pure (), ())
 
 {- | Bind, listen, and secure the Unix domain socket for @--socket@: remove a
 stale file at the path (from a previous, uncleanly stopped run), then
