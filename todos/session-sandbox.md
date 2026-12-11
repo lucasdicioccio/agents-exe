@@ -659,7 +659,21 @@ it does not stop someone else's instance.
 | `running` | running | adopted; the idle timer is armed |
 | `running` or `stopped` | stopped | state `stopped` (the disk is intact; processes are not) |
 | `running` or `stopped` | unknown | `lost`: the next run restores from the newest snapshot and tells the model (§6.3); with no snapshot, it starts from the image and says so |
-| nothing (no session) | an instance with this store's label | removed, and traced. Snapshots with no row are dropped the same way |
+| nothing (no session) | an instance with this store's label | removed, and traced. Snapshots with no row are dropped the same way, but only when they carry this store's label and their session has no record here: an image of a session that still has a record is kept (`kept` in the report) |
+
+**Recovering a stuck sandbox** (built after the core delivery). A session
+stuck in `failed` or `ready` on its sandbox is recovered by an operator
+(`GET`/`POST /v1/sessions/:id/sandbox/recover`, the chat page's panel,
+the TUI's `Meta+R`), with an explicit choice: `keep` commits the instance
+as a snapshot (`reason: recover`) then starts a new instance from it;
+`discard` removes the instance and starts from the newest snapshot of the
+record's chain the backend still has (`sbSnapshotExists`), else the image.
+The plan, read first, says what each keeps and loses. A recovery holds the
+manager's reconcile lock and the sandbox's lock, refuses while a run uses
+the sandbox, never drops a snapshot, and keeps its own snapshot and its
+parent out of retention; it emits `sandbox.recovered` and tells the model
+at its next run (§6.3). `documentation/session-sandboxes.md`, "Recovering a
+stuck sandbox", is the user's view.
 
 **Several servers on one Postgres.** A sandbox lives on one host, and
 that does not change here (decision 8). The record carries the host id; a

@@ -8,6 +8,7 @@ module ProtocolTests (tests) where
 
 import qualified Data.Aeson as Aeson
 import qualified Data.Map.Strict as Map
+import Data.Text (Text)
 import Data.Time (NominalDiffTime, getCurrentTime)
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -319,6 +320,9 @@ commandRoundTripTest = do
         , DropMail sid (Just mid)
         , ForkSession sid (Just 2) (Just "other-agent")
         , ForkSession sid Nothing Nothing
+        , SandboxRecoveryPlan sid
+        , RecoverSandbox sid "keep" (Just UntilBlocked)
+        , RecoverSandbox sid "discard" Nothing
         , ListSessions allSessionsQuery{sqOwner = Just "alice"}
         , GetSession sid
         , ListAgents
@@ -352,6 +356,7 @@ replyRoundTripTest = do
         , RUnit
         , RStats (RunnerStats 2 1 Nothing)
         , RAwait meta True
+        , RJson (Aeson.object ["choice" Aeson..= ("keep" :: Text), "started" Aeson..= True])
         ]
     roundTrip (RSession session meta)
   where

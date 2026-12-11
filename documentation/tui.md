@@ -1119,6 +1119,25 @@ runner is embedded or attached.
 
 Control mail and finished tool calls are never dropped.
 
+### Sandbox recovery
+
+`Meta+R` (`recover-sandbox`) opens the recovery view of the focused session's
+sandbox, for a session stuck in `failed` or `ready` on it: the session's
+status, the sandbox's state and container, the last error, the last good
+snapshot, and what each choice keeps and loses. The same view as the chat
+page's recovery panel, over the same API (`session-sandboxes.md`, "Recovering a
+stuck sandbox"), embedded or attached.
+
+| Key (recovery open) | Action |
+|-----|--------|
+| `K` twice | Keep recent edits: commit the container as a snapshot, restart from it |
+| `D` twice | Discard recent edits: restart from the last good snapshot (or the image) |
+| `A` | Toggle resuming the session after (on by default for a `failed` or `ready` session) |
+| `R` | Reload |
+| `Esc` / `q` | Close |
+
+No snapshot is ever deleted by a recovery.
+
 ### File Attachments
 
 | Key | Action |

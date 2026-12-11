@@ -326,6 +326,13 @@ dispatch t = \case
             (Aeson.object ["agent" .= params.cnAgent, "prompt" .= params.cnPrompt, "params" .= params.cnParams, "compact" .= params.cnCompact])
             plainMeta
     DecideBudget sid decision -> post (session sid ["budget-decision"]) [] (Aeson.toJSON decision) plainMeta
+    SandboxRecoveryPlan sid -> get (session sid ["sandbox", "recover"]) [] (\_ v -> pure (RJson v))
+    RecoverSandbox sid choice mode ->
+        post
+            (session sid ["sandbox", "recover"])
+            []
+            (Aeson.object (["choice" .= choice, "resume" .= isJust mode] <> ["mode" .= runModeText m | Just m <- [mode]]))
+            (\_ v -> pure (RJson v))
     ListSessions query -> fmap RSessions <$> listAll t query
     GetSession sid ->
         get (session sid []) [] (\_ -> Aeson.withObject "session" $ \o -> RSession <$> o .: "session" <*> Aeson.parseJSON (Aeson.Object o))
@@ -439,6 +446,8 @@ refineError cmd = \case
         ForkSession sid _ _ -> Just sid
         ContinueSession sid _ -> Just sid
         DecideBudget sid _ -> Just sid
+        SandboxRecoveryPlan sid -> Just sid
+        RecoverSandbox sid _ _ -> Just sid
         ListSessions query -> query.sqParent
         GetSession sid -> Just sid
         ListAgents -> Nothing

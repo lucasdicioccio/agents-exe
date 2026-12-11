@@ -61,6 +61,7 @@ import System.Agents.Protocol (
  )
 import System.Agents.Session.Base (ContinuationToken (..), MessageId (..), Priority (..), laneCounts, mailboxMaxInterrupts, mailboxMaxUnread, Session, SessionId (..), SessionStatus (..), UserToolResponse (..), parseSessionRelation, parseSessionStatus, pendingDeferredCalls)
 import System.Agents.Session.Wake (findSessionForToken)
+import qualified System.Agents.SessionSandbox.Manager as Sandbox
 import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..), SessionSecurity (..), allSessionsQuery, normalizeSessionName)
 import System.Agents.Tools.Params.Types (ParamName)
 
@@ -154,6 +155,7 @@ fromRunnerError e = ApiError (statusFor (runnerErrorCode e)) (runnerErrorCode e)
         "continue_refused" -> status422
         "sandbox_failed" -> status503
         "sandbox_elsewhere" -> status409
+        "sandbox_recover_refused" -> status409
         "budget_not_configured" -> status409
         "unknown_mail" -> status404
         _ -> status500
@@ -277,6 +279,8 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
     ("GET", ["v1", "sessions", sid, "sandbox"]) -> withSession sid (sandboxGetH env)
     ("POST", ["v1", "sessions", sid, "sandbox", "stop"]) -> withSession sid (sandboxStopH env)
     ("POST", ["v1", "sessions", sid, "sandbox", "snapshot"]) -> withSession sid (sandboxSnapshotH env req)
+    ("GET", ["v1", "sessions", sid, "sandbox", "recover"]) -> withSession sid (sandboxRecoverPlanH env)
+    ("POST", ["v1", "sessions", sid, "sandbox", "recover"]) -> withSession sid (sandboxRecoverH env req)
     ("GET", ["v1", "sessions", sid, "events"]) -> withSession sid (eventsH env req)
     ("GET", ["v1", "events"]) -> allEventsH env req caller
     ("POST", ["v1", "continuations", token]) -> continuationH env req caller token
@@ -300,7 +304,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
         ["v1", "sessions", _, "name"] -> True
         ["v1", "sessions", _] -> True
         ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "budget-decision", "events", "params", "token", "sandbox"]
-        ["v1", "sessions", _, "sandbox", action] -> action `elem` ["stop", "snapshot"]
+        ["v1", "sessions", _, "sandbox", action] -> action `elem` ["stop", "snapshot", "recover"]
         ["v1", "sessions", _, "mail", _] -> True
         ["v1", "events"] -> True
         ["v1", "continuations", _] -> True
@@ -749,6 +753,37 @@ sandboxSnapshotH env req sid = do
     body <- jsonBodyOrEmpty req
     label <- parseBody body (.:? "label")
     json status201 <$> orThrow (snapshotSessionSandbox env.envRunner sid label)
+
+{- | @GET /v1/sessions/:id/sandbox/recover@ (@todos/session-sandbox.md@ §8):
+what recovering a stuck sandbox would do, before choosing: the session's
+status, the sandbox's state and last error, the last good snapshot, and
+what @keep@ and @discard@ each keep and lose. Changes nothing.
+-}
+sandboxRecoverPlanH :: ServerEnv -> SessionId -> IO Response
+sandboxRecoverPlanH env sid = json status200 <$> orThrow (sandboxRecoveryPlan env.envRunner sid)
+
+{- | @POST /v1/sessions/:id/sandbox/recover@ @{choice: "keep"|"discard",
+resume?: bool, mode?}@: recover the sandbox as chosen and start it again;
+with @resume@, resume the session after (with @mode@, as a resume). 409
+@run_in_progress@ while a run uses the sandbox, 409
+@sandbox_recover_refused@ when the choice cannot be made (@keep@ with no
+instance left), 503 @sandbox_failed@ when the backend fails (a failed
+@keep@ snapshot leaves the instance as it was). No snapshot is ever
+deleted.
+-}
+sandboxRecoverH :: ServerEnv -> Request -> SessionId -> IO Response
+sandboxRecoverH env req sid = do
+    body <- jsonBodyOrEmpty req
+    (choice, resumeMode) <- parseBody body $ \o -> do
+        c <- o .: "choice"
+        choice <- maybe (fail "choice must be \"keep\" or \"discard\"") pure (Sandbox.parseRecoverChoice c)
+        again <- fromMaybe False <$> o .:? "resume"
+        mode <-
+            o .:? "mode" >>= \case
+                Nothing -> pure UntilBlocked
+                Just m -> maybe (fail "mode must be \"step\" or \"until_blocked\"") pure (runModeFromText m)
+        pure (choice, if again then Just mode else Nothing)
+    json status200 <$> orThrow (recoverSessionSandbox env.envRunner sid choice resumeMode)
 
 {- | Fork a session (G6): @{at_turn?, agent?, params?}@. @params@ are new
 values overlaid on the source's non-secret ones (§5.2), validated like any

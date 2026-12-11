@@ -14,6 +14,7 @@ import qualified Data.Text as Text
 
 import System.Agents.Session.Base (Envelope (..), Priority (..))
 import System.Agents.TUI.Event.Mailbox (mailPreview, senderLabel)
+import System.Agents.TUI.Event.Recover (recoverLines)
 import System.Agents.TUI.FileBrowserNav (browserHint, browserStatusLine)
 import System.Agents.TUI.Render.Attributes
 import System.Agents.TUI.Types
@@ -86,3 +87,20 @@ renderMailboxDialog mv =
             selected = i == mv.mvSelected
             w = vBox [txt ((if selected then "> " else "  ") <> line), padLeft (Pad 4) (txt (if Text.null body then " " else body))]
          in if selected then visible (withAttr draftSelectedAttr w) else w
+
+{- | The sandbox recovery overlay ('System.Agents.TUI.Event.Recover'): the
+sandbox's state and last error, and what each choice keeps or loses.
+-}
+renderRecoverDialog :: RecoverView -> Widget N
+renderRecoverDialog rv =
+    center $
+        withAttr dialogAttr $
+            borderWithLabel (txt (" Recover the sandbox: " <> rv.rvTitle <> " ")) $
+                hLimit 100 $
+                    vBox
+                        [ vLimit 24 $ viewport RecoverViewport Vertical $ vBox [txtWrap (if Text.null l then " " else l) | l <- recoverLines rv]
+                        , txt ""
+                        , txt $ case rv.rvConfirm of
+                            Just c -> "Press " <> Text.toUpper (Text.take 1 c) <> " again to " <> c <> " recent edits and restart; any other key cancels"
+                            Nothing -> "K: keep edits  D: discard edits  A: resume after  R: reload  Esc: close"
+                        ]

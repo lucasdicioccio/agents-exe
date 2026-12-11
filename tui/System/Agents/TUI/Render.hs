@@ -96,6 +96,7 @@ module System.Agents.TUI.Render (
     renderFilePathDialog,
     renderFileBrowserDialog,
     renderMailboxDialog,
+    renderRecoverDialog,
     -- Re-exported from Widgets
     render_agentList,
     render_agentItem,
@@ -129,7 +130,7 @@ import System.Agents.TUI.Render.Dialog
 import System.Agents.TUI.Render.Layout
 import System.Agents.TUI.Render.Utils
 import System.Agents.TUI.Render.Widgets
-import System.Agents.TUI.Types (AttachmentDialogState (..), N, TuiState, attachmentDialogState, mailboxView, tuiUI)
+import System.Agents.TUI.Types (AttachmentDialogState (..), N, TuiState, attachmentDialogState, mailboxView, recoverView, tuiUI)
 
 -- | Main application draw function.
 tui_appDraw :: TuiState -> [Widget N]
@@ -137,6 +138,7 @@ tui_appDraw st =
     case st ^. tuiUI . attachmentDialogState of
         AttachmentDialogPathInput -> [renderFilePathDialog st, render_ui st]
         AttachmentDialogFileBrowser -> [renderFileBrowserDialog st, render_ui st]
-        AttachmentDialogClosed -> case st ^. tuiUI . mailboxView of
-            Just mv -> [renderMailboxDialog mv, render_ui st]
-            Nothing -> [render_ui st]
+        AttachmentDialogClosed -> case (st ^. tuiUI . recoverView, st ^. tuiUI . mailboxView) of
+            (Just rv, _) -> [renderRecoverDialog rv, render_ui st]
+            (_, Just mv) -> [renderMailboxDialog mv, render_ui st]
+            _ -> [render_ui st]

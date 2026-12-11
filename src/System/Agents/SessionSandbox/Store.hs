@@ -160,7 +160,15 @@ decodeRecord :: Text -> Maybe SandboxRecord
 decodeRecord = Aeson.decodeStrict' . TextEnc.encodeUtf8
 
 -- | Why a snapshot was taken (§7).
-data SnapshotReason = ReasonIdle | ReasonContinue | ReasonFork | ReasonHelperFork | ReasonShutdown | ReasonManual
+data SnapshotReason
+    = ReasonIdle
+    | ReasonContinue
+    | ReasonFork
+    | ReasonHelperFork
+    | ReasonShutdown
+    | ReasonManual
+    | -- | An operator's recovery that kept the instance's files (§8, recovery).
+      ReasonRecover
     deriving (Show, Eq, Ord)
 
 snapshotReasonText :: SnapshotReason -> Text
@@ -171,6 +179,7 @@ snapshotReasonText = \case
     ReasonHelperFork -> "helper-fork"
     ReasonShutdown -> "shutdown"
     ReasonManual -> "manual"
+    ReasonRecover -> "recover"
 
 instance ToJSON SnapshotReason where
     toJSON = Aeson.String . snapshotReasonText
@@ -183,6 +192,7 @@ instance FromJSON SnapshotReason where
         "helper-fork" -> pure ReasonHelperFork
         "shutdown" -> pure ReasonShutdown
         "manual" -> pure ReasonManual
+        "recover" -> pure ReasonRecover
         other -> fail ("unknown snapshot reason " <> show other)
 
 -- | One row of @sandbox_snapshots@ (§7).
