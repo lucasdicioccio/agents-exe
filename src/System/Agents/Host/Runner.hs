@@ -714,6 +714,7 @@ emitFrom remote runner sid owner body = do
     case body of
         -- One per token: too many, and too revealing, for the logs.
         TextDelta{} -> pure ()
+        SessionFailed reason -> runTracer runner.srHost.hostTracer $ HostSessionFailed sid reason
         _ -> runTracer runner.srHost.hostTracer $ HostRunnerTrace (eventKind body) sid
 
 -- | A session's owner, from this process's cached copy of its 'SessionMeta'

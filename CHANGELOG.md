@@ -4,6 +4,10 @@
 
 ### New Features
 
+#### agents-server: `session.failed` logs why
+- The `session.failed` log line now carries `reason`, the session's `status_detail` with credential headers and `Bearer` tokens blanked and cut to 4096 characters, and `category`, a short cause read off it (`llm_connection`, `llm_timeout`, `llm_http_status`, `llm_bad_response`, `llm_error`, `narrowing_lost`, `conflict`, `tool_error`, `budget_refused`, `cancelled`, `other`). Other log lines are unchanged. See documentation/agents-server.md (Logs)
+- Library: `HostTrace` gains `HostSessionFailed`, traced in place of `HostRunnerTrace "session.failed"`
+
 #### Serve: an agent's and a session's tool list, live
 - `agents-server`/`serve`: `GET /v1/agents/:slug/tools` and `GET /v1/sessions/:id/tools` list the tools as they stand at the time of the call: each tool's name, description, source (`{kind, name}`: bash, mcp, openapi, postgrest, helper, builtin, lua, skill, declared, session, meta), argument schema as the model gets it, activation and whether it is `active` (on-demand toolgroups the session activated, its own declared tools, `whenUnbound: "expose"` arguments its parameters bind hidden again), and flags `isolated`, `run_as`, `budgeted`, `resources`, `background`, `deferred`. Each MCP server comes with its tool list as the server last gave it (it follows `tools/list_changed`), and what differs from the tools the agent registered at load (`not_registered`, `no_longer_listed`). A `fingerprint` changes when the list does. Same auth as the other agent and session routes (owner only for a session)
 - Chat page: a **tools** header button shows the list in place of the conversation, for the open session or, on New chat, for the agent chosen in the sidebar: one card per tool with its flags, the schema collapsed, a filter, and the MCP servers with any change they announced. It reads the list again every 5 seconds while open and redraws only on a change; works at phone widths

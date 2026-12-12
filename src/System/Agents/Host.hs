@@ -316,6 +316,11 @@ data HostTrace
       HostCoordinationFailed !Text
     | -- | A runner event, by kind (e.g. @run.started@), for a session.
       HostRunnerTrace !Text !SessionId
+    | {- | A session's run failed (the @session.failed@ event), with the
+      reason the session's @status_detail@ holds. Unbounded and unclassified
+      here: whoever logs it decides how much to keep.
+      -}
+      HostSessionFailed !SessionId !Text
     | -- | A stored agent that was not loaded, and why.
       HostStoredAgentSkipped !Text !Text
     | -- | Session sandboxes reconciled at start (@todos/session-sandbox.md@ §8).

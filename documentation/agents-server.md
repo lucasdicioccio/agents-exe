@@ -2073,7 +2073,8 @@ and, when known, `session_id`:
 |---|---|
 | `server.started` | `bind`, `port`, `agents`, `admin_owners`, `database`, `authentication` (`bearer` or `none`), `ui`, and `warning` when authentication is off |
 | `http.request` | `method`, `path`, `status`, `ms` (when the response starts) |
-| `run.started`, `session.updated`, `calls.deferred`, `run.stopped`, `session.failed`, `tool.started`, `tool.completed`, `tool.progressed`, `subcall.started`, `subcall.completed`, `subcall.failed`, `session.created`, `session.deleted`, `hook.failed` | `session_id` |
+| `session.failed` | `session_id`, `reason`, `category` (see below) |
+| `run.started`, `session.updated`, `calls.deferred`, `run.stopped`, `tool.started`, `tool.completed`, `tool.progressed`, `subcall.started`, `subcall.completed`, `subcall.failed`, `session.created`, `session.deleted`, `hook.failed` | `session_id` |
 | `llm.request` / `llm.response` | `bytes`, token counts |
 | `llm.http` | `method`, `host`, `path`, `status` |
 | `sessions.recovered` | `session_ids` |
@@ -2085,6 +2086,33 @@ and, when known, `session_id`:
 | `server.signal`, `server.stopping`, `server.stopped`, `server.failed` | |
 
 Prompts, LLM payloads, HTTP headers, and API keys are never logged.
+
+`session.failed` says why the run failed. `reason` is the text the
+session's `status_detail` holds (usually the exception, shown whole), with
+credentials blanked: http-client already prints an `Authorization` header
+as `<REDACTED>`, and the log also blanks other credential headers
+(`Proxy-Authorization`, `X-Api-Key`, `Api-Key`, `Cookie`, `Set-Cookie`)
+and any `Bearer` token. It keeps at most 4096 characters, then says how
+many more were cut. `category` is a short cause read off that text:
+
+| `category` | The run failed because |
+|---|---|
+| `llm_connection` | the LLM endpoint could not be reached (connection refused, unresolved, timed out connecting) |
+| `llm_timeout` | the LLM endpoint was reached but did not answer in time |
+| `llm_http_status` | the LLM endpoint answered with an error status |
+| `llm_bad_response` | the LLM endpoint answered something that is not a completion |
+| `llm_error` | any other failed LLM call |
+| `narrowing_lost` | a narrowed helper session lost its narrowing |
+| `conflict` | another writer changed the session under the run |
+| `tool_error` | a tool failed in a way that ended the run (a hook tool's bad answer, a toolbox that could not start) |
+| `budget_refused` | a budget refusal (one normally pauses the session with `budget.refused` instead) |
+| `cancelled` | the run was cancelled (a cancelled run normally stops without failing) |
+| `other` | none of the above |
+
+```json
+{"ts":"…","kind":"session.failed","session_id":"4ed4…","category":"llm_connection",
+ "reason":"HttpExceptionRequest Request {… requestHeaders = [(\"Authorization\",\"<REDACTED>\"),…] …} (ConnectionFailure Network.Socket.connect: <socket: 23>: does not exist (Connection refused))"}
+```
 
 ---
 
