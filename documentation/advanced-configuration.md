@@ -102,6 +102,13 @@ replace a long conversation by a summary:
 The System Toolbox capability `compact` lets the model do it itself. See
 [Tail calls and compaction](agents-server.md#tail-calls-and-compaction).
 
+Compaction can't help when one tool result alone is too big for the model.
+The agent-level `toolResultMaxBytes` (default `32768`, `0` for no cap) caps
+the text of each tool result sent to the LLM: a longer one goes as its head
+and tail around a line saying what was left out. The session keeps the whole
+result; the cut is made when the request is built. See
+[One tool result's size](agents-server.md#one-tool-results-size-toolresultmaxbytes).
+
 The `extraAgents` field in an agent's JSON configuration declares references to agents outside the `toolDirectory` hierarchy.
 
 **Field Structure:**

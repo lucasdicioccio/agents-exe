@@ -377,7 +377,7 @@ buildAgentConfig catalog opts = do
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing, toolResultMaxBytes = Nothing
                 }
 
     pure (presetName, agent)

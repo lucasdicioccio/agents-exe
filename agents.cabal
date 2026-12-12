@@ -665,6 +665,7 @@ test-suite agents-tests
                     , PostgRESTParseTest
                     , MediaContentPartTests
                     , ToolOutputUtf8Tests
+                    , ToolResultCapTests
                     , OpenAIStreamTests
                     , ProtocolTests
                     , RunnerTests

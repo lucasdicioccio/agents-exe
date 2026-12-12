@@ -2490,8 +2490,31 @@ data Agent
     code runs. An agent that declares one fails to load on a process
     without buckette configuration, unless @--no-budget@.
     -}
+    , toolResultMaxBytes :: Maybe Int
+    {- ^ The most UTF-8 bytes of one tool result's text that a request to
+    the LLM carries. A longer one is sent as its first and last halves of
+    that budget around a line saying how much was left out. The session
+    keeps the whole result: the cut is made each time a request is built,
+    so it also applies to results stored before it was set. Unset:
+    'defaultToolResultMaxBytes'. @0@: no cap. See
+    'effectiveToolResultMaxBytes'.
+    -}
     }
     deriving (Show, Eq, Generic)
+
+{- | The cap on one tool result's text in an LLM request when an agent sets
+no @toolResultMaxBytes@: 32 KiB, about 8k tokens of English or code. One
+result then takes at most an eighth of a 64k-token context.
+-}
+defaultToolResultMaxBytes :: Int
+defaultToolResultMaxBytes = 32768
+
+-- | An agent's cap on one tool result's text in an LLM request; 'Nothing' is no cap.
+effectiveToolResultMaxBytes :: Agent -> Maybe Int
+effectiveToolResultMaxBytes agent = case agent.toolResultMaxBytes of
+    Nothing -> Just defaultToolResultMaxBytes
+    Just 0 -> Nothing
+    Just n -> Just n
 
 {- | An agent's @compaction@ option (@todos/helper-call-modes.md@ §6):
 
@@ -2504,6 +2527,10 @@ data Agent
 'compactionSummarizer' is @"self"@ (one completion of the agent itself, with
 no tools; the default) or the slug of one of its helpers, called for its
 answer.
+
+Compaction works on the session as a whole and can't shrink one tool result
+that is bigger than the model's context: the agent's @toolResultMaxBytes@
+('effectiveToolResultMaxBytes') caps each result in the request instead.
 -}
 data CompactionConfig = CompactionConfig
     { compactionContextBytes :: Maybe Int
@@ -2547,7 +2574,11 @@ instance ToJSON Agent where
     toEncoding = Aeson.genericToEncoding agentOptions
 
 instance FromJSON Agent where
-    parseJSON = Aeson.genericParseJSON agentOptions
+    parseJSON v = do
+        agent <- Aeson.genericParseJSON agentOptions v
+        case agent.toolResultMaxBytes of
+            Just n | n < 0 -> fail "toolResultMaxBytes must be 0 (no cap) or positive"
+            _ -> pure agent
 
 instance Ord Agent where
     compare a1 a2 = compare (slug a1) (slug a2)
