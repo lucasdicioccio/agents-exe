@@ -8,8 +8,10 @@ import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Aeson.Types as Aeson
+import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Base64 as Base64
 import qualified Data.ByteString.Lazy.Char8 as BSL
+import Data.Maybe (isJust)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -21,7 +23,7 @@ import Prod.Tracer (Tracer)
 import qualified System.Agents.HttpClient as HttpClient
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 
-import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..))
+import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), decodeMostlyText)
 import System.Agents.Session.Base
 import System.Agents.Session.Step (partialTurnForLlm)
 import System.Agents.ToolSchema
@@ -56,10 +58,82 @@ tell it from the prompt.
 
 Only content that really is text is inlined: the MIME type must say so and
 the bytes must decode as UTF-8. Whatever is left over keeps the old
-behaviour, since some providers do accept audio and video that way.
+behaviour, since some providers do accept audio and video that way, with one
+exception: @application/octet-stream@ says nothing about what the bytes are,
+so it is never sent as an image (text-only servers answer 500 to that, and a
+session holding such a part could never be resumed). It goes through
+'unshowableMediaPart' instead.
 -}
 mediaContentPart :: MediaAttachment -> Aeson.Value
 mediaContentPart media
+    | mediaMime media == "application/octet-stream" = unshowableMediaPart media
+    | otherwise = mediaContentPartWith asImage media
+  where
+    asImage =
+        Aeson.object
+            [ "type" .= ("image_url" :: Text)
+            , "image_url" .= Aeson.object ["url" .= mediaDataUrl media]
+            ]
+
+{- | One attachment of a tool response, as an OpenAI content part.
+
+Stricter than 'mediaContentPart': a tool response only sends a PDF as a file,
+an image as an image and text as text. Anything else (@application/octet-stream@,
+audio, an archive, bytes mislabelled as text) goes through
+'unshowableMediaPart': text when the bytes are mostly text, a short
+placeholder otherwise. This is what lets a session that stored such a
+response (before tool output was decoded leniently) be resumed.
+-}
+toolMediaContentPart :: MediaAttachment -> Aeson.Value
+toolMediaContentPart media
+    | "image/" `Text.isPrefixOf` mediaMime media
+    , not ("+xml" `Text.isSuffixOf` mediaMime media) =
+        mediaContentPart media
+    | otherwise = mediaContentPartWith (unshowableMediaPart media) media
+
+{- | An attachment that can't be shown as itself: its bytes as a text part
+when they are mostly text (bad bytes become U+FFFD), else a one-line
+placeholder saying how big it was.
+-}
+unshowableMediaPart :: MediaAttachment -> Aeson.Value
+unshowableMediaPart media =
+    Aeson.object
+        [ "type" .= ("text" :: Text)
+        , "text" .= unshowableMediaText media
+        ]
+
+-- | The text 'unshowableMediaPart' sends.
+unshowableMediaText :: MediaAttachment -> Text
+unshowableMediaText media = case Base64.decode (Text.encodeUtf8 media.mediaBase64Data) of
+    Left _ -> placeholder Nothing
+    Right bytes -> case decodeMostlyText bytes of
+        Just txt -> label <> txt
+        Nothing -> placeholder (Just (ByteString.length bytes))
+  where
+    mime = mediaMime media
+    label = case media.mediaFilename of
+        Nothing -> ""
+        Just fname -> "Attached file " <> fname <> " (" <> mime <> "):\n"
+    placeholder :: Maybe Int -> Text
+    placeholder mlen =
+        "[binary output"
+            <> maybe "" (\n -> ", " <> Text.pack (show n) <> " bytes") mlen
+            <> (if mime == "application/octet-stream" then "" else ", " <> mime)
+            <> maybe "" (\fname -> ", " <> fname) media.mediaFilename
+            <> ", not shown]"
+
+-- | The MIME type alone, lower-cased, without any "; charset=..." that follows it.
+mediaMime :: MediaAttachment -> Text
+mediaMime media = Text.toLower (Text.strip (Text.takeWhile (/= ';') media.mediaMimeType))
+
+mediaDataUrl :: MediaAttachment -> Text
+mediaDataUrl media = "data:" <> media.mediaMimeType <> ";base64," <> media.mediaBase64Data
+
+{- | A PDF as a file part, text as a text part, and anything else as the
+given fallback part.
+-}
+mediaContentPartWith :: Aeson.Value -> MediaAttachment -> Aeson.Value
+mediaContentPartWith fallback media
     | isPdf =
         Aeson.object
             [ "type" .= ("file" :: Text)
@@ -74,15 +148,10 @@ mediaContentPart media
             [ "type" .= ("text" :: Text)
             , "text" .= (label <> contents)
             ]
-    | otherwise =
-        Aeson.object
-            [ "type" .= ("image_url" :: Text)
-            , "image_url" .= Aeson.object ["url" .= dataUrl]
-            ]
+    | otherwise = fallback
   where
-    dataUrl = "data:" <> media.mediaMimeType <> ";base64," <> media.mediaBase64Data
-    -- The type alone, without any "; charset=..." that follows it.
-    mime = Text.toLower (Text.strip (Text.takeWhile (/= ';') media.mediaMimeType))
+    dataUrl = mediaDataUrl media
+    mime = mediaMime media
     isPdf = mime == "application/pdf"
     label =
         "Attached file "
@@ -112,7 +181,7 @@ mediaContentPart media
 
 mkOpenAICompletion :: OpenAICompletionConfig -> (LlmCompletion -> IO (LlmResponse, [LlmToolCall]))
 mkOpenAICompletion config completion = do
-    let payload = buildPayload completion
+    let payload = buildOpenAIPayload config.cfgModelName config.cfgModelFlavor (isJust config.cfgOnTextDelta) completion
 
     result <- case config.cfgOnTextDelta of
         Nothing -> OpenAI.callLLMPayload config.cfgTracer config.cfgRuntime config.cfgBaseUrl payload
@@ -124,6 +193,33 @@ mkOpenAICompletion config completion = do
             case Aeson.parse OpenAI.parseLLMResponse responseValue of
                 Aeson.Error parseErr -> ioError $ userError $ "Failed to parse LLM response: " ++ parseErr
                 Aeson.Success response -> pure $ extractResponse responseValue response
+  where
+    -- Extract LlmResponse and [LlmToolCall] from parsed Response
+    extractResponse :: Aeson.Value -> OpenAI.Response -> (LlmResponse, [LlmToolCall])
+    extractResponse rawValue rsp =
+        let llmRsp =
+                LlmResponse
+                    { responseText = rsp.rspContent
+                    , responseThinking = rsp.rspReasoningContent
+                    , rawResponse = rawValue
+                    , responseTokenUsage = rsp.rspTokenUsage
+                    }
+            toolCalls = case rsp.rspToolCalls of
+                Nothing -> []
+                Just calls -> map toolCallToLlmToolCall calls
+         in (llmRsp, toolCalls)
+
+    -- Convert OpenAI OpenAIToolCall to LlmToolCall (wrapping the raw object)
+    toolCallToLlmToolCall :: OpenAI.OpenAIToolCall -> LlmToolCall
+    toolCallToLlmToolCall tc = LlmToolCall $ Aeson.Object tc.rawToolCall
+
+
+{- | The OpenAI-compatible request body for one completion: the model, the
+messages (system prompt, history, tool responses, user query) and the tools.
+@streaming@ adds the fields that ask for a streamed answer.
+-}
+buildOpenAIPayload :: Text -> OpenAI.ModelFlavor -> Bool -> LlmCompletion -> Aeson.Value
+buildOpenAIPayload modelName flavor streaming = buildPayload
   where
     -- Build the OpenAI-compatible payload from LlmCompletion
     buildPayload :: LlmCompletion -> Aeson.Value
@@ -137,20 +233,20 @@ mkOpenAICompletion config completion = do
                 Nothing -> Nothing
          in
             Aeson.object $
-                [ "model" .= config.cfgModelName
+                [ "model" .= modelName
                 , "messages" .= messages
                 ]
                     ++ ["tools" .= tools | not (null tools)]
                     ++ ["prompt_cache_key" .= key | Just key <- [promptCacheKey]]
-                    ++ flavorSpecificFields config.cfgModelFlavor
+                    ++ flavorSpecificFields flavor
                     ++ streamFields
 
     -- Usage in the last chunk is an OpenAI option that other providers may refuse.
-    streamFields = case config.cfgOnTextDelta of
-        Nothing -> []
-        Just _ ->
+    streamFields
+        | not streaming = []
+        | otherwise =
             ["stream" .= True]
-                ++ ["stream_options" .= Aeson.object ["include_usage" .= True] | config.cfgModelFlavor == OpenAI.OpenAIv1]
+                ++ ["stream_options" .= Aeson.object ["include_usage" .= True] | flavor == OpenAI.OpenAIv1]
 
     -- Convert SystemTool (which contains JSON text) to OpenAI Tool.
     -- Since OpenAI.Tool doesn't have a FromJSON instance, we parse the JSON
@@ -380,7 +476,14 @@ mkOpenAICompletion config completion = do
                     [ Aeson.object
                         [ "role" .= ("tool" :: Text)
                         , "tool_call_id" .= toolCallId
-                        , "content" .= [mediaContentPart media]
+                        , "content" .= case toolMediaContentPart media of
+                            -- Text alone goes as a plain string, which
+                            -- every OpenAI-compatible server takes.
+                            Aeson.Object part
+                                | Just (Aeson.String "text") <- KeyMap.lookup "type" part
+                                , Just (Aeson.String txt) <- KeyMap.lookup "text" part ->
+                                    Aeson.String txt
+                            part -> Aeson.toJSON [part]
                         ]
                     ]
                 MixedResponse parts ->
@@ -398,7 +501,7 @@ mkOpenAICompletion config completion = do
             [ "type" .= ("text" :: Text)
             , "text" .= txt
             ]
-    contentPartToOpenAI (MediaPart media) = mediaContentPart media
+    contentPartToOpenAI (MediaPart media) = toolMediaContentPart media
 
     -- Add flavor-specific fields to the payload
     flavorSpecificFields :: OpenAI.ModelFlavor -> [(Aeson.Key, Aeson.Value)]
@@ -417,22 +520,3 @@ mkOpenAICompletion config completion = do
         ]
     flavorSpecificFields OpenAI.OpenAIv1 =
         [] -- OpenAI uses default settings
-
-    -- Extract LlmResponse and [LlmToolCall] from parsed Response
-    extractResponse :: Aeson.Value -> OpenAI.Response -> (LlmResponse, [LlmToolCall])
-    extractResponse rawValue rsp =
-        let llmRsp =
-                LlmResponse
-                    { responseText = rsp.rspContent
-                    , responseThinking = rsp.rspReasoningContent
-                    , rawResponse = rawValue
-                    , responseTokenUsage = rsp.rspTokenUsage
-                    }
-            toolCalls = case rsp.rspToolCalls of
-                Nothing -> []
-                Just calls -> map toolCallToLlmToolCall calls
-         in (llmRsp, toolCalls)
-
-    -- Convert OpenAI OpenAIToolCall to LlmToolCall (wrapping the raw object)
-    toolCallToLlmToolCall :: OpenAI.OpenAIToolCall -> LlmToolCall
-    toolCallToLlmToolCall tc = LlmToolCall $ Aeson.Object tc.rawToolCall

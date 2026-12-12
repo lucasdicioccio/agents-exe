@@ -33,16 +33,22 @@ module System.Agents.Media.Types (
 
     -- * Content-Type Header Extraction
     extractContentType,
+
+    -- * Mostly-text bytes
+    decodeMostlyText,
 ) where
 
 import Control.Applicative ((<|>))
 import Data.Aeson (FromJSON, ToJSON, (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as ByteString
 import qualified Data.CaseInsensitive as CI
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text.Encoding
+import Data.Text.Encoding.Error (lenientDecode)
 import GHC.Generics (Generic)
 import qualified Network.HTTP.Types as HttpTypes
 
@@ -371,3 +377,26 @@ extractContentType headers = do
     parseMimeType contentTypeText
   where
     isContentTypeHeader (name, _) = CI.foldedCase name == "content-type"
+
+-------------------------------------------------------------------------------
+-- Mostly-text bytes
+-------------------------------------------------------------------------------
+
+{- | Bytes that are text with a few bad bytes, decoded leniently.
+
+Tool output is text far more often than not, and a single invalid byte
+(a multibyte character cut by @head -c@, say) must not turn it into binary.
+So: no NUL byte, and at most one byte in twenty fails to decode. Each bad
+byte becomes U+FFFD. Anything else is treated as binary and gives 'Nothing'.
+-}
+decodeMostlyText :: ByteString -> Maybe Text
+decodeMostlyText bytes
+    | Right txt <- Text.Encoding.decodeUtf8' bytes = Just txt
+    | ByteString.elem 0 bytes = Nothing
+    | replaced * 20 <= ByteString.length bytes = Just lenient
+    | otherwise = Nothing
+  where
+    lenient = Text.Encoding.decodeUtf8With lenientDecode bytes
+    -- Replacement characters in the lenient decode. Any U+FFFD the input
+    -- already held counts too, which only errs towards binary.
+    replaced = Text.count "\xFFFD" lenient
