@@ -15,6 +15,11 @@ module AgentsServer.Log (
     logLine,
     hostTraceLogger,
     requestLogger,
+
+    -- * @session.failed@
+    failureReason,
+    failureReasonLimit,
+    failureCategory,
 ) where
 
 import Control.Concurrent.MVar (newMVar, withMVar)
@@ -62,6 +67,8 @@ logLine (Logger write) kind pairs = write (("kind" .= kind) : pairs)
 hostTraceLogger :: Logger -> Tracer IO HostTrace
 hostTraceLogger logger = Tracer $ \case
     HostRunnerTrace kind sid -> logLine logger kind ["session_id" .= sid]
+    HostSessionFailed sid reason ->
+        logLine logger "session.failed" ["session_id" .= sid, "reason" .= failureReason reason, "category" .= failureCategory reason]
     HostRecoveredSessions sids -> logLine logger "sessions.recovered" ["session_ids" .= sids]
     HostResumedForReruns sids -> logLine logger "sessions.resumed_for_reruns" ["session_ids" .= sids]
     HostHelperReportDropped child parent reason -> logLine logger "sessions.helper_report_dropped" ["session_id" .= child, "parent_session_id" .= parent, "reason" .= reason]
@@ -131,6 +138,93 @@ requestLogger logger app req respond = do
             , "ms" .= (round (realToFrac (diffUTCTime end start) * 1000 :: Double) :: Int)
             ]
         respond rsp
+
+-------------------------------------------------------------------------------
+-- session.failed
+-------------------------------------------------------------------------------
+
+-- | How many characters of a failure reason a log line keeps.
+failureReasonLimit :: Int
+failureReasonLimit = 4096
+
+{- | A failure reason (a session's @status_detail@) as logged: secrets
+scrubbed, then cut to 'failureReasonLimit' characters.
+
+The detail is usually an exception shown whole. http-client already
+prints an @Authorization@ header as @<REDACTED>@; this also blanks the
+value of any other credential header written as a Haskell pair
+(@("x-api-key","…")@) and any @Bearer@ token, in case some other layer
+put one in the text.
+-}
+failureReason :: Text -> Text
+failureReason = bound . redactBearer . redactHeaders
+  where
+    bound t
+        | Text.length t <= failureReasonLimit = t
+        | otherwise =
+            Text.take failureReasonLimit t
+                <> "… (truncated, "
+                <> Text.pack (show (Text.length t - failureReasonLimit))
+                <> " more characters)"
+
+-- | Blank the value of credential headers shown as @("name","value")@.
+redactHeaders :: Text -> Text
+redactHeaders = go
+  where
+    go s = case Text.breakOn "(\"" s of
+        (pre, rest)
+            | Text.null rest -> pre
+            | otherwise ->
+                let after = Text.drop 2 rest
+                    (name, r1) = Text.breakOn "\"" after
+                 in if Text.toLower name `elem` secretHeaders && "\",\"" `Text.isPrefixOf` r1
+                        then
+                            let (_, r2) = Text.breakOn "\")" (Text.drop 3 r1)
+                             in pre <> "(\"" <> name <> "\",\"<REDACTED>" <> go r2
+                        else pre <> "(\"" <> go after
+    secretHeaders = ["authorization", "proxy-authorization", "x-api-key", "api-key", "cookie", "set-cookie"]
+
+-- | Blank the token after @Bearer @.
+redactBearer :: Text -> Text
+redactBearer t0 = foldr scrub t0 ["Bearer ", "bearer "]
+  where
+    scrub marker t = case Text.splitOn marker t of
+        [] -> t
+        first : rest -> Text.intercalate marker (first : map blank rest)
+    blank seg = "<REDACTED>" <> Text.dropWhile (\c -> not (c `elem` (" \t\r\n\"',()" :: String))) seg
+
+{- | A short, machine-readable cause for a failure reason, read off its
+text (the reason is all a @session.failed@ event carries):
+
+* @llm_connection@: the LLM endpoint could not be reached (refused,
+  unresolved, timed out connecting);
+* @llm_timeout@: it was reached but did not answer in time;
+* @llm_http_status@: it answered with an error status;
+* @llm_bad_response@: it answered something that is not a completion;
+* @llm_error@: any other failed LLM call;
+* @narrowing_lost@: a narrowed helper lost its narrowing;
+* @conflict@: another writer changed the session under the run;
+* @budget_refused@: a budget refusal (these normally pause rather than fail);
+* @cancelled@: the run was cancelled (these normally stop rather than fail);
+* @tool_error@: a tool failed in a way that ended the run (a hook tool's
+  bad answer, a toolbox that could not start);
+* @other@: none of the above.
+-}
+failureCategory :: Text -> Text
+failureCategory reason
+    | reason == "narrowing_lost" = "narrowing_lost"
+    | has "ConnectionFailure" || has "ConnectionTimeout" || has "Connection refused" = "llm_connection"
+    | has "ResponseTimeout" = "llm_timeout"
+    | has "LLM API call failed: HTTP error" || has "StatusCodeException" = "llm_http_status"
+    | has "Failed to parse LLM response" || has "json decode body error" = "llm_bad_response"
+    | has "LLM API call failed" || has "LLM stream error" || has "HttpExceptionRequest" = "llm_error"
+    | has "ConcurrentModification" = "conflict"
+    | "budget_" `Text.isPrefixOf` reason || has "BudgetRefused" = "budget_refused"
+    | has "AsyncCancelled" || has "thread killed" = "cancelled"
+    | has "hook tool" || has "tool-invocation hook" || has "Toolbox:" = "tool_error"
+    | otherwise = "other"
+  where
+    has needle = needle `Text.isInfixOf` reason
 
 -- | The constructor of a trace, without its (possibly large) arguments.
 constructorName :: (Show a) => a -> Text

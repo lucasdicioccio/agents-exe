@@ -36,12 +36,12 @@ import qualified Network.Socket as NS
 import qualified Network.Socket.ByteString as NSB
 import qualified Network.Wai as Wai
 import Network.Wai.Handler.Warp (testWithApplication)
-import Prod.Tracer (silent)
+import Prod.Tracer (Tracer, silent)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getPermissions, setOwnerExecutable, setPermissions)
 import System.FilePath ((</>))
 import System.Environment (lookupEnv, setEnv)
 import System.Exit (ExitCode (..), exitFailure, exitSuccess)
-import System.IO (hPutStrLn, stderr)
+import System.IO (IOMode (..), hPutStrLn, stderr, withFile)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Process (exitImmediately)
 import System.Timeout (timeout)
@@ -51,7 +51,7 @@ import Test.Tasty.Runners (parseOptions, tryIngredients)
 
 import AgentsServer.Api
 import AgentsServer.Auth (authTokensFromList, authenticate, bearerToken, loadAuthTokens, tokenDigest)
-import AgentsServer.Log (silentLogger)
+import AgentsServer.Log (failureCategory, failureReason, failureReasonLimit, hostTraceLogger, newHandleLogger, silentLogger)
 import AgentsServer.Server (ServerOptions (..), agentsServerOptions, runServer)
 import MarkdownTests (markdownTests)
 import Control.Exception (IOException, SomeException, finally, try)
@@ -156,6 +156,8 @@ tests =
         , testCase "template agents: annotated values are proposed, a one-of list is enforced on create" templateProposedTest
         , testCase "named sessions: only the owner renames, never a session token, never an archive" renameAuthTest
         , testCase "GET .../tools: an agent's and a session's tools now, activation, MCP list changes" toolListTest
+        , testCase "session.failed logs a bounded, redacted reason and a category; successes log as before" failureReasonLogTest
+        , testCase "failure reasons: credentials blanked, long ones cut, causes classified" failureReasonUnitTest
         , markdownTests
         ]
 
@@ -2285,7 +2287,11 @@ caller keeps: running it twice on the same directory restarts the server
 over the same sessions.
 -}
 withServerConfigIn :: FilePath -> Maybe AuthTokens -> String -> (HostConfig -> HostConfig) -> (ServerEnv -> ServerEnv) -> (Srv -> IO a) -> IO a
-withServerConfigIn dir auth extraConfig adjust adjustEnv k = do
+withServerConfigIn = withServerConfigTracedIn silent
+
+-- | 'withServerConfigIn' with the host's traces sent to a tracer.
+withServerConfigTracedIn :: Tracer IO HostTrace -> FilePath -> Maybe AuthTokens -> String -> (HostConfig -> HostConfig) -> (ServerEnv -> ServerEnv) -> (Srv -> IO a) -> IO a
+withServerConfigTracedIn tracer dir auth extraConfig adjust adjustEnv k = do
     let agentFile = dir </> "agent.json"
         keysFile = dir </> "keys.json"
     extra <- either fail pure (Aeson.eitherDecodeStrict (Char8.pack extraConfig))
@@ -2298,7 +2304,7 @@ withServerConfigIn dir auth extraConfig adjust adjustEnv k = do
         writeFile keysFile "{}"
     let cfg = adjust (defaultHostConfig [agentFile] (Just keysFile) (dir </> "agents.db"))
     manager <- Http.newManager Http.defaultManagerSettings{Http.managerResponseTimeout = Http.responseTimeoutMicro 30_000_000}
-    withHost cfg silent $ \host ->
+    withHost cfg tracer $ \host ->
         withSessionRunner host $ \runner -> do
             env0 <- newServerEnv host runner auth
             let env = adjustEnv env0{envKeepAlive = 300_000}
@@ -2485,6 +2491,77 @@ arrayField name v = case field name v of
 
 encode :: Text -> Text
 encode = Text.decodeUtf8 . urlEncode True . Text.encodeUtf8
+
+-------------------------------------------------------------------------------
+-- session.failed in the logs
+-------------------------------------------------------------------------------
+
+{- | A run against an LLM endpoint that refuses connections logs
+@session.failed@ with a reason naming the connection failure, its
+category, and no API key; a run that succeeds logs its events with only
+@ts@, @kind@ and @session_id@, as before.
+-}
+failureReasonLogTest :: Assertion
+failureReasonLogTest = withSystemTempDirectory "agents-server-failreason" $ \dir -> do
+    let keys = dir </> "secret-keys.json"
+        logPath = dir </> "server.log"
+        secret = "sk-test-secret-0123456789"
+    writeFile keys ("{\"keys\": [{\"id\": \"none\", \"value\": \"" <> secret <> "\"}]}")
+    -- A port nothing listens on: the connection is refused.
+    closedPort <- getFreePort
+    createDirectoryIfMissing True (dir </> "failing")
+    createDirectoryIfMissing True (dir </> "working")
+    withFile logPath WriteMode $ \h -> do
+        logger <- newHandleLogger h
+        let extra = "{\"modelUrl\": \"http://127.0.0.1:" <> show closedPort <> "/v1\"}"
+            refused c = c{hcCompletion = Nothing, hcApiKeysFile = Just keys}
+        withServerConfigTracedIn (hostTraceLogger logger) (dir </> "failing") Nothing extra refused id $ \srv -> do
+            (created, view) <- call srv "POST" "/v1/sessions?wait=true" (Just (createBody []))
+            (created, field "status" view) @?= (201, "failed")
+        withServerConfigTracedIn (hostTraceLogger logger) (dir </> "working") Nothing "{}" (\c -> c{hcCompletion = Just (const mockCompletion)}) id $ \srv -> do
+            (created, view) <- call srv "POST" "/v1/sessions?wait=true" (Just (createBody []))
+            (created, field "status" view) @?= (201, "idle")
+    raw <- ByteString.readFile logPath
+    let entries = [v | l <- Char8.lines raw, Just v <- [Aeson.decodeStrict l]]
+        ofKind k = filter (\v -> field "kind" v == Aeson.String k) entries
+    assertBool ("no API key in the logs: " <> Char8.unpack raw) (not (Char8.pack secret `ByteString.isInfixOf` raw))
+    case ofKind "session.failed" of
+        [failed] -> do
+            let reason = textField "reason" failed
+            assertBool ("a reason naming the connection failure, got " <> show reason) ("ConnectionFailure" `Text.isInfixOf` reason)
+            field "category" failed @?= "llm_connection"
+            assertBool "a session id" (textField "session_id" failed /= "")
+        other -> assertFailure ("expected one session.failed line, got " <> show other)
+    -- The successful run's events are logged as they always were.
+    let runEvents = ofKind "run.started" <> ofKind "run.stopped" <> ofKind "session.updated"
+    assertBool "the runs' events were logged" (not (null runEvents))
+    forM_ runEvents $ \v -> case v of
+        Aeson.Object o -> List.sort (map Key.toText (KeyMap.keys o)) @?= ["kind", "session_id", "ts"]
+        _ -> assertFailure "an object"
+
+failureReasonUnitTest :: Assertion
+failureReasonUnitTest = do
+    let shown = "HttpExceptionRequest Request { requestHeaders = [(\"Authorization\",\"<REDACTED>\"),(\"X-Api-Key\",\"k-123\"),(\"Accept\",\"*/*\")] } (ConnectionFailure Network.Socket.connect: does not exist (Connection refused))"
+        scrubbed = failureReason shown
+    assertBool ("x-api-key blanked: " <> show scrubbed) (not ("k-123" `Text.isInfixOf` scrubbed))
+    assertBool ("other headers kept: " <> show scrubbed) ("(\"Accept\",\"*/*\")" `Text.isInfixOf` scrubbed)
+    assertBool ("the cause kept: " <> show scrubbed) ("ConnectionFailure" `Text.isInfixOf` scrubbed)
+    failureReason "sent Bearer abc.def-123, refused" @?= "sent Bearer <REDACTED>, refused"
+    let long = Text.replicate (failureReasonLimit + 10) "x"
+        cut = failureReason long
+    assertBool "cut near the limit" (Text.length cut < failureReasonLimit + 60)
+    assertBool ("says how much was cut: " <> show (Text.takeEnd 40 cut)) ("10 more characters" `Text.isInfixOf` cut)
+    failureReason "short" @?= "short"
+    map
+        failureCategory
+        [ shown
+        , "user error (LLM API call failed: HTTP error: Status {statusCode = 500, statusMessage = \"Internal Server Error\"})"
+        , "user error (Failed to parse LLM response: key not found)"
+        , "narrowing_lost"
+        , "user error (hook tool must return a text or JSON response)"
+        , "something else"
+        ]
+        @?= ["llm_connection", "llm_http_status", "llm_bad_response", "narrowing_lost", "tool_error", "other"]
 
 -------------------------------------------------------------------------------
 -- --socket
