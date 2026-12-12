@@ -94,6 +94,10 @@ module System.Agents.Host.Runner (
     recoverSessionSandbox,
     sandboxIdleTick,
 
+    -- * Tool lists ("System.Agents.Host.ToolList")
+    SessionToolSetup (..),
+    sessionToolSetup,
+
     -- * Deletion
     DeleteMode (..),
     DeletionPlan (..),
@@ -4239,3 +4243,66 @@ withSandboxOf runner sid k =
         Just _ -> case runner.srHost.hostSandbox of
             Nothing -> pure (Left (SandboxUnavailable "sandbox_failed" "this host has no session sandbox backend"))
             Just mgr -> k mgr
+
+-------------------------------------------------------------------------------
+-- Tool lists
+-------------------------------------------------------------------------------
+
+{- | What a session's tool list is made of, read now
+("System.Agents.Host.ToolList" turns it into the list): the node its agent
+is built from, the tools the session adds on top of the node's (in
+'newAgent''s order), the session as stored, and its parameter values over
+the node's.
+-}
+data SessionToolSetup = SessionToolSetup
+    { stsNode :: OSAgentNode
+    , stsSessionTools :: [ToolRegistration]
+    , stsSession :: Session
+    , stsMeta :: SessionMeta
+    , stsParams :: Params
+    , stsLive :: Bool
+    -- ^ Whether this process holds the session's built agent now.
+    }
+
+{- | 'SessionToolSetup' for one session. Takes no lock and builds no agent:
+an idle session that is not in memory is read from its stored metadata,
+as 'sessionAgent' would rebuild it (its non-secret narrowing, its declared
+tools, its persisted parameter values).
+-}
+sessionToolSetup :: SessionRunner -> SessionId -> IO (Either RunnerError SessionToolSetup)
+sessionToolSetup runner sid =
+    getSession runner sid >>= \case
+        Nothing -> pure (Left (UnknownSession sid))
+        Just (sess, meta) -> do
+            mLive <- lookupLive runner sid
+            liveNode <- case mLive of
+                Nothing -> pure Nothing
+                Just live -> do
+                    hasAgent <- isJust <$> readTVarIO live.lsAgent
+                    if hasAgent then readTVarIO live.lsNode else pure Nothing
+            eNode <- case liveNode of
+                Just node -> pure (Right node)
+                Nothing ->
+                    agentNodeFor runner meta >>= \case
+                        Left err -> pure (Left err)
+                        Right declared -> Right <$> narrowedNode declared (maybe [] ((.snHere) . persistedNarrowing) meta.smHelperCall)
+            case eNode of
+                Left err -> pure (Left err)
+                Right node -> do
+                    nodeParams <- readTVarIO node.osNodeParams
+                    liveParams <- maybe (pure Map.empty) (readTVarIO . (.lsParams)) mLive
+                    let persisted = Map.map (\v -> ParamValue v False) meta.smParams
+                        params = liveParams `Map.union` persisted `Map.union` nodeParams
+                        declared =
+                            map (registerDeclaredTool sessionToolboxName) meta.smTools
+                                <> [Helpers.messageParentTool | meta.smRelation == Just RelationDetached]
+                    pure $
+                        Right
+                            SessionToolSetup
+                                { stsNode = node
+                                , stsSessionTools = declared
+                                , stsSession = sess
+                                , stsMeta = meta
+                                , stsParams = params
+                                , stsLive = isJust liveNode
+                                }

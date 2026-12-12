@@ -74,6 +74,13 @@ type AgentsAPI =
                                 :> Put '[JSON] AgentBody
                             :<|> Summary "Delete a stored agent"
                                 :> Delete '[JSON] DeletedBody
+                            :<|> Summary "The agent's tools now"
+                                :> Description
+                                    "Every tool a new session of this agent can call, read at the time of the request: \
+                                    \its source, argument schema and flags, and each MCP server's tool list as the \
+                                    \server last gave it."
+                                :> "tools"
+                                :> Get '[JSON] ToolListBody
                        )
            )
 
@@ -150,6 +157,13 @@ type SessionsAPI =
                             :<|> Summary "The deferred calls this session waits on"
                                 :> "pending"
                                 :> Get '[JSON] PendingBody
+                            :<|> Summary "The session's tools now"
+                                :> Description
+                                    "What the session's agent can call at the time of the request: the agent's tools, \
+                                    \the ones the session declared, `active` as its activated toolgroups leave them, and \
+                                    \arguments its parameters bind hidden again. Works on a session that is not running."
+                                :> "tools"
+                                :> Get '[JSON] ToolListBody
                             :<|> Summary "Send mail to this session"
                                 :> Description
                                     "Generalizes the interrupt on POST .../messages (G6): any MailBody \

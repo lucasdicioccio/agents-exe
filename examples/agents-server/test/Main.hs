@@ -154,6 +154,7 @@ tests =
         , testCase "template agents: parameters listed, required on create, pinned across a restart and a fork" templateAgentTest
         , testCase "template agents: a template the operator gave every value loads as a plain agent" templateSuppliedTest
         , testCase "named sessions: only the owner renames, never a session token, never an archive" renameAuthTest
+        , testCase "GET .../tools: an agent's and a session's tools now, activation, MCP list changes" toolListTest
         , markdownTests
         ]
 
@@ -505,6 +506,139 @@ sessionToolsTest = withSystemTempDirectory "agents-server" $ \dir -> do
                     , "properties" .= Aeson.object ["ticker" .= Aeson.object ["type" .= ("string" :: Text)]]
                     , "required" .= ["ticker" :: Text]
                     ]
+            ]
+
+{- | @GET \/v1\/agents\/:slug\/tools@ and @GET \/v1\/sessions\/:id\/tools@
+list the tools as they are at the time of the call. The agent has a
+declared tool (always given, deferred) and an MCP server whose tools are in
+an on-demand toolgroup: for the agent, and for a session that has not
+activated it, they are listed but not active; once a run calls
+@meta_activate_tool@, the session's list has them active, and the agent's
+still does not. A session's own declared tools are in its list only. When
+the server announces a tool list change, the server's @listed@ follows it
+and the tool it added shows as @not_registered@, with a new fingerprint.
+-}
+toolListTest :: Assertion
+toolListTest = withSystemTempDirectory "mcp-tools" $ \dir -> do
+    let script = dir </> "mcp-stub.sh"
+        trigger = dir </> "changed"
+    writeFile script $
+        unlines
+            [ "#!/bin/bash"
+            , "trigger=\"$1\""
+            , "( while [ ! -f \"$trigger\" ]; do sleep 0.05; done; printf '{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\\n' ) &"
+            , "while IFS= read -r line; do"
+            , "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\" *: *\"\\{0,1\\}\\([0-9]*\\).*/\\1/p')"
+            , "  case \"$line\" in"
+            , "    *initialize*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"stub\",\"version\":\"0\"}}}\\n' \"$id\";;"
+            , "    *tools/list*)"
+            , "      if [ -f \"$trigger\" ]; then extra=',{\"name\":\"pong\",\"description\":\"q\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}'; else extra=''; fi"
+            , "      printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"p\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"host\":{\"type\":\"string\",\"description\":\"where\"}}}}%s]}}\\n' \"$id\" \"$extra\";;"
+            , "  esac"
+            , "done"
+            ]
+    perms <- getPermissions script
+    setPermissions script (setOwnerExecutable True perms)
+    let mcp =
+            Aeson.object
+                [ "tag" .= ("McpSimpleBinary" :: Text)
+                , "contents"
+                    .= Aeson.object
+                        [ "name" .= ("stub" :: Text)
+                        , "executable" .= script
+                        , "args" .= [trigger]
+                        , "Activation" .= Aeson.object ["tag" .= ("on-demand" :: Text), "toolgroup" .= ("net" :: Text)]
+                        ]
+                ]
+        config = case Aeson.decodeStrict (Char8.pack declaredWeather) of
+            Just (Aeson.Object o) -> Char8.unpack (LByteString.toStrict (Aeson.encode (Aeson.Object (KeyMap.insert "mcpServers" (Aeson.toJSON [mcp]) o))))
+            _ -> declaredWeather
+        named n v = [t | t <- arrayField "tools" v, textField "name" t == n]
+        one n v = case named n v of
+            [t] -> pure t
+            other -> assertFailure ("expected one tool " <> Text.unpack n <> ", got " <> show other <> " in " <> show v)
+        activate =
+            LlmToolCall $
+                Aeson.object
+                    [ "id" .= ("call_a" :: Text)
+                    , "type" .= ("function" :: Text)
+                    , "function" .= Aeson.object ["name" .= ("meta_activate_tool" :: Text), "arguments" .= ("{\"toolgroup\":\"net\"}" :: Text)]
+                    ]
+    withServer config (firstThen [activate]) $ \srv -> do
+        (status, agent) <- call srv "GET" "/v1/agents/server-test/tools" Nothing
+        status @?= 200
+        field "agent" agent @?= "server-test"
+        field "session_id" agent @?= Aeson.Null
+        weather <- one "get_weather" agent
+        field "source" weather @?= Aeson.object ["kind" .= ("declared" :: Text), "name" .= ("client" :: Text)]
+        (field "active" weather, field "deferred" weather) @?= (Aeson.Bool True, Aeson.Bool True)
+        field "type" (field "city" (field "properties" (field "parameters" weather))) @?= "string"
+        ping <- one "mcp_stub_ping" agent
+        field "source" ping @?= Aeson.object ["kind" .= ("mcp" :: Text), "name" .= ("stub" :: Text)]
+        field "active" ping @?= Aeson.Bool False
+        field "activation" ping @?= Aeson.object ["tag" .= ("on-demand" :: Text), "toolgroup" .= ("net" :: Text)]
+        activateTool <- one "meta_activate_tool" agent
+        field "source" activateTool @?= Aeson.object ["kind" .= ("meta" :: Text), "name" .= ("activate" :: Text)]
+        case arrayField "mcp_servers" agent of
+            [server] -> do
+                (field "name" server, field "runs" server, field "running" server) @?= ("stub", "host", Aeson.Bool True)
+                (field "listed" server, field "not_registered" server) @?= (Aeson.toJSON ["mcp_stub_ping" :: Text], Aeson.toJSON ([] :: [Text]))
+            other -> assertFailure ("expected one MCP server, got " <> show other)
+        (_, again) <- call srv "GET" "/v1/agents/server-test/tools" Nothing
+        field "fingerprint" again @?= field "fingerprint" agent
+
+        (unknown, err) <- call srv "GET" "/v1/agents/nobody/tools" Nothing
+        (unknown, field "error" err) @?= (404, "unknown_agent")
+        (noSession, err2) <- call srv "GET" "/v1/sessions/00000000-0000-0000-0000-000000000001/tools" Nothing
+        (noSession, field "error" err2) @?= (404, "unknown_session")
+
+        -- A session with a tool of its own: listed for it, not for the agent.
+        (created, view) <- call srv "POST" "/v1/sessions" (Just (createBody [("run", "none")] `withFields` ["tools" .= [stock]]))
+        created @?= 201
+        let sid = textField "session_id" view
+        (_, fresh) <- call srv "GET" ("/v1/sessions/" <> sid <> "/tools") Nothing
+        field "session_id" fresh @?= Aeson.String sid
+        stockEntry <- one "lookup_stock" fresh
+        (field "source" stockEntry, field "deferred" stockEntry) @?= (Aeson.object ["kind" .= ("session" :: Text), "name" .= Aeson.Null], Aeson.Bool True)
+        named "lookup_stock" agent @?= []
+        freshPing <- one "mcp_stub_ping" fresh
+        field "active" freshPing @?= Aeson.Bool False
+
+        -- A run activates the toolgroup: the session's list follows, the agent's does not.
+        (resumed, _) <- call srv "POST" ("/v1/sessions/" <> sid <> "/resume") Nothing
+        assertBool ("resume answers 200 or 202, got " <> show resumed) (resumed `elem` [200, 202])
+        _ <- awaitStatus srv sid "idle"
+        (_, activated) <- call srv "GET" ("/v1/sessions/" <> sid <> "/tools") Nothing
+        afterPing <- one "mcp_stub_ping" activated
+        field "active" afterPing @?= Aeson.Bool True
+        _ <- one "meta_deactivate_tool" activated
+        (_, agentAfter) <- call srv "GET" "/v1/agents/server-test/tools" Nothing
+        agentPing <- one "mcp_stub_ping" agentAfter
+        field "active" agentPing @?= Aeson.Bool False
+
+        -- The server announces a change: what it lists follows, the agent keeps its tools.
+        writeFile trigger ""
+        let awaitListed :: Int -> IO Aeson.Value
+            awaitListed n = do
+                (_, v) <- call srv "GET" "/v1/agents/server-test/tools" Nothing
+                case arrayField "mcp_servers" v of
+                    [server] | Aeson.toJSON ["mcp_stub_ping" :: Text, "mcp_stub_pong"] == field "listed" server -> pure v
+                    _ | n <= 0 -> assertFailure ("the MCP server's new list never showed: " <> show v)
+                    _ -> threadDelay 50_000 >> awaitListed (n - 1)
+        changed <- awaitListed 200
+        case arrayField "mcp_servers" changed of
+            [server] -> (field "not_registered" server, field "no_longer_listed" server) @?= (Aeson.toJSON ["mcp_stub_pong" :: Text], Aeson.toJSON ([] :: [Text]))
+            other -> assertFailure ("expected one MCP server, got " <> show other)
+        named "mcp_stub_pong" changed @?= []
+        assertBool "a change gives a new fingerprint" (field "fingerprint" changed /= field "fingerprint" agent)
+  where
+    withFields (Aeson.Object a) extra = Aeson.Object (KeyMap.union (KeyMap.fromList extra) a)
+    withFields v _ = v
+    stock =
+        Aeson.object
+            [ "name" .= ("lookup_stock" :: Text)
+            , "description" .= ("Latest price of a stock" :: Text)
+            , "inputSchema" .= Aeson.object ["type" .= ("object" :: Text), "properties" .= Aeson.object ["ticker" .= Aeson.object ["type" .= ("string" :: Text)]]]
             ]
 
 -- | Poll a session until it has this status (10 s at most), and answer its view.
@@ -1765,6 +1899,7 @@ openApiTest = do
                 , "/mcp"
                 , "/v1/agents"
                 , "/v1/agents/{slug}"
+                , "/v1/agents/{slug}/tools"
                 , "/v1/continuations/{token}"
                 , "/v1/events"
                 , "/v1/sessions"
@@ -1784,6 +1919,7 @@ openApiTest = do
                 , "/v1/sessions/{id}/pending"
                 , "/v1/sessions/{id}/resume"
                 , "/v1/sessions/{id}/token"
+                , "/v1/sessions/{id}/tools"
                 ]
         -- Every body field the handlers read is documented.
         let bodyProps name = case field "properties" (field name (field "schemas" (field "components" doc))) of
@@ -1878,6 +2014,11 @@ uiPageTest = do
             , "b.className = 'badge'"
             , -- archives: listed by relation, shown read-only, forked to undo
               "relation=archive&parent="
+            , -- the tools panel: its header button, both routes, and the polling
+              "id='tools'"
+            , "showTools"
+            , "'/tools'"
+            , "liveTools.fingerprint"
             , "id='history'"
             , "'history (' + archives.length + ')'"
             , "session.continuedFrom"

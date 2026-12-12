@@ -53,6 +53,7 @@ import System.Agents.AgentStore (HelperError (..))
 import System.Agents.Host (AgentEditError (..), Host (..), deleteStoredAgent, formatHelperError, hostAllAgents, putStoredAgentWithFiles)
 import System.Agents.Host.Runner hiding (getAgent, listAgents)
 import qualified System.Agents.Host.Runner as Runner
+import System.Agents.Host.ToolList (agentToolList, sessionToolList)
 import System.Agents.Protocol (
     ContinueParams (..),
     runModeFromText,
@@ -257,6 +258,7 @@ routeAuthenticated :: ServerEnv -> Request -> Caller -> [Text] -> IO Response
 routeAuthenticated env req caller path = case (requestMethod req, path) of
     ("GET", ["v1", "agents"]) -> listAgents env
     ("GET", ["v1", "agents", slug]) -> getAgentH env slug
+    ("GET", ["v1", "agents", slug, "tools"]) -> agentToolsH env slug
     ("PUT", ["v1", "agents", slug]) -> requireAdmin env caller >>= \by -> putAgentH env req by slug
     ("DELETE", ["v1", "agents", slug]) -> requireAdmin env caller >> deleteAgentH env slug
     ("POST", ["v1", "sessions"]) -> createH env req caller
@@ -271,6 +273,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
     ("POST", ["v1", "sessions", sid, "cancel-attached"]) -> withSession sid (cancelAttachedH env)
     ("POST", ["v1", "sessions", sid, "pause"]) -> withSession sid (pauseH env)
     ("GET", ["v1", "sessions", sid, "pending"]) -> withSession sid (pendingH env)
+    ("GET", ["v1", "sessions", sid, "tools"]) -> withSession sid (sessionToolsH env)
     ("POST", ["v1", "sessions", sid, "mail"]) -> withSession sid (mailPostH env req caller)
     ("GET", ["v1", "sessions", sid, "mail"]) -> withSession sid (mailListH env req)
     ("DELETE", ["v1", "sessions", sid, "mail"]) -> withSession sid (mailDropH env caller Nothing)
@@ -303,10 +306,11 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
         ["openapi.json"] -> True
         ["v1", "agents"] -> True
         ["v1", "agents", _] -> True
+        ["v1", "agents", _, "tools"] -> True
         ["v1", "sessions"] -> True
         ["v1", "sessions", _, "name"] -> True
         ["v1", "sessions", _] -> True
-        ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "budget-decision", "events", "params", "token", "sandbox"]
+        ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "budget-decision", "events", "params", "token", "sandbox", "tools"]
         ["v1", "sessions", _, "sandbox", action] -> action `elem` ["stop", "snapshot", "recover"]
         ["v1", "sessions", _, "mail", _] -> True
         ["v1", "events"] -> True
@@ -489,6 +493,24 @@ getAgentH env slug =
     Runner.getAgent env.envRunner slug >>= \case
         Nothing -> throwIO $ fromRunnerError (UnknownAgent slug)
         Just descriptor -> pure $ json status200 descriptor
+
+{- | @GET \/v1\/agents\/:slug\/tools@: the agent's tools as a new session
+of it would get them, read now ("System.Agents.Host.ToolList").
+-}
+agentToolsH :: ServerEnv -> Text -> IO Response
+agentToolsH env slug =
+    agentToolList env.envHost slug >>= \case
+        Nothing -> throwIO $ fromRunnerError (UnknownAgent slug)
+        Just tools -> pure $ json status200 tools
+
+{- | @GET \/v1\/sessions\/:id\/tools@: the session's tools now, whether or
+not it runs ("System.Agents.Host.ToolList").
+-}
+sessionToolsH :: ServerEnv -> SessionId -> IO Response
+sessionToolsH env sid =
+    sessionToolList env.envHost env.envRunner sid >>= \case
+        Left err -> throwIO $ fromRunnerError err
+        Right tools -> pure $ json status200 tools
 
 {- | Store an agent. The body is the @contents@ of an agent file; its slug
 is the one in the path. A @files@ object next to the configuration's fields

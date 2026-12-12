@@ -42,6 +42,7 @@ module AgentsServer.Types (
     ContinueBody (..),
     BudgetDecisionBody (..),
     RawJson (..),
+    ToolListBody (..),
 
     -- * Encoding shared by the two
     bodyOptions,
@@ -894,3 +895,50 @@ instance Aeson.FromJSON DeletedBody where
 
 instance ToSchema DeletedBody where
     declareNamedSchema = genericDeclareNamedSchema (bodySchemaOptions 2)
+
+{- | @GET \/v1\/agents\/:slug\/tools@ and @GET \/v1\/sessions\/:id\/tools@:
+the tools an agent or a session can call now. The answer is the library's
+'System.Agents.Host.ToolList.ToolList'; this type documents it.
+-}
+data ToolListBody = ToolListBody
+    { tlbAgent :: Text
+    , tlbSessionId :: Maybe SessionId
+    , tlbAt :: UTCTime
+    , tlbLive :: Bool
+    , tlbSandbox :: Maybe Text
+    , tlbTools :: [RawJson]
+    , tlbMcpServers :: [RawJson]
+    , tlbFingerprint :: Text
+    }
+    deriving (Show, Eq, Generic)
+
+instance Aeson.ToJSON ToolListBody where
+    toJSON = Aeson.genericToJSON (bodyOptions 3)
+
+instance Aeson.FromJSON ToolListBody where
+    parseJSON = Aeson.genericParseJSON (bodyOptions 3)
+
+instance ToSchema ToolListBody where
+    declareNamedSchema p =
+        withFieldDocs
+            [ ("agent", says "The agent's slug.")
+            , ("session_id", says "The session, for a session's list; null for an agent's.")
+            , ("at", says "When the list was read.")
+            , ("live", says "Whether this process holds the session's built agent now; otherwise the list is what its next run builds. False for an agent.")
+            , ("sandbox", says "The image of the agent's session sandbox, if it has one.")
+            , ( "tools"
+              , says
+                    "Every tool, meta tools first: {name, description, source: {kind, name}, parameters (JSON Schema), \
+                    \activation, active, isolated, run_as, budgeted, resources, background, deferred}. `active` is false \
+                    \for a tool of an on-demand toolgroup the session has not activated. `source.kind` is one of bash, mcp, \
+                    \openapi, postgrest, helper, builtin, lua, skill, declared, session or meta."
+              )
+            , ( "mcp_servers"
+              , says
+                    "Each MCP server: {name, runs (host or sandbox), running, listed, not_registered, no_longer_listed}. \
+                    \`listed` is the server's tool list as it last gave it (it follows tools/list_changed); the agent keeps \
+                    \the tools registered when it was loaded, and the two other lists say how they differ."
+              )
+            , ("fingerprint", says "Changes when anything but `at` changes: poll and compare to redraw only on a change.")
+            ]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 3) p
