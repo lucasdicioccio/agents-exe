@@ -43,6 +43,13 @@ module System.Agents.FileLoader.Template (
     TemplateProbe (..),
     probeTemplate,
 
+    -- * Proposed values
+    Proposal (..),
+    proposalKindOneOf,
+    proposalKindProposed,
+    templateProposals,
+    annotationSlices,
+
     -- * File names
     templateExtension,
     isTemplateFile,
@@ -65,8 +72,10 @@ import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath (dropExtension, takeExtension, (</>))
 import Text.Megaparsec (errorBundlePretty)
 
+import qualified Data.Vector as Vector
 import qualified Tramaj.Analysis as Tramaj
-import Tramaj.Ast (Program)
+import Tramaj.Ast (Expr (..), Program (..), Stmt (..))
+import qualified Tramaj.Ast as Tramaj.Ast
 import qualified Tramaj.Eval as Tramaj
 import qualified Tramaj.Parser as Tramaj
 
@@ -415,12 +424,14 @@ none that is missing (load it as usual), else what a caller has to supply.
 
 The parameters are every @$ctx.NAME@ the program reads ('Tramaj.contextReads',
 which over-reports a read in a branch that never runs), less those in
-'teParams'. To learn the agent's slug and the parameters' declarations, the
-template is evaluated with a placeholder for each missing value: an empty
-string, else @0@, @false@, @[]@, @{}@, @null@. When none of them evaluates
-to an agent, the first one's error is the answer. The declarations are
-checked as 'evalAgentTemplate' checks them, so a read of an undeclared,
-non-process or secret parameter is refused here too.
+'teParams'. Their proposed values come from the template's annotations
+('templateProposals'). To learn the agent's slug and the parameters'
+declarations, the template is evaluated with a placeholder for each missing
+value: its first proposed value when it has one, else an empty string, else
+@0@, @false@, @[]@, @{}@, @null@. When none of them evaluates to an agent,
+the first one's error is the answer. The declarations are checked as
+'evalAgentTemplate' checks them, so a read of an undeclared, non-process or
+secret parameter is refused here too.
 -}
 probeTemplate :: TemplateEnv -> Text -> Either TemplateError (Maybe TemplateProbe)
 probeTemplate env src = do
@@ -428,25 +439,34 @@ probeTemplate env src = do
     let reads' = Tramaj.contextReads prog
         names = List.nub [name | (name : _) <- Set.toList reads']
         missing = [n | n <- names, not (Map.member n env.teParams)]
+        proposals = templateProposals env prog missing
     if Set.member [] reads'
         then Left TemplateReadsWholeContext
         else
             if null missing
                 then Right Nothing
-                else Just <$> withPlaceholders missing placeholders Nothing
+                else Just <$> withPlaceholders proposals missing placeholders Nothing
   where
     placeholders = [Aeson.String "", Aeson.Number 0, Aeson.Bool False, Aeson.Array mempty, Aeson.Object mempty, Aeson.Null]
-    withPlaceholders _ [] firstError = Left (fromMaybe (TemplateNotAnAgent "no placeholder value evaluates") firstError)
-    withPlaceholders missing (p : ps) firstError =
-        let filled = Map.union env.teParams (Map.fromList [(n, ProcessValue p False) | n <- missing])
+    withPlaceholders _ _ [] firstError = Left (fromMaybe (TemplateNotAnAgent "no placeholder value evaluates") firstError)
+    withPlaceholders proposals missing (p : ps) firstError =
+        let valueFor n = case Map.lookup n proposals of
+                Just (Proposal (v : _) _) -> v
+                _ -> p
+            filled = Map.union env.teParams (Map.fromList [(n, ProcessValue (valueFor n) False) | n <- missing])
          in case evalAgentTemplate env{teParams = filled} src of
-                Right (_, AgentDescription agent) -> Right (TemplateProbe agent (describe agent missing))
-                Left err -> withPlaceholders missing ps (maybe (Just err) Just firstError)
-    describe :: Agent -> [ParamName] -> [TemplateParam]
-    describe agent missing =
+                Right (_, AgentDescription agent) -> Right (TemplateProbe agent (describe proposals agent missing))
+                Left err -> withPlaceholders proposals missing ps (maybe (Just err) Just firstError)
+    describe :: Map ParamName Proposal -> Agent -> [ParamName] -> [TemplateParam]
+    describe proposals agent missing =
         let declared = [d | d <- fromMaybe [] agent.parameters, d.paramName `elem` missing]
             undeclared = [n | n <- missing, n `notElem` map (.paramName) declared]
-         in map fromDecl declared <> [TemplateParam n Nothing Nothing [] | n <- undeclared]
+         in map (withProposal proposals . fromDecl) declared
+                <> [withProposal proposals (TemplateParam n Nothing Nothing [] False) | n <- undeclared]
+    withProposal :: Map ParamName Proposal -> TemplateParam -> TemplateParam
+    withProposal proposals tp = case Map.lookup tp.tpName proposals of
+        Nothing -> tp
+        Just pr -> tp{tpProposed = pr.prValues, tpClosed = pr.prClosed}
     fromDecl :: ParameterDecl -> TemplateParam
     fromDecl d =
         TemplateParam
@@ -456,4 +476,132 @@ probeTemplate env src = do
                 Just (Given t) -> Just (Aeson.String t)
                 _ -> Nothing
             , tpProposed = []
+            , tpClosed = False
             }
+
+-------------------------------------------------------------------------------
+-- Proposed values
+-------------------------------------------------------------------------------
+
+{- | The values a template proposes for one of its parameters, from its
+annotations: tramaj constraints in agents-exe's vocabulary, emitted with
+@!@ over the parameter and a list of values.
+
+> !constraint("one-of", $ctx.model, ["gpt-4o-mini", "gpt-4o"])   -- closed
+> !constraint("proposed", $ctx.model, ["gpt-4o-mini", "gpt-4o"]) -- open
+
+@one-of@ says the value must be one of the list; @proposed@ only suggests
+them, and any other value is accepted. Concrete evaluation (what loading a
+template does) discards every @!@ statement, so annotations change nothing
+for a template that is given its values.
+-}
+data Proposal = Proposal
+    { prValues :: [Aeson.Value]
+    -- ^ In the order the template lists them, without repeats.
+    , prClosed :: Bool
+    -- ^ Only these values are accepted (@one-of@).
+    }
+    deriving (Show, Eq)
+
+-- | The constraint names of an annotation: @one-of@ and @proposed@.
+proposalKindOneOf, proposalKindProposed :: Text
+proposalKindOneOf = "one-of"
+proposalKindProposed = "proposed"
+
+{- | The proposed values of the given parameters (the ones nobody supplied),
+by name; a parameter without an annotation is not in the map.
+
+The template is evaluated symbolically: each of its 'annotationSlices'
+(one @!@ statement and the bindings it needs, not the template's root), in
+tramaj's symbolic mode, with 'teParams' as given and each missing parameter seeded as the
+symbol @#ctx.NAME@. An annotation is a @one-of@ or @proposed@ constraint
+whose first argument is that symbol (read with @$ctx.NAME@ or
+@?ctx.NAME@) and whose second is an array. Other constraints are not
+agents-exe's and are left alone. An annotation whose slice cannot be
+evaluated (one that needs a missing value to be concrete, say) proposes
+nothing.
+
+A parameter with several annotations gets the values of all of them; it is
+closed when one of them is @one-of@, and then only the @one-of@ values
+count. An empty list proposes nothing.
+-}
+templateProposals :: TemplateEnv -> Program -> [ParamName] -> Map ParamName Proposal
+templateProposals env prog missing =
+    merge
+        [ a
+        | Right envelope <- map (Tramaj.runProgram Tramaj.Symbolic env.teLibraries ctx) (annotationSlices prog)
+        , a <- annotations envelope
+        ]
+  where
+    ctx =
+        Aeson.Object $
+            Aeson.KeyMap.fromList $
+                [(Aeson.Key.fromText k, v.pvRawValue) | (k, v) <- Map.toList env.teParams, k `notElem` missing]
+                    <> [(Aeson.Key.fromText n, symbolFor n) | n <- missing]
+    symbolFor n = Aeson.object ["$sym" Aeson..= ("#ctx." <> n), "path" Aeson..= ([] :: [Text])]
+    symbols = Map.fromList [("#ctx." <> n, n) | n <- missing]
+    annotations :: Aeson.Value -> [(ParamName, Bool, [Aeson.Value])]
+    annotations envelope = case envelope of
+        Aeson.Object o
+            | Just (Aeson.Array cs) <- Aeson.KeyMap.lookup "constraints" o ->
+                [a | Just a <- map annotation (Vector.toList cs)]
+        _ -> []
+    annotation :: Aeson.Value -> Maybe (ParamName, Bool, [Aeson.Value])
+    annotation (Aeson.Object c) = do
+        Aeson.String kind <- Aeson.KeyMap.lookup "name" c
+        closed <-
+            if kind == proposalKindOneOf
+                then Just True
+                else if kind == proposalKindProposed then Just False else Nothing
+        Aeson.Array args <- Aeson.KeyMap.lookup "arguments" c
+        [Aeson.Object sym, Aeson.Array values] <- Just (Vector.toList args)
+        Aeson.String sid <- Aeson.KeyMap.lookup "$sym" sym
+        Aeson.Array path <- Aeson.KeyMap.lookup "path" sym
+        name <- if null path then Map.lookup sid symbols else Nothing
+        pure (name, closed, Vector.toList values)
+    annotation _ = Nothing
+    merge :: [(ParamName, Bool, [Aeson.Value])] -> Map ParamName Proposal
+    merge anns =
+        Map.fromList
+            [ (n, Proposal (List.nub (concat [vs | (_, _, vs) <- counted])) closed)
+            | n <- List.nub [n' | (n', _, vs) <- anns, not (null vs)]
+            , let mine = [a | a@(n', _, _) <- anns, n' == n]
+                  closed = or [c | (_, c, _) <- mine]
+                  counted = if closed then [a | a@(_, True, _) <- mine] else mine
+            ]
+
+{- | The parts of a template its annotations need, one per @!@ statement:
+the statements up to it, reduced to it and, going backwards from it, the
+bindings it reads (a binding read only by the template's root, by another
+annotation or by nothing is left out), over a @null@ root. A name counts as
+read wherever it appears, under a lambda that rebinds it too, so a slice
+may keep a binding it does not need, never drop one it does. Type
+declarations are dropped and an annotated binding becomes a plain one.
+
+Evaluating slices instead of the program is what lets the annotations be
+read while a missing parameter is a symbol: the agent itself (a
+@lookup($models, $ctx.model)@, an interpolation, a @branch@) usually needs a
+concrete value, and the annotations do not. One slice per annotation, so
+that one that cannot be evaluated symbolically costs only itself.
+-}
+annotationSlices :: Program -> [Program]
+annotationSlices prog =
+    [ ExpressionProgram (Tramaj.Ast.stmts (slice (take (i + 1) statements)) NullLit)
+    | (i, SEmit _) <- zip [0 ..] statements
+    ]
+  where
+    (statements, _root) = Tramaj.Ast.unlets (Tramaj.Ast.programRoot prog)
+    -- The last statement is the annotation. foldr walks from it, so that a
+    -- binding is seen after every statement that may read it.
+    slice stmts' = fst (foldr step ([], Set.empty) (zip (replicate (length stmts' - 1) False <> [True]) stmts'))
+    step (isTarget, stmt) (acc, needed) = case stmt of
+        SEmit e | isTarget -> (SEmit e : acc, needed <> namesIn e)
+        SLet n e
+            | Set.member n needed -> (SLet n e : acc, Set.delete n needed <> namesIn e)
+        SAnnotate n _ e
+            | Set.member n needed -> (SLet n e : acc, Set.delete n needed <> namesIn e)
+        _ -> (acc, needed)
+    namesIn :: Expr -> Set.Set Text
+    namesIn = Tramaj.everywhere $ \case
+        Path n _ -> Set.singleton n
+        _ -> Set.empty

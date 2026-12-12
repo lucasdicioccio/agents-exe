@@ -23,6 +23,8 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty
 import Test.Tasty.HUnit
+import qualified Tramaj.Ast as TramajAst
+import qualified Tramaj.Parser as Tramaj
 
 import System.Agents.Base (
     Agent (..),
@@ -59,6 +61,7 @@ tests =
         , libraryDirectoryTests
         , fileLoaderTests
         , probeTests
+        , proposalTests
         ]
 
 -------------------------------------------------------------------------------
@@ -432,10 +435,164 @@ probeTests =
                             ]
                         )
             case probeTemplate defaultTemplateEnv src of
-                Right (Just p) -> p.tprParams @?= [TemplateParam "model" (Just "the model") (Just (Aeson.String "qwen")) []]
+                Right (Just p) -> p.tprParams @?= [TemplateParam "model" (Just "the model") (Just (Aeson.String "qwen")) [] False]
                 other -> assertFailure ("expected the model, got " <> either renderTemplateError (show . fmap (.tprParams)) other)
         , testCase "a read of an undeclared parameter is still refused" $
             expectError
                 (\case TemplateUndeclaredParams ["model"] -> True; _ -> False)
                 (probeTemplate defaultTemplateEnv (agentSource [] (Text.unlines ["  modelName: $ctx.model,", "  systemPrompt: [\"hello\"]"])))
+        ]
+
+-------------------------------------------------------------------------------
+-- Proposed values (serve mode, feature 3a82744f)
+-------------------------------------------------------------------------------
+
+-- | A model picker: a table of models, the names as a closed list, and the
+-- agent built from the chosen row. The row lookup needs a concrete name, so
+-- no generic placeholder ("" and the rest) evaluates this template.
+modelPicker :: Text
+modelPicker =
+    Text.unlines
+        [ "@a=import(\"agents\", {}).vals"
+        , "@models=["
+        , "  {name: \"gpt-4o-mini\", url: \"https://api.openai.com/v1\", key: \"openai\"},"
+        , "  {name: \"qwen3:8b\", url: \"http://localhost:11434/v1\", key: \"local\"}]"
+        , "!constraint(\"one-of\", $ctx.model, map($models, (m) => $m.name))"
+        , "!constraint(\"proposed\", ?ctx.tone, [\"terse\", \"friendly\"])"
+        , "@model=fold(filter($models, (m) => eq($m.name, $ctx.model)), null, (acc, m) => $m)"
+        , "$a.agent({"
+        , "  slug: \"picker\","
+        , "  apiKeyId: $model.key,"
+        , "  flavor: \"OpenAIv1\","
+        , "  modelUrl: $model.url,"
+        , "  modelName: $model.name,"
+        , "  announce: \"a model picker\","
+        , "  systemPrompt: [\"Be `$ctx.tone`.\"],"
+        , "  parameters: [{name: \"model\", description: \"the model\"}, {name: \"tone\"}]"
+        , "})"
+        ]
+
+proposalOf :: TemplateEnv -> Text -> [Text] -> Map.Map Text Proposal
+proposalOf env src missing = case Tramaj.parseProgram src of
+    Right prog -> templateProposals env prog missing
+    Left e -> error (show e)
+
+-- | A slice's bindings, and how many annotations it has.
+sliceShape :: TramajAst.Program -> ([Text], Int)
+sliceShape prog = ([n | TramajAst.SLet n _ <- stmts'], length [() | TramajAst.SEmit _ <- stmts'])
+  where
+    (stmts', _) = TramajAst.unlets (TramajAst.programRoot prog)
+
+proposalTests :: TestTree
+proposalTests =
+    testGroup
+        "proposed values from a template's annotations"
+        [ testCase "one-of is closed, proposed is open, $ctx and ?ctx alike" $
+            proposalOf defaultTemplateEnv modelPicker ["model", "tone"]
+                @?= Map.fromList
+                    [ ("model", Proposal [Aeson.String "gpt-4o-mini", Aeson.String "qwen3:8b"] True)
+                    , ("tone", Proposal [Aeson.String "terse", Aeson.String "friendly"] False)
+                    ]
+        , testCase "the probe lists them and evaluates with the first proposed value" $
+            case probeTemplate defaultTemplateEnv modelPicker of
+                Right (Just p) -> do
+                    p.tprAgent.slug @?= "picker"
+                    p.tprAgent.modelName @?= "gpt-4o-mini"
+                    p.tprParams
+                        @?= [ TemplateParam "model" (Just "the model") Nothing [Aeson.String "gpt-4o-mini", Aeson.String "qwen3:8b"] True
+                            , TemplateParam "tone" Nothing Nothing [Aeson.String "terse", Aeson.String "friendly"] False
+                            ]
+                other -> assertFailure ("expected two parameters, got " <> either renderTemplateError (show . fmap (.tprParams)) other)
+        , testCase "without the annotation no placeholder evaluates the picker" $
+            expectError
+                (const True)
+                (probeTemplate defaultTemplateEnv (Text.replace "!constraint(\"one-of\"" "!constraint(\"not-ours\"" modelPicker))
+        , testCase "a supplied parameter is not asked for and proposes nothing" $
+            case probeTemplate (envWith [("model", "qwen3:8b")]) modelPicker of
+                Right (Just p) -> do
+                    p.tprAgent.modelUrl @?= "http://localhost:11434/v1"
+                    map (.tpName) p.tprParams @?= ["tone"]
+                other -> assertFailure ("expected tone only, got " <> either renderTemplateError (show . fmap (.tprParams)) other)
+        , testCase "concrete evaluation ignores the annotations" $
+            case evalAgentTemplate (envWith [("model", "qwen3:8b"), ("tone", "dry")]) modelPicker of
+                Right (_, AgentDescription agent) -> agent.modelName @?= "qwen3:8b"
+                Left e -> assertFailure (renderTemplateError e)
+        , testCase "other constraint kinds, shapes and symbols are not proposals" $
+            proposalOf
+                defaultTemplateEnv
+                ( Text.unlines
+                    [ "!constraint(\"gte\", $ctx.n, 1)"
+                    , "!constraint(\"one-of\", $ctx.n.field, [\"a\"])"
+                    , "!constraint(\"one-of\", \"n\", [\"a\"])"
+                    , "!constraint(\"one-of\", $ctx.n)"
+                    , "null"
+                    ]
+                )
+                ["n"]
+                @?= Map.empty
+        , testCase "a list computed from an operator's value" $
+            proposalOf
+                (envWith [("region", "eu")])
+                ( Text.unlines
+                    [ "@zones={eu: [\"eu-1\", \"eu-2\"], us: [\"us-1\"]}"
+                    , "!constraint(\"proposed\", $ctx.zone, lookup($zones, $ctx.region, []))"
+                    , "null"
+                    ]
+                )
+                ["zone"]
+                @?= Map.fromList [("zone", Proposal [Aeson.String "eu-1", Aeson.String "eu-2"] False)]
+        , testCase "several annotations add up; one-of wins over proposed" $
+            proposalOf
+                defaultTemplateEnv
+                ( Text.unlines
+                    [ "!constraint(\"proposed\", $ctx.m, [\"a\", \"z\"])"
+                    , "!constraint(\"one-of\", $ctx.m, [\"a\", \"b\"])"
+                    , "!constraint(\"one-of\", $ctx.m, [\"b\", \"c\"])"
+                    , "!constraint(\"proposed\", $ctx.o, [1, 2])"
+                    , "!constraint(\"proposed\", $ctx.o, [2, 3])"
+                    , "null"
+                    ]
+                )
+                ["m", "o"]
+                @?= Map.fromList
+                    [ ("m", Proposal (map Aeson.String ["a", "b", "c"]) True)
+                    , ("o", Proposal (map (Aeson.Number . fromInteger) [1, 2, 3]) False)
+                    ]
+        , testCase "an annotation that needs a missing value concrete, or an empty list, proposes nothing" $
+            proposalOf
+                defaultTemplateEnv
+                ( Text.unlines
+                    [ "!constraint(\"proposed\", $ctx.zone, map($ctx.regions, (r) => \"`$r`-1\"))"
+                    , "!constraint(\"proposed\", $ctx.size, [])"
+                    , "null"
+                    ]
+                )
+                ["zone", "regions", "size"]
+                @?= Map.empty
+        , testCase "an annotation that fails costs only itself" $
+            proposalOf
+                defaultTemplateEnv
+                ( Text.unlines
+                    [ "!constraint(\"proposed\", $ctx.zone, map($ctx.regions, (r) => \"`$r`-1\"))"
+                    , "!constraint(\"one-of\", $ctx.size, [\"s\", \"m\"])"
+                    , "null"
+                    ]
+                )
+                ["zone", "regions", "size"]
+                @?= Map.fromList [("size", Proposal (map Aeson.String ["s", "m"]) True)]
+        , testCase "a slice keeps its annotation and what it reads, not the root" $ do
+            let src =
+                    Text.unlines
+                        [ "@unused=lookup({}, $ctx.model, null).name"
+                        , "@names=[\"a\", \"b\"]"
+                        , "@more=$names"
+                        , "!constraint(\"one-of\", $ctx.model, $more)"
+                        , "@sizes=[\"s\"]"
+                        , "!constraint(\"one-of\", $ctx.size, $sizes)"
+                        , "@late=$ctx.model.missing"
+                        , "$late"
+                        ]
+            case Tramaj.parseProgram src of
+                Left e -> assertFailure (show e)
+                Right prog -> map sliceShape (annotationSlices prog) @?= [(["names", "more"], 1), (["sizes"], 1)]
         ]

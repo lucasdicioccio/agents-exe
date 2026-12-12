@@ -146,6 +146,8 @@ import qualified Data.Sequence as Seq
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEnc
+import qualified Data.ByteString.Lazy as LByteString
 import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Prod.Tracer (contramap, runTracer)
 import System.Timeout (timeout)
@@ -1606,6 +1608,28 @@ checkTemplateValues ta values
     unknown = [n | n <- Map.keys values, n `notElem` names]
     missing = [n | n <- names, not (Map.member n values)]
 
+{- | A new session's values for a template's closed parameters (a @one-of@
+annotation, 'tpClosed') must be among the proposed ones. Checked when a
+session is created only: a session keeps the values it was created with
+when the template's list changes later.
+-}
+checkClosedTemplateValues :: SessionRunner -> Text -> Map ParamName Aeson.Value -> Either RunnerError ()
+checkClosedTemplateValues runner slug values = case lookupTemplateAgent runner.srHost slug of
+    Nothing -> Right ()
+    Just ta -> case [p | p <- ta.taParams, p.tpClosed, Just v <- [Map.lookup p.tpName values], v `notElem` p.tpProposed] of
+        [] -> Right ()
+        bad ->
+            Left $
+                TemplateFailed $
+                    Text.intercalate
+                        "; "
+                        [ "the value of " <> p.tpName <> " must be one of: " <> Text.intercalate ", " (map shown p.tpProposed)
+                        | p <- bad
+                        ]
+  where
+    shown (Aeson.String t) = t
+    shown v = TextEnc.decodeUtf8 (LByteString.toStrict (Aeson.encode v))
+
 {- | The root agent of a stored session, by slug: a template agent with the
 values pinned on the session ('smTemplateParams'), any other agent from the
 host's registry.
@@ -2625,7 +2649,7 @@ without all of them (@template_params_required@).
 -}
 createSessionWithTemplate :: SessionRunner -> Maybe SessionId -> Maybe Text -> Text -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> SessionSecurity -> [Base.DeclaredToolSpec] -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
 createSessionWithTemplate runner parent owner slug message mode supplied security tools templateValues =
-    rootNodeFor runner slug templateValues >>= \case
+    either (pure . Left) (const (rootNodeFor runner slug templateValues)) (checkClosedTemplateValues runner slug templateValues) >>= \case
         Left err -> pure $ Left err
         Right node ->
             sessionToolClashes node tools >>= \case

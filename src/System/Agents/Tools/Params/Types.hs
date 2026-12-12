@@ -152,7 +152,10 @@ The description and the default come from the parameter's declaration in
 the agent's @parameters@, when the template could be evaluated without its
 value; a default is offered only when it is a literal (@{"given": ...}@).
 
-'tpProposed' is the place for values to choose from; nothing fills it yet.
+'tpProposed' are values to choose from, from the template's annotations
+(@!constraint("one-of", $ctx.NAME, [...])@ or @"proposed"@, see
+'System.Agents.FileLoader.Template.templateProposals'); 'tpClosed' says
+that no other value is accepted.
 -}
 data TemplateParam = TemplateParam
     { tpName :: ParamName
@@ -160,7 +163,9 @@ data TemplateParam = TemplateParam
     , tpDefault :: Maybe Aeson.Value
     -- ^ A value to pre-fill the form with.
     , tpProposed :: [Aeson.Value]
-    -- ^ Values to propose; empty for now.
+    -- ^ Values to propose, in the template's order.
+    , tpClosed :: Bool
+    -- ^ Only a value of 'tpProposed' is accepted (a @one-of@ annotation).
     }
     deriving (Show, Eq, Generic)
 
@@ -170,6 +175,7 @@ instance Aeson.ToJSON TemplateParam where
             [ "name" Aeson..= tpName p
             , "required" Aeson..= True
             , "proposed" Aeson..= tpProposed p
+            , "closed" Aeson..= tpClosed p
             ]
                 ++ maybe [] (\d -> ["description" Aeson..= d]) (tpDescription p)
                 ++ maybe [] (\d -> ["default" Aeson..= d]) (tpDefault p)
@@ -181,3 +187,4 @@ instance Aeson.FromJSON TemplateParam where
             <*> o Aeson..:? "description"
             <*> o Aeson..:? "default"
             <*> (maybe [] id <$> o Aeson..:? "proposed")
+            <*> (maybe False id <$> o Aeson..:? "closed")
