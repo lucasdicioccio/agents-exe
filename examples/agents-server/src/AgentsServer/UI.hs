@@ -15,6 +15,7 @@ module AgentsServer.UI (
     uiPage,
     uiEnabled,
     markdownSource,
+    templateHintSource,
     faviconPng,
 ) where
 
@@ -1124,6 +1125,7 @@ jsSource =
         , "  const a = agentInfo[slug];"
         , "  return (a && a.template_parameters) || [];"
         , "}"
+        , templateHintSource
         , "function showTemplateForm() {"
         , "  const old = $('#tform');"
         , "  if (old) old.remove();"
@@ -1137,7 +1139,7 @@ jsSource =
         , "  h.textContent = $('#agent').value + ' needs these values to start';"
         , "  const hint = document.createElement('div');"
         , "  hint.className = 'hint';"
-        , "  hint.textContent = 'They are sent with the first message and kept with the chat: start a new chat to use other values. Tick JSON to give a number, a list or an object.';"
+        , "  hint.textContent = templateFormHint(ps);"
         , "  f.append(h, hint);"
         , "  ps.forEach((p, k) => {"
         , "    const field = document.createElement('div');"
@@ -1759,6 +1761,26 @@ toolsSource =
         , "$('#tools').onclick = () => (viewing === 'tools' ? closeTools() : showTools());"
         , "// A new chat's list follows the agent chosen in the sidebar."
         , "$('#agent').addEventListener('change', () => { if (viewing === 'tools' && !sid) showTools(); });"
+        ]
+
+{- | The line under the New-chat template form's title. The JSON tick is only
+of use where a value can be typed: when every parameter is a closed select
+(a @one-of@ list, no \"Other…\"), the line says the values are restricted
+instead. Part of 'jsSource'; exported so the tests can run it.
+-}
+templateHintSource :: Text
+templateHintSource =
+    Text.unlines
+        [ "// A closed select: a proposed list with no 'Other…' (the template's one-of)."
+        , "function templateParamClosed(p) {"
+        , "  return !!p.closed && Array.isArray(p.proposed) && p.proposed.length > 0;"
+        , "}"
+        , "function templateFormHint(ps) {"
+        , "  const kept = 'They are sent with the first message and kept with the chat: start a new chat to use other values.';"
+        , "  if (ps.length && ps.every(templateParamClosed))"
+        , "    return kept + ' Each value is one of the listed choices.';"
+        , "  return kept + ' Tick JSON to give a number, a list or an object.';"
+        , "}"
         ]
 
 {- | How an agent's reply is drawn: markdown to DOM nodes, never to markup.

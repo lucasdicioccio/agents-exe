@@ -54,6 +54,7 @@ import AgentsServer.Auth (authTokensFromList, authenticate, bearerToken, loadAut
 import AgentsServer.Log (silentLogger)
 import AgentsServer.Server (ServerOptions (..), agentsServerOptions, runServer)
 import MarkdownTests (markdownTests)
+import TemplateFormTests (templateFormTests)
 import Control.Exception (IOException, SomeException, finally, try)
 import qualified Options.Applicative as Options
 import qualified System.Agents.Tools.ScriptRuntime as ScriptRuntime
@@ -157,6 +158,7 @@ tests =
         , testCase "named sessions: only the owner renames, never a session token, never an archive" renameAuthTest
         , testCase "GET .../tools: an agent's and a session's tools now, activation, MCP list changes" toolListTest
         , markdownTests
+        , templateFormTests
         ]
 
 -------------------------------------------------------------------------------
