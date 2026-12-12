@@ -335,6 +335,64 @@ curl -s localhost:8080/v1/sessions -H 'content-type: application/json' -d '{
 * If the agent later gains a tool with the same name (its file changed,
   `PUT /v1/agents`), the agent's tool wins and the session's is left out.
 
+### The tools now
+
+`GET /v1/agents/:slug/tools` lists the tools a new session of an agent can
+call, and `GET /v1/sessions/:id/tools` those of one session, read at the
+time of the request (the session need not be running). The chat page's
+**tools** header button shows the same list, for the open session or, on
+New chat, for the agent chosen in the sidebar; it reads it again every 5
+seconds while it is open.
+
+```bash
+curl -s localhost:8080/v1/sessions/$SID/tools | jq '.tools[] | {name, source, active}'
+```
+
+```json
+{
+  "agent": "weather", "session_id": "…", "at": "…", "live": true, "sandbox": null,
+  "tools": [
+    {"name": "mcp_net_ping", "description": "…", "source": {"kind": "mcp", "name": "net"},
+     "parameters": {"type": "object", "properties": {"host": {"type": "string", "description": "…"}}, "required": ["host"]},
+     "activation": {"tag": "on-demand", "toolgroup": "net"}, "active": false,
+     "isolated": false, "run_as": null, "budgeted": false, "resources": [], "background": false, "deferred": false}
+  ],
+  "mcp_servers": [
+    {"name": "net", "runs": "host", "running": true, "listed": ["mcp_net_ping", "mcp_net_traceroute"],
+     "not_registered": ["mcp_net_traceroute"], "no_longer_listed": []}
+  ],
+  "fingerprint": "…"
+}
+```
+
+* `tools` has the meta tools (`meta_activate_tool`, …) first, then every
+  registered tool. `active` is what the model is given now: `false` for a
+  tool of an on-demand toolgroup the session has not activated (for an
+  agent: in a new session). A session's list also has its own declared
+  tools (source `session`), and hides again an argument that a
+  `whenUnbound: "expose"` binding exposes once the session's parameters
+  bind it.
+* `source.kind` is `bash` (name: the script file), `mcp` (the server),
+  `openapi`, `postgrest`, `helper` (the helper's slug), `builtin`, `lua`,
+  `skill`, `declared` (the toolbox), `session` or `meta`.
+* `isolated`: calls run outside the process (`--isolate-tools`). `run_as`:
+  a bash tool's `runtime.run_as`. `budgeted`: the agent has a `budget` and
+  buckette is on; `resources` are what the tool declares for its calls.
+  `background`: a bash tool's `process.background`. `deferred`: a declared
+  tool, always deferred.
+* `mcp_servers[].listed` is the server's tool list as it last gave it: it
+  follows `notifications/tools/list_changed` (a server that does not
+  announce changes is asked every 30 seconds). The agent keeps the tools it
+  registered when it was loaded, so a tool added since is in
+  `not_registered` (the model cannot call it until the agent is loaded
+  again: a restart, or `PUT /v1/agents` for a stored agent), and one the
+  server dropped is in `no_longer_listed`. `running`: a host server's
+  connection is up; a `sandbox` server's (one per session) is running for
+  this session, `null` for an agent.
+* `live` (a session): this process holds the session's built agent;
+  otherwise the list is what its next run builds.
+* `fingerprint` changes when anything but `at` does: poll and compare.
+
 ---
 
 ## A first conversation
@@ -1128,6 +1186,7 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `POST /mcp` | JSON-RPC message or batch | `200` JSON-RPC answer, or `202` | see [MCP over HTTP](#mcp-over-http) |
 | `GET /v1/agents` | | `200 [{slug, description, model, system_prompt, tools, parameters, helpers, source, template_parameters?, …}]` | |
 | `GET /v1/agents/:slug` | | `200` agent (same shape) | 404 `unknown_agent` |
+| `GET /v1/agents/:slug/tools` | | `200` tool list, see [The tools now](#the-tools-now) | 404 `unknown_agent` |
 | `PUT /v1/agents/:slug` | agent configuration | `201` (new) or `200` agent | 403 `agent_edits_disabled` / `forbidden`, 400 `agent_uses_files` / `agent_invalid_paths` / `unknown_helper` / `helper_cycle` / `agent_failed_to_load` / `bad_request`, 409 `agent_defined_by_file` |
 | `DELETE /v1/agents/:slug` | | `200 {deleted}` | 403, 404 `unknown_agent`, 409 `agent_defined_by_file` / `agent_in_use` |
 | `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?, name?, template_params?}` | `201` session (with `session_token` once, when asked), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent), 400 `bad_request`, 422 `invalid_name`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
@@ -1148,6 +1207,7 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `POST /v1/sessions/:id/fork` | `{at_turn?, agent?, params?}` | `201` new session, with a `Location` header | 404 `unknown_session` / `unknown_turn` / `unknown_agent`, 422 `tool_name_clash`, see [Parameters](#parameters) |
 | `PUT /v1/sessions/:id/params` | `{params}` | `200` session | 404, 409 `run_in_progress`, 422/403 as in [Parameters](#parameters); `message`-scope names are `422 invalid_params` |
 | `GET /v1/sessions/:id/pending` | | `200 {calls}` | 404 |
+| `GET /v1/sessions/:id/tools` | | `200` tool list, see [The tools now](#the-tools-now) | 404 `unknown_session` / `unknown_agent` |
 | `GET /v1/sessions/:id/events?after=` | | `200 text/event-stream` | 404 |
 | `GET /v1/events?scope=&after=` | | `200 text/event-stream` | 403 `forbidden` (`scope=all` without authentication off or an admin owner) |
 | `POST /v1/continuations/:token?wait=&timeout=` | `{result, resume?, params?}` | `202` or `200` session | 404 `unknown_token`, 409 `token_already_completed`, 409 `conflict`, see [Parameters](#parameters) |

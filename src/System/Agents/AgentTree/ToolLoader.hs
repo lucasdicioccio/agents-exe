@@ -171,12 +171,14 @@ loadAgentTools ::
     TVar [ToolRegistration] ->
     -- | Where to add the actions that stop what the toolboxes started (MCP servers)
     TVar [IO ()] ->
+    -- | Where to add the MCP servers started, to read what they list later
+    TVar [McpToolbox.Toolbox] ->
     {- | Returns the agent's resolved parameters (for the node's params TVar),
     the toolbox-level bindings with @whenUnbound: "expose"@ (§7, for the
     node's expose-bindings TVar) alongside any loading errors.
     -}
     IO (Params, [Bindings.Binding], [LoadingError])
-loadAgentTools tracer baseDir apiKeysFile sessionStore processParams agent toolsTVar releaseTVar = do
+loadAgentTools tracer baseDir apiKeysFile sessionStore processParams agent toolsTVar releaseTVar serversTVar = do
     let decls = fromMaybe [] agent.parameters
     (resolvedParams, missingRequired) <- ParamsResolve.resolveProcessParameters apiKeysFile processParams decls
     let paramError =
@@ -185,7 +187,7 @@ loadAgentTools tracer baseDir apiKeysFile sessionStore processParams agent tools
             | not (null missingRequired)
             ]
     (bashErr, bashExpose) <- loadBashTools tracer resolvedParams agent toolsTVar
-    mcpErr <- loadMcpServers tracer resolvedParams agent toolsTVar releaseTVar
+    mcpErr <- loadMcpServers tracer resolvedParams agent toolsTVar releaseTVar serversTVar
     (openApiErr, openApiExpose) <- loadOpenAPIToolboxes tracer baseDir apiKeysFile resolvedParams agent toolsTVar
     (postgrestErr, postgrestExpose) <- loadPostgRESToolboxes tracer baseDir apiKeysFile resolvedParams agent toolsTVar
     builtinErr <- loadBuiltinToolboxes tracer sessionStore agent toolsTVar
@@ -413,14 +415,15 @@ loadMcpServers ::
     Agent ->
     TVar [ToolRegistration] ->
     TVar [IO ()] ->
+    TVar [McpToolbox.Toolbox] ->
     IO (Maybe LoadingError)
-loadMcpServers tracer resolvedParams agent toolsTVar releaseTVar = do
+loadMcpServers tracer resolvedParams agent toolsTVar releaseTVar serversTVar = do
     let servers = fromMaybe [] (mcpServers agent)
 
     if null servers
         then pure Nothing
         else do
-            errors <- mapM (loadMcpServer (contramap McpToolboxTrace tracer) resolvedParams agent toolsTVar releaseTVar) servers
+            errors <- mapM (loadMcpServer (contramap McpToolboxTrace tracer) resolvedParams agent toolsTVar releaseTVar serversTVar) servers
             pure $ collectFirstError errors
 
 {- | Load a single MCP server and register its tools.
@@ -432,9 +435,10 @@ loadMcpServer ::
     Agent ->
     TVar [ToolRegistration] ->
     TVar [IO ()] ->
+    TVar [McpToolbox.Toolbox] ->
     McpServerDescription ->
     IO (Maybe LoadingError)
-loadMcpServer tracer resolvedParams agent toolsTVar releaseTVar (McpSimpleBinary config) =
+loadMcpServer tracer resolvedParams agent toolsTVar releaseTVar serversTVar (McpSimpleBinary config) =
     case resolveMcpEnv resolvedParams (fromMaybe Map.empty config.env) of
         Left msg -> pure $ Just $ McpLoadingError (Text.unpack config.name ++ ": " ++ Text.unpack msg)
         -- @todos/session-sandbox.md@ §9.2: where the server runs
@@ -442,8 +446,8 @@ loadMcpServer tracer resolvedParams agent toolsTVar releaseTVar (McpSimpleBinary
             (Nothing, Just RunsSandbox) ->
                 pure $ Just $ McpLoadingError (Text.unpack config.name ++ ": runs: \"sandbox\" needs a sessionSandbox on the agent")
             (Just spec, runs)
-                | runs /= Just RunsHost -> startSessionMcpServer tracer toolsTVar spec config extraEnv
-            _ -> startMcpServer tracer toolsTVar releaseTVar config extraEnv
+                | runs /= Just RunsHost -> startSessionMcpServer tracer toolsTVar serversTVar spec config extraEnv
+            _ -> startMcpServer tracer toolsTVar releaseTVar serversTVar config extraEnv
 
 {- | A server that runs per session inside its sandbox (§9.2): its tools are
 listed from a probe instance of the agent's image now, and each call goes
@@ -452,11 +456,12 @@ to the session's own server, started at its first call.
 startSessionMcpServer ::
     Tracer IO McpToolbox.Trace ->
     TVar [ToolRegistration] ->
+    TVar [McpToolbox.Toolbox] ->
     SandboxSpec ->
     McpSimpleBinaryConfiguration ->
     [(String, String)] ->
     IO (Maybe LoadingError)
-startSessionMcpServer tracer toolsTVar spec config extraEnv = do
+startSessionMcpServer tracer toolsTVar serversTVar spec config extraEnv = do
     let entry = SessionMcp.McpServerEntry config.name config.executable (map Text.unpack config.args) extraEnv
     listed <- SessionMcp.probeMcpTools tracer spec entry
     case listed of
@@ -477,7 +482,9 @@ startSessionMcpServer tracer toolsTVar spec config extraEnv = do
                         , McpToolbox.sessionResolver = Just (\hook sid -> SessionMcp.sessionMcpToolbox tracer hook sid entry)
                         }
                 (errs, regs) = partitionEithers (map (ToolReg.registerMcpToolInLLM box) tools)
-            atomically $ modifyTVar' toolsTVar (\existing -> existing ++ regs)
+            atomically $ do
+                modifyTVar' toolsTVar (\existing -> existing ++ regs)
+                modifyTVar' serversTVar (++ [box])
             pure $ case errs of
                 (e : _) -> Just $ McpLoadingError e
                 [] -> Nothing
@@ -509,10 +516,11 @@ startMcpServer ::
     Tracer IO McpToolbox.Trace ->
     TVar [ToolRegistration] ->
     TVar [IO ()] ->
+    TVar [McpToolbox.Toolbox] ->
     McpSimpleBinaryConfiguration ->
     [(String, String)] ->
     IO (Maybe LoadingError)
-startMcpServer tracer toolsTVar releaseTVar config extraEnv = do
+startMcpServer tracer toolsTVar releaseTVar serversTVar config extraEnv = do
     let baseProc = System.Process.proc config.executable (map Text.unpack config.args)
     -- The inherited environment, with the configured variables added on top.
     -- Only set when there is something to add, so the default is unchanged.
@@ -551,8 +559,11 @@ startMcpServer tracer toolsTVar releaseTVar config extraEnv = do
                     let registrations = map (ToolReg.registerMcpToolInLLM toolbox) tools
                     let (errs, regs) = partitionEithers registrations
 
-                    -- Add successful registrations to the tools TVar
-                    atomically $ modifyTVar' toolsTVar (\existing -> existing ++ regs)
+                    -- Add successful registrations to the tools TVar, and the
+                    -- server to the node's list, so what it lists later can be read
+                    atomically $ do
+                        modifyTVar' toolsTVar (\existing -> existing ++ regs)
+                        modifyTVar' serversTVar (++ [toolbox])
 
                     -- Return first error if any registration failed
                     pure $ case errs of

@@ -25,7 +25,7 @@ import System.Process (readProcessWithExitCode)
 import Test.Tasty
 import Test.Tasty.HUnit
 
-import AgentsServer.UI (markdownSource)
+import AgentsServer.UI (markdownSource, uiPage)
 
 markdownTests :: TestTree
 markdownTests =
@@ -34,7 +34,25 @@ markdownTests =
         [ testCase "replies render as markdown, and only as safe markup" renderTest
         , testCase "the renderer never sets innerHTML" $
             assertBool "no innerHTML in the renderer" (not ("innerHTML" `Text.isInfixOf` markdownSource))
+        , testCase "the page's script parses" scriptParsesTest
         ]
+
+{- | The page's script, all its parts together, is valid JavaScript: a name
+declared twice at the top level (two parts each declaring it) is a
+SyntaxError that stops the whole page, which only a parse catches.
+-}
+scriptParsesTest :: Assertion
+scriptParsesTest =
+    findExecutable "node" >>= \case
+        Nothing -> hPutStrLn stderr "node is not on the PATH: the page's script not checked"
+        Just node -> withSystemTempDirectory "page" $ \dir -> do
+            let script = dir </> "page.js"
+                (_, afterOpen) = Text.breakOn "<script>" uiPage
+                body = fst (Text.breakOn "</script>" (Text.drop (Text.length "<script>") afterOpen))
+            assertBool "the page has a script" (not (Text.null body))
+            ByteString.writeFile script (Text.encodeUtf8 body)
+            (code, _, err) <- readProcessWithExitCode node ["--check", script] ""
+            assertEqual ("node parses the page's script: " <> err) ExitSuccess code
 
 renderTest :: Assertion
 renderTest =

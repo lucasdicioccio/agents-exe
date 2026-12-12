@@ -105,6 +105,7 @@ import qualified System.FilePath as FilePath
 
 -- Import ToolLoader qualified to avoid name collisions with LoadingError
 import qualified System.Agents.AgentTree.ToolLoader as ToolLoader
+import qualified System.Agents.Tools.McpToolbox as McpToolbox
 import System.Agents.AgentTree.Trace
 import System.Agents.Session.Types (CallMode (..), HelperReportMode (..))
 import qualified System.Agents.Tools.Bindings as Bindings
@@ -251,6 +252,13 @@ data OSAgentNode = OSAgentNode
     , osNodeRelease :: TVar [IO ()]
     {- ^ Actions that stop what loading this node's toolboxes started (MCP
     server processes). Run once by 'releaseAgentNode'.
+    -}
+    , osNodeMcpServers :: TVar [McpToolbox.Toolbox]
+    {- ^ The MCP servers this node's toolboxes started, in load order. Their
+    'McpToolbox.toolsList' is what each server listed last (it follows
+    @notifications/tools/list_changed@ and polling), while 'osNodeTools'
+    keeps the tools registered at load: read both to see how they differ
+    ("System.Agents.Host.ToolList").
     -}
     }
 
@@ -726,6 +734,7 @@ createSingleAgent _props _graph registry (_agentSlug, node) = do
     paramsTVar <- newTVarIO Map.empty
     exposeBindingsTVar <- newTVarIO []
     releaseTVar <- newTVarIO []
+    mcpServersTVar <- newTVarIO []
 
     -- Create node
     let osNode =
@@ -738,6 +747,7 @@ createSingleAgent _props _graph registry (_agentSlug, node) = do
                 , osNodeParams = paramsTVar
                 , osNodeExposeBindings = exposeBindingsTVar
                 , osNodeRelease = releaseTVar
+                , osNodeMcpServers = mcpServersTVar
                 }
 
     pure $ Right osNode
@@ -793,6 +803,7 @@ loadAgentToolboxes props nodeMap (nodeSlug, node) =
                     agent
                     (osNodeTools osNode)
                     (osNodeRelease osNode)
+                    (osNodeMcpServers osNode)
             atomically $ writeTVar (osNodeParams osNode) resolvedParams
             -- Agent-level bindings (§8.1, Phase 6): applied after every
             -- toolbox has registered its tools, since @tool@ here matches

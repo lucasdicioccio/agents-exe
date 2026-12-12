@@ -14,6 +14,9 @@ module System.Agents.Combinators.ProgressiveDisclosure (
 
     -- * Progressive Disclosure
     agentEvaluateActiveTools,
+    Disclosure (..),
+    discloseTools,
+    visibleTools,
 
     -- * Tool conversion
     toolRegistrationToSystemTool,
@@ -34,7 +37,6 @@ import qualified System.Agents.ToolRegistration as ToolRegistration
 import System.Agents.ToolSchema (ParamProperty (..), ParamType (..), ToolDescription (..), ToolName (..))
 import System.Agents.Tools.Activation (Activation (..), ToolgroupName)
 import System.Agents.Tools.Activation.Session (
-    ToolboxSessionState (..),
     extractToolgroups,
     foldSession,
     isToolgroupActive,
@@ -136,57 +138,77 @@ agentEvaluateActiveTools tracer liveParams exposeBindings readTools agent = do
     -- \| Filters tools based on the current session activation state
     filterTools :: IORef Session -> IO [ToolRegistration] -> IO [ToolRegistration]
     filterTools sessionRef readRegs = do
-        -- Get the current session state
         currentSession <- readIORef sessionRef
-
-        -- Compute the activation state from session history
-        let activationState = foldSession currentSession
-
-        -- Read the ToolRegistrations
         rawToolRegs <- readRegs
+        -- liveParams is only read when some argument may need re-hiding.
+        params <- if null exposeBindings then pure mempty else liveParams
+        pure $ visibleTools (discloseTools currentSession params exposeBindings rawToolRegs)
 
-        -- Re-hide any 'Expose' argument whose parameter is bound for this
-        -- session (§7): read fresh, never baked into the registrations themselves.
-        allToolRegs <-
-            if null exposeBindings
-                then pure rawToolRegs
-                else do
-                    params <- liveParams
-                    pure $ map (Bindings.narrowExposedSchema params exposeBindings) rawToolRegs
+{- | What a session's agent can call, and what it could once a toolgroup is
+activated: the same computation 'agentEvaluateActiveTools' does before each
+LLM call, for a session as it stands.
 
-        -- Extract all unique toolgroups from the registrations (returns a Set)
-        let allToolgroups :: Set ToolgroupName
-            allToolgroups = extractToolgroups allToolRegs
+The registrations are read against the session's activation state (from
+its @meta_activate_tool@ / @meta_deactivate_tool@ calls), and every
+@whenUnbound: "expose"@ argument whose parameter is bound in @params@ is
+hidden again (§7). Nothing here is cached: give it a fresh read of the
+node's tools and the session's parameters to get the list as of now.
+-}
+data Disclosure = Disclosure
+    { disclosedMeta :: [ToolRegistration]
+    -- ^ The meta tools (activate, deactivate, discover) the session is given.
+    , disclosedTools :: [(ToolRegistration, Bool)]
+    -- ^ Every registration, its schema narrowed, and whether it is active now.
+    }
 
-        -- Determine which toolgroups are active vs inactive
-        let activeToolgroups :: Set ToolgroupName
-            activeToolgroups = Set.filter (isToolgroupActive activationState) allToolgroups
-        let inactiveToolgroups :: Set ToolgroupName
-            inactiveToolgroups = allToolgroups Set.\\ activeToolgroups
+-- | See 'Disclosure'.
+discloseTools :: Session -> Params -> [Binding] -> [ToolRegistration] -> Disclosure
+discloseTools session params exposeBindings rawToolRegs =
+    Disclosure
+        { disclosedMeta = metaTools
+        , disclosedTools = [(r, isToolRegActive r) | r <- allToolRegs]
+        }
+  where
+    -- Compute the activation state from session history
+    activationState = foldSession session
 
-        -- Build meta tools conditionally based on active/inactive toolgroups
-        let metaTools =
-                concat
-                    [ [makeActivateTool inactiveToolgroups | not (Set.null inactiveToolgroups)]
-                    , [makeDeactivateTool activeToolgroups | not (Set.null activeToolgroups)]
-                    , [makeDiscoverTools allToolgroups | not (Set.null allToolgroups)]
-                    ]
+    -- Re-hide any 'Expose' argument whose parameter is bound for this
+    -- session (§7): read fresh, never baked into the registrations themselves.
+    allToolRegs
+        | null exposeBindings = rawToolRegs
+        | otherwise = map (Bindings.narrowExposedSchema params exposeBindings) rawToolRegs
 
-        -- Filter ToolRegistrations based on activation state
-        let activeToolRegs = filter (isToolRegActive activationState) allToolRegs
+    -- Extract all unique toolgroups from the registrations (returns a Set)
+    allToolgroups :: Set ToolgroupName
+    allToolgroups = extractToolgroups allToolRegs
 
-        -- Combine meta tools with active tool registrations
-        pure $ (metaTools ++ activeToolRegs)
+    -- Determine which toolgroups are active vs inactive
+    activeToolgroups :: Set ToolgroupName
+    activeToolgroups = Set.filter (isToolgroupActive activationState) allToolgroups
+    inactiveToolgroups :: Set ToolgroupName
+    inactiveToolgroups = allToolgroups Set.\\ activeToolgroups
+
+    -- Build meta tools conditionally based on active/inactive toolgroups
+    metaTools =
+        concat
+            [ [makeActivateTool inactiveToolgroups | not (Set.null inactiveToolgroups)]
+            , [makeDeactivateTool activeToolgroups | not (Set.null activeToolgroups)]
+            , [makeDiscoverTools allToolgroups | not (Set.null allToolgroups)]
+            ]
 
     -- \| Check if a ToolRegistration is active based on the activation state
-    isToolRegActive :: ToolboxSessionState -> ToolRegistration -> Bool
-    isToolRegActive activationState toolReg =
+    isToolRegActive :: ToolRegistration -> Bool
+    isToolRegActive toolReg =
         case toolReg.toolActivation of
             Nothing -> True -- No activation control = always visible
             Just AlwaysActivated -> True -- Always activated
             Just (OnDemandActivated toolgroup) ->
                 -- Check if the toolgroup is active in the session state
                 isToolgroupActive activationState toolgroup
+
+-- | The tools the LLM is given: the meta tools, then the active registrations.
+visibleTools :: Disclosure -> [ToolRegistration]
+visibleTools d = d.disclosedMeta ++ [r | (r, True) <- d.disclosedTools]
 
 -- | Convert a ToolRegistration to a SystemTool for the Session agent.
 toolRegistrationToSystemTool :: ToolRegistration -> SystemTool

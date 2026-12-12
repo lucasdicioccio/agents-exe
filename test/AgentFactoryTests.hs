@@ -145,6 +145,7 @@ testNode extraFields = do
     params <- newTVarIO mempty
     exposeBindings <- newTVarIO []
     release <- newTVarIO []
+    mcpServers <- newTVarIO []
     agentId <- AgentId <$> nextRandom
     pure
         OSAgentNode
@@ -156,6 +157,7 @@ testNode extraFields = do
             , osNodeParams = params
             , osNodeExposeBindings = exposeBindings
             , osNodeRelease = release
+            , osNodeMcpServers = mcpServers
             }
   where
     merge (Aeson.Object a) (Aeson.Object b) = Aeson.Object (b <> a)

@@ -238,6 +238,7 @@ library agents-lib
                     , System.Agents.Host
                     , System.Agents.Host.Coordination
                     , System.Agents.Host.Runner
+                    , System.Agents.Host.ToolList
                     , System.Agents.Host.Client
                     , System.Agents.Host.Client.Http
                     , System.Agents.OneShot

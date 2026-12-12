@@ -63,6 +63,7 @@ import System.Agents.Tools.DirectoryListing (FileEntry (..), ListDirectoryOp (..
 import System.Agents.Tools.ToolFs
 import qualified System.Agents.Base as Base
 import System.Agents.AgentTree.ToolLoader (loadMcpServers)
+import qualified System.Agents.Tools.McpToolbox as McpToolbox
 import System.Agents.SessionSandbox.Mcp (McpProbe (..), runningSessionMcp, setMcpProbe)
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import qualified System.Agents.Tools.Base as ToolBase
@@ -1021,8 +1022,12 @@ podmanTests =
                 let agent = agent0{Base.sessionSandbox = Just spec, Base.mcpServers = Just [server "insandbox" Nothing, server "onhost" (Just RunsHost)]}
                 toolsV <- newTVarIO []
                 release <- newTVarIO []
-                loaded <- loadMcpServers nullTracer Map.empty agent toolsV release
+                servers <- newTVarIO []
+                loaded <- loadMcpServers nullTracer Map.empty agent toolsV release servers
                 assertBool "loads" (isNothing loaded)
+                -- Both servers are kept on the node, the in-sandbox one as such.
+                started <- readTVarIO servers
+                [(McpToolbox.name b, isJust (McpToolbox.sessionResolver b)) | b <- started] @?= [("insandbox", True), ("onhost", False)]
                 regs <- readTVarIO toolsV
                 length regs @?= 2
                 [inSandbox] <- pure [r | r <- regs, "insandbox" `isInfixOf` show r]
