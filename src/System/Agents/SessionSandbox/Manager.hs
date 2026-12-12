@@ -59,6 +59,8 @@ module System.Agents.SessionSandbox.Manager (
 
     -- * Tools (§9)
     hookFor,
+    InstanceAccess (..),
+    withRunningInstance,
     withProbeInstance,
     insideLaunch,
 
@@ -126,6 +128,10 @@ data SandboxConfig = SandboxConfig
     -- ^ @--session-sandbox-disk-quota-mb@, default none.
     , scStoreId :: Text
     -- ^ Labels this store's instances, so reconciliation leaves others alone.
+    , scFileMaxBytes :: Int
+    {- ^ @--session-sandbox-file-max-mb@, default 20 MiB: the largest file
+    the serve UI's file browser reads from a sandbox.
+    -}
     }
     deriving (Show, Eq)
 
@@ -138,6 +144,7 @@ defaultSandboxConfig =
         , scSnapshotMaxAge = Nothing
         , scMaxRunning = 8
         , scDiskQuotaMb = Nothing
+        , scFileMaxBytes = 20 * 1024 * 1024
         , scStoreId = "default"
         }
 
@@ -1329,6 +1336,35 @@ hookFor mgr turnCount sid =
                         Nothing -> pure (Left (sandboxErrorText (SandboxElsewhere inst.irHost)))
                         -- the backend's own command runs with the host's environment
                         Just b -> pure (Right (k hostEnv workdir ctxVars b inst){launchEnv = hostEnv})
+
+-- | Why 'withRunningInstance' did not run its action.
+data InstanceAccess
+    = -- | The session has no sandbox.
+      NoSandbox
+    | -- | Its instance is not running; the sandbox's state.
+      NotRunning SandboxState
+    | AccessFailed SandboxError
+
+{- | Run an action against the running instance a session uses (its own, or
+its @share@ owner's), with the workdir and the backend's exec builder,
+under the sandbox's lock, so that an idle step never stops the instance
+under it. It never starts an instance: a person reading files is not a run,
+and a stopped or snapshotted sandbox stays as it is ('NotRunning').
+-}
+withRunningInstance :: SandboxManager -> SessionId -> (FilePath -> (ExecRequest -> Launch) -> IO a) -> IO (Either InstanceAccess a)
+withRunningInstance mgr sid act =
+    ownerOf mgr sid >>= \case
+        Nothing -> pure (Left NoSandbox)
+        Just (owner, _) -> withSandboxLock mgr owner $ do
+            mgr.smStore.sstGet owner >>= \case
+                Nothing -> pure (Left NoSandbox)
+                Just r -> case sandboxPlacement mgr.smHosts r of
+                    Here -> case (r.recState, r.recInstance, localBackend mgr) of
+                        (SbRunning, Just inst, Right b) -> Right <$> act r.recSpec.specWorkdir (b.sbExec inst)
+                        (_, _, Left e) -> pure (Left (AccessFailed e))
+                        (st, _, _) -> pure (Left (NotRunning st))
+                    Elsewhere h -> pure (Left (AccessFailed (SandboxElsewhere h)))
+                    Movable _ -> pure (Left (AccessFailed (SandboxElsewhere r.recHost)))
 
 {- | A host 'Launch' as one that runs inside an instance. Only the
 variables the launch sets on top of the host's environment are passed (the

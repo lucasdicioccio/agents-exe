@@ -37,7 +37,7 @@ import qualified Network.Socket.ByteString as NSB
 import qualified Network.Wai as Wai
 import Network.Wai.Handler.Warp (testWithApplication)
 import Prod.Tracer (Tracer, silent)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getPermissions, setOwnerExecutable, setPermissions)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getPermissions, setOwnerExecutable, setPermissions)
 import System.FilePath ((</>))
 import System.Environment (lookupEnv, setEnv)
 import System.Exit (ExitCode (..), exitFailure, exitSuccess)
@@ -61,9 +61,9 @@ import qualified System.Agents.Tools.ScriptRuntime as ScriptRuntime
 import System.Agents.AgentFactory (Completion)
 import System.Agents.Host
 import System.Agents.Host.Runner (withSessionRunner)
-import System.Agents.SessionSandbox.Backend (SandboxHostId (..))
+import System.Agents.SessionSandbox.Backend (ExecRequest (..), SandboxBackend (..), SandboxHostId (..))
 import System.Agents.SessionSandbox.Fake (FakeSandbox (..), fakeSandbox)
-import System.Agents.SessionSandbox.Manager (defaultSandboxConfig)
+import System.Agents.SessionSandbox.Manager (SandboxConfig (..), defaultSandboxConfig)
 import System.Agents.Session.Base (LlmCompletion (..), LlmResponse (..), LlmToolCall (..))
 import System.Agents.AgentTree (OSAgentNode (..))
 import qualified System.Agents.Base as Base
@@ -147,6 +147,7 @@ tests =
         , testCase "DELETE /v1/sessions/:id/mail cancels and purges pending mail, and reports it" mailDropTest
         , testCase "a full mailbox refuses normal mail but not an interrupt; a purge frees it" mailboxFullTest
         , testCase "GET and POST /v1/sessions/:id/sandbox/recover: plan, discard, keep, refusals, events" sandboxRecoverRouteTest
+        , testCase "GET /v1/sessions/:id/sandbox/files and /sandbox/file: listing, bytes, headers, 409, 413, auth" sandboxFilesRouteTest
         , testCase "declared tools: listed, always deferred, completed by continuation, answered" declaredToolsTest
         , testCase "session tools: declared on create, deferred, kept across a restart, inherited by fork" sessionToolsTest
         , testCase "POST /v1/sessions/:id/fork forks whole, at a turn, with a new agent, and refuses bad input" forkRouteTest
@@ -1045,6 +1046,92 @@ sandboxRecoverRouteTest = do
     untilKind next kind = do
         (k, v) <- next
         if k == kind then pure v else untilKind next kind
+
+{- | The sandbox file browser's routes, on the in-memory fake with an exec
+that runs on the host in a temporary workdir (the commands are the same
+@sh@, @stat@ and @cat@ a container runs): 409 while the sandbox is not
+running, then a listing (directories first, the path resolved), a file's
+bytes with nosniff, a sandbox CSP and its Content-Disposition, 413 past the
+cap, 404 and 400 for a missing path or the wrong kind, and another user
+sees no such session.
+-}
+sandboxFilesRouteTest :: Assertion
+sandboxFilesRouteTest = withSystemTempDirectory "agents-sandbox-files" $ \work0 -> do
+    work <- canonicalizePath work0
+    createDirectoryIfMissing False (work </> "sub")
+    writeFile (work </> "hello.txt") "hi there"
+    writeFile (work </> "page.html") "<script>alert(1)</script>"
+    writeFile (work </> "big.bin") (replicate 2000 'x')
+    fs <- fakeSandbox (SandboxHostId "here") "default"
+    let hostExec :: a -> ExecRequest -> ScriptRuntime.Launch
+        hostExec _ req = case req.erArgv of
+            (c : args) -> ScriptRuntime.Launch c args [] req.erWorkdir
+            [] -> ScriptRuntime.Launch "true" [] [] Nothing
+        backend = fs.fsBackend{sbExec = hostExec}
+        tokens = authTokensFromList [("alice-token", "alice"), ("bob-token", "bob")]
+        setup = SessionSandboxSetup (const backend) (Just "here") defaultSandboxConfig{scFileMaxBytes = 1000}
+        adjust c = c{hcCompletion = Just (const mockCompletion), hcSessionSandbox = Just setup}
+        config = "{\"sessionSandbox\": {\"image\": \"img\", \"workdir\": " <> show work <> "}}"
+    withServerConfig (Just tokens) config adjust id $ \anonymous -> do
+        let alice = anonymous{srvToken = Just "alice-token"}
+            bob = anonymous{srvToken = Just "bob-token"}
+        (_, view) <- call alice "POST" "/v1/sessions" (Just (createBody [("run", "none")]))
+        let sid = textField "session_id" view
+            files q = "/v1/sessions/" <> sid <> "/sandbox/files" <> q
+            file q = "/v1/sessions/" <> sid <> "/sandbox/file" <> q
+            raw srv path = do
+                req <- request srv "GET" path Nothing
+                rsp <- Http.httpLbs req srv.srvManager
+                pure (statusCode (Http.responseStatus rsp), Http.responseHeaders rsp, Http.responseBody rsp)
+        -- nothing started yet: a conflict that says the state, and nothing is started for it
+        (notRunning, err) <- call alice "GET" (files "") Nothing
+        (notRunning, field "error" err) @?= (409, "sandbox_not_running")
+        (_, status) <- call alice "GET" ("/v1/sessions/" <> sid <> "/sandbox") Nothing
+        field "state" (field "record" status) @?= "none"
+        (started, _) <- call alice "POST" ("/v1/sessions/" <> sid <> "/sandbox/recover") (Just (Aeson.object ["choice" .= ("discard" :: Text)]))
+        started @?= 200
+        -- the workdir by default, resolved, directories first
+        (listed, listing) <- call alice "GET" (files "") Nothing
+        listed @?= 200
+        textField "path" listing @?= Text.pack work
+        map (textField "name") (arrayField "entries" listing) @?= ["sub", "big.bin", "hello.txt", "page.html"]
+        map (textField "type") (arrayField "entries" listing) @?= ["dir", "file", "file", "file"]
+        [field "size" e | e <- arrayField "entries" listing, textField "name" e == "hello.txt"] @?= [Aeson.Number 8]
+        field "truncated" listing @?= Aeson.Bool False
+        (subListed, sub) <- call alice "GET" (files "?path=sub") Nothing
+        (subListed, textField "path" sub, length (arrayField "entries" sub)) @?= (200, Text.pack (work </> "sub"), 0)
+        (missing, missingErr) <- call alice "GET" (files "?path=nope") Nothing
+        (missing, field "error" missingErr) @?= (404, "sandbox_file_not_found")
+        (notDir, notDirErr) <- call alice "GET" (files "?path=hello.txt") Nothing
+        (notDir, field "error" notDirErr) @?= (400, "sandbox_file_wrong_kind")
+        -- a file: its bytes, never sniffed, never this origin's
+        (got, hdrs, body) <- raw alice (file "?path=hello.txt")
+        (got, body) @?= (200, "hi there")
+        lookup "Content-Type" hdrs @?= Just "text/plain; charset=utf-8"
+        lookup "X-Content-Type-Options" hdrs @?= Just "nosniff"
+        fmap (ByteString.isPrefixOf "sandbox;") (lookup "Content-Security-Policy" hdrs) @?= Just True
+        lookup "Content-Disposition" hdrs @?= Just "inline; filename=\"hello.txt\"; filename*=UTF-8''hello.txt"
+        (gotHtml, htmlHdrs, _) <- raw alice (file ("?download=1&path=" <> Text.decodeUtf8 (urlEncode True (Char8.pack (work </> "page.html")))))
+        gotHtml @?= 200
+        lookup "Content-Type" htmlHdrs @?= Just "text/html; charset=utf-8"
+        lookup "Content-Disposition" htmlHdrs @?= Just "attachment; filename=\"page.html\"; filename*=UTF-8''page.html"
+        -- past the cap (1000 bytes here)
+        (tooBig, tooBigErr) <- call alice "GET" (file "?path=big.bin") Nothing
+        (tooBig, field "error" tooBigErr) @?= (413, "sandbox_file_too_large")
+        (aDir, aDirErr) <- call alice "GET" (file "?path=sub") Nothing
+        (aDir, field "error" aDirErr) @?= (400, "sandbox_file_wrong_kind")
+        (noPath, _) <- call alice "GET" (file "") Nothing
+        noPath @?= 400
+        -- another user: no such session
+        (hidden, hiddenErr) <- call bob "GET" (files "") Nothing
+        (hidden, field "error" hiddenErr) @?= (404, "unknown_session")
+        (hiddenFile, _, _) <- raw bob (file "?path=hello.txt")
+        hiddenFile @?= 404
+        -- stopped: a conflict again
+        (stopped, _) <- call alice "POST" ("/v1/sessions/" <> sid <> "/sandbox/stop") Nothing
+        stopped @?= 200
+        (afterStop, afterStopErr) <- call alice "GET" (file "?path=hello.txt") Nothing
+        (afterStop, field "error" afterStopErr) @?= (409, "sandbox_not_running")
 
 {- | Continue in place (@todos/helper-call-modes.md@ §5.6, §6): the session
 keeps its id and gets a new frame, its turns go to an archive that default
@@ -1980,6 +2067,8 @@ openApiTest = do
                 , "/v1/sessions/{id}/pause"
                 , "/v1/sessions/{id}/pending"
                 , "/v1/sessions/{id}/resume"
+                , "/v1/sessions/{id}/sandbox/file"
+                , "/v1/sessions/{id}/sandbox/files"
                 , "/v1/sessions/{id}/token"
                 , "/v1/sessions/{id}/tools"
                 ]
@@ -2100,6 +2189,16 @@ uiPageTest = do
             , "JSON.stringify({choice: choice, resume: resume})"
             , ".choice{flex:1 1 260px;"
             , "'sandbox.recovered'"
+            , -- the sandbox file browser: its button, both routes, and a viewer
+              -- that never gives a file this page's origin
+              "id='files'"
+            , "'/sandbox/files'"
+            , "'/sandbox/file?path='"
+            , "function fileKind(name, mime)"
+            , "async function renderFile(container, blob, name, opts = {})"
+            , "f.setAttribute('sandbox', opts.scripts ? 'allow-scripts' : '')"
+            , "img.src = blobUrl("
+            , "pre.textContent = await text()"
             , "JSON.stringify({compact: true})"
             , "JSON.stringify({agent, prompt: text, params: paramValues(['session', 'message'])})"
             , -- live: the session's feed redraws on a new frame, and says why

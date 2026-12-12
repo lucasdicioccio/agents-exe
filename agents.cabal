@@ -113,6 +113,7 @@ library agents-lib
                     , System.Agents.OS.Security.FileScope
                     , System.Agents.SessionSandbox.Backend
                     , System.Agents.SessionSandbox.Fake
+                    , System.Agents.SessionSandbox.Files
                     , System.Agents.SessionSandbox.Hook
                     , System.Agents.SessionSandbox.Manager
                     , System.Agents.SessionSandbox.Mcp

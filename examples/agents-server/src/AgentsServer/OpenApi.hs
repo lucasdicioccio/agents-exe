@@ -106,6 +106,8 @@ handWritten =
         [ ("/v1/sessions/{id}/events", mempty & get ?~ eventsOperation)
         , ("/v1/events", mempty & get ?~ allEventsOperation)
         , ("/mcp", mempty & post ?~ mcpOperation)
+        , ("/v1/sessions/{id}/sandbox/files", mempty & get ?~ sandboxFilesOperation)
+        , ("/v1/sessions/{id}/sandbox/file", mempty & get ?~ sandboxFileOperation)
         ]
 
 -- | The paths this module documents without generating them.
@@ -186,6 +188,68 @@ mcpOperation =
                , (202, Inline (mempty & description .~ "Accepted; the message needed no answer."))
                , (400, errorResponse "The body is not a JSON-RPC message.")
                ]
+
+sandboxFilesOperation :: Operation
+sandboxFilesOperation =
+    mempty
+        & summary ?~ "List a directory of the session's sandbox"
+        & description
+            ?~ "For a session with a session sandbox (a podman container): the entries of a \
+               \directory inside it, read with an exec in the container, never from the host. \
+               \The answer is `{path, entries: [{name, type, link, size, mtime}], truncated}`: \
+               \`path` is the directory resolved inside the container, `type` is `dir`, `file`, \
+               \`link` (dangling) or `other`, `link` says a symbolic link, `mtime` is in seconds \
+               \since the epoch; directories come first. At most 5000 entries (`truncated`). The \
+               \container is not started for this: a sandbox that is not running answers 409 \
+               \`sandbox_not_running`."
+        & parameters .~ [Inline sessionIdParam, Inline (pathParam False "The directory, absolute or relative to the sandbox's workdir (the default).")]
+        & responses . responses
+            .~ [ (200, Inline (mempty & description .~ "The listing." & content .~ [("application/json", mempty)]))
+               , (400, errorResponse "`sandbox_file_wrong_kind`: not a directory.")
+               , (404, errorResponse "`no_sandbox`, or `sandbox_file_not_found`.")
+               , (409, errorResponse "`sandbox_not_running` (the message says the sandbox's state), or `sandbox_elsewhere`.")
+               ]
+
+sandboxFileOperation :: Operation
+sandboxFileOperation =
+    mempty
+        & summary ?~ "Read one file of the session's sandbox"
+        & description
+            ?~ "The file's bytes, with a `Content-Type` from its extension (`text/plain` for other \
+               \UTF-8 text, `application/octet-stream` otherwise), `X-Content-Type-Options: nosniff`, \
+               \`Content-Security-Policy: sandbox` (an HTML or SVG file opened directly runs no \
+               \script) and `Content-Disposition` (`attachment` with `download`, `inline` otherwise). \
+               \Files past `--session-sandbox-file-max-mb` (20 MiB by default) answer 413. As for \
+               \the listing, the sandbox must be running."
+        & parameters
+            .~ [ Inline sessionIdParam
+               , Inline (pathParam True "The file, absolute or relative to the sandbox's workdir.")
+               , Inline
+                    ( mempty
+                        & name .~ "download"
+                        & in_ .~ ParamQuery
+                        & description ?~ "Ask for `Content-Disposition: attachment`."
+                        & required ?~ False
+                        & schema ?~ Inline (mempty & type_ ?~ OpenApiBoolean)
+                    )
+               ]
+        & responses . responses
+            .~ [ (200, Inline (mempty & description .~ "The file's bytes." & content .~ [("application/octet-stream", mempty)]))
+               , (400, errorResponse "No `path`, or `sandbox_file_wrong_kind`: a directory or not a regular file.")
+               , (403, errorResponse "`sandbox_file_denied`: not readable inside the sandbox.")
+               , (404, errorResponse "`no_sandbox`, or `sandbox_file_not_found`.")
+               , (409, errorResponse "`sandbox_not_running`, or `sandbox_elsewhere`.")
+               , (413, errorResponse "`sandbox_file_too_large`.")
+               ]
+
+pathParam :: Bool -> Text -> Param
+pathParam isRequired what =
+    mempty
+        & name .~ "path"
+        & in_ .~ ParamQuery
+        & description ?~ what
+        & required ?~ isRequired
+        & schema ?~ Inline (mempty & type_ ?~ OpenApiString)
 
 sessionIdParam :: Param
 sessionIdParam =

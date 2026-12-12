@@ -181,9 +181,10 @@ sessionSandboxFlags =
         <*> option auto (long "session-sandbox-max-running" <> metavar "N" <> value 8 <> showDefault <> help "Session sandboxes running at once on this host; a start beyond it is refused")
         <*> optional (option auto (long "session-sandbox-disk-quota-mb" <> metavar "N" <> help "Disk used by all snapshots on this host; a snapshot beyond it fails (default: reported, not limited)"))
         <*> optional (Text.pack <$> strOption (long "session-sandbox-host-id" <> metavar "ID" <> help "This machine's sandbox host id, stable across restarts (default: the hostname)"))
+        <*> option auto (long "session-sandbox-file-max-mb" <> metavar "N" <> value 20 <> showDefault <> help "The largest file the web UI's sandbox file browser reads from a session sandbox; a larger one is refused (413)")
   where
-    build backend images idle keep maxAge maxRunning quota hostId =
-        (\b -> SessionSandboxFlags b images idle keep maxAge maxRunning quota hostId) <$> backend
+    build backend images idle keep maxAge maxRunning quota hostId fileMax =
+        (\b -> SessionSandboxFlags b images idle keep maxAge maxRunning quota hostId fileMax) <$> backend
     parseBackend raw = case raw of
         "podman" -> Right ("podman" :: Text)
         _ -> Left "the only session sandbox backend is podman"

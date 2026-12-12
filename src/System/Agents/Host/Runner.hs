@@ -93,6 +93,8 @@ module System.Agents.Host.Runner (
     sandboxRecoveryPlan,
     recoverSessionSandbox,
     sandboxIdleTick,
+    listSandboxFiles,
+    readSandboxFileOf,
 
     -- * Tool lists ("System.Agents.Host.ToolList")
     SessionToolSetup (..),
@@ -226,7 +228,8 @@ import System.Agents.Tools.ScriptService (globalProcessRegistry, handleStatus, i
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
 import System.Agents.SessionSandbox.Backend (SandboxError (..), SandboxHosts (..), hostIdText, sandboxErrorText)
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SandboxMount (..), SandboxSpec (..), StartPolicy (..))
-import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..))
+import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), sandboxStateText)
+import qualified System.Agents.SessionSandbox.Files as SandboxFiles
 import System.Agents.Tools.Params.Types (
     ParamName,
     ParamScope (..),
@@ -4240,6 +4243,38 @@ recoverSessionSandbox runner sid choice resumeMode = withSandboxOf runner sid $ 
                             )
                             o
                 other -> other
+
+{- | @GET /v1/sessions/:id/sandbox/files?path=@: a directory's listing in
+the session's running instance (the workdir when no path is given). It
+never starts the instance: 409 @sandbox_not_running@ with the state
+otherwise.
+-}
+listSandboxFiles :: SessionRunner -> SessionId -> FilePath -> IO (Either RunnerError SandboxFiles.DirListing)
+listSandboxFiles runner sid path = withSandboxOf runner sid $ \mgr ->
+    sandboxFileAccess <$> Sandbox.withRunningInstance mgr sid (\workdir exec -> SandboxFiles.listDirectory exec workdir path)
+
+{- | @GET /v1/sessions/:id/sandbox/file?path=@: one file of the session's
+running instance, refused past @--session-sandbox-file-max-mb@ (413
+@sandbox_file_too_large@).
+-}
+readSandboxFileOf :: SessionRunner -> SessionId -> FilePath -> IO (Either RunnerError SandboxFiles.FileContent)
+readSandboxFileOf runner sid path = withSandboxOf runner sid $ \mgr ->
+    sandboxFileAccess <$> Sandbox.withRunningInstance mgr sid (\workdir exec -> SandboxFiles.readSandboxFile exec workdir mgr.smConfig.scFileMaxBytes path)
+
+sandboxFileAccess :: Either Sandbox.InstanceAccess (Either SandboxFiles.FileError a) -> Either RunnerError a
+sandboxFileAccess = \case
+    Left Sandbox.NoSandbox -> Left (SandboxUnavailable "no_sandbox" "this session has no sandbox")
+    Left (Sandbox.NotRunning st) -> Left (SandboxUnavailable "sandbox_not_running" ("the sandbox is " <> sandboxStateText st <> ", not running; its files are readable while it runs"))
+    Left (Sandbox.AccessFailed e) -> Left (sandboxRunnerError e)
+    Right (Left e) -> Left (SandboxUnavailable (fileCode e) (SandboxFiles.fileErrorText e))
+    Right (Right a) -> Right a
+  where
+    fileCode = \case
+        SandboxFiles.FileNotFound -> "sandbox_file_not_found"
+        SandboxFiles.FileWrongKind _ -> "sandbox_file_wrong_kind"
+        SandboxFiles.FileDenied -> "sandbox_file_denied"
+        SandboxFiles.FileTooLarge _ _ -> "sandbox_file_too_large"
+        SandboxFiles.FileCommandFailed _ -> "sandbox_failed"
 
 -- | A choice the sandbox cannot take now is a conflict, not a failure.
 recoverError :: SandboxError -> RunnerError

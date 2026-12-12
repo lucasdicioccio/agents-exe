@@ -608,6 +608,12 @@ runnerErrorFromKnownCode code msg = case code of
     "sandbox_failed" -> Just (SandboxUnavailable code msg)
     "sandbox_elsewhere" -> Just (SandboxUnavailable code msg)
     "sandbox_recover_refused" -> Just (SandboxUnavailable code msg)
+    "no_sandbox" -> Just (SandboxUnavailable code msg)
+    "sandbox_not_running" -> Just (SandboxUnavailable code msg)
+    "sandbox_file_not_found" -> Just (SandboxUnavailable code msg)
+    "sandbox_file_wrong_kind" -> Just (SandboxUnavailable code msg)
+    "sandbox_file_denied" -> Just (SandboxUnavailable code msg)
+    "sandbox_file_too_large" -> Just (SandboxUnavailable code msg)
     "budget_not_configured" -> Just (BudgetNotConfigured placeholderSessionId)
     "unknown_mail" -> Just (UnknownMail placeholderSessionId (MessageId UUID.nil))
     "unexpected_reply" -> Just UnexpectedReply

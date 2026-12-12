@@ -1823,6 +1823,7 @@ point before a risky step; forking the session is the undo.
 | `--session-sandbox-snapshot-max-age S` | `snapshot.maxAgeSeconds` for agents that do not say | no limit |
 | `--session-sandbox-max-running N` | instances running at once on this host; a start beyond is refused | 8 |
 | `--session-sandbox-disk-quota-mb N` | disk used by all snapshots; a snapshot beyond fails and leaves the instance | reported, not limited |
+| `--session-sandbox-file-max-mb N` | the largest file `GET .../sandbox/file` (the web UI's file browser) reads from a sandbox; a larger one is `413` | 20 |
 | `--session-sandbox-host-id ID` | this machine's sandbox host id, stable across restarts | the hostname |
 
 `--session-sandbox` and `--isolate-tools` are refused together. Retention:
@@ -1867,7 +1868,12 @@ recovering a stuck sandbox would do (its state, last error, last good
 snapshot, and what `keep` and `discard` each keep and lose), and `POST
 /v1/sessions/:id/sandbox/recover {"choice": "keep" | "discard", "resume"?}`
 does it, never deleting a snapshot (`session-sandboxes.md`, "Recovering a
-stuck sandbox"). A delete's plan counts `sandbox_instances` and
+stuck sandbox"). `GET /v1/sessions/:id/sandbox/files?path=` lists a
+directory of the running container and `GET
+/v1/sessions/:id/sandbox/file?path=[&download=1]` serves one file (`nosniff`,
+a sandbox CSP, `Content-Disposition`; `413` past
+`--session-sandbox-file-max-mb`), both read with an exec inside and `409
+sandbox_not_running` when it is not running. A delete's plan counts `sandbox_instances` and
 `sandbox_snapshots`. Events on the session's feed: `sandbox.started`
 (`from`: `image`, `stopped` or a snapshot id), `sandbox.snapshotted`
 (`snapshot`, `kind`, `reason`, `size_bytes`, `seconds`), `sandbox.stopped`,
@@ -1876,7 +1882,10 @@ stuck sandbox"). A delete's plan counts `sandbox_instances` and
 The TUI shows them in its status bar and as a `[sandbox running]` (stopped,
 snapshotted, failed) badge on the conversation; the serve web UI shows the
 state as a badge in the header and, in the history view, the snapshot each
-archive holds. The badge opens the recovery panel (TUI: `Meta+R`). `agents-exe tui --session-sandbox podman` (and the same
+archive holds. The badge opens the recovery panel (TUI: `Meta+R`); the
+`files` button next to it browses the running sandbox's files, shows
+images (SVG as an `<img>`), CSV and TSV as a table, text, and HTML in an
+`<iframe sandbox>` without same-origin, and downloads any file. `agents-exe tui --session-sandbox podman` (and the same
 options) gives the TUI's embedded runner the backend. `agents-exe check
 --probe` reports whether podman is usable and each declared image is in the
 local store (exit 2 when not).

@@ -62,6 +62,7 @@ import System.Agents.Protocol (
  )
 import System.Agents.Session.Base (ContinuationToken (..), MessageId (..), Priority (..), laneCounts, mailboxMaxInterrupts, mailboxMaxUnread, Session, SessionId (..), SessionStatus (..), UserToolResponse (..), parseSessionRelation, parseSessionStatus, pendingDeferredCalls)
 import System.Agents.Session.Wake (findSessionForToken)
+import System.Agents.SessionSandbox.Files (FileContent (..))
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
 import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..), SessionSecurity (..), allSessionsQuery, normalizeSessionName)
 import System.Agents.Tools.Params.Types (ParamName)
@@ -160,6 +161,12 @@ fromRunnerError e = ApiError (statusFor (runnerErrorCode e)) (runnerErrorCode e)
         "sandbox_failed" -> status503
         "sandbox_elsewhere" -> status409
         "sandbox_recover_refused" -> status409
+        "no_sandbox" -> status404
+        "sandbox_not_running" -> status409
+        "sandbox_file_not_found" -> status404
+        "sandbox_file_wrong_kind" -> status400
+        "sandbox_file_denied" -> status403
+        "sandbox_file_too_large" -> status413
         "budget_not_configured" -> status409
         "unknown_mail" -> status404
         _ -> status500
@@ -287,6 +294,8 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
     ("POST", ["v1", "sessions", sid, "sandbox", "snapshot"]) -> withSession sid (sandboxSnapshotH env req)
     ("GET", ["v1", "sessions", sid, "sandbox", "recover"]) -> withSession sid (sandboxRecoverPlanH env)
     ("POST", ["v1", "sessions", sid, "sandbox", "recover"]) -> withSession sid (sandboxRecoverH env req)
+    ("GET", ["v1", "sessions", sid, "sandbox", "files"]) -> withSession sid (sandboxFilesH env req)
+    ("GET", ["v1", "sessions", sid, "sandbox", "file"]) -> withSession sid (sandboxFileH env req)
     ("GET", ["v1", "sessions", sid, "events"]) -> withSession sid (eventsH env req)
     ("GET", ["v1", "events"]) -> allEventsH env req caller
     ("POST", ["v1", "continuations", token]) -> continuationH env req caller token
@@ -311,7 +320,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
         ["v1", "sessions", _, "name"] -> True
         ["v1", "sessions", _] -> True
         ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "budget-decision", "events", "params", "token", "sandbox", "tools"]
-        ["v1", "sessions", _, "sandbox", action] -> action `elem` ["stop", "snapshot", "recover"]
+        ["v1", "sessions", _, "sandbox", action] -> action `elem` ["stop", "snapshot", "recover", "files", "file"]
         ["v1", "sessions", _, "mail", _] -> True
         ["v1", "events"] -> True
         ["v1", "continuations", _] -> True
@@ -781,6 +790,61 @@ sandboxSnapshotH env req sid = do
     body <- jsonBodyOrEmpty req
     label <- parseBody body (.:? "label")
     json status201 <$> orThrow (snapshotSessionSandbox env.envRunner sid label)
+
+{- | @GET /v1/sessions/:id/sandbox/files?path=@: a directory's listing in
+the session's running sandbox, @{path, entries: [{name, type, link, size,
+mtime}], truncated}@; a relative path (or none) is taken from the
+sandbox's workdir and the answer's @path@ is resolved inside it. 409
+@sandbox_not_running@ when the instance is not running (it is not started
+for this), 404 @no_sandbox@ or @sandbox_file_not_found@, 400
+@sandbox_file_wrong_kind@ for a file.
+-}
+sandboxFilesH :: ServerEnv -> Request -> SessionId -> IO Response
+sandboxFilesH env req sid = do
+    let path = maybe "" Text.unpack (param "path" (queryParams req))
+    json status200 <$> orThrow (listSandboxFiles env.envRunner sid path)
+
+{- | @GET /v1/sessions/:id/sandbox/file?path=[&download=1]@: one file's
+bytes, with a @Content-Type@ from its extension (or @text/plain@ for
+UTF-8 text). The content is the sandbox's, so it is never given this
+origin's authority: @Content-Security-Policy: sandbox@ (opened directly, an
+HTML or SVG file runs no script and gets an opaque origin),
+@X-Content-Type-Options: nosniff@, and a @Content-Disposition@
+(@attachment@ with @download@, @inline@ otherwise). 413
+@sandbox_file_too_large@ past @--session-sandbox-file-max-mb@; the rest as
+@/sandbox/files@.
+-}
+sandboxFileH :: ServerEnv -> Request -> SessionId -> IO Response
+sandboxFileH env req sid = do
+    path <- maybe (badRequest "path is required") (pure . Text.unpack) (param "path" (queryParams req))
+    download <- boolParam "download" False req
+    fc <- orThrow (readSandboxFileOf env.envRunner sid path)
+    pure $
+        responseLBS
+            status200
+            [ (hContentType, Text.encodeUtf8 fc.fcContentType)
+            , ("Content-Disposition", contentDisposition download fc.fcName)
+            , ("X-Content-Type-Options", "nosniff")
+            , ("Content-Security-Policy", "sandbox; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'")
+            , ("Cache-Control", "no-store")
+            ]
+            (LByteString.fromStrict fc.fcBytes)
+
+{- | @attachment@ or @inline@, with the name twice: an ASCII fallback
+(quotes, backslashes, controls and non-ASCII replaced) and the exact one
+as RFC 5987 @filename*@.
+-}
+contentDisposition :: Bool -> Text -> ByteString.ByteString
+contentDisposition download name =
+    (if download then "attachment" else "inline")
+        <> "; filename=\""
+        <> Text.encodeUtf8 (Text.map safe (if Text.null name then "file" else name))
+        <> "\"; filename*=UTF-8''"
+        <> urlEncode True (Text.encodeUtf8 name)
+  where
+    safe c
+        | c < ' ' || c > '~' || c == '"' || c == '\\' = '_'
+        | otherwise = c
 
 {- | @GET /v1/sessions/:id/sandbox/recover@ (@todos/session-sandbox.md@ §8):
 what recovering a stuck sandbox would do, before choosing: the session's
