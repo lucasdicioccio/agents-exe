@@ -130,9 +130,10 @@ session supplies them instead, and gets the agent its values evaluate to:
 The web UI asks for them in a form after **New chat**, before the first
 message, and shows a session's values read-only behind its `config` badge.
 To learn the agent's slug and declarations, the server evaluates the
-template once with a placeholder for each missing value (its first
-proposed value, else an empty string, else `0`, `false`, `[]`, `{}`,
-`null`); a template none of them evaluates fails to load, and so does one whose slug depends on its parameters when a
+template with a placeholder for each missing value (its declared literal
+default, else its first proposed value, else an empty string, else `0`,
+`false`, `[]`, `{}`, `null`; a default that does not evaluate is dropped
+for the proposed value or placeholder); a template none of them evaluates fails to load, and so does one whose slug depends on its parameters when a
 session gives the values. Continuing a session into such an agent
 (`continue` with `agent`) is refused: start a new session with it.
 
