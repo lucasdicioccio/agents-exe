@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -46,7 +47,7 @@ import qualified System.Agents.FileLoader as FileLoader
 import System.Agents.FileLoader.Template
 import System.Agents.FileSandbox.Predicate (PathPredicate (..))
 import System.Agents.Tools.Activation (Activation (..))
-import System.Agents.Tools.Params.Types (ProcessParams, ProcessValue (..))
+import System.Agents.Tools.Params.Types (ProcessParams, ProcessValue (..), TemplateParam (..))
 
 tests :: TestTree
 tests =
@@ -57,6 +58,7 @@ tests =
         , standardLibraryTests
         , libraryDirectoryTests
         , fileLoaderTests
+        , probeTests
         ]
 
 -------------------------------------------------------------------------------
@@ -393,4 +395,47 @@ fileLoaderTests =
                         p @?= path
                         assertBool err ("--set" `isInfixOf` err)
                     Right _ -> assertFailure "expected a load failure"
+        ]
+
+-------------------------------------------------------------------------------
+-- What a session supplies (serve mode, feature 1cdd405e)
+-------------------------------------------------------------------------------
+
+probeTests :: TestTree
+probeTests =
+    testGroup
+        "probing a template for the parameters a session supplies"
+        [ testCase "a template with every value supplied needs nothing" $
+            case probeTemplate (envWith [("workspace", "/srv/app"), ("model", "gpt-4o")]) workspaceAgent of
+                Right Nothing -> pure ()
+                Right (Just p) -> assertFailure ("expected nothing to supply, got " <> show p.tprParams)
+                Left e -> assertFailure (renderTemplateError e)
+        , testCase "the missing ones, in declaration order, with the agent's slug" $
+            case probeTemplate defaultTemplateEnv workspaceAgent of
+                Right (Just p) -> do
+                    p.tprAgent.slug @?= "templated"
+                    map (.tpName) p.tprParams @?= ["workspace", "model"]
+                Right Nothing -> assertFailure "expected parameters to supply"
+                Left e -> assertFailure (renderTemplateError e)
+        , testCase "a value the operator supplied is not asked for" $
+            case probeTemplate (envWith [("model", "gpt-4o")]) workspaceAgent of
+                Right (Just p) -> map (.tpName) p.tprParams @?= ["workspace"]
+                other -> assertFailure ("expected workspace only, got " <> either renderTemplateError (show . fmap (.tprParams)) other)
+        , testCase "a description and a literal default come from the declaration" $ do
+            let src =
+                    agentSource
+                        []
+                        ( Text.unlines
+                            [ "  modelName: $ctx.model,"
+                            , "  systemPrompt: [\"hello\"],"
+                            , "  parameters: [{name: \"model\", description: \"the model\", default: {tag: \"Given\", contents: \"qwen\"}}]"
+                            ]
+                        )
+            case probeTemplate defaultTemplateEnv src of
+                Right (Just p) -> p.tprParams @?= [TemplateParam "model" (Just "the model") (Just (Aeson.String "qwen")) []]
+                other -> assertFailure ("expected the model, got " <> either renderTemplateError (show . fmap (.tprParams)) other)
+        , testCase "a read of an undeclared parameter is still refused" $
+            expectError
+                (\case TemplateUndeclaredParams ["model"] -> True; _ -> False)
+                (probeTemplate defaultTemplateEnv (agentSource [] (Text.unlines ["  modelName: $ctx.model,", "  systemPrompt: [\"hello\"]"])))
         ]

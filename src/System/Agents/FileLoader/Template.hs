@@ -39,6 +39,10 @@ module System.Agents.FileLoader.Template (
     evalAgentTemplate,
     readTemplateDescriptionFile,
 
+    -- * Parameters a session supplies
+    TemplateProbe (..),
+    probeTemplate,
+
     -- * File names
     templateExtension,
     isTemplateFile,
@@ -73,7 +77,9 @@ import System.Agents.Tools.Params.Types (
     ParameterDecl (..),
     ProcessParams,
     ProcessValue (..),
+    TemplateParam (..),
  )
+import System.Agents.Tools.Secrets (SecretSource (..))
 
 -------------------------------------------------------------------------------
 -- File names
@@ -387,3 +393,67 @@ readTemplateDescriptionFile env path = do
     pure $ case src of
         Left e -> Left (show e)
         Right txt -> either (Left . renderTemplateError) Right (evalAgentTemplate env txt)
+
+-------------------------------------------------------------------------------
+-- Parameters a session supplies
+-------------------------------------------------------------------------------
+
+{- | A template that reads parameters the operator did not supply: the agent
+it describes (evaluated with placeholder values, so only good for showing
+its slug, announce and model), and the parameters still to supply.
+-}
+data TemplateProbe = TemplateProbe
+    { tprAgent :: Agent
+    , tprParams :: [TemplateParam]
+    -- ^ In the order the agent declares them.
+    }
+    deriving (Show)
+
+{- | Check a template's parameters the way loading it would, without
+failing on the ones the operator did not supply: 'Nothing' when it reads
+none that is missing (load it as usual), else what a caller has to supply.
+
+The parameters are every @$ctx.NAME@ the program reads ('Tramaj.contextReads',
+which over-reports a read in a branch that never runs), less those in
+'teParams'. To learn the agent's slug and the parameters' declarations, the
+template is evaluated with a placeholder for each missing value: an empty
+string, else @0@, @false@, @[]@, @{}@, @null@. When none of them evaluates
+to an agent, the first one's error is the answer. The declarations are
+checked as 'evalAgentTemplate' checks them, so a read of an undeclared,
+non-process or secret parameter is refused here too.
+-}
+probeTemplate :: TemplateEnv -> Text -> Either TemplateError (Maybe TemplateProbe)
+probeTemplate env src = do
+    prog <- either (Left . TemplateParseError . errorBundlePretty) Right (Tramaj.parseProgram src)
+    let reads' = Tramaj.contextReads prog
+        names = List.nub [name | (name : _) <- Set.toList reads']
+        missing = [n | n <- names, not (Map.member n env.teParams)]
+    if Set.member [] reads'
+        then Left TemplateReadsWholeContext
+        else
+            if null missing
+                then Right Nothing
+                else Just <$> withPlaceholders missing placeholders Nothing
+  where
+    placeholders = [Aeson.String "", Aeson.Number 0, Aeson.Bool False, Aeson.Array mempty, Aeson.Object mempty, Aeson.Null]
+    withPlaceholders _ [] firstError = Left (fromMaybe (TemplateNotAnAgent "no placeholder value evaluates") firstError)
+    withPlaceholders missing (p : ps) firstError =
+        let filled = Map.union env.teParams (Map.fromList [(n, ProcessValue p False) | n <- missing])
+         in case evalAgentTemplate env{teParams = filled} src of
+                Right (_, AgentDescription agent) -> Right (TemplateProbe agent (describe agent missing))
+                Left err -> withPlaceholders missing ps (maybe (Just err) Just firstError)
+    describe :: Agent -> [ParamName] -> [TemplateParam]
+    describe agent missing =
+        let declared = [d | d <- fromMaybe [] agent.parameters, d.paramName `elem` missing]
+            undeclared = [n | n <- missing, n `notElem` map (.paramName) declared]
+         in map fromDecl declared <> [TemplateParam n Nothing Nothing [] | n <- undeclared]
+    fromDecl :: ParameterDecl -> TemplateParam
+    fromDecl d =
+        TemplateParam
+            { tpName = d.paramName
+            , tpDescription = d.paramDescription
+            , tpDefault = case d.paramDefault of
+                Just (Given t) -> Just (Aeson.String t)
+                _ -> Nothing
+            , tpProposed = []
+            }

@@ -64,6 +64,10 @@ import System.Agents.SessionSandbox.Backend (SandboxHostId (..))
 import System.Agents.SessionSandbox.Fake (FakeSandbox (..), fakeSandbox)
 import System.Agents.SessionSandbox.Manager (defaultSandboxConfig)
 import System.Agents.Session.Base (LlmCompletion (..), LlmResponse (..), LlmToolCall (..))
+import System.Agents.AgentTree (OSAgentNode (..))
+import qualified System.Agents.Base as Base
+import qualified Data.Map.Strict as Map
+import System.Agents.Tools.Params.Types (ProcessValue (..))
 
 {- | One test at a time unless @-j@ or @TASTY_NUM_THREADS@ says otherwise:
 the tests all start by entering the same top-level values, and with
@@ -147,6 +151,8 @@ tests =
         , testCase "POST /v1/sessions/:id/fork forks whole, at a turn, with a new agent, and refuses bad input" forkRouteTest
         , testCase "POST /v1/sessions/:id/continue: a new frame in place, the archive hidden, read-only and forkable" continueRouteTest
         , testCase "named sessions: named on create, renamed and cleared, kept by runs, refused when invalid" renameRouteTest
+        , testCase "template agents: parameters listed, required on create, pinned across a restart and a fork" templateAgentTest
+        , testCase "template agents: a template the operator gave every value loads as a plain agent" templateSuppliedTest
         , testCase "named sessions: only the owner renames, never a session token, never an archive" renameAuthTest
         , markdownTests
         ]
@@ -288,6 +294,128 @@ answers 422 @tool_name_clash@; a message cannot change them. They are kept
 with the session: after a restart (a new server over the same database) the
 rebuilt agent has them again, and a fork inherits them.
 -}
+{- | An agent file that is a @.tramaj@ template reading a parameter the
+operator did not supply (feature 1cdd405e): listed with its
+@template_parameters@, refused without its value or with names it does not
+ask for, evaluated per session with the values given (as --set would pass
+them, next to the operator's own), and pinned: the session keeps them
+across a restart and a fork.
+-}
+templateAgentTest :: Assertion
+templateAgentTest = withSystemTempDirectory "agents-server" $ \dir -> do
+    let tmpl = dir </> "tmpl.tramaj"
+    writeFile tmpl templateAgentSource
+    prompts <- newIORef []
+    let complete :: OSAgentNode -> Completion
+        complete node _ = do
+            modifyIORef' prompts (Base.systemPrompt node.osNodeConfig :)
+            pure (LlmResponse (Just "done") Nothing Aeson.Null Nothing, [])
+        team = Map.fromList [("team", ProcessValue (Aeson.String "core") False)]
+        serve = withServerConfigIn dir Nothing "{}" (\cfg -> cfg{hcAgentFiles = cfg.hcAgentFiles <> [tmpl], hcCompletion = Just complete, hcProcessParams = team}) id
+        create srv agent values = call srv "POST" "/v1/sessions" (Just (Aeson.object (["agent" .= (agent :: Text), "prompt" .= ("hi" :: Text)] <> ["template_params" .= Aeson.object values | not (null values)])))
+        greeting g = ["greeting" .= (g :: Text)]
+    sid <- serve $ \srv -> do
+        (_, agents) <- call srv "GET" "/v1/agents" Nothing
+        case [a | a <- either (const []) id (Aeson.parseEither Aeson.parseJSON agents), textField "slug" a == "tmpl-test"] of
+            [a] -> do
+                textField "description" a @?= "a template agent"
+                case arrayField "template_parameters" a of
+                    [p] -> do
+                        textField "name" p @?= "greeting"
+                        textField "description" p @?= "How to greet"
+                        field "required" p @?= Aeson.Bool True
+                        arrayField "proposed" p @?= []
+                    other -> assertFailure ("expected greeting only (team is supplied by the operator), got " <> show other)
+            other -> assertFailure ("expected the template agent listed once, got " <> show other)
+        (_, one) <- call srv "GET" "/v1/agents/tmpl-test" Nothing
+        map (textField "name") (arrayField "template_parameters" one) @?= ["greeting"]
+        (_, plain) <- call srv "GET" "/v1/agents/server-test" Nothing
+        field "template_parameters" plain @?= Aeson.Null
+
+        (missing, missingErr) <- create srv "tmpl-test" []
+        (missing, field "error" missingErr) @?= (422, "template_params_required")
+        assertBool ("the error names the parameter: " <> show missingErr) ("greeting" `Text.isInfixOf` textField "message" missingErr)
+        (unknown, unknownErr) <- create srv "tmpl-test" (greeting "hello" <> ["colour" .= ("red" :: Text)])
+        (unknown, field "error" unknownErr) @?= (422, "unknown_template_params")
+        (forPlain, forPlainErr) <- create srv "server-test" (greeting "hello")
+        (forPlain, field "error" forPlainErr) @?= (422, "unknown_template_params")
+
+        (created, view) <- create srv "tmpl-test" (greeting "hello")
+        created @?= 201
+        field "template_params" view @?= Aeson.object (greeting "hello")
+        let sid = textField "session_id" view
+        _ <- awaitStatus srv sid "idle"
+        (created2, view2) <- create srv "tmpl-test" (greeting "bonjour")
+        created2 @?= 201
+        _ <- awaitStatus srv (textField "session_id" view2) "idle"
+        seen <- readIORef prompts
+        assertBool ("each session runs the agent its values evaluate to: " <> show seen) (["Greet with hello for core."] `elem` seen && ["Greet with bonjour for core."] `elem` seen)
+        (_, listed) <- call srv "GET" "/v1/sessions?limit=10" Nothing
+        assertBool "the listing shows the pinned values" (Aeson.object (greeting "hello") `elem` map (field "template_params") (arrayField "sessions" listed))
+        pure sid
+
+    -- Restart: a new host over the same database evaluates the template
+    -- again with the session's pinned values.
+    writeIORef prompts []
+    serve $ \srv -> do
+        (_, view) <- call srv "GET" ("/v1/sessions/" <> sid) Nothing
+        field "template_params" view @?= Aeson.object (greeting "hello")
+        (posted, _) <- call srv "POST" ("/v1/sessions/" <> sid <> "/messages") (Just (Aeson.object ["prompt" .= ("again" :: Text)]))
+        assertBool ("message answers 200 or 202, got " <> show posted) (posted `elem` [200, 202])
+        _ <- awaitStatus srv sid "idle"
+        readIORef prompts >>= (@?= [["Greet with hello for core."]])
+
+        -- A fork keeps the values, and runs the same agent.
+        (forkStatus, forked) <- call srv "POST" ("/v1/sessions/" <> sid <> "/fork") (Just (Aeson.object []))
+        forkStatus @?= 201
+        field "template_params" forked @?= Aeson.object (greeting "hello")
+        let forkSid = textField "session_id" forked
+        writeIORef prompts []
+        (forkPosted, _) <- call srv "POST" ("/v1/sessions/" <> forkSid <> "/messages") (Just (Aeson.object ["prompt" .= ("and the fork?" :: Text)]))
+        assertBool ("message answers 200 or 202, got " <> show forkPosted) (forkPosted `elem` [200, 202])
+        _ <- awaitStatus srv forkSid "idle"
+        readIORef prompts >>= (@?= [["Greet with hello for core."]])
+
+        -- Continuing into the template from another session is refused, with a reason.
+        (_, plainView) <- create srv "server-test" []
+        let plainSid = textField "session_id" plainView
+        _ <- awaitStatus srv plainSid "idle"
+        (cont, contErr) <- call srv "POST" ("/v1/sessions/" <> plainSid <> "/continue") (Just (Aeson.object ["agent" .= ("tmpl-test" :: Text), "prompt" .= ("go" :: Text)]))
+        assertBool ("continue into a template is refused: " <> show (cont, contErr)) (cont >= 400 && "new session" `Text.isInfixOf` textField "message" contErr)
+
+-- | With every value from the operator, a template is a plain agent: no form.
+templateSuppliedTest :: Assertion
+templateSuppliedTest = withSystemTempDirectory "agents-server" $ \dir -> do
+    let tmpl = dir </> "tmpl.tramaj"
+    writeFile tmpl templateAgentSource
+    let values = Map.fromList [(k, ProcessValue (Aeson.String v) False) | (k, v) <- [("team", "core"), ("greeting", "hi")]]
+    withServerConfigIn dir Nothing "{}" (\cfg -> cfg{hcAgentFiles = cfg.hcAgentFiles <> [tmpl], hcCompletion = Just (const mockCompletion), hcProcessParams = values}) id $ \srv -> do
+        (status, a) <- call srv "GET" "/v1/agents/tmpl-test" Nothing
+        status @?= 200
+        field "template_parameters" a @?= Aeson.Null
+        (created, view) <- call srv "POST" "/v1/sessions" (Just (Aeson.object ["agent" .= ("tmpl-test" :: Text), "prompt" .= ("hi" :: Text)]))
+        created @?= 201
+        field "template_params" view @?= Aeson.Null
+
+-- | An agent template reading @greeting@ and @team@.
+templateAgentSource :: String
+templateAgentSource =
+    unlines
+        [ "@a=import(\"agents\", {}).vals"
+        , "$a.agent({"
+        , "  slug: \"tmpl-test\","
+        , "  apiKeyId: \"none\","
+        , "  flavor: \"OpenAIv1\","
+        , "  modelUrl: \"http://127.0.0.1:1\","
+        , "  modelName: \"mock\","
+        , "  announce: \"a template agent\","
+        , "  systemPrompt: [\"Greet with `$ctx.greeting` for `$ctx.team`.\"],"
+        , "  builtinToolboxes: [],"
+        , "  mcpServers: [],"
+        , "  parameters: [{name: \"greeting\", description: \"How to greet\"}, {name: \"team\", description: \"Which team\"}]"
+        , "})"
+        ]
+
 sessionToolsTest :: Assertion
 sessionToolsTest = withSystemTempDirectory "agents-server" $ \dir -> do
     seenTools <- newIORef ByteString.empty

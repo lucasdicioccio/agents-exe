@@ -914,6 +914,29 @@ A request whose `params` do not check out is refused before anything runs:
 every session shares, the same flags and meaning as `agents-exe` (except
 `--params-file`, which only `agents-exe` has).
 
+### Agent templates: values a session supplies
+
+A root agent file that is a `.tramaj` template (see
+[Agent templates](agent-templates.md)) and reads a parameter none of these
+flags supplied is loaded per session instead: `GET /v1/agents` lists it with
+`template_parameters` (what to supply), and `POST /v1/sessions` takes the
+values in `template_params`, passed to the template as `--set-json` would
+pass them (a JSON string as `--set`):
+
+```console
+curl -sS localhost:8080/v1/sessions \
+    -d '{"agent": "coder", "prompt": "hello", "template_params": {"workspace": "/srv/app"}}'
+```
+
+The values are pinned on the session (its `template_params`, read-only):
+a resume, a restart or a fork evaluates the template with them again.
+
+| Error | Meaning |
+|---|---|
+| `422 template_params_required` | A value the template reads is missing from `template_params`. |
+| `422 unknown_template_params` | A name the template does not ask for, or any `template_params` for an agent that is not such a template. |
+| `422 template_failed` | The template did not load with these values (the message says why). |
+
 ### `whenUnbound: "expose"` and live sessions
 
 A binding's argument marked `whenUnbound: "expose"` reappears in a tool's
@@ -1103,11 +1126,11 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `GET /healthz` | | `200 {ok, live_sessions, active_runs}` | |
 | `GET /favicon.ico`, `GET /favicon.png` | | `200 image/png` | |
 | `POST /mcp` | JSON-RPC message or batch | `200` JSON-RPC answer, or `202` | see [MCP over HTTP](#mcp-over-http) |
-| `GET /v1/agents` | | `200 [{slug, description, model, system_prompt, tools, parameters, helpers, source, …}]` | |
+| `GET /v1/agents` | | `200 [{slug, description, model, system_prompt, tools, parameters, helpers, source, template_parameters?, …}]` | |
 | `GET /v1/agents/:slug` | | `200` agent (same shape) | 404 `unknown_agent` |
 | `PUT /v1/agents/:slug` | agent configuration | `201` (new) or `200` agent | 403 `agent_edits_disabled` / `forbidden`, 400 `agent_uses_files` / `agent_invalid_paths` / `unknown_helper` / `helper_cycle` / `agent_failed_to_load` / `bad_request`, 409 `agent_defined_by_file` |
 | `DELETE /v1/agents/:slug` | | `200 {deleted}` | 403, 404 `unknown_agent`, 409 `agent_defined_by_file` / `agent_in_use` |
-| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?, name?}` | `201` session (with `session_token` once, when asked), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent), 400 `bad_request`, 422 `invalid_name`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
+| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?, name?, template_params?}` | `201` session (with `session_token` once, when asked), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent), 400 `bad_request`, 422 `invalid_name`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
 | `DELETE /v1/sessions/:id/token` | none | `200` session | 404; revokes the session's token, also during a run |
 | `PUT /v1/sessions/:id/name` | `{name}` (a string, or `null`) | `200` session metadata | 404, 400 `bad_request`, 422 `invalid_name`, 409 `archived`; see [Naming a session](#naming-a-session) |
 | `GET /v1/sessions?agent=&status=&parent=&limit=&before=` | | `200 {sessions, next_before}` | 400 `bad_request` |

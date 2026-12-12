@@ -21,6 +21,7 @@ module System.Agents.Tools.Params.Types (
     Params,
     ProcessValue (..),
     ProcessParams,
+    TemplateParam (..),
 ) where
 
 import qualified Data.Aeson as Aeson
@@ -140,3 +141,43 @@ instance Aeson.FromJSON ProcessValue
 
 -- | Operator-supplied values, keyed by parameter name, before they are resolved against an agent's declarations.
 type ProcessParams = Map ParamName ProcessValue
+
+{- | A parameter a @.tramaj@ agent template reads (@$ctx.NAME@) that the
+operator did not supply, so that whoever starts a session supplies it (the
+serve UI's form on New chat). Its value is passed to the template exactly as
+@--set-json NAME=VALUE@ would (a JSON string as @--set@), and is kept with
+the session ('System.Agents.SessionStore.smTemplateParams').
+
+The description and the default come from the parameter's declaration in
+the agent's @parameters@, when the template could be evaluated without its
+value; a default is offered only when it is a literal (@{"given": ...}@).
+
+'tpProposed' is the place for values to choose from; nothing fills it yet.
+-}
+data TemplateParam = TemplateParam
+    { tpName :: ParamName
+    , tpDescription :: Maybe Text
+    , tpDefault :: Maybe Aeson.Value
+    -- ^ A value to pre-fill the form with.
+    , tpProposed :: [Aeson.Value]
+    -- ^ Values to propose; empty for now.
+    }
+    deriving (Show, Eq, Generic)
+
+instance Aeson.ToJSON TemplateParam where
+    toJSON p =
+        Aeson.object $
+            [ "name" Aeson..= tpName p
+            , "required" Aeson..= True
+            , "proposed" Aeson..= tpProposed p
+            ]
+                ++ maybe [] (\d -> ["description" Aeson..= d]) (tpDescription p)
+                ++ maybe [] (\d -> ["default" Aeson..= d]) (tpDefault p)
+
+instance Aeson.FromJSON TemplateParam where
+    parseJSON = Aeson.withObject "TemplateParam" $ \o ->
+        TemplateParam
+            <$> o Aeson..: "name"
+            <*> o Aeson..:? "description"
+            <*> o Aeson..:? "default"
+            <*> (maybe [] id <$> o Aeson..:? "proposed")

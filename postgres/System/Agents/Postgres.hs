@@ -237,6 +237,11 @@ sessionMigrations =
         statements
             [ "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS name TEXT"
             ]
+    , -- The values of an agent template's parameters, pinned per session.
+      PgMigration 8 $
+        statements
+            [ "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS template_params TEXT NOT NULL DEFAULT '{}'"
+            ]
     ]
 
 continuationMigrations :: [PgMigration]
@@ -316,12 +321,12 @@ nowMicros = do
     pure t{utctDayTime = fromInteger (floor (utctDayTime t * 1000000)) / 1000000}
 
 metaColumns :: Query
-metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call, name"
+metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call, name, template_params"
 
-type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text) :. Only (Maybe Text)
+type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text) :. (Maybe Text, Text)
 
 metaFromRow :: MetaRow -> Maybe SessionMeta
-metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall) :. Only name) = do
+metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall) :. (name, templateParams)) = do
     uuid <- UUID.fromText sid
     pure
         SessionMeta
@@ -340,6 +345,7 @@ metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, u
             , smRelation = relation >>= parseSessionRelation
             , smHelperCall = helperCall >>= decodeHelperCall
             , smName = name
+            , smTemplateParams = fromMaybe mempty (decodeJson templateParams)
             }
 
 storeLabelled :: Connection -> SessionLabels -> SessionId -> Session -> IO ()
@@ -380,15 +386,15 @@ compareAndStore conn meta sess = do
         columns =
             (now, encodeJson sess, meta.smAgent, sessionIdText <$> meta.smParent)
                 :. (meta.smOwner, sessionStatusText meta.smStatus, meta.smStatusDetail, encodeJson meta.smParams, encodeSecurity meta.smSecurity, encodeSessionTools meta.smTools)
-                :. (sessionRelationText <$> meta.smRelation, encodeHelperCall <$> meta.smHelperCall)
+                :. (sessionRelationText <$> meta.smRelation, encodeHelperCall <$> meta.smHelperCall, encodeJson meta.smTemplateParams)
     rows <-
         if meta.smVersion == 0
             then
                 query
                     conn
                     "INSERT INTO sessions\
-                    \ (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools, relation, helper_call)\
-                    \ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)\
+                    \ (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools, relation, helper_call, template_params)\
+                    \ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)\
                     \ ON CONFLICT (session_id) DO UPDATE SET\
                     \ updated_at = excluded.updated_at,\
                     \ json = excluded.json,\
@@ -402,7 +408,8 @@ compareAndStore conn meta sess = do
                     \ security = excluded.security,\
                     \ tools = excluded.tools,\
                     \ relation = excluded.relation,\
-                    \ helper_call = excluded.helper_call\
+                    \ helper_call = excluded.helper_call,\
+                    \ template_params = excluded.template_params\
                     \ WHERE sessions.version = 0\
                     \ RETURNING version, created_at, name"
                     ((sid, now) :. columns)
@@ -412,7 +419,7 @@ compareAndStore conn meta sess = do
                     "UPDATE sessions SET\
                     \ updated_at = ?, json = ?, agent_slug = ?, parent_session_id = ?,\
                     \ owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?, tools = ?,\
-                    \ relation = ?, helper_call = ?\
+                    \ relation = ?, helper_call = ?, template_params = ?\
                     \ WHERE session_id = ? AND version = ?\
                     \ RETURNING version, created_at, name"
                     (columns :. (sid, meta.smVersion))

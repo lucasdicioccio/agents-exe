@@ -148,6 +148,9 @@ fromRunnerError e = ApiError (statusFor (runnerErrorCode e)) (runnerErrorCode e)
         "forbidden_params" -> status403
         "invalid_params" -> status422
         "params_required" -> status422
+        "template_params_required" -> status422
+        "unknown_template_params" -> status422
+        "template_failed" -> status422
         "tool_name_clash" -> status422
         "mailbox_full" -> status429
         "narrowing_lost" -> status409
@@ -534,7 +537,7 @@ createH :: ServerEnv -> Request -> Caller -> IO Response
 createH env req (Caller owner) = do
     w <- waitParams req
     body <- jsonBody req
-    (agent, msg, mode, params, parent, seal, wantToken, tools, rawName) <- parseBody body $ \o -> do
+    (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams) <- parseBody body $ \o -> do
         agent <- o .: "agent"
         msg <- optionalMessageFields o
         mode <- runField o
@@ -546,7 +549,10 @@ createH env req (Caller owner) = do
         -- each entry is validated like a DeclaredToolbox tool.
         tools <- fromMaybe [] <$> o .:? "tools"
         rawName <- o .:? "name"
-        pure (agent, msg, mode, params, parent, seal, wantToken, tools, rawName)
+        -- Values for the parameters the agent's template reads (see
+        -- GET /v1/agents template_parameters), pinned on the session.
+        templateParams <- objectField "template_params" o
+        pure (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams)
     name <- maybe (pure Nothing) sessionName rawName
     when (wantToken && isNothing env.envAuth) $
         badRequest "session_token needs authentication (--auth-tokens): without it every caller already has full access"
@@ -556,7 +562,7 @@ createH env req (Caller owner) = do
     -- unknown session otherwise, see 'authorize'). Owner-wise the child
     -- is still the caller's: 'sessionOwner' walks up to the root anyway.
     mapM_ (authorize env (Caller owner)) parent
-    meta <- orThrow $ createSessionWithTools env.envRunner parent owner agent msg mode params (SessionSecurity seal (tokenDigest . Text.encodeUtf8 <$> minted)) tools
+    meta <- orThrow $ createSessionWithTemplate env.envRunner parent owner agent msg mode params (SessionSecurity seal (tokenDigest . Text.encodeUtf8 <$> minted)) tools templateParams
     let sid = meta.smSessionId
     -- Named right after it is stored: a name is no part of its version.
     mapM_ (\n -> orThrow (renameSession env.envRunner sid (Just n))) name
@@ -1222,11 +1228,15 @@ session-scope value rather than setting one
 (@todos/tool-partial-application.md@, Phase 4).
 -}
 paramsField :: Aeson.Object -> Aeson.Parser (Map ParamName Aeson.Value)
-paramsField o =
-    o .:? "params" >>= \case
+paramsField = objectField "params"
+
+-- | A field holding an object of parameter name to value; absent is empty.
+objectField :: Text -> Aeson.Object -> Aeson.Parser (Map ParamName Aeson.Value)
+objectField name o =
+    o .:? Key.fromText name >>= \case
         Nothing -> pure Map.empty
         Just (Aeson.Object obj) -> pure $ Map.fromList [(Key.toText k, v) | (k, v) <- KeyMap.toList obj]
-        Just _ -> fail "params must be an object"
+        Just _ -> fail (Text.unpack name <> " must be an object")
 
 param :: Text -> QueryText -> Maybe Text
 param name params = case lookup name params of

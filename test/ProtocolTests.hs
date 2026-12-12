@@ -44,7 +44,7 @@ import System.Agents.Session.Types (
 import System.Agents.Session.Base (Session (..), SessionId (..), TurnId (..), newSessionId)
 import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..), allSessionsQuery, freshSessionMeta)
 import System.Agents.Tools.Activation (Activation (..))
-import System.Agents.Tools.Params.Types (ParamScope (..))
+import System.Agents.Tools.Params.Types (ParamScope (..), TemplateParam (..))
 import qualified Data.UUID as UUID
 
 tests :: TestTree
@@ -147,6 +147,7 @@ fileAgentDescriptor =
             , adUpdatedAt = Nothing
             , adUpdatedBy = Nothing
             , adConfig = Nothing
+            , adTemplateParams = [TemplateParam "model" (Just "which model") (Just (Aeson.String "qwen")) []]
             }
 
 -- | Like 'fileAgentDescriptor', for a database-stored agent (with the

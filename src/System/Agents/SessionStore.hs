@@ -272,6 +272,14 @@ data SessionMeta = SessionMeta
     agent. Set and cleared by 'sbRename' only (see 'normalizeSessionName'
     for what a name may be); 'Nothing' is unnamed.
     -}
+    , smTemplateParams :: Map ParamName Aeson.Value
+    {- ^ The values of the parameters its agent's @.tramaj@ template reads
+    and the operator did not supply ('System.Agents.Tools.Params.Types.TemplateParam'),
+    given when the session was created. Pinned: every host that rebuilds the
+    session's agent (a restart, an eviction, a fork) evaluates the template
+    with these. Empty for an agent that is not such a template. A template
+    never reads a secret parameter, so nothing secret is kept here.
+    -}
     }
     deriving (Show, Eq)
 
@@ -409,6 +417,7 @@ instance Aeson.ToJSON SessionMeta where
                 <> ["tools" Aeson..= m.smTools | not (null m.smTools)]
                 <> ["relation" Aeson..= rel | Just rel <- [effectiveRelation m]]
                 <> ["name" Aeson..= n | Just n <- [m.smName]]
+                <> ["template_params" Aeson..= m.smTemplateParams | not (Map.null m.smTemplateParams)]
 
 instance Aeson.FromJSON SessionMeta where
     parseJSON = Aeson.withObject "SessionMeta" $ \v ->
@@ -428,6 +437,7 @@ instance Aeson.FromJSON SessionMeta where
             <*> v Aeson..:? "relation"
             <*> v Aeson..:? "helper_call"
             <*> v Aeson..:? "name"
+            <*> (fromMaybe Map.empty <$> v Aeson..:? "template_params")
 
 -- | Metadata for a session that was never stored (version 0).
 freshSessionMeta :: SessionId -> UTCTime -> SessionMeta
@@ -448,6 +458,7 @@ freshSessionMeta sid now =
         , smRelation = Nothing
         , smHelperCall = Nothing
         , smName = Nothing
+        , smTemplateParams = Map.empty
         }
 
 {- | The metadata an unconditional store ('sbStoreLabelled') writes, given the
@@ -745,6 +756,9 @@ sessionMigrations =
     , -- Named sessions: a name a person gave the session, NULL when unnamed.
       Migration 8 $ \conn ->
         execute_ conn [sql| ALTER TABLE sessions ADD COLUMN name TEXT |]
+    , -- The values of an agent template's parameters, pinned per session.
+      Migration 9 $ \conn ->
+        execute_ conn [sql| ALTER TABLE sessions ADD COLUMN template_params TEXT NOT NULL DEFAULT '{}' |]
     ]
 
 -- | Create or migrate the SQLite session schema.
@@ -786,12 +800,12 @@ encodeSession = TextEnc.decodeUtf8 . LByteString.toStrict . Aeson.encode
 
 -- | Columns read into a 'SessionMeta', in 'MetaRow' order.
 metaColumns :: Text
-metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call, name"
+metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call, name, template_params"
 
-type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text) :. Only (Maybe Text)
+type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text) :. (Maybe Text, Text)
 
 metaFromRow :: MetaRow -> Maybe SessionMeta
-metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall) :. Only name) = do
+metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall) :. (name, templateParams)) = do
     uuid <- UUID.fromText sid
     pure
         SessionMeta
@@ -810,6 +824,7 @@ metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, u
             , smRelation = relation >>= parseSessionRelation
             , smHelperCall = helperCall >>= decodeHelperCall
             , smName = name
+            , smTemplateParams = fromMaybe Map.empty (Aeson.decodeStrict' (TextEnc.encodeUtf8 templateParams))
             }
 
 -- | JSON-encode a map of session parameters for the @params@ column.
@@ -856,15 +871,15 @@ sqliteCompareAndStore conn meta sess = do
         columns =
             (now, encodeSession sess, meta.smAgent, sessionIdText <$> meta.smParent)
                 :. (meta.smOwner, sessionStatusText meta.smStatus, meta.smStatusDetail, encodeParams meta.smParams, encodeSecurity meta.smSecurity, encodeSessionTools meta.smTools)
-                :. (sessionRelationText <$> meta.smRelation, encodeHelperCall <$> meta.smHelperCall)
+                :. (sessionRelationText <$> meta.smRelation, encodeHelperCall <$> meta.smHelperCall, encodeParams meta.smTemplateParams)
     rows <-
         if meta.smVersion == 0
             then
                 query
                     conn
                     [sql| INSERT INTO sessions
-                            (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools, relation, helper_call)
-                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+                            (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools, relation, helper_call, template_params)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
                           ON CONFLICT(session_id) DO UPDATE SET
                             updated_at = excluded.updated_at,
                             json = excluded.json,
@@ -878,7 +893,8 @@ sqliteCompareAndStore conn meta sess = do
                             security = excluded.security,
                             tools = excluded.tools,
                             relation = excluded.relation,
-                            helper_call = excluded.helper_call
+                            helper_call = excluded.helper_call,
+                            template_params = excluded.template_params
                           WHERE sessions.version = 0
                           RETURNING version, created_at, name |]
                     ((sid, now) :. columns)
@@ -888,7 +904,7 @@ sqliteCompareAndStore conn meta sess = do
                     [sql| UPDATE sessions SET
                             updated_at = ?, json = ?, agent_slug = ?, parent_session_id = ?,
                             owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?, tools = ?,
-                            relation = ?, helper_call = ?
+                            relation = ?, helper_call = ?, template_params = ?
                           WHERE session_id = ? AND version = ?
                           RETURNING version, created_at, name |]
                     (columns :. (sid, meta.smVersion))

@@ -280,6 +280,10 @@ data CreateSessionBody = CreateSessionBody
     -}
     , csName :: Maybe Text
     -- ^ A name for the session, as @PUT \/v1\/sessions\/:id\/name@ takes it.
+    , csTemplateParams :: Maybe (Map Text RawJson)
+    {- ^ Values for the parameters the agent's @.tramaj@ template reads and
+    the operator did not supply (the agent's @template_parameters@).
+    -}
     }
     deriving (Show, Eq, Generic)
 
@@ -310,6 +314,17 @@ instance ToSchema CreateSessionBody where
                     \422 tool_name_clash."
                 )
             , ("name", says "A name for the session, shown by the UIs instead of its agent: trimmed, at most 120 characters, no control characters (422 invalid_name). Change it with PUT /v1/sessions/{id}/name.")
+            ,
+                ( "template_params"
+                , says
+                    "For an agent whose file is a .tramaj template reading parameters the operator did \
+                    \not supply (its template_parameters in GET /v1/agents): a value for each, by name. \
+                    \The template is evaluated with them as --set-json NAME=VALUE would pass them (a JSON \
+                    \string as --set), and they are pinned on the session: kept across restarts and \
+                    \inherited by a fork. 422 template_params_required when one is missing, \
+                    \unknown_template_params for a name the template does not ask for (or any name for \
+                    \another agent), template_failed when the agent does not load with them."
+                )
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
@@ -656,6 +671,8 @@ data AgentBody = AgentBody
     , abUpdatedBy :: Maybe Text
     , abConfig :: Maybe RawJson
     -- ^ The stored configuration, for @database@ agents.
+    , abTemplateParameters :: Maybe [RawJson]
+    -- ^ What a new session supplies, for an agent file that is a @.tramaj@ template.
     }
     deriving (Show, Eq, Generic)
 
@@ -677,6 +694,7 @@ instance ToSchema AgentBody where
             , ("helpers", says "Slugs of this agent's sub-agents (helpers), if any.")
             , ("source", oneOfValues "Where the definition comes from." ["file", "database"])
             , ("config", says "The stored configuration, for database agents only.")
+            , ("template_parameters", says "Only for an agent file that is a .tramaj template reading parameters the operator did not supply: what POST /v1/sessions must give in template_params, each {name, required, description, default, proposed}. default is a value to pre-fill a form with; proposed is a list of values to choose from (empty for now). Such an agent lists no tools or helpers: it is loaded per session.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
@@ -727,6 +745,8 @@ data SessionMetaBody = SessionMetaBody
     -- ^ The session's own declared tools, when it was created with some.
     , smbName :: Maybe Text
     -- ^ The name a person gave the session; absent when unnamed.
+    , smbTemplateParams :: Maybe (Map Text RawJson)
+    -- ^ The values its agent's template was evaluated with; absent when none.
     }
     deriving (Show, Eq, Generic)
 
@@ -747,6 +767,7 @@ instance ToSchema SessionMetaBody where
             , ("relation", oneOfValues "How the session relates to its parent: call (a helper call that returns its answer), detached (a helper session of its own, talking to its parent by mail), archive. Absent for a root session." ["call", "detached", "archive"])
             , ("tools", says "The tools this session declared for itself at creation (POST /v1/sessions `tools`); absent when none.")
             , ("name", says "The name a person gave the session (POST /v1/sessions `name`, PUT /v1/sessions/{id}/name), which UIs show instead of its agent; absent when unnamed.")
+            , ("template_params", says "The values the session's agent template was evaluated with (POST /v1/sessions `template_params`), pinned for the session's life; absent when its agent is not such a template.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 3) p
 
