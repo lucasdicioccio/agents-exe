@@ -37,7 +37,6 @@ import qualified System.Agents.Session.Async.Engine as Engine
 import System.Agents.Session.Base
 import System.Agents.Session.Compat (parseToolCallFromLlmToolCall)
 import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..))
-import System.Agents.ToolSchema (ParamProperty)
 import qualified System.Agents.Tools.Bindings as Bindings
 import System.Agents.Tools.Cache (CachedResult (..), ToolCache (..))
 import qualified System.Agents.Tools.Cache as Cache
@@ -1805,28 +1804,6 @@ calculateLlmTurnByteUsage llmRsp llmTools =
         -- Extract token usage from the LLM response
         mTokenUsage = llmRsp.responseTokenUsage
      in calculateStepByteUsage inputBytes outputBytes reasoningBytes toolBytes mTokenUsage
-
--- | Calculate bytes for system prompt.
-systemPromptBytes :: SystemPrompt -> Int
-systemPromptBytes (SystemPrompt txt) = Text.length txt * 4 -- Approximate UTF-8 max bytes per char
-
--- | Calculate bytes for tools list.
-toolsBytes :: [SystemTool] -> Int
-toolsBytes tools = sum (map toolDefBytes tools)
-
--- | Calculate bytes for a single tool definition.
-toolDefBytes :: SystemTool -> Int
-toolDefBytes (SystemTool (V0 val)) = fromIntegral (LByteString.length (Aeson.encode val))
-toolDefBytes (SystemTool (V1 def)) =
-    let nameBytes = Text.length def.name * 4
-        descBytes = Text.length def.description * 4
-        -- Properties contribute to size
-        propsBytes = sum (map propertyBytes def.properties)
-     in nameBytes + descBytes + propsBytes + 100 -- Base overhead
-
--- | Estimate bytes for a property definition.
-propertyBytes :: ParamProperty -> Int
-propertyBytes _ = 50 -- Rough estimate per property
 
 -- | Calculate bytes for user query.
 userQueryBytes :: Maybe UserQuery -> Int

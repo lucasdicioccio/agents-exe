@@ -115,6 +115,9 @@ module System.Agents.Session.Base (
     StepByteUsage (..),
     calculateStepByteUsage,
     sessionTotalBytes,
+    promptAndToolsBytes,
+    systemPromptBytes,
+    toolsBytes,
 
     -- * Content types
     SystemPrompt (..),
