@@ -498,10 +498,33 @@ proposalTests =
                 Right (Just p) -> do
                     p.tprAgent.slug @?= "picker"
                     p.tprAgent.modelName @?= "gpt-4o-mini"
+                    p.tprAgent.systemPrompt @?= ["Be terse."]
                     p.tprParams
                         @?= [ TemplateParam "model" (Just "the model") Nothing [Aeson.String "gpt-4o-mini", Aeson.String "qwen3:8b"] True
                             , TemplateParam "tone" Nothing Nothing [Aeson.String "terse", Aeson.String "friendly"] False
                             ]
+                other -> assertFailure ("expected two parameters, got " <> either renderTemplateError (show . fmap (.tprParams)) other)
+        , testCase "a declared default comes before the first proposed value" $
+            case probeTemplate defaultTemplateEnv (Text.replace "{name: \"tone\"}" "{name: \"tone\", default: {tag: \"Given\", contents: \"friendly\"}}" modelPicker) of
+                Right (Just p) -> do
+                    p.tprAgent.modelName @?= "gpt-4o-mini"
+                    p.tprAgent.systemPrompt @?= ["Be friendly."]
+                    map (.tpDefault) p.tprParams @?= [Nothing, Just (Aeson.String "friendly")]
+                other -> assertFailure ("expected two parameters, got " <> either renderTemplateError (show . fmap (.tprParams)) other)
+        , testCase "a default that does not evaluate falls back on the first proposed value" $
+            case probeTemplate defaultTemplateEnv (Text.replace "{name: \"model\", description: \"the model\"}" "{name: \"model\", description: \"the model\", default: {tag: \"Given\", contents: \"no-such-model\"}}" modelPicker) of
+                Right (Just p) -> do
+                    p.tprAgent.modelName @?= "gpt-4o-mini"
+                    map (.tpDefault) p.tprParams @?= [Just (Aeson.String "no-such-model"), Nothing]
+                other -> assertFailure ("expected two parameters, got " <> either renderTemplateError (show . fmap (.tprParams)) other)
+        , testCase "the example model picker is probed with its default tone" $ do
+            src <- Text.IO.readFile "examples/agent-templates/model-picker.tramaj"
+            case probeTemplate defaultTemplateEnv src of
+                Right (Just p) -> do
+                    p.tprAgent.modelName @?= "gpt-4o-mini"
+                    assertBool
+                        ("expected a friendly tone, got " <> show p.tprAgent.systemPrompt)
+                        (any ("friendly" `Text.isInfixOf`) p.tprAgent.systemPrompt)
                 other -> assertFailure ("expected two parameters, got " <> either renderTemplateError (show . fmap (.tprParams)) other)
         , testCase "without the annotation no placeholder evaluates the picker" $
             expectError

@@ -429,7 +429,12 @@ which over-reports a read in a branch that never runs), less those in
 declarations, the template is evaluated with a placeholder for each missing
 value: its first proposed value when it has one, else an empty string, else
 @0@, @false@, @[]@, @{}@, @null@. When none of them evaluates to an agent,
-the first one's error is the answer. The declarations are checked as
+the first one's error is the answer. The declarations that evaluation finds
+can give a parameter a literal default (@{tag: "Given", ...}@): the template
+is then evaluated again with each such default in place of its proposed
+value or placeholder, and that agent is the answer when it evaluates. So a
+parameter's value in the probe is its declared default, else its first
+proposed value, else a placeholder. The declarations are checked as
 'evalAgentTemplate' checks them, so a read of an undeclared, non-process or
 secret parameter is refused here too.
 -}
@@ -445,18 +450,37 @@ probeTemplate env src = do
         else
             if null missing
                 then Right Nothing
-                else Just <$> withPlaceholders proposals missing placeholders Nothing
+                else Just <$> withDefaults proposals missing
   where
     placeholders = [Aeson.String "", Aeson.Number 0, Aeson.Bool False, Aeson.Array mempty, Aeson.Object mempty, Aeson.Null]
-    withPlaceholders _ _ [] firstError = Left (fromMaybe (TemplateNotAnAgent "no placeholder value evaluates") firstError)
-    withPlaceholders proposals missing (p : ps) firstError =
-        let valueFor n = case Map.lookup n proposals of
-                Just (Proposal (v : _) _) -> v
+    -- The declarations are only known once the template evaluates, so a
+    -- first pass (proposed values, then placeholders) finds them; a second
+    -- one puts the literal defaults first, and falls back on the first
+    -- pass's agent when it evaluates to nothing.
+    withDefaults proposals missing = do
+        probe <- withPlaceholders proposals missing Map.empty placeholders Nothing
+        let defaults = declaredDefaults probe.tprAgent missing
+        if Map.null defaults
+            then Right probe
+            else either (const (Right probe)) Right (withPlaceholders proposals missing defaults placeholders Nothing)
+    declaredDefaults :: Agent -> [ParamName] -> Map ParamName Aeson.Value
+    declaredDefaults agent missing =
+        Map.fromList
+            [ (d.paramName, Aeson.String t)
+            | d <- fromMaybe [] agent.parameters
+            , d.paramName `elem` missing
+            , Just (Given t) <- [d.paramDefault]
+            ]
+    withPlaceholders _ _ _ [] firstError = Left (fromMaybe (TemplateNotAnAgent "no placeholder value evaluates") firstError)
+    withPlaceholders proposals missing defaults (p : ps) firstError =
+        let valueFor n = case (Map.lookup n defaults, Map.lookup n proposals) of
+                (Just v, _) -> v
+                (_, Just (Proposal (v : _) _)) -> v
                 _ -> p
             filled = Map.union env.teParams (Map.fromList [(n, ProcessValue (valueFor n) False) | n <- missing])
          in case evalAgentTemplate env{teParams = filled} src of
                 Right (_, AgentDescription agent) -> Right (TemplateProbe agent (describe proposals agent missing))
-                Left err -> withPlaceholders proposals missing ps (maybe (Just err) Just firstError)
+                Left err -> withPlaceholders proposals missing defaults ps (maybe (Just err) Just firstError)
     describe :: Map ParamName Proposal -> Agent -> [ParamName] -> [TemplateParam]
     describe proposals agent missing =
         let declared = [d | d <- fromMaybe [] agent.parameters, d.paramName `elem` missing]
