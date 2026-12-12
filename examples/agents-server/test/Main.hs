@@ -153,6 +153,7 @@ tests =
         , testCase "named sessions: named on create, renamed and cleared, kept by runs, refused when invalid" renameRouteTest
         , testCase "template agents: parameters listed, required on create, pinned across a restart and a fork" templateAgentTest
         , testCase "template agents: a template the operator gave every value loads as a plain agent" templateSuppliedTest
+        , testCase "template agents: annotated values are proposed, a one-of list is enforced on create" templateProposedTest
         , testCase "named sessions: only the owner renames, never a session token, never an archive" renameAuthTest
         , testCase "GET .../tools: an agent's and a session's tools now, activation, MCP list changes" toolListTest
         , markdownTests
@@ -397,6 +398,63 @@ templateSuppliedTest = withSystemTempDirectory "agents-server" $ \dir -> do
         (created, view) <- call srv "POST" "/v1/sessions" (Just (Aeson.object ["agent" .= ("tmpl-test" :: Text), "prompt" .= ("hi" :: Text)]))
         created @?= 201
         field "template_params" view @?= Aeson.Null
+
+{- | A template annotating its parameters with proposed values (feature
+3a82744f): @GET /v1/agents@ lists them with @closed@, a session's value for
+a @one-of@ parameter must be listed, and a @proposed@ one takes any value.
+The model row is looked up by name, so only a proposed value evaluates it.
+-}
+templateProposedTest :: Assertion
+templateProposedTest = withSystemTempDirectory "agents-server" $ \dir -> do
+    let tmpl = dir </> "picker.tramaj"
+    writeFile tmpl pickerAgentSource
+    models <- newIORef []
+    let complete :: OSAgentNode -> Completion
+        complete node _ = do
+            modifyIORef' models (Base.modelName node.osNodeConfig :)
+            pure (LlmResponse (Just "done") Nothing Aeson.Null Nothing, [])
+        create srv values = call srv "POST" "/v1/sessions" (Just (Aeson.object ["agent" .= ("picker" :: Text), "prompt" .= ("hi" :: Text), "template_params" .= Aeson.object values]))
+    withServerConfigIn dir Nothing "{}" (\cfg -> cfg{hcAgentFiles = cfg.hcAgentFiles <> [tmpl], hcCompletion = Just complete}) id $ \srv -> do
+        (_, a) <- call srv "GET" "/v1/agents/picker" Nothing
+        case arrayField "template_parameters" a of
+            [m, t] -> do
+                textField "name" m @?= "model"
+                arrayField "proposed" m @?= ["mock-small", "mock-large"]
+                field "closed" m @?= Aeson.Bool True
+                textField "name" t @?= "tone"
+                arrayField "proposed" t @?= ["terse", "friendly"]
+                field "closed" t @?= Aeson.Bool False
+            other -> assertFailure ("expected model and tone, got " <> show other)
+        (refused, err) <- create srv ["model" .= ("mock-huge" :: Text), "tone" .= ("terse" :: Text)]
+        (refused, field "error" err) @?= (422, "template_failed")
+        assertBool ("the error lists the choices: " <> show err) ("mock-small, mock-large" `Text.isInfixOf` textField "message" err)
+        (created, view) <- create srv ["model" .= ("mock-large" :: Text), "tone" .= ("dry" :: Text)]
+        created @?= 201
+        _ <- awaitStatus srv (textField "session_id" view) "idle"
+        readIORef models >>= (@?= ["mock-large"])
+
+-- | A model picker: @model@ is one of two, @tone@ only suggested.
+pickerAgentSource :: String
+pickerAgentSource =
+    unlines
+        [ "@a=import(\"agents\", {}).vals"
+        , "@models=[{name: \"mock-small\"}, {name: \"mock-large\"}]"
+        , "!constraint(\"one-of\", $ctx.model, map($models, (m) => $m.name))"
+        , "!constraint(\"proposed\", $ctx.tone, [\"terse\", \"friendly\"])"
+        , "@model=fold(filter($models, (m) => eq($m.name, $ctx.model)), null, (acc, m) => $m)"
+        , "$a.agent({"
+        , "  slug: \"picker\","
+        , "  apiKeyId: \"none\","
+        , "  flavor: \"OpenAIv1\","
+        , "  modelUrl: \"http://127.0.0.1:1\","
+        , "  modelName: $model.name,"
+        , "  announce: \"a model picker\","
+        , "  systemPrompt: [\"Be `$ctx.tone`.\"],"
+        , "  builtinToolboxes: [],"
+        , "  mcpServers: [],"
+        , "  parameters: [{name: \"model\", description: \"Which model\"}, {name: \"tone\"}]"
+        , "})"
+        ]
 
 -- | An agent template reading @greeting@ and @team@.
 templateAgentSource :: String

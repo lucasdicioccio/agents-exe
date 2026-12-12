@@ -695,7 +695,7 @@ instance ToSchema AgentBody where
             , ("helpers", says "Slugs of this agent's sub-agents (helpers), if any.")
             , ("source", oneOfValues "Where the definition comes from." ["file", "database"])
             , ("config", says "The stored configuration, for database agents only.")
-            , ("template_parameters", says "Only for an agent file that is a .tramaj template reading parameters the operator did not supply: what POST /v1/sessions must give in template_params, each {name, required, description, default, proposed}. default is a value to pre-fill a form with; proposed is a list of values to choose from (empty for now). Such an agent lists no tools or helpers: it is loaded per session.")
+            , ("template_parameters", says "Only for an agent file that is a .tramaj template reading parameters the operator did not supply: what POST /v1/sessions must give in template_params, each {name, required, description, default, proposed, closed}. default is a value to pre-fill a form with; proposed is a list of values to choose from, from the template's one-of / proposed annotations; closed is true when only those values are accepted (one-of). Such an agent lists no tools or helpers: it is loaded per session.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 

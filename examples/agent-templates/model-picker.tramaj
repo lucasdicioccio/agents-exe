@@ -1,0 +1,41 @@
+-- A chat agent whose model is picked per session.
+--
+--   agents-exe --agent-file model-picker.tramaj --set model=qwen3:8b --set tone=terse ...
+--   agents-server (or serve) with this file: New chat shows a select for
+--   "model" (one of the table's names) and one for "tone" (a suggestion,
+--   with "Other..." for any other value).
+--
+-- The annotations (`!constraint("one-of", ...)`, `!constraint("proposed",
+-- ...)`) are read by the server's symbolic evaluation; concrete evaluation
+-- (agents-exe with --set) discards them. See documentation/agent-templates.md.
+
+@a=import("agents", {}).vals
+
+-- One row per model: its name, endpoint, flavor and the apiKeyId of the key
+-- to use (from the operator's API keys file).
+@models=[
+  {name: "gpt-4o-mini", url: "https://api.openai.com/v1", flavor: "OpenAIv1", key: "openai"},
+  {name: "gpt-4o", url: "https://api.openai.com/v1", flavor: "OpenAIv1", key: "openai"},
+  {name: "qwen3:8b", url: "http://localhost:11434/v1", flavor: "OpenAIv1", key: "local"},
+  {name: "mistral-small", url: "https://api.mistral.ai/v1", flavor: "MistralV1", key: "mistral"}]
+
+!constraint("one-of", $ctx.model, map($models, (m) => $m.name))
+!constraint("proposed", $ctx.tone, ["terse", "friendly", "pedagogical"])
+
+-- The row of the chosen model.
+@model=fold(filter($models, (m) => eq($m.name, $ctx.model)), null, (acc, m) => $m)
+
+$a.agent({
+  slug: "model-picker",
+  apiKeyId: $model.key,
+  flavor: $model.flavor,
+  modelUrl: $model.url,
+  modelName: $model.name,
+  announce: "a chat agent on the model you pick",
+  systemPrompt: ["You are a helpful assistant. Answer in a `$ctx.tone` tone."],
+  builtinToolboxes: [],
+  mcpServers: [],
+  parameters: [
+    {name: "model", description: "The model to chat with"},
+    {name: "tone", description: "How to answer", default: {tag: "Given", contents: "friendly"}}]
+})

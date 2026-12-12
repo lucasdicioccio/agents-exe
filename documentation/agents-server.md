@@ -986,6 +986,14 @@ curl -sS localhost:8080/v1/sessions \
     -d '{"agent": "coder", "prompt": "hello", "template_params": {"workspace": "/srv/app"}}'
 ```
 
+A template can annotate a parameter with values to choose from
+(`!constraint("one-of", $ctx.model, [...])`, or `"proposed"` for a list
+that still accepts other values, see
+[Agent templates](agent-templates.md#proposed-values-one-of-and-proposed)).
+Each entry of `template_parameters` lists them as `proposed`, with
+`closed: true` for a `one-of` list, which `POST /v1/sessions` enforces.
+The web UI draws a select for them.
+
 The values are pinned on the session (its `template_params`, read-only):
 a resume, a restart or a fork evaluates the template with them again.
 
@@ -993,7 +1001,7 @@ a resume, a restart or a fork evaluates the template with them again.
 |---|---|
 | `422 template_params_required` | A value the template reads is missing from `template_params`. |
 | `422 unknown_template_params` | A name the template does not ask for, or any `template_params` for an agent that is not such a template. |
-| `422 template_failed` | The template did not load with these values (the message says why). |
+| `422 template_failed` | The template did not load with these values (the message says why), or a value of a `closed` parameter is not one of its `proposed` values. |
 
 ### `whenUnbound: "expose"` and live sessions
 

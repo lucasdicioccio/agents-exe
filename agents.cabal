@@ -716,6 +716,7 @@ test-suite agents-tests
                       process,
                       stm,
                       text,
+                      tramaj-hs,
                       sqlite-simple,
                       tasty,
                       tasty-hunit,

@@ -147,7 +147,7 @@ fileAgentDescriptor =
             , adUpdatedAt = Nothing
             , adUpdatedBy = Nothing
             , adConfig = Nothing
-            , adTemplateParams = [TemplateParam "model" (Just "which model") (Just (Aeson.String "qwen")) []]
+            , adTemplateParams = [TemplateParam "model" (Just "which model") (Just (Aeson.String "qwen")) [Aeson.String "qwen", Aeson.String "gpt-4o"] True]
             }
 
 -- | Like 'fileAgentDescriptor', for a database-stored agent (with the
