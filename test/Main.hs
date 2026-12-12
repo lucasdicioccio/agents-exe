@@ -106,6 +106,7 @@ import qualified AgentFactoryTests
 import qualified SessionMetadataTests
 import qualified ContinuationConsistencyTests
 import qualified MediaContentPartTests
+import qualified ToolOutputUtf8Tests
 import qualified OpenAIStreamTests
 import qualified ProtocolTests
 import qualified RunnerCoordinationTests
@@ -210,6 +211,7 @@ tests =
         , SessionMetadataTests.tests
         , ContinuationConsistencyTests.tests
         , MediaContentPartTests.tests
+        , ToolOutputUtf8Tests.tests
         , OpenAIStreamTests.tests
         , ProtocolTests.tests
         , RunnerTests.tests

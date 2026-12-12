@@ -43,7 +43,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 
 import qualified System.Agents.LLMs.OpenAI as OpenAI
-import System.Agents.Media.Types (MediaAttachment (..), mediaTypeToMime)
+import System.Agents.Media.Types (MediaAttachment (..), decodeMostlyText, mediaTypeToMime)
 import System.Agents.Session.Types (
     LlmToolCall (..),
     Session (..),
@@ -113,7 +113,8 @@ This function handles the conversion from internal tool results to the
 session's user-facing response type. Key behaviors:
 
 * BlobToolSuccess with Just MediaType -> MediaResponse (base64-encoded)
-* BlobToolSuccess with Nothing and valid UTF-8 -> TextResponse
+* BlobToolSuccess with Nothing and mostly text -> TextResponse (invalid
+  UTF-8 bytes become U+FFFD, see 'decodeMostlyText')
 * BlobToolSuccess with Nothing and binary -> MediaResponse (octet-stream)
 * Structured results -> JsonResponse
 * Errors -> TextResponse with error message
@@ -133,11 +134,12 @@ callResultToUserToolResponse _ result =
                     , mediaBase64Data = base64Encode bytes
                     , mediaFilename = Nothing
                     }
-        -- Blob without media type -> try UTF-8 first, then fall back to binary
+        -- Blob without media type -> text when it is mostly text (bad bytes
+        -- become U+FFFD), binary otherwise
         BlobToolSuccess _ bytes Nothing ->
-            case Text.decodeUtf8' bytes of
-                Right txt -> TextResponse txt
-                Left _ ->
+            case decodeMostlyText bytes of
+                Just txt -> TextResponse txt
+                Nothing ->
                     -- Binary data without media type -> encode as generic binary
                     MediaResponse $
                         MediaAttachment

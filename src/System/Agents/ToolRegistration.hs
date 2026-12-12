@@ -114,6 +114,7 @@ import System.Agents.Base (
  )
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 import qualified System.Agents.MCP.Base as Mcp
+import System.Agents.Media.Types (decodeMostlyText)
 import qualified System.Agents.MCP.Client as McpClient
 import System.Agents.ToolSchema
 import System.Agents.Tools.Activation (Activation (..))
@@ -469,7 +470,7 @@ result starts with a @[backend NAME]@ line, an error is wrapped in
 tagBackendResult :: Text -> Text -> CallResult a -> CallResult a
 tagBackendResult capability backend r = case r of
     BlobToolSuccess c bs Nothing
-        | Right _ <- Text.decodeUtf8' bs ->
+        | Just _ <- decodeMostlyText bs ->
             BlobToolSuccess c (Text.encodeUtf8 ("[backend " <> backend <> "]\n") <> bs) Nothing
     BashToolError c err -> BashToolError c (BashTools.ScriptBackendError capability backend err)
     other -> other
