@@ -199,7 +199,10 @@ text (the reason is all a @session.failed@ event carries):
 * @llm_connection@: the LLM endpoint could not be reached (refused,
   unresolved, timed out connecting);
 * @llm_timeout@: it was reached but did not answer in time;
-* @llm_http_status@: it answered with an error status;
+* @llm_context_overflow@: it answered with an error status saying the
+  request is too long for the model's context (the provider's message
+  names a context size or length, or too many tokens);
+* @llm_http_status@: it answered with any other error status;
 * @llm_bad_response@: it answered something that is not a completion;
 * @llm_error@: any other failed LLM call;
 * @narrowing_lost@: a narrowed helper lost its narrowing;
@@ -215,6 +218,7 @@ failureCategory reason
     | reason == "narrowing_lost" = "narrowing_lost"
     | has "ConnectionFailure" || has "ConnectionTimeout" || has "Connection refused" = "llm_connection"
     | has "ResponseTimeout" = "llm_timeout"
+    | has "LLM API call failed: HTTP error" && contextOverflow = "llm_context_overflow"
     | has "LLM API call failed: HTTP error" || has "StatusCodeException" = "llm_http_status"
     | has "Failed to parse LLM response" || has "json decode body error" = "llm_bad_response"
     | has "LLM API call failed" || has "LLM stream error" || has "HttpExceptionRequest" = "llm_error"
@@ -225,6 +229,11 @@ failureCategory reason
     | otherwise = "other"
   where
     has needle = needle `Text.isInfixOf` reason
+    lower = Text.toLower reason
+    contextOverflow =
+        any
+            (`Text.isInfixOf` lower)
+            ["context size", "context length", "context window", "maximum context", "too many tokens"]
 
 -- | The constructor of a trace, without its (possibly large) arguments.
 constructorName :: (Show a) => a -> Text

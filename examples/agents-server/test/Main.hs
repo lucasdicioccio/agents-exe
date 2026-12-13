@@ -2562,8 +2562,11 @@ failureReasonUnitTest = do
         , "narrowing_lost"
         , "user error (hook tool must return a text or JSON response)"
         , "something else"
+        , "user error (LLM API call failed: HTTP error: 400 Bad Request: litellm.BadRequestError: OpenAIException - request (70024 tokens) exceeds the available context size (65536 tokens), try increasing it.)"
+        , "user error (LLM API call failed: HTTP error: 400 Bad Request: This model's maximum context length is 8192 tokens.)"
+        , "user error (LLM API call failed: HTTP error: 400 Bad Request: invalid tool schema)"
         ]
-        @?= ["llm_connection", "llm_http_status", "llm_bad_response", "narrowing_lost", "tool_error", "other"]
+        @?= ["llm_connection", "llm_http_status", "llm_bad_response", "narrowing_lost", "tool_error", "other", "llm_context_overflow", "llm_context_overflow", "llm_http_status"]
 
 -------------------------------------------------------------------------------
 -- --socket
