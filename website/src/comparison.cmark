@@ -62,7 +62,9 @@ still an open choice; corrections are welcome as
 - **Self-hosted.** It talks to the model endpoint you give it; there is no
   agents-exe service. Apache-2.0.
 
-The [demo](/demo.html) shows several of these at once.
+The [demo](/demo.html) shows several of these at once. For agents-exe next
+to agent *harnesses* (pi, OpenCode, Hermes, OpenClaw), building block by
+building block, see [agents-exe among agent harnesses](/agent-harnesses.html).
 
 ## What it is not
 
