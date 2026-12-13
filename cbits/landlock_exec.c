@@ -15,10 +15,13 @@
 */
 #define _GNU_SOURCE
 #include <errno.h>
-#include <fcntl.h>
-#include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+
+#ifdef __linux__
+#include <fcntl.h>
+#include <stdint.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -151,3 +154,22 @@ int agents_landlock_exec(int n, const char **paths, const int *modes, const char
     snprintf(err, errlen, "cannot exec %s: %s", file, strerror(errno));
     return -1;
 }
+
+#else /* !__linux__ */
+
+/*
+** Landlock is a Linux interface. Elsewhere (macOS dev builds) the ABI query
+** says it is unavailable, so sandboxed tools fail to load with a message,
+** and the launcher refuses to run anything unconfined.
+*/
+int agents_landlock_abi(void) {
+    return -ENOSYS;
+}
+
+int agents_landlock_exec(int n, const char **paths, const int *modes, const char *file, char *const argv[], char *err, size_t errlen) {
+    (void)n; (void)paths; (void)modes; (void)file; (void)argv;
+    snprintf(err, errlen, "Landlock is only available on Linux");
+    return -1;
+}
+
+#endif /* __linux__ */
