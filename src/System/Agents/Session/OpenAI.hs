@@ -23,7 +23,7 @@ import Prod.Tracer (Tracer)
 import qualified System.Agents.HttpClient as HttpClient
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 
-import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), decodeMostlyText)
+import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), decodeMostlyText, presentedImageForModel, presentedModelText)
 import System.Agents.Session.Base
 import System.Agents.Session.Step (partialTurnForLlm)
 import System.Agents.ToolSchema
@@ -530,18 +530,32 @@ buildOpenAIPayloadWith toolResultCap modelName flavor streaming = buildPayload
                     [ Aeson.object
                         [ "role" .= ("tool" :: Text)
                         , "tool_call_id" .= toolCallId
-                        , "content" .= capParts (map contentPartToOpenAI parts)
+                        , "content" .= case concatMap contentPartToOpenAI parts of
+                            -- One text alone (a presented file's line) goes
+                            -- as a plain string, as for a text response.
+                            [Aeson.Object part]
+                                | Just (Aeson.String "text") <- KeyMap.lookup "type" part
+                                , Just (Aeson.String txt) <- KeyMap.lookup "text" part ->
+                                    Aeson.String (capWhole txt)
+                            converted -> Aeson.toJSON (capParts converted)
                         ]
                     ]
 
     -- Convert a ContentPart to OpenAI format
-    contentPartToOpenAI :: ContentPart -> Aeson.Value
-    contentPartToOpenAI (TextPart txt) =
+    contentPartToOpenAI :: ContentPart -> [Aeson.Value]
+    contentPartToOpenAI (TextPart txt) = [textPart txt]
+    contentPartToOpenAI (MediaPart media) = [toolMediaContentPart media]
+    -- A file presented to the user: the model is told it was shown, and
+    -- gets the image itself only when the agent opted in.
+    contentPartToOpenAI (PresentedPart p) =
+        textPart (presentedModelText p) : map toolMediaContentPart (maybe [] pure (presentedImageForModel p))
+
+    textPart :: Text -> Aeson.Value
+    textPart txt =
         Aeson.object
             [ "type" .= ("text" :: Text)
             , "text" .= txt
             ]
-    contentPartToOpenAI (MediaPart media) = toolMediaContentPart media
 
     -- Add flavor-specific fields to the payload
     flavorSpecificFields :: OpenAI.ModelFlavor -> [(Aeson.Key, Aeson.Value)]

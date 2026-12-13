@@ -26,6 +26,11 @@ module System.Agents.Media.Types (
     MediaAttachment (..),
     ContentPart (..),
 
+    -- * Files presented to the user
+    PresentedFile (..),
+    presentedModelText,
+    presentedImageForModel,
+
     -- * MIME Type Conversion
     mediaTypeToMime,
     mimeToMediaType,
@@ -41,10 +46,11 @@ module System.Agents.Media.Types (
 import Control.Applicative ((<|>))
 import Data.Aeson (FromJSON, ToJSON, (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Types as Aeson (Parser)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as ByteString
 import qualified Data.CaseInsensitive as CI
-import Data.Maybe (listToMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text.Encoding
@@ -218,6 +224,10 @@ rich multi-modal interactions like:
 data ContentPart
     = TextPart Text
     | MediaPart MediaAttachment
+    | {- | A file the agent presented to the user (the @show-file@ capability):
+      the bytes are for the user's eyes, the model gets 'presentedModelText'.
+      -}
+      PresentedPart PresentedFile
     deriving (Show, Eq, Ord, Generic)
 
 instance ToJSON ContentPart where
@@ -233,6 +243,7 @@ instance ToJSON ContentPart where
             , "base64Data" .= media.mediaBase64Data
             ]
                 ++ ["filename" .= fname | Just fname <- [media.mediaFilename]]
+    toJSON (PresentedPart p) = presentedToJSON p
 
 instance FromJSON ContentPart where
     parseJSON = Aeson.withObject "ContentPart" $ \v -> do
@@ -246,7 +257,97 @@ instance FromJSON ContentPart where
                             <*> v .: "base64Data"
                             <*> v .:? "filename"
                         )
+            "presented" -> PresentedPart <$> presentedFromObject v
             _ -> fail $ "Unknown content part type: " <> Text.unpack partType
+
+-------------------------------------------------------------------------------
+-- Files presented to the user
+-------------------------------------------------------------------------------
+
+{- | A file an agent presented to the user during its turn (the system
+toolbox's @show-file@ capability, tool @show_file@).
+
+It is stored in the session like any media, so the web UI can render it in
+the agent's turn, but it is meant for the user: the LLM payload builders
+send the model 'presentedModelText' (a short line: the name, size and type)
+and never the bytes, unless the agent opted in and the file is an image
+('presentedImageForModel').
+
+JSON, as a content part:
+@{"type": "presented", "mimeType", "base64Data", "filename", "path", "size", "caption"?, "toModel"?}@
+-}
+data PresentedFile = PresentedFile
+    { presentedMedia :: MediaAttachment
+    -- ^ The bytes, their MIME type, and the file's name.
+    , presentedPath :: Text
+    -- ^ The path the agent gave.
+    , presentedSize :: Int
+    -- ^ Size in bytes.
+    , presentedCaption :: Maybe Text
+    , presentedToModel :: Bool
+    {- ^ The agent's toolbox opted in to send an image to the model as well
+    (@showFileToModel@). Never anything but an image, see
+    'presentedImageForModel'.
+    -}
+    }
+    deriving (Show, Eq, Ord, Generic)
+
+presentedToJSON :: PresentedFile -> Aeson.Value
+presentedToJSON p =
+    Aeson.object $
+        [ "type" .= ("presented" :: Text)
+        , "mimeType" .= p.presentedMedia.mediaMimeType
+        , "base64Data" .= p.presentedMedia.mediaBase64Data
+        , "path" .= p.presentedPath
+        , "size" .= p.presentedSize
+        ]
+            ++ ["filename" .= fname | Just fname <- [p.presentedMedia.mediaFilename]]
+            ++ ["caption" .= c | Just c <- [p.presentedCaption]]
+            ++ ["toModel" .= True | p.presentedToModel]
+
+presentedFromObject :: Aeson.Object -> Aeson.Parser PresentedFile
+presentedFromObject v =
+    PresentedFile
+        <$> (MediaAttachment <$> v .: "mimeType" <*> v .: "base64Data" <*> v .:? "filename")
+        <*> v .: "path"
+        <*> v .: "size"
+        <*> v .:? "caption"
+        <*> (fromMaybe False <$> v .:? "toModel")
+
+{- | What the model is told of a presented file instead of its bytes, e.g.
+@[shown to the user: plot.png (34 KB, image/png), caption: Weekly totals]@.
+-}
+presentedModelText :: PresentedFile -> Text
+presentedModelText p =
+    "[shown to the user: "
+        <> fromMaybe p.presentedPath p.presentedMedia.mediaFilename
+        <> " ("
+        <> sizeText p.presentedSize
+        <> ", "
+        <> p.presentedMedia.mediaMimeType
+        <> ")"
+        <> maybe "" (", caption: " <>) p.presentedCaption
+        <> "]"
+  where
+    sizeText n
+        | n < 1024 = Text.pack (show n) <> " bytes"
+        | n < 1024 * 1024 = Text.pack (show ((n + 1023) `div` 1024)) <> " KB"
+        | otherwise = Text.pack (show ((n + 1024 * 1024 - 1) `div` (1024 * 1024))) <> " MB"
+
+{- | The image the model also gets, when the agent opted in
+('presentedToModel') and the file is a raster image. An SVG (@+xml@) or
+anything else is never sent, whatever the option says: the payload
+builders' own rules for tool media still apply to what is sent.
+-}
+presentedImageForModel :: PresentedFile -> Maybe MediaAttachment
+presentedImageForModel p
+    | p.presentedToModel
+    , "image/" `Text.isPrefixOf` mime
+    , not ("+xml" `Text.isSuffixOf` mime) =
+        Just p.presentedMedia
+    | otherwise = Nothing
+  where
+    mime = Text.toLower (Text.takeWhile (/= ';') p.presentedMedia.mediaMimeType)
 
 -------------------------------------------------------------------------------
 -- MIME Type Conversion

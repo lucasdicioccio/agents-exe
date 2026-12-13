@@ -104,6 +104,11 @@ module System.Agents.Tools.SystemToolbox (
     executeAttachFile,
     maxFileSize,
 
+    -- * Presenting a file to the user (re-exported from ShowFile)
+    executeShowFile,
+    executeShowFileWith,
+    showFileHostMaxBytes,
+
     -- * Directory listing (re-exported from Directory)
     executeListDirectory,
 
@@ -148,6 +153,7 @@ import System.Agents.Tools.SystemToolbox.Execute
 import System.Agents.Tools.SystemToolbox.Formatting
 import System.Agents.Tools.SystemToolbox.Media
 import System.Agents.Tools.SystemToolbox.Session
+import System.Agents.Tools.SystemToolbox.ShowFile
 import System.Agents.Tools.SystemToolbox.ToolCallStatus
 import System.Agents.Tools.SystemToolbox.Mail
 import System.Agents.Tools.SystemToolbox.Types

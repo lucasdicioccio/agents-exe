@@ -4,6 +4,12 @@
 
 ### New Features
 
+#### An agent can show a file to the user: `show_file` (`show-file` capability)
+- A new system toolbox capability, `show-file` (JSON and tramaj agent files; off unless listed), gives the agent a tool of its own, `system_<Name>_show_file(path, caption?)`. The file is read inside the session's sandbox when the session has one (capped by `--session-sandbox-file-max-mb`), else on the host within the toolbox's `FileSandbox` (deny-all when none; 20 MiB cap). A missing, refused or oversized file is an error result
+- The web UI renders a presented file in the agent's turn, with the sandbox file browser's viewer (image, SVG, CSV/TSV table, text and code including `.tramaj`, HTML in a sandboxed iframe), its caption and a Download button
+- The model is not sent the bytes: it gets one line, `[shown to the user: plot.png (34 KB, image/png), caption: ...]`. `ShowFileToModel: true` (tramaj `showFileToModel`) also sends a raster image; an SVG, text or other file never. See documentation/tools.md (Show-File Capability)
+- Library: `Media.Types.PresentedFile`, `ContentPart` gains `PresentedPart` (JSON part type `presented`), `presentedModelText`, `presentedImageForModel`; `CallResult` gains `PresentedFileResult`; `SystemToolCapability` gains `SystemToolShowFile`, `SystemToolboxDescription` gains `systemToolboxShowFileToModel`; `SystemToolbox.executeShowFile`; `SessionSandboxHook` gains `sshReadFile`; `Session.Step.partsMedia`. A tool response made of one text part is now sent to the LLM as a plain string
+
 #### A cap on one tool result's size in an LLM request (`toolResultMaxBytes`)
 - A new agent field, `toolResultMaxBytes` (JSON and tramaj agent files), caps the text of each tool result a request to the LLM carries. A longer one is sent as its head and tail, cut on character boundaries, around a line saying how many bytes were left out. **On by default at 32768 bytes**; `0` turns it off, a negative value is refused. One oversized result (a session on a 65,536-token model went from about 52k to 72k tokens after one) used to make every resume fail with a 400 until the compaction threshold was lowered
 - The cut is made when the request is built: the session, the UI and `session print` keep the whole result, and sessions that stored an oversized result before resume. It covers every tool message of the request (earlier turns too) and text only: text and JSON responses, media sent as text; images and PDFs are unchanged. See documentation/agents-server.md (One tool result's size)

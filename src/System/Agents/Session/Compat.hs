@@ -43,7 +43,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 
 import qualified System.Agents.LLMs.OpenAI as OpenAI
-import System.Agents.Media.Types (MediaAttachment (..), decodeMostlyText, mediaTypeToMime)
+import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), decodeMostlyText, mediaTypeToMime)
 import System.Agents.Session.Types (
     LlmToolCall (..),
     Session (..),
@@ -116,6 +116,8 @@ session's user-facing response type. Key behaviors:
 * BlobToolSuccess with Nothing and mostly text -> TextResponse (invalid
   UTF-8 bytes become U+FFFD, see 'decodeMostlyText')
 * BlobToolSuccess with Nothing and binary -> MediaResponse (octet-stream)
+* PresentedFileResult -> MixedResponse with one PresentedPart (for the
+  user; the model gets a short line, see 'presentedModelText')
 * Structured results -> JsonResponse
 * Errors -> TextResponse with error message
 -}
@@ -161,6 +163,9 @@ callResultToUserToolResponse _ result =
         SystemToolResult _ toolResult -> JsonResponse $ Aeson.toJSON toolResult
         SystemToolError _ err ->
             JsonResponse $ Aeson.object ["error" .= ("System tool error: " <> show err)]
+        -- A presented file is a content part of its own, so that mail folded
+        -- into the same result (see appendMailToLastToolResult) keeps it.
+        PresentedFileResult _ p -> MixedResponse [PresentedPart p]
         DeveloperToolResult _ valResult -> JsonResponse $ Aeson.toJSON valResult
         DeveloperToolSpecResult _ content -> TextResponse content
         DeveloperToolAgentValidationResult _ validationResult -> JsonResponse $ Aeson.toJSON validationResult

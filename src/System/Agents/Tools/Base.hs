@@ -12,7 +12,7 @@ import qualified Data.Text as Text
 import Prod.Tracer (Tracer)
 
 import qualified System.Agents.MCP.Base as Mcp
-import System.Agents.Media.Types (MediaType)
+import System.Agents.Media.Types (MediaAttachment (..), MediaType, PresentedFile (..))
 import qualified System.Agents.Tools.Bash as BashTools
 import System.Agents.Tools.Context (ToolExecutionContext)
 import qualified System.Agents.Tools.DeveloperToolbox as DeveloperTools
@@ -106,6 +106,8 @@ data CallResult call
       SystemToolResult call SystemTools.QueryResult
     | -- | System tool execution failed
       SystemToolError call SystemTools.QueryError
+    | -- | A file the system toolbox's @show_file@ presented to the user
+      PresentedFileResult call PresentedFile
     | -- | Developer tool validation result
       DeveloperToolResult call DeveloperTools.ValidationResult
     | -- | Developer tool spec result
@@ -145,6 +147,7 @@ callResultIsError c = case c of
     PostgRESToolResult{} -> False
     SqliteToolResult{} -> False
     SystemToolResult{} -> False
+    PresentedFileResult{} -> False
     DeveloperToolResult{} -> False
     DeveloperToolSpecResult{} -> False
     DeveloperToolAgentValidationResult{} -> False
@@ -175,6 +178,7 @@ mapCallResult f c =
         (SqliteToolError callCtx e) -> SqliteToolError (f callCtx) e
         (SystemToolResult v r) -> SystemToolResult (f v) r
         (SystemToolError v e) -> SystemToolError (f v) e
+        (PresentedFileResult v p) -> PresentedFileResult (f v) p
         (DeveloperToolResult v r) -> DeveloperToolResult (f v) r
         (DeveloperToolSpecResult v r) -> DeveloperToolSpecResult (f v) r
         (DeveloperToolAgentValidationResult v r) -> DeveloperToolAgentValidationResult (f v) r
@@ -213,6 +217,7 @@ extractCall (SqliteToolResult c _) = c
 extractCall (SqliteToolError c _) = c
 extractCall (SystemToolResult c _) = c
 extractCall (SystemToolError c _) = c
+extractCall (PresentedFileResult c _) = c
 extractCall (DeveloperToolResult c _) = c
 extractCall (DeveloperToolSpecResult c _) = c
 extractCall (DeveloperToolAgentValidationResult c _) = c
@@ -270,6 +275,9 @@ callResultByteSize (SystemToolResult _ result) =
     fromIntegral (LByteString.length (Aeson.encode result))
 callResultByteSize (SystemToolError _ err) =
     fromIntegral (LByteString.length (Aeson.encode (Aeson.String (Text.pack $ show err))))
+callResultByteSize (PresentedFileResult _ p) =
+    -- what is stored: the base64 bytes
+    Text.length p.presentedMedia.mediaBase64Data
 callResultByteSize (DeveloperToolResult _ result) =
     fromIntegral (LByteString.length (Aeson.encode result))
 callResultByteSize (DeveloperToolSpecResult _ content) =

@@ -13,6 +13,7 @@ import qualified Data.Aeson as Aeson
 import Data.Text (Text)
 
 import System.Agents.SessionSandbox.Backend (ExecRequest)
+import System.Agents.SessionSandbox.Files (FileContent)
 import System.Agents.Tools.ScriptRuntime (Launch, SandboxMechanism (..), ToolRuntimeConfig (..))
 
 data SessionSandboxHook = SessionSandboxHook
@@ -33,6 +34,12 @@ data SessionSandboxHook = SessionSandboxHook
     -- ^ The @sandbox@ capability's @status@: the record, its snapshots and limits.
     , sshSnapshot :: Maybe Text -> IO (Either Text Aeson.Value)
     -- ^ The @sandbox@ capability's @snapshot@ (@reason: manual@), with a label.
+    , sshReadFile :: FilePath -> IO (Either Text FileContent)
+    {- ^ One file's bytes, read inside the instance (started when it is not
+    running, as for a tool call) by 'System.Agents.SessionSandbox.Files.readSandboxFile',
+    capped like the web UI's sandbox file routes (@--session-sandbox-file-max-mb@).
+    A relative path is read from the sandbox's @workdir@. For @show-file@.
+    -}
     }
 
 {- | The tool runtime configuration for a tool that runs inside an instance

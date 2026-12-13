@@ -98,6 +98,7 @@ import System.Agents.Session.AgentConfig (matchGlob)
 import System.Agents.Session.Types (SessionId (..))
 import System.Agents.SessionSandbox.Backend
 import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..))
+import qualified System.Agents.SessionSandbox.Files as SandboxFiles
 import System.Agents.SessionSandbox.Mcp (stopSessionMcp)
 import System.Agents.SessionSandbox.Podman (labelBwrap, labelSession)
 import System.Agents.SessionSandbox.Spec
@@ -1320,6 +1321,17 @@ hookFor mgr turnCount sid =
             either (Left . sandboxErrorText) (Right . Aeson.toJSON) <$> snapshotNow mgr sid ReasonManual label n
         , sshWrap = \l -> withInstance (\hostEnv workdir ctxVars b inst -> insideLaunch b inst hostEnv workdir ctxVars l)
         , sshExec = \req -> withInstance (\_ workdir ctxVars b inst -> b.sbExec inst req{erEnv = ctxVars <> req.erEnv, erWorkdir = maybe (Just workdir) Just req.erWorkdir})
+        , sshReadFile = \path ->
+            ownerOf mgr sid >>= \case
+                Nothing -> pure (Left "this session has no sandbox")
+                Just (_, r) ->
+                    ensureRunning mgr sid >>= \case
+                        Left e -> pure (Left (sandboxErrorText e))
+                        Right inst -> case mgr.smHosts.shBackend inst.irHost of
+                            Nothing -> pure (Left (sandboxErrorText (SandboxElsewhere inst.irHost)))
+                            Just b ->
+                                either (Left . SandboxFiles.fileErrorText) Right
+                                    <$> SandboxFiles.readSandboxFile (b.sbExec inst) r.recSpec.specWorkdir mgr.smConfig.scFileMaxBytes path
         }
   where
     withInstance :: ([(String, String)] -> FilePath -> [(String, String)] -> SandboxBackend -> InstanceRef -> Launch) -> IO (Either Text Launch)

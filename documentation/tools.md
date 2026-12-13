@@ -907,6 +907,7 @@ background; see [async-tool-calls.md](async-tool-calls.md).
 | `process-info` | Process ID, parent PID, process name |
 | `uptime` | System uptime |
 | `attach-file` | Attach a file to the conversation |
+| `show-file` | Present a file to the user (its own tool, `show_file`); see [Show-File](#show-file-capability) |
 | `list-directory` | List directory contents with metadata |
 | `execute-command` | Execute shell commands with optional filter approval |
 | `get-tool-call-status` | Status, progress and result of one of the agent's own tool calls |
@@ -969,6 +970,51 @@ The `attach-file` capability allows the agent to attach files to the conversatio
 
 **Sandbox Behavior:**
 When `attach-file` is enabled, a file sandbox must be configured to specify which files can be attached. If no sandbox is configured, the capability will deny all file access.
+
+### Show-File Capability
+
+The `show-file` capability gives the agent a tool of its own,
+`system_<Name>_show_file(path, caption?)`, to present a file to the user in
+its turn: a plot, a CSV, a page it wrote, a generated config. The web UI of
+`agents-server` renders it in the agent's turn with the viewer of the sandbox
+file browser (images and SVG as images, CSV and TSV as a table, text and code
+as text, HTML in a sandboxed iframe) and a Download button. It is off unless
+listed. A toolbox with only `show-file` has no `system_info` tool.
+
+```json
+{
+  "tag": "SystemToolbox",
+  "contents": {
+    "Name": "ui",
+    "Description": "Show files to the user",
+    "Capabilities": ["show-file"],
+    "FileSandbox": {"fsbPredicate": {"tag": "DirectoryRecursive", "contents": "./out"}}
+  }
+}
+```
+
+In an agent template (tramaj):
+
+```
+$a.system-toolbox({name: "ui", capabilities: ["show-file"], sandbox: $a.sandbox({allow: [$a.dir("./out")]})})
+```
+
+**Where the file is read.** In a session with a session sandbox, inside the
+sandbox (a relative path from its `workdir`), as the bash tool sees it, capped
+by `agents-server --session-sandbox-file-max-mb` (20 MiB by default). Otherwise
+on the host, within the toolbox's `FileSandbox` (read permission; deny-all when
+none is configured), up to 20 MiB. A missing file, a refused path or a file
+over the cap is an error result.
+
+**What the model gets.** Not the bytes: the file is stored in the session for
+the user, and the model is told one line, e.g. `[shown to the user: plot.png
+(34 KB, image/png), caption: Weekly totals]`. With `"ShowFileToModel": true`
+(tramaj: `showFileToModel: true`) a raster image (PNG, JPEG, GIF, WebP) is also
+sent to the model as an image; an SVG, text or anything else never is.
+
+**In the session.** The tool result is a `mixed` response with one part of type
+`presented`: `{"type": "presented", "mimeType", "base64Data", "filename",
+"path", "size", "caption"?, "toModel"?}`.
 
 ### List-Directory Capability
 
@@ -1196,8 +1242,9 @@ Returns aggregate statistics about accessible sessions.
 | `SessionIntrospectionScope` | string? | Scope of accessible sessions (default: "subtree") |
 | `SessionIntrospectionMaxResults` | number? | Max sessions to return (default: 50) |
 | `SessionIntrospectionIncludeToolOutputs` | boolean? | Include tool outputs in read operations (default: true) |
-| `FileSandbox` | object? | File sandbox for attach-file/list-directory capabilities (default: deny all); inline or `{"ref": name}` |
+| `FileSandbox` | object? | File sandbox for attach-file/show-file/list-directory capabilities (default: deny all); inline or `{"ref": name}` |
 | `CommandFilter` | string? | Optional command approval filter for execute-command |
+| `ShowFileToModel` | boolean? | For show-file: also send a presented raster image to the model (default: false, the model gets one line) |
 
 ### Security Considerations
 
