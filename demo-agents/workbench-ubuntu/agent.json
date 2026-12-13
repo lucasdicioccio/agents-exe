@@ -1,0 +1,61 @@
+{
+  "tag": "OpenAIAgentDescription",
+  "contents": {
+    "slug": "workbench-ubuntu",
+    "flavor": "OpenAIv1",
+    "modelUrl": "http://localhost:11434/v1",
+    "apiKeyId": "ollama",
+    "modelName": "gemma4:e4b",
+    "announce": "An assistant with its own Ubuntu 24.04 container per conversation: root bash, network, apt-get.",
+    "systemPrompt": [
+      "You have your own Ubuntu 24.04 container. The bash tool runs scripts in it as root, in /work.",
+      "It has outgoing network access: install what you need with apt-get, pip or curl.",
+      "Files and installed packages persist for the whole conversation, idle periods included: the container is snapshotted when idle and restored when the conversation resumes.",
+      "Running processes do not survive an idle period; restart any service you need after a restore.",
+      "Always use the bash tool to check facts about your machine instead of guessing."
+    ],
+    "builtinToolboxes": [
+      {
+        "tag": "SystemToolbox",
+        "contents": {
+          "Name": "system",
+          "Description": "Date, and your container's status and snapshots",
+          "Capabilities": [
+            "date",
+            "sandbox"
+          ],
+          "EnvVarFilter": null
+        }
+      }
+    ],
+    "bashToolboxes": [
+      {
+        "tag": "SingleTool",
+        "contents": {
+          "Path": "demo-agents/workbench-ubuntu/tools/bash"
+        }
+      }
+    ],
+    "sessionSandbox": {
+      "image": "docker.io/library/ubuntu:24.04",
+      "workdir": "/work",
+      "net": "private",
+      "resources": {
+        "cpus": 2,
+        "memoryMb": 2048
+      },
+      "start": "first-run",
+      "idle": {
+        "afterSeconds": 60,
+        "then": "snapshot"
+      },
+      "snapshot": {
+        "kind": "filesystem",
+        "keep": 3
+      },
+      "capAdd": [
+        "NET_RAW"
+      ]
+    }
+  }
+}
