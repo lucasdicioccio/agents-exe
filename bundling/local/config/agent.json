@@ -1,0 +1,25 @@
+{
+  "tag": "OpenAIAgentDescription",
+  "contents": {
+    "slug": "container-ollama",
+    "flavor": "OpenAIv1",
+    "modelUrl": "http://host.containers.internal:11434/v1",
+    "apiKeyId": "ollama",
+    "modelName": "gemma4:e4b",
+    "announce": "A test agent served from a podman container, using the host's Ollama.",
+    "systemPrompt": [
+      "You are a helpful software agent trying to solve user requests"
+    ],
+    "builtinToolboxes": [
+      {
+        "tag": "SystemToolbox",
+        "contents": {
+          "Name": "system",
+          "Description": "System context and information",
+          "Capabilities": ["date", "operating-system", "running-user", "hostname"],
+          "EnvVarFilter": null
+        }
+      }
+    ]
+  }
+}

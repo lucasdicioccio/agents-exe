@@ -1,0 +1,58 @@
+# Build agents-exe / agents-server from the LOCAL checkout (not from GitHub, unlike
+# ../Containerfile.build) on Ubuntu, and run `agents-exe serve` in a slim Ubuntu image.
+#
+# Build from the repository root, so the context is the checkout:
+#   podman build --ignorefile bundling/local/containerignore \
+#       -f bundling/local/Containerfile --target runtime -t agents-exe:local .
+# or just use bundling/local/podman.sh.
+#
+# Targets:
+#   build    toolchain + source + compiled tree; `cabal test` runs here
+#   runtime  ubuntu + the two binaries, `agents-exe serve` as entrypoint
+
+ARG UBUNTU=docker.io/library/ubuntu:24.04
+
+FROM ${UBUNTU} AS build
+ARG GHC=9.10.3
+ARG CABAL=3.16.1.0
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    CABAL_DIR=/root/.cabal \
+    PATH=/root/.ghcup/bin:/root/.cabal/bin:$PATH
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential curl ca-certificates git xz-utils pkg-config \
+        libffi-dev libgmp-dev libncurses-dev zlib1g-dev libpq-dev \
+        bash procps jq \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL "https://downloads.haskell.org/~ghcup/$(uname -m)-linux-ghcup" -o /usr/local/bin/ghcup \
+    && chmod +x /usr/local/bin/ghcup \
+    && ghcup install ghc "${GHC}" --set \
+    && ghcup install cabal "${CABAL}" --set \
+    && rm -rf /root/.ghcup/cache /root/.ghcup/tmp
+RUN cabal update
+
+WORKDIR /src
+# Dependencies first: this layer is reused until the .cabal/project files change.
+COPY agents.cabal cabal.project cabal.project.freeze cabal.project.local ./
+RUN cabal build all --only-dependencies -j
+
+COPY . .
+RUN cabal build all -j \
+    && mkdir -p /opt/bin \
+    && cp "$(cabal list-bin agents-exe)" "$(cabal list-bin agents-server)" /opt/bin/ \
+    && strip /opt/bin/*
+
+FROM ${UBUNTU} AS runtime
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates libgmp10 libffi8 libpq5 zlib1g bash curl git jq \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /opt/bin/agents-exe /opt/bin/agents-server /usr/local/bin/
+# /config: agent files, keys, tokens (mounted read-only). /data: sessions db, logs.
+WORKDIR /data
+EXPOSE 8080
+ENTRYPOINT ["agents-exe", "--api-keys", "/config/keys.json", "--agent-file", "/config/agent.json"]
+# --bind 0.0.0.0 so the published port reaches it; --auth-tokens because the bind
+# is not loopback (the chat page is only served on loopback or with auth on).
+CMD ["serve", "--bind", "0.0.0.0", "--port", "8080", \
+     "--auth-tokens", "/config/tokens.json", "--db", "/data/agents-server.db"]
