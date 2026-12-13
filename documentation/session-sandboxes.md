@@ -359,6 +359,7 @@ are read from the current agent file.
 | `--session-sandbox-snapshot-max-age S` | `snapshot.maxAgeSeconds` for agents that do not say | no limit |
 | `--session-sandbox-max-running N` | instances running at once on this host; a start beyond is refused | 8 |
 | `--session-sandbox-disk-quota-mb N` | disk used by all snapshots; a snapshot beyond fails and leaves the instance | reported, not limited |
+| `--session-sandbox-file-max-mb N` | the largest file `GET .../sandbox/file` (the web UI's file browser) reads from a sandbox; a larger one is `413` | 20 |
 | `--session-sandbox-host-id ID` | this machine's sandbox host id, stable across restarts | the hostname |
 
 The first four are defaults that an agent file overrides; the last three
@@ -406,6 +407,8 @@ and snapshots are removed at the end of the run.
 | `POST /v1/sessions/:id/sandbox/snapshot` `{"label"?}` | takes a snapshot (`reason: manual`) |
 | `GET /v1/sessions/:id/sandbox/recover` | what recovering the sandbox would do: the session's status, the sandbox's state, last error, last good snapshot, `busy`, `stuck`, and per choice `available`, `starts_from`, `keeps`, `loses` |
 | `POST /v1/sessions/:id/sandbox/recover` `{"choice", "resume"?, "mode"?}` | recovers it (`keep` or `discard`) and starts it; `resume` resumes the session after. Answers `started`, `started_from`, `snapshot_taken`, `start_error`, `resumed` or `resume_error`. `409 run_in_progress`, `409 sandbox_recover_refused`, `503 sandbox_failed` |
+| `GET /v1/sessions/:id/sandbox/files?path=` | a directory's entries inside the running container (the workdir by default; a relative path is from it): `{path, entries: [{name, type, link, size, mtime}], truncated}`, directories first, `path` resolved inside. Read with an exec in the container, never from the host, and never starting it: `409 sandbox_not_running` otherwise. `404 sandbox_file_not_found`, `400 sandbox_file_wrong_kind` |
+| `GET /v1/sessions/:id/sandbox/file?path=[&download=1]` | one file's bytes, typed by extension (`text/plain` for other UTF-8), with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox` and `Content-Disposition` (`attachment` with `download`). `413 sandbox_file_too_large` past `--session-sandbox-file-max-mb`; otherwise as `/files` |
 
 Events on the session's feed, each with `host`: `sandbox.started` (`from`:
 `image`, `stopped` or a snapshot id), `sandbox.snapshotted` (`snapshot`,

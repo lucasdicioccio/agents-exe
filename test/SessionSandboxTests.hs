@@ -36,6 +36,8 @@ import System.Agents.SessionSandbox.Backend
 import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..), insideRuntimeConfig)
 import System.Agents.SessionSandbox.Manager
 import qualified System.Agents.SessionSandbox.Fake as Fake
+import System.Agents.SessionSandbox.Files (DirListing (..), FileContent (..))
+import qualified System.Agents.SessionSandbox.Files as Files
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
@@ -901,7 +903,39 @@ podmanTests :: TestTree
 podmanTests =
     testGroup
         "against real podman (skipped where podman is missing)"
-        [ testCase "a file written in one run is read after a stop and a start" $ withPodman $ \mgr _ -> do
+        [ testCase "the file browser lists and reads inside the container, and not once it is stopped" $ withPodman $ \mgr _ -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (idleSpec IdleStop){specImage = testImage} False
+            -- nothing runs yet: nothing is started for a read
+            notYet <- withRunningInstance mgr sid (\_ _ -> pure ())
+            either (\case NotRunning st -> st @?= SbNone; _ -> assertFailure "expected NotRunning") (const (assertFailure "expected NotRunning")) notYet
+            (c, _, e) <- execIn mgr sid ["sh", "-c", "mkdir -p d && printf 'a,b\\n1,2\\n' > 'my file.csv' && ln -s /etc etc-link && ln -s /nowhere dangling && head -c 3000 /dev/zero > big"]
+            (c, e) @?= (ExitSuccess, "")
+            Right (Right listing) <- withRunningInstance mgr sid (\w ex -> Files.listDirectory ex w "")
+            listing.dlPath @?= "/work"
+            [(x.feName, x.feType, x.feLink) | x <- listing.dlEntries]
+                @?= [("d", "dir", False), ("etc-link", "dir", True), ("big", "file", False), ("dangling", "link", True), ("my file.csv", "file", False)]
+            Right (Right etc) <- withRunningInstance mgr sid (\w ex -> Files.listDirectory ex w "etc-link")
+            etc.dlPath @?= "/etc"
+            assertBool "/etc lists debian_version" ("debian_version" `elem` map (.feName) etc.dlEntries)
+            Right (Right csv) <- withRunningInstance mgr sid (\w ex -> Files.readSandboxFile ex w 1000 "my file.csv")
+            (csv.fcBytes, csv.fcContentType, csv.fcName) @?= ("a,b\n1,2\n", "text/csv; charset=utf-8", "my file.csv")
+            Right (Right abs') <- withRunningInstance mgr sid (\w ex -> Files.readSandboxFile ex w 1000 "/etc/debian_version")
+            assertBool "an absolute path" (BS8.isPrefixOf "12" abs'.fcBytes)
+            withRunningInstance mgr sid (\w ex -> Files.readSandboxFile ex w 1000 "big") >>= \case
+                Right (Left (Files.FileTooLarge (Just 3000) 1000)) -> pure ()
+                other -> assertFailure ("expected too large, got " <> either (const "no access") (either show (const "content")) other)
+            withRunningInstance mgr sid (\w ex -> Files.readSandboxFile ex w 1000 "nope") >>= \case
+                Right (Left Files.FileNotFound) -> pure ()
+                _ -> assertFailure "expected not found"
+            withRunningInstance mgr sid (\w ex -> Files.readSandboxFile ex w 1000 "d") >>= \case
+                Right (Left (Files.FileWrongKind _)) -> pure ()
+                _ -> assertFailure "expected the wrong kind"
+            armIdle mgr sid
+            void (idleAll mgr)
+            stopped <- withRunningInstance mgr sid (\_ _ -> pure ())
+            either (\case NotRunning st -> st @?= SbStopped; _ -> assertFailure "expected NotRunning") (const (assertFailure "expected NotRunning")) stopped
+        , testCase "a file written in one run is read after a stop and a start" $ withPodman $ \mgr _ -> do
             sid <- newSid
             _ <- createRecord mgr sid (idleSpec IdleStop){specImage = testImage} False
             (c1, _, e1) <- execIn mgr sid ["sh", "-c", "echo hello > state.txt && pwd"]

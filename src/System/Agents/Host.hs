@@ -789,6 +789,8 @@ data SessionSandboxFlags = SessionSandboxFlags
     , ssfMaxRunning :: Int
     , ssfDiskQuotaMb :: Maybe Int
     , ssfHostId :: Maybe Text
+    , ssfFileMaxMb :: Int
+    -- ^ The largest file the serve UI's file browser reads, in MiB.
     }
     deriving (Show, Eq)
 
@@ -805,6 +807,7 @@ sessionSandboxSetup f =
             , scSnapshotMaxAge = f.ssfSnapshotMaxAge
             , scMaxRunning = f.ssfMaxRunning
             , scDiskQuotaMb = f.ssfDiskQuotaMb
+            , scFileMaxBytes = f.ssfFileMaxMb * 1024 * 1024
             }
 
 -- | What a session of an agent tree needs inside its sandbox.
