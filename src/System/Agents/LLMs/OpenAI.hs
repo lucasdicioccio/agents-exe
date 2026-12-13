@@ -18,6 +18,8 @@ module System.Agents.LLMs.OpenAI (
     TokenUsage (..),
     callLLMPayload,
     callLLMPayloadStreaming,
+    withOverloadedRetry,
+    httpErrorMessage,
     calculatePayloadBytes,
     parseLLMResponse,
     waitRateLimit,
@@ -35,6 +37,7 @@ import qualified Data.Aeson.Types as Aeson
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as C8
 import qualified Data.ByteString.Lazy as LByteString
+import Data.Char (ord)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NonEmpty
 import Data.String (IsString)
@@ -414,7 +417,11 @@ callLLMPayload tracer rt baseUrl payload =
             Right rsp -> do
                 let status = NetHttpClient.responseStatus rsp
                 case HttpClient.decodeBody (HttpClient.J rsp) of
-                    Nothing -> pure $ Left "json decode body error"
+                    Nothing
+                        | HttpStatus.statusIsSuccessful status -> pure $ Left "json decode body error"
+                        | otherwise ->
+                            -- A non-JSON error answer: kept as text for the error message.
+                            pure $ Right (status, String (Text.decodeUtf8Lenient (LByteString.toStrict (NetHttpClient.responseBody rsp))))
                     Just body -> do
                         let responseBytes = calculatePayloadBytes body
                         -- Parse token usage from response if available
@@ -478,7 +485,7 @@ withOverloadedRetry tracer makeRequest =
                 | status == HttpStatus.status429 && isOverloadedError (Aeson.encode bodyVal) ->
                     handleOverloaded attempt
                 | HttpStatus.statusIsSuccessful status -> pure $ Right bodyVal
-                | otherwise -> pure $ Left $ "HTTP error: " ++ show status
+                | otherwise -> pure $ Left $ httpErrorMessage status bodyVal
 
     handleOverloaded :: Int -> IO (Either String Value)
     handleOverloaded attempt =
@@ -490,6 +497,73 @@ withOverloadedRetry tracer makeRequest =
             [] -> pure $ Left "Moonshot/Kimi overloaded: max retry attempts exceeded"
       where
         attempted = attempt
+
+{- | The error for a non-2xx answer: the status, then what the provider
+said about it, e.g.
+@HTTP error: 400 Bad Request: litellm.BadRequestError: ... exceeds the available context size ...@.
+
+The message is @error.message@ (OpenAI, LiteLLM), else @error@ or
+@message@ when a string, else the body itself (text as is, JSON compact).
+It is put on one line, @Bearer@ tokens are blanked, and it is cut to
+'httpErrorMessageLimit' bytes of UTF-8 on a character boundary.
+-}
+httpErrorMessage :: HttpStatus.Status -> Value -> String
+httpErrorMessage status body =
+    Text.unpack $
+        case boundUtf8 httpErrorMessageLimit . redactBearer . oneLine . Text.strip <$> providerMessage body of
+            Just msg | not (Text.null msg) -> prefix <> ": " <> msg
+            _ -> prefix
+  where
+    prefix =
+        "HTTP error: "
+            <> Text.pack (show (HttpStatus.statusCode status))
+            <> (let m = Text.decodeUtf8Lenient (HttpStatus.statusMessage status) in if Text.null m then "" else " " <> m)
+    oneLine = Text.replace "\r" "" . Text.replace "\n" " "
+
+-- | How many bytes of a provider's error message 'httpErrorMessage' keeps.
+httpErrorMessageLimit :: Int
+httpErrorMessageLimit = 1024
+
+providerMessage :: Value -> Maybe Text
+providerMessage = \case
+    Null -> Nothing
+    String t -> Just t
+    v@(Object o) ->
+        case KeyMap.lookup "error" o of
+            Just (Object e) | Just (String m) <- KeyMap.lookup "message" e -> Just m
+            Just (String m) -> Just m
+            _ -> case KeyMap.lookup "message" o of
+                Just (String m) -> Just m
+                _ -> Just (compact v)
+    v -> Just (compact v)
+  where
+    compact = Text.decodeUtf8Lenient . LByteString.toStrict . Aeson.encode
+
+-- | Keep at most @limit@ bytes of UTF-8, never splitting a character.
+boundUtf8 :: Int -> Text -> Text
+boundUtf8 limit t
+    | Text.length t * 4 <= limit || totalBytes <= limit = t
+    | otherwise = Text.pack (go 0 (Text.unpack t)) <> "... (truncated)"
+  where
+    totalBytes = sum (map width (Text.unpack t))
+    go _ [] = []
+    go n (c : cs)
+        | n + width c > limit = []
+        | otherwise = c : go (n + width c) cs
+    width c
+        | ord c < 0x80 = 1
+        | ord c < 0x800 = 2
+        | ord c < 0x10000 = 3
+        | otherwise = 4 :: Int
+
+-- | Blank the token after @Bearer @, should a provider echo one back.
+redactBearer :: Text -> Text
+redactBearer t0 = foldr scrub t0 ["Bearer ", "bearer "]
+  where
+    scrub marker t = case Text.splitOn marker t of
+        [] -> t
+        first : rest -> Text.intercalate marker (first : map blank rest)
+    blank seg = "<REDACTED>" <> Text.dropWhile (`notElem` (" \t\r\n\"',()" :: String)) seg
 
 data ToolCallFunction
     = ToolCallFunction

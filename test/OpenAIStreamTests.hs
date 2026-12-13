@@ -10,6 +10,10 @@ import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as Char8
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Network.HTTP.Types.Status as HttpStatus
+import Prod.Tracer (Tracer (..))
+import System.Timeout (timeout)
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -25,6 +29,9 @@ tests =
         , testCase "a stream with only tool calls has null content" noContentTest
         , testCase "chunks split anywhere, CRLF, comments, and [DONE]" readerTest
         , testCase "an error in the stream is returned" errorTest
+        , testCase "an HTTP error keeps the provider's message" httpErrorMessageTest
+        , testCase "an HTTP error's message is bounded, other bodies shown compactly" httpErrorBoundTest
+        , testCase "an overloaded 429 is still retried, not an HTTP error" overloadedRetryTest
         ]
 
 chunk :: Aeson.Value -> Aeson.Value
@@ -103,3 +110,50 @@ errorTest =
     case foldStreamChunks [textChunk "partial", Aeson.object ["error" Aeson..= Aeson.object ["message" Aeson..= ("overloaded" :: Text)]]] of
         Left err -> err @?= Aeson.object ["message" Aeson..= ("overloaded" :: Text)]
         Right v -> assertFailure ("expected an error, got " <> show v)
+
+-- | LiteLLM's answer to a request longer than the model's context.
+liteLLMContextBody :: Aeson.Value
+liteLLMContextBody =
+    case Aeson.decodeStrict (Char8.pack raw) of
+        Just v -> v
+        Nothing -> error "bad fixture"
+  where
+    raw = "{\"error\":{\"message\":\"litellm.BadRequestError: OpenAIException - request (70024 tokens) exceeds the available context size (65536 tokens), try increasing it. Received Model Group=Qwen/Qwen4-35B-A3B\\nAvailable Model Group Fallbacks=None\",\"type\":null,\"param\":null,\"code\":\"400\"}}"
+
+httpErrorMessageTest :: Assertion
+httpErrorMessageTest = do
+    OpenAI.httpErrorMessage HttpStatus.status400 liteLLMContextBody
+        @?= "HTTP error: 400 Bad Request: litellm.BadRequestError: OpenAIException - request (70024 tokens) exceeds the available context size (65536 tokens), try increasing it. Received Model Group=Qwen/Qwen4-35B-A3B Available Model Group Fallbacks=None"
+    OpenAI.httpErrorMessage HttpStatus.status401 (Aeson.object ["error" Aeson..= ("invalid key, sent Bearer sk-123" :: Text)])
+        @?= "HTTP error: 401 Unauthorized: invalid key, sent Bearer <REDACTED>"
+    OpenAI.httpErrorMessage HttpStatus.status502 (Aeson.String "<html>bad gateway</html>")
+        @?= "HTTP error: 502 Bad Gateway: <html>bad gateway</html>"
+    OpenAI.httpErrorMessage HttpStatus.status500 Aeson.Null @?= "HTTP error: 500 Internal Server Error"
+    OpenAI.httpErrorMessage HttpStatus.status429 (Aeson.object ["error" Aeson..= Aeson.object ["message" Aeson..= ("rate limited" :: Text)]])
+        @?= "HTTP error: 429 Too Many Requests: rate limited"
+
+httpErrorBoundTest :: Assertion
+httpErrorBoundTest = do
+    let huge = Text.replicate 3000 "\233" -- two bytes each in UTF-8
+        msg = Text.pack (OpenAI.httpErrorMessage HttpStatus.status400 (Aeson.String huge))
+        kept = Text.length (Text.filter (== '\233') msg)
+    kept @?= 512
+    assertBool ("says it was cut: " <> show (Text.takeEnd 20 msg)) ("(truncated)" `Text.isSuffixOf` msg)
+    OpenAI.httpErrorMessage HttpStatus.status400 (Aeson.object ["detail" Aeson..= ("nope" :: Text)])
+        @?= "HTTP error: 400 Bad Request: {\"detail\":\"nope\"}"
+
+overloadedRetryTest :: Assertion
+overloadedRetryTest = do
+    traces <- newIORef []
+    let tracer = Tracer $ \t -> modifyIORef' traces (t :)
+        overloaded = Aeson.object ["error" Aeson..= Aeson.object ["message" Aeson..= ("The engine is currently overloaded" :: Text), "type" Aeson..= ("engine_overloaded_error" :: Text)]]
+    -- The first back-off sleeps a minute: seeing it start is enough.
+    res <- timeout 300000 (OpenAI.withOverloadedRetry tracer (pure (Right (HttpStatus.status429, overloaded))))
+    case res of
+        Nothing -> pure ()
+        Just r -> assertFailure ("expected a retry, got " <> show r)
+    seen <- readIORef traces
+    assertBool "backed off once" (any isBackoff seen)
+  where
+    isBackoff (OpenAI.OverloadedBackoff 1 _) = True
+    isBackoff _ = False
