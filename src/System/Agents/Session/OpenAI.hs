@@ -41,6 +41,11 @@ data OpenAICompletionConfig = OpenAICompletionConfig
     {- ^ When set, the completion is streamed and each piece of the answer's
     text is passed here as it arrives.
     -}
+    , cfgToolResultMaxBytes :: Maybe Int
+    {- ^ The cap on one tool result's text in the request
+    ('capToolResultText'); 'Nothing' sends results whole. The agent's
+    @toolResultMaxBytes@ ('System.Agents.Base.effectiveToolResultMaxBytes').
+    -}
     }
 
 {- | Creates a completion function that uses OpenAI's API via callLLMPayload.
@@ -181,7 +186,7 @@ mediaContentPartWith fallback media
 
 mkOpenAICompletion :: OpenAICompletionConfig -> (LlmCompletion -> IO (LlmResponse, [LlmToolCall]))
 mkOpenAICompletion config completion = do
-    let payload = buildOpenAIPayload config.cfgModelName config.cfgModelFlavor (isJust config.cfgOnTextDelta) completion
+    let payload = buildOpenAIPayloadWith config.cfgToolResultMaxBytes config.cfgModelName config.cfgModelFlavor (isJust config.cfgOnTextDelta) completion
 
     result <- case config.cfgOnTextDelta of
         Nothing -> OpenAI.callLLMPayload config.cfgTracer config.cfgRuntime config.cfgBaseUrl payload
@@ -219,8 +224,43 @@ messages (system prompt, history, tool responses, user query) and the tools.
 @streaming@ adds the fields that ask for a streamed answer.
 -}
 buildOpenAIPayload :: Text -> OpenAI.ModelFlavor -> Bool -> LlmCompletion -> Aeson.Value
-buildOpenAIPayload modelName flavor streaming = buildPayload
+buildOpenAIPayload = buildOpenAIPayloadWith Nothing
+
+{- | 'buildOpenAIPayload' with a cap on the text of each tool result, in
+UTF-8 bytes ('capToolResultText'): a result longer than that is sent as its
+head and tail. The cap applies to every tool message of the request, those
+of earlier turns included, so a session that stored an oversized result
+before can be resumed. It applies to text only (a text response, a JSON
+response as the text it is sent as, a media response or part sent as text);
+an image or a PDF goes as it is.
+-}
+buildOpenAIPayloadWith :: Maybe Int -> Text -> OpenAI.ModelFlavor -> Bool -> LlmCompletion -> Aeson.Value
+buildOpenAIPayloadWith toolResultCap modelName flavor streaming = buildPayload
   where
+    -- The cap of a tool message carrying one text.
+    capWhole :: Text -> Text
+    capWhole = maybe id capToolResultText toolResultCap
+
+    {- The text parts of a mixed tool response share the cap: each gets its
+    share of it, and never less than 1 KiB (or the cap, when smaller).
+    -}
+    capParts :: [Aeson.Value] -> [Aeson.Value]
+    capParts parts = case toolResultCap of
+        Nothing -> parts
+        Just limit ->
+            let nText = length (filter isTextPart parts)
+                share = max (min limit 1024) (limit `div` max 1 nText)
+             in map (capTextPart share) parts
+    isTextPart :: Aeson.Value -> Bool
+    isTextPart (Aeson.Object part) = KeyMap.lookup "type" part == Just (Aeson.String "text")
+    isTextPart _ = False
+    capTextPart :: Int -> Aeson.Value -> Aeson.Value
+    capTextPart share (Aeson.Object part)
+        | Just (Aeson.String "text") <- KeyMap.lookup "type" part
+        , Just (Aeson.String txt) <- KeyMap.lookup "text" part =
+            Aeson.Object (KeyMap.insert "text" (Aeson.String (capToolResultText share txt)) part)
+    capTextPart _ other = other
+
     -- Build the OpenAI-compatible payload from LlmCompletion
     buildPayload :: LlmCompletion -> Aeson.Value
     buildPayload comp =
@@ -462,14 +502,14 @@ buildOpenAIPayload modelName flavor streaming = buildPayload
                     [ Aeson.object
                         [ "role" .= ("tool" :: Text)
                         , "tool_call_id" .= toolCallId
-                        , "content" .= txt
+                        , "content" .= capWhole txt
                         ]
                     ]
                 JsonResponse val ->
                     [ Aeson.object
                         [ "role" .= ("tool" :: Text)
                         , "tool_call_id" .= toolCallId
-                        , "content" .= Text.decodeUtf8 (BSL.toStrict $ Aeson.encode val)
+                        , "content" .= capWhole (Text.decodeUtf8 (BSL.toStrict $ Aeson.encode val))
                         ]
                     ]
                 MediaResponse media ->
@@ -482,7 +522,7 @@ buildOpenAIPayload modelName flavor streaming = buildPayload
                             Aeson.Object part
                                 | Just (Aeson.String "text") <- KeyMap.lookup "type" part
                                 , Just (Aeson.String txt) <- KeyMap.lookup "text" part ->
-                                    Aeson.String txt
+                                    Aeson.String (capWhole txt)
                             part -> Aeson.toJSON [part]
                         ]
                     ]
@@ -490,7 +530,7 @@ buildOpenAIPayload modelName flavor streaming = buildPayload
                     [ Aeson.object
                         [ "role" .= ("tool" :: Text)
                         , "tool_call_id" .= toolCallId
-                        , "content" .= map contentPartToOpenAI parts
+                        , "content" .= capParts (map contentPartToOpenAI parts)
                         ]
                     ]
 
@@ -520,3 +560,38 @@ buildOpenAIPayload modelName flavor streaming = buildPayload
         ]
     flavorSpecificFields OpenAI.OpenAIv1 =
         [] -- OpenAI uses default settings
+
+{- | One tool result's text cut to about @limit@ UTF-8 bytes: unchanged when
+it fits, otherwise its first and last @limit / 2@ bytes (cut on character
+boundaries) around a line saying how many bytes were left out of how many.
+The tail is kept as well as the head because that is where a build or a
+test run puts its errors. The line adds about 200 bytes to the limit.
+-}
+capToolResultText :: Int -> Text -> Text
+capToolResultText limit txt
+    | total <= limit = txt
+    | otherwise =
+        Text.decodeUtf8 headBytes
+            <> "\n\n[... tool result truncated: "
+            <> showInt omitted
+            <> " of "
+            <> showInt total
+            <> " bytes left out in the middle; the first "
+            <> showInt (ByteString.length headBytes)
+            <> " and the last "
+            <> showInt (ByteString.length tailBytes)
+            <> " are shown. Narrow the command (a range, head, tail, grep) to see the rest. ...]\n\n"
+            <> Text.decodeUtf8 tailBytes
+  where
+    bytes = Text.encodeUtf8 txt
+    total = ByteString.length bytes
+    half = max 0 limit `div` 2
+    isContinuation i = i > 0 && i < total && ByteString.index bytes i >= 0x80 && ByteString.index bytes i < 0xC0
+    -- Back off to the start of the character the cut falls in.
+    headEnd = until (not . isContinuation) (subtract 1) half
+    -- Move on to the start of the next character.
+    tailStart = until (not . isContinuation) (+ 1) (max headEnd (total - half))
+    headBytes = ByteString.take headEnd bytes
+    tailBytes = ByteString.drop tailStart bytes
+    omitted = total - ByteString.length headBytes - ByteString.length tailBytes
+    showInt = Text.pack . show

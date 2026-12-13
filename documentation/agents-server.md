@@ -809,6 +809,39 @@ prompt, tools, query, tool results, answer). It grows faster than the
 context itself, since every user turn counts the system prompt and the tools
 again, so set the threshold with that in mind.
 
+### One tool result's size: `toolResultMaxBytes`
+
+Compaction runs before a completion, on the session as a whole; it can't help
+when a single tool result is bigger than what the model has room for. An
+agent's `toolResultMaxBytes` caps the text of each tool result that a request
+to the LLM carries:
+
+```json
+{ "toolResultMaxBytes": 32768 }
+```
+
+A result whose text is longer than that many UTF-8 bytes is sent as its first
+and last halves of the budget, cut on character boundaries, with a line in
+between saying how many bytes were left out of how many and suggesting a
+narrower command. The tail is kept because that is where a build or a test
+run puts its errors.
+
+- **Default: on, 32768 bytes** (about 8k tokens; an eighth of a 64k-token
+  context). `0` turns the cap off; a negative value is refused at load.
+- **The session keeps the whole result.** The cut is made each time a request
+  is built, not when the result is stored: the UI, `session print`, the
+  archive and a later change of the cap all see the full output, and a
+  session that stored an oversized result before the cap existed resumes
+  once it is set (or with the default).
+- It applies to the text of every tool message of the request, earlier turns
+  included: a text or JSON response, a media response or part that goes as
+  text (a text attachment, mostly-text bytes). An image or a PDF goes as it
+  is. The text parts of a mixed response share the budget (each gets its
+  share, at least 1 KiB).
+- `sessionTotalBytes` still counts the whole results, so the compaction
+  threshold sees more bytes than the model does and triggers a little early,
+  not late.
+
 ### Events
 
 `session.continued` carries `archive`, `from_agent`, `to_agent` and `reason`

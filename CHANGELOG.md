@@ -4,6 +4,11 @@
 
 ### New Features
 
+#### A cap on one tool result's size in an LLM request (`toolResultMaxBytes`)
+- A new agent field, `toolResultMaxBytes` (JSON and tramaj agent files), caps the text of each tool result a request to the LLM carries. A longer one is sent as its head and tail, cut on character boundaries, around a line saying how many bytes were left out. **On by default at 32768 bytes**; `0` turns it off, a negative value is refused. One oversized result (a session on a 65,536-token model went from about 52k to 72k tokens after one) used to make every resume fail with a 400 until the compaction threshold was lowered
+- The cut is made when the request is built: the session, the UI and `session print` keep the whole result, and sessions that stored an oversized result before resume. It covers every tool message of the request (earlier turns too) and text only: text and JSON responses, media sent as text; images and PDFs are unchanged. See documentation/agents-server.md (One tool result's size)
+- Library: `Base.toolResultMaxBytes`, `defaultToolResultMaxBytes`, `effectiveToolResultMaxBytes`; `Session.OpenAI.buildOpenAIPayloadWith`, `capToolResultText`, `OpenAICompletionConfig.cfgToolResultMaxBytes` (`buildOpenAIPayload` is `buildOpenAIPayloadWith Nothing`)
+
 #### agents-server: `session.failed` logs why
 - The `session.failed` log line now carries `reason`, the session's `status_detail` with credential headers and `Bearer` tokens blanked and cut to 4096 characters, and `category`, a short cause read off it (`llm_connection`, `llm_timeout`, `llm_http_status`, `llm_bad_response`, `llm_error`, `narrowing_lost`, `conflict`, `tool_error`, `budget_refused`, `cancelled`, `other`). Other log lines are unchanged. See documentation/agents-server.md (Logs)
 - Library: `HostTrace` gains `HostSessionFailed`, traced in place of `HostRunnerTrace "session.failed"`

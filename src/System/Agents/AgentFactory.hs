@@ -413,4 +413,5 @@ openAICompletion tracer keys onTextDelta agentCfg = do
                 , cfgModelName = Base.modelName agentCfg
                 , cfgModelFlavor = Maybe.fromMaybe OpenAI.OpenAIv1 $ OpenAI.parseFlavor $ Base.flavor agentCfg
                 , cfgOnTextDelta = onTextDelta
+                , cfgToolResultMaxBytes = Base.effectiveToolResultMaxBytes agentCfg
                 }
