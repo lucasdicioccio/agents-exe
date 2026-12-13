@@ -50,6 +50,7 @@ import System.Agents.Host
 import System.Agents.Host.Runner (recoverOnStartup, withSessionRunner)
 import System.Agents.Postgres (isPostgresUrl, withPostgresStores)
 import System.Agents.Session.Types (IsolationSpec (..))
+import System.Agents.SessionSandbox.Spec (normalizeCapability)
 import System.Agents.Tools.Params.Types (ProcessParams, ProcessValue (..))
 import System.Agents.Tools.ScriptRuntime (ToolRuntimeConfig)
 import System.Agents.Tools.ScriptRuntime.Options (parseToolRuntimeOptions)
@@ -182,9 +183,11 @@ sessionSandboxFlags =
         <*> optional (option auto (long "session-sandbox-disk-quota-mb" <> metavar "N" <> help "Disk used by all snapshots on this host; a snapshot beyond it fails (default: reported, not limited)"))
         <*> optional (Text.pack <$> strOption (long "session-sandbox-host-id" <> metavar "ID" <> help "This machine's sandbox host id, stable across restarts (default: the hostname)"))
         <*> option auto (long "session-sandbox-file-max-mb" <> metavar "N" <> value 20 <> showDefault <> help "The largest file the web UI's sandbox file browser reads from a session sandbox; a larger one is refused (413)")
+        <*> many (option (eitherReader parseCap) (long "session-sandbox-allow-cap" <> metavar "CAP" <> help "A Linux capability an agent's sessionSandbox.capAdd may add to its container (e.g. NET_RAW, for ping); repeat for several (default: none). An agent asking for one not allowed fails to load"))
   where
-    build backend images idle keep maxAge maxRunning quota hostId fileMax =
-        (\b -> SessionSandboxFlags b images idle keep maxAge maxRunning quota hostId fileMax) <$> backend
+    build backend images idle keep maxAge maxRunning quota hostId fileMax caps =
+        (\b -> SessionSandboxFlags b images idle keep maxAge maxRunning quota hostId fileMax caps) <$> backend
+    parseCap = normalizeCapability . Text.pack
     parseBackend raw = case raw of
         "podman" -> Right ("podman" :: Text)
         _ -> Left "the only session sandbox backend is podman"

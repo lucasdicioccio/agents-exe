@@ -1851,6 +1851,7 @@ point before a risky step; forking the session is the undo.
 |---|---|---|
 | `--session-sandbox podman` | enables the backend; without it an agent with `sessionSandbox` fails to load | off |
 | `--session-sandbox-images PATTERN` | glob an image must match (repeatable) | any |
+| `--session-sandbox-allow-cap CAP` | a Linux capability an agent's `capAdd` may name (repeatable); an agent naming one not allowed fails to load, and an instance is never created with one | none |
 | `--session-sandbox-idle-seconds N` | `idle.afterSeconds` for agents that do not say | 300 |
 | `--session-sandbox-keep N` | `snapshot.keep` for agents that do not say | 3 |
 | `--session-sandbox-snapshot-max-age S` | `snapshot.maxAgeSeconds` for agents that do not say | no limit |

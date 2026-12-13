@@ -4,6 +4,11 @@
 
 ### New Features
 
+#### Session sandboxes: Linux capabilities for the container (`capAdd`)
+- A new `sessionSandbox` key, `capAdd` (for example `["NET_RAW"]`, which `ping` needs), adds Linux capabilities to the session's container (`podman create --cap-add`). Names are normalized (case, an optional `CAP_` prefix); `ALL` and anything that is not a capability name are refused, naming the key. Without it, nothing changes, and records stored before it read back the same
+- The operator allows each capability with `--session-sandbox-allow-cap CAP` (repeatable; `serve`, `agents-server`, `run`, `tui`). None is allowed by default. An agent naming one that is not allowed fails to load, and the check runs again whenever an instance is created or restored, so withdrawing a capability also covers sessions recorded with it. See documentation/session-sandboxes.md (Capabilities: `capAdd`)
+- Library: `SandboxSpec.specCapAdd`, `Spec.normalizeCapability`; `SandboxConfig.scAllowedCaps`, `Manager.capsNotAllowed`; `SessionSandboxFlags.ssfAllowedCaps`
+
 #### An agent can show a file to the user: `show_file` (`show-file` capability)
 - A new system toolbox capability, `show-file` (JSON and tramaj agent files; off unless listed), gives the agent a tool of its own, `system_<Name>_show_file(path, caption?)`. The file is read inside the session's sandbox when the session has one (capped by `--session-sandbox-file-max-mb`), else on the host within the toolbox's `FileSandbox` (deny-all when none; 20 MiB cap). A missing, refused or oversized file is an error result
 - The web UI renders a presented file in the agent's turn, with the sandbox file browser's viewer (image, SVG, CSV/TSV table, text and code including `.tramaj`, HTML in a sandboxed iframe), its caption and a Download button

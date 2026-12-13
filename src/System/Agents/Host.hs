@@ -94,7 +94,7 @@ import System.Agents.Session.Types (IsolationSpec, SessionId)
 import System.Agents.Session.WatchStore (WatchStore, mkSqliteWatchStore)
 import System.Agents.SessionStore (FileSessionStore (..), SessionBackend, backendCatalog, fileSessionBackend, mkCompositeSessionStore, mkSqliteSessionStore)
 import System.Agents.SessionSandbox.Backend (BackendSupport (..), SandboxBackend (..), SandboxHostId (..), singleHost)
-import System.Agents.SessionSandbox.Manager (SandboxConfig (..), SandboxManager (..), defaultSandboxConfig, imageAllowed, newSandboxManager, withProbeInstance)
+import System.Agents.SessionSandbox.Manager (SandboxConfig (..), SandboxManager (..), capsNotAllowed, defaultSandboxConfig, imageAllowed, newSandboxManager, withProbeInstance)
 import System.Agents.SessionSandbox.Mcp (McpProbe (..), setMcpProbe)
 import System.Agents.SessionSandbox.Podman (defaultPodmanConfig, podmanBackend)
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SandboxSpec (..), ToolRuns (..))
@@ -791,6 +791,8 @@ data SessionSandboxFlags = SessionSandboxFlags
     , ssfHostId :: Maybe Text
     , ssfFileMaxMb :: Int
     -- ^ The largest file the serve UI's file browser reads, in MiB.
+    , ssfAllowedCaps :: [Text]
+    -- ^ @--session-sandbox-allow-cap@, normalized: what an agent's @capAdd@ may name.
     }
     deriving (Show, Eq)
 
@@ -808,6 +810,7 @@ sessionSandboxSetup f =
             , scMaxRunning = f.ssfMaxRunning
             , scDiskQuotaMb = f.ssfDiskQuotaMb
             , scFileMaxBytes = f.ssfFileMaxMb * 1024 * 1024
+            , scAllowedCaps = f.ssfAllowedCaps
             }
 
 -- | What a session of an agent tree needs inside its sandbox.
@@ -883,6 +886,10 @@ checkSandboxNeeds mgr toolRuntime root = do
                     [ "agent " <> slug <> ": sessionSandbox.image: " <> spec.specImage <> " is not allowed by --session-sandbox-images"
                     | not (imageAllowed m.smConfig spec.specImage)
                     ]
+                        <> [ "agent " <> slug <> ": sessionSandbox.capAdd: " <> Text.intercalate ", " refused <> " is not allowed by --session-sandbox-allow-cap"
+                           | let refused = capsNotAllowed m.smConfig spec
+                           , not (null refused)
+                           ]
                         <> [ "agent " <> slug <> ": a tool declares runtime.sandbox and runs inside a session sandbox, where --sandbox landlock cannot confine it (use --sandbox bwrap or auto)"
                            | needs.snBwrap
                            , toolRuntime.sandboxMechanism == Just SandboxLandlock

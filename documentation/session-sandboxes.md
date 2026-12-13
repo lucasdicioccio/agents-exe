@@ -341,10 +341,38 @@ snapshotted`), and the next restore line names them.
 | `snapshot.kind` | `filesystem`; `memory` is not supported and fails to load | `filesystem` |
 | `snapshot.keep` | snapshots kept per session, on top of those something points at | the operator's default, 3 |
 | `snapshot.maxAgeSeconds` | age after which a snapshot nothing points at is dropped | the operator's default, none |
+| `capAdd` | Linux capabilities added to the container (`podman create --cap-add`), such as `["NET_RAW"]` for `ping`; case and a `CAP_` prefix do not matter, `ALL` is refused. Each must be allowed by the operator's `--session-sandbox-allow-cap` | none |
 
 The spec is copied into the session's record when it is created: a changed
 `image` applies to new sessions only, while `idle` and the retention keys
 are read from the current agent file.
+
+### Capabilities: `capAdd`
+
+A container gets podman's default capabilities, which leave out
+`CAP_NET_RAW` since podman 4. Tools that need one fail in a way that does not
+name it: Ubuntu's `ping` has the file capability `cap_net_raw=ep`, and the
+kernel refuses to run it (`/usr/bin/ping: Operation not permitted`, exit 126)
+in a container that cannot grant it. An agent asks for the capability, and the
+operator allows it:
+
+```json
+"sessionSandbox": { "image": "docker.io/library/ubuntu:24.04", "capAdd": ["NET_RAW"] }
+```
+
+```bash
+agents-exe --agent-file ./workbench-ubuntu.json \
+  serve --session-sandbox podman --session-sandbox-allow-cap NET_RAW
+```
+
+Without `--session-sandbox-allow-cap NET_RAW` the agent fails to load:
+`sessionSandbox.capAdd: NET_RAW is not allowed by --session-sandbox-allow-cap`.
+The operator allows nothing by default, unlike images: a capability loosens
+the container. The list is checked again each time an instance is created or
+restored, so a capability the operator stops allowing is not given back to a
+session recorded with it; that session's sandbox fails to start, naming the
+capability. `capAdd` is copied into the session's record with the rest of the
+spec, so a changed `capAdd` applies to new sessions.
 
 ## Reference: operator options
 
@@ -354,6 +382,7 @@ are read from the current agent file.
 |---|---|---|
 | `--session-sandbox podman` | enables the backend; without it an agent with `sessionSandbox` fails to load | off |
 | `--session-sandbox-images PATTERN` | glob an image must match (repeatable) | any |
+| `--session-sandbox-allow-cap CAP` | a Linux capability an agent's `capAdd` may name (repeatable); an agent naming one not allowed fails to load, and an instance is never created with one | none |
 | `--session-sandbox-idle-seconds N` | `idle.afterSeconds` for agents that do not say | 300 |
 | `--session-sandbox-keep N` | `snapshot.keep` for agents that do not say | 3 |
 | `--session-sandbox-snapshot-max-age S` | `snapshot.maxAgeSeconds` for agents that do not say | no limit |
