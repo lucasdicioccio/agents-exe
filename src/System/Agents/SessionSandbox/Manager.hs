@@ -69,6 +69,7 @@ module System.Agents.SessionSandbox.Manager (
     sandboxStatus,
     totalSnapshotBytes,
     imageAllowed,
+    capsNotAllowed,
 ) where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
@@ -133,6 +134,10 @@ data SandboxConfig = SandboxConfig
     {- ^ @--session-sandbox-file-max-mb@, default 20 MiB: the largest file
     the serve UI's file browser reads from a sandbox.
     -}
+    , scAllowedCaps :: [Text]
+    {- ^ @--session-sandbox-allow-cap@: the capabilities an agent's @capAdd@
+    may name, normalized; none means none (unlike 'scImages').
+    -}
     }
     deriving (Show, Eq)
 
@@ -147,6 +152,7 @@ defaultSandboxConfig =
         , scDiskQuotaMb = Nothing
         , scFileMaxBytes = 20 * 1024 * 1024
         , scStoreId = "default"
+        , scAllowedCaps = []
         }
 
 -- | The retention and limits in force for one sandbox.
@@ -188,6 +194,18 @@ instance Aeson.ToJSON SandboxLimits where
 -- | Whether the operator's @--session-sandbox-images@ allow an image.
 imageAllowed :: SandboxConfig -> Text -> Bool
 imageAllowed cfg image = null cfg.scImages || any (`matchGlob` image) cfg.scImages
+
+{- | The capabilities of a spec's @capAdd@ that the operator's
+@--session-sandbox-allow-cap@ do not allow. Checked when the agent loads, and
+again each time an instance is created, so a capability the operator stops
+allowing is not given back to a session recorded with it.
+-}
+capsNotAllowed :: SandboxConfig -> SandboxSpec -> [Text]
+capsNotAllowed cfg spec = [c | c <- spec.specCapAdd, c `notElem` cfg.scAllowedCaps]
+
+capsRefused :: [Text] -> SandboxError
+capsRefused caps =
+    SandboxFailed "create" ("capAdd " <> Text.intercalate ", " caps <> " is not allowed by --session-sandbox-allow-cap")
 
 -------------------------------------------------------------------------------
 -- The manager
@@ -399,8 +417,11 @@ startLocked mgr b owner r = case (r.recState, r.recInstance) of
     fromScratch :: Maybe Text -> IO (Either SandboxError InstanceRef)
     fromScratch why = do
         capOk <- underCap
+        let refused = capsNotAllowed mgr.smConfig r.recSpec
         if not capOk
             then pure (Left (SandboxCapReached mgr.smConfig.scMaxRunning))
+            else if not (null refused)
+            then pure (Left (capsRefused refused))
             else do
                 snap <- maybe (pure Nothing) (snapshotRow mgr) r.recSnapshot
                 -- Whatever instance the record named is replaced.
@@ -627,7 +648,8 @@ withProbeInstance mgr spec act = case localBackend mgr of
     Left e -> pure (Left (sandboxErrorText e))
     Right b -> do
         name <- ("agents-probe-" <>) . UUID.toText <$> UUIDv4.nextRandom
-        b.sbCreate name spec [] Nothing >>= \case
+        let refused = capsNotAllowed mgr.smConfig spec
+        (if null refused then b.sbCreate name spec [] Nothing else pure (Left (capsRefused refused))) >>= \case
             Left e -> pure (Left (sandboxErrorText e))
             Right inst -> do
                 r <- try $ do

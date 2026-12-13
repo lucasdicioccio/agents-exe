@@ -130,6 +130,27 @@ specTests =
                 Right (Base.McpSimpleBinary c) -> c.mcpRuns @?= Just RunsHost
                 Left e -> assertFailure e
             assertBool "an unknown value is refused" (isLeft (Aeson.eitherDecode "\"vm\"" :: Either String ToolRuns))
+        , testCase "capAdd: names are normalized and deduplicated" $
+            (.specCapAdd) <$> parseSpec "{\"image\":\"x\",\"capAdd\":[\"net_raw\",\"CAP_NET_RAW\",\" NET_ADMIN \"]}"
+                @?= Right ["NET_RAW", "NET_ADMIN"]
+        , testCase "capAdd: ALL, an empty name and a non-name are refused, naming the key" $
+            forM_ ["[\"ALL\"]", "[\"cap_all\"]", "[\"\"]", "[\"NET RAW\"]", "[\"--privileged\"]"] $ \caps ->
+                case parseSpec ("{\"image\":\"x\",\"capAdd\":" <> caps <> "}") of
+                    Left e -> assertBool e ("sessionSandbox.capAdd" `isInfixOf` e)
+                    Right sp -> assertFailure ("accepted " <> caps <> ": " <> show sp.specCapAdd)
+        , testCase "capAdd: absent means none, is not written when empty, and round-trips" $ do
+            let plain = defaultSandboxSpec "x"
+                withCaps = plain{specCapAdd = ["NET_RAW"]}
+            plain.specCapAdd @?= []
+            assertBool "no capAdd key for a record without it" (not ("capAdd" `isInfixOf` LBS8.unpack (Aeson.encode plain)))
+            Aeson.eitherDecode (Aeson.encode plain) @?= Right plain
+            Aeson.eitherDecode (Aeson.encode withCaps) @?= Right withCaps
+        , testCase "capAdd: podman create gets one --cap-add per capability, before the image" $ do
+            let cfg = defaultPodmanConfig (SandboxHostId "h") "store"
+                args = podmanCreateArgs cfg "n" (defaultSandboxSpec "img"){specCapAdd = ["NET_RAW", "SYS_PTRACE"]} [] Nothing
+                beforeImage = takeWhile (/= "img") args
+            assertBool (show args) (["--cap-add", "NET_RAW", "--cap-add", "SYS_PTRACE"] `isInfixOf` beforeImage)
+            assertBool "no --cap-add without capAdd" ("--cap-add" `notElem` podmanCreateArgs cfg "n" (defaultSandboxSpec "img") [] Nothing)
         , testCase "relative mounts resolve against the agent file" $
             (resolveMountPaths "/agents/a.json" (defaultSandboxSpec "x"){specMounts = [SandboxMount "./seed" "/seed" False]}).specMounts
                 @?= [SandboxMount "/agents/./seed" "/seed" False]
@@ -180,6 +201,12 @@ limitsTests =
             imageAllowed cfg "docker.io/library/debian:13" @?= True
             imageAllowed cfg "quay.io/evil:1" @?= False
             imageAllowed defaultSandboxConfig "anything" @?= True
+        , testCase "capabilities are bounded by --session-sandbox-allow-cap, none by default" $ do
+            let spec = (defaultSandboxSpec "x"){specCapAdd = ["NET_RAW", "SYS_PTRACE"]}
+            capsNotAllowed defaultSandboxConfig spec @?= ["NET_RAW", "SYS_PTRACE"]
+            capsNotAllowed defaultSandboxConfig{scAllowedCaps = ["NET_RAW"]} spec @?= ["SYS_PTRACE"]
+            capsNotAllowed defaultSandboxConfig{scAllowedCaps = ["NET_RAW", "SYS_PTRACE"]} spec @?= []
+            capsNotAllowed defaultSandboxConfig (defaultSandboxSpec "x") @?= []
         ]
 
 -------------------------------------------------------------------------------
@@ -297,6 +324,21 @@ lifecycleTests =
             results <- mapM (ensureRunning mgr) sids
             length (filter isRight results) @?= 8
             last results @?= Left (SandboxCapReached 8)
+        , testCase "capAdd not allowed: no instance is created, even for a recorded session" $ withManager defaultSandboxConfig $ \fb mgr -> do
+            sid <- newSid
+            -- the record is written as stored before the operator stopped allowing it
+            _ <- createRecord mgr sid (defaultSandboxSpec "img"){specCapAdd = ["NET_RAW"]} False
+            r <- ensureRunning mgr sid
+            case r of
+                Left (SandboxFailed _ msg) -> assertBool (Text.unpack msg) ("--session-sandbox-allow-cap" `Text.isInfixOf` msg && "NET_RAW" `Text.isInfixOf` msg)
+                other -> assertFailure ("expected a refusal, got " <> show other)
+            Map.size <$> readTVarIO fb.fbInstances >>= (@?= 0)
+        , testCase "capAdd allowed: the instance is created" $ withManager defaultSandboxConfig{scAllowedCaps = ["NET_RAW"]} $ \fb mgr -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (defaultSandboxSpec "img"){specCapAdd = ["NET_RAW"]} False
+            r <- ensureRunning mgr sid
+            assertBool (show r) (isRight r)
+            Map.size <$> readTVarIO fb.fbInstances >>= (@?= 1)
         , testCase "the cap is configuration" $ withManager defaultSandboxConfig{scMaxRunning = 1} $ \_ mgr -> do
             a <- newSid
             b <- newSid

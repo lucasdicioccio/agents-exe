@@ -1,0 +1,24 @@
+#!/bin/bash
+# Runs a bash script inside the session's Ubuntu container (describe/check run on the host).
+case "$1" in
+describe)
+  cat <<'JSON'
+{ "protocol": 2, "slug": "bash",
+  "description": "Runs a bash script as root in your own Ubuntu container and returns its output and exit code. Files and installed packages persist across calls and idle periods.",
+  "args": [ { "name": "script", "description": "The bash script, passed on stdin.",
+              "type": "string", "backing_type": "string", "arity": "single", "mode": "stdin" } ],
+  "check": true,
+  "process": { "mode": "oneshot", "output": { "framing": "chunks" } },
+  "runtime": {
+    "environment": { "HOME": "/root", "LC_ALL": "C.UTF-8", "DEBIAN_FRONTEND": "noninteractive" },
+    "timeout": { "start": 1800, "stop": 5 } } }
+JSON
+  ;;
+check) echo '{"ok": true}' ;;
+run)
+  script=$(mktemp); cat > "$script"
+  cd "${AGENT_SANDBOX_WORKDIR:-/work}"
+  bash "$script" < /dev/null 2>&1 | head -c 131072
+  printf '\n[exit code: %d]\n' "${PIPESTATUS[0]}"
+  ;;
+esac

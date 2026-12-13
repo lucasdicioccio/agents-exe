@@ -1,0 +1,16 @@
+.git
+dist-newstyle
+dist-newstyle-*
+docs
+tasks-sessions
+manual-sessions
+dbs
+localdev-agents
+website/www
+agents-logfile
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.key
+**/*.keys
+bundling/local/config

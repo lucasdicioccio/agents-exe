@@ -14,10 +14,12 @@ needs.
 >     "mounts": [ { "host": "./seed", "at": "/seed", "mode": "ro" } ],
 >     "start": "first-run",
 >     "idle": { "afterSeconds": 300, "then": "snapshot" },
->     "snapshot": { "kind": "filesystem", "keep": 3 } } }
+>     "snapshot": { "kind": "filesystem", "keep": 3 },
+>     "capAdd": [ "NET_RAW" ] } }
 
 Parsing refuses what cannot be honoured, naming the key: an empty image, a
-relative @workdir@, and @snapshot.kind: memory@, which is future work (§6.2).
+relative @workdir@, a @capAdd@ entry that is not a capability name (or
+@ALL@), and @snapshot.kind: memory@, which is future work (§6.2).
 -}
 module System.Agents.SessionSandbox.Spec (
     SandboxSpec (..),
@@ -30,6 +32,7 @@ module System.Agents.SessionSandbox.Spec (
     HelperSandbox (..),
     ToolRuns (..),
     defaultSandboxSpec,
+    normalizeCapability,
     snapshotKindText,
     idleThenText,
     resolveMountPaths,
@@ -38,7 +41,9 @@ module System.Agents.SessionSandbox.Spec (
 import Data.Aeson (FromJSON (..), ToJSON (..), (.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Types as Aeson
-import Data.Maybe (catMaybes)
+import Data.Char (isAsciiUpper, isDigit)
+import Data.Containers.ListUtils (nubOrd)
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
@@ -251,8 +256,28 @@ data SandboxSpec = SandboxSpec
     -- ^ 'Nothing': the operator's default (@--session-sandbox-keep@).
     , specSnapshotMaxAgeSeconds :: Maybe Int
     -- ^ 'Nothing': the operator's default (@--session-sandbox-snapshot-max-age@).
+    , specCapAdd :: [Text]
+    {- ^ @capAdd@: Linux capabilities added to the instance (@podman create
+    --cap-add@), normalized by 'normalizeCapability'. Each must be allowed by
+    the operator's @--session-sandbox-allow-cap@.
+    -}
     }
     deriving (Show, Eq, Ord, Generic)
+
+{- | A capability name as @capAdd@ and @--session-sandbox-allow-cap@ hold it:
+upper case, without the @CAP_@ prefix (@net_raw@, @CAP_NET_RAW@ and
+@NET_RAW@ are the same). @ALL@ is refused: an operator who wants that much
+should say which capabilities.
+-}
+normalizeCapability :: Text -> Either String Text
+normalizeCapability raw
+    | Text.null name = Left ("capability " <> show raw <> ": empty name")
+    | name == "ALL" = Left "capability ALL is not accepted: name each capability"
+    | Text.all (\c -> isAsciiUpper c || isDigit c || c == '_') name = Right name
+    | otherwise = Left ("capability " <> show raw <> ": not a capability name (letters, digits and _ only)")
+  where
+    up = Text.toUpper (Text.strip raw)
+    name = fromMaybe up (Text.stripPrefix "CAP_" up)
 
 -- | A spec for an image, with every other key at its default.
 defaultSandboxSpec :: Text -> SandboxSpec
@@ -270,6 +295,7 @@ defaultSandboxSpec image =
         , specSnapshotKind = SnapshotFilesystem
         , specSnapshotKeep = Nothing
         , specSnapshotMaxAgeSeconds = Nothing
+        , specCapAdd = []
         }
 
 instance ToJSON SandboxSpec where
@@ -292,6 +318,8 @@ instance ToJSON SandboxSpec where
                         <> catMaybes [("keep" .=) <$> s.specSnapshotKeep, ("maxAgeSeconds" .=) <$> s.specSnapshotMaxAgeSeconds]
                     )
             ]
+                -- only when set, so records stored before the key read back the same
+                <> ["capAdd" .= s.specCapAdd | not (null s.specCapAdd)]
 
 instance FromJSON SandboxSpec where
     parseJSON = Aeson.withObject "sessionSandbox" $ \o -> do
@@ -307,6 +335,8 @@ instance FromJSON SandboxSpec where
         (after, thenV, ignoreSvc) <- case idle of
             Nothing -> pure (Nothing, Nothing, False)
             Just v -> Aeson.withObject "sessionSandbox.idle" parseIdle v
+        rawCaps <- o .:? "capAdd" .!= []
+        caps <- either (fail . ("sessionSandbox.capAdd: " <>)) pure (traverse normalizeCapability rawCaps)
         snap <- o .:? "snapshot"
         (kind, keep, maxAge) <- case snap of
             Nothing -> pure (SnapshotFilesystem, Nothing, Nothing)
@@ -325,6 +355,7 @@ instance FromJSON SandboxSpec where
                 , specSnapshotKind = kind
                 , specSnapshotKeep = keep
                 , specSnapshotMaxAgeSeconds = maxAge
+                , specCapAdd = nubOrd caps
                 }
       where
         parseIdle :: Aeson.Object -> Aeson.Parser (Maybe Int, Maybe IdleThen, Bool)

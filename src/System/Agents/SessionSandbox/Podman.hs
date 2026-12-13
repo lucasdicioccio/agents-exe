@@ -111,6 +111,8 @@ podmanCreateArgs cfg name spec extraLabels fromSnapshot =
             | m <- spec.specMounts
             ]
         , if lookup labelBwrap extraLabels == Just "1" then bwrapCreateOptions else []
+        , -- the agent's capAdd, already checked against --session-sandbox-allow-cap
+          concat [["--cap-add", Text.unpack c] | c <- spec.specCapAdd]
         , [maybe (Text.unpack spec.specImage) (Text.unpack . (.snName)) fromSnapshot]
         , ["sh", "-c", "mkdir -p " <> shellQuote spec.specWorkdir <> " && exec sleep infinity"]
         ]
