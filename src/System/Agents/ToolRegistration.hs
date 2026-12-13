@@ -1311,7 +1311,7 @@ buildSystemToolParams box =
             [ ParamProperty
                 { propertyKey = "capability"
                 , propertyType = StringParamType
-                , propertyDescription = "Capability to query: " <> Text.intercalate ", " (map capabilityToText box.toolboxCapabilities)
+                , propertyDescription = "Capability to query: " <> Text.intercalate ", " (map capabilityToText (systemInfoCapabilities box))
                 , propertyRequired = True
                 }
             ]
@@ -1702,18 +1702,94 @@ capabilityToText SystemToolUnwatchSession = "unwatch-session"
 capabilityToText SystemToolCompact = "compact"
 capabilityToText SystemToolSandbox = "sandbox"
 capabilityToText SystemToolBudget = "budget"
+capabilityToText SystemToolShowFile = "show-file"
 
-{- | Register all tools from a System toolbox.
+{- | The capabilities the @system_info@ tool takes: all but @show-file@,
+which is a tool of its own (@show_file@).
+-}
+systemInfoCapabilities :: SystemTools.Toolbox -> [SystemToolCapability]
+systemInfoCapabilities box = filter (/= SystemToolShowFile) box.toolboxCapabilities
 
-Currently System toolboxes expose a single system_info tool.
+{- | Register all tools from a System toolbox: @system_info@ for its
+capabilities, and @show_file@ when @show-file@ is one of them (a toolbox
+with only @show-file@ has no @system_info@).
 -}
 registerSystemTools ::
     SystemTools.Toolbox ->
     IO (Either String [ToolRegistration])
 registerSystemTools box =
-    pure $ case registerSystemTool box of
-        Left err -> Left err
-        Right reg -> Right [reg]
+    pure $ do
+        info <-
+            if null (systemInfoCapabilities box)
+                then Right []
+                else (: []) <$> registerSystemTool box
+        let showFile = [registerShowFileTool box | SystemToolShowFile `elem` box.toolboxCapabilities]
+        Right (info ++ showFile)
+
+{- | The @show_file@ tool of a system toolbox with the @show-file@
+capability: present a file to the user in the turn.
+-}
+registerShowFileTool :: SystemTools.Toolbox -> ToolRegistration
+registerShowFileTool box =
+    ToolRegistration
+        { innerTool = mapToolResult (const ()) tool'
+        , declareTool = toolDescription
+        , findTool = \call ->
+            if call.callToolName == getToolName llmName
+                then Just (mapToolResult (const call) tool')
+                else Nothing
+        , toolActivation = (SystemTools.toolboxConfig box).systemToolboxActivation
+        }
+  where
+    llmName = system2LLMName box "show_file"
+    tool' = showFileTool box
+    toolDescription =
+        ToolDescription
+            { toolDescriptionName = llmName
+            , toolDescriptionText =
+                "Show a file to the user: it appears in the conversation, rendered (image, SVG, CSV table, text or code, HTML) with a download link. "
+                    <> "You are only told that it was shown, not its contents, so read the file another way if you need them. "
+                    <> box.toolboxDescription
+            , toolDescriptionParamProperties =
+                [ ParamProperty
+                    { propertyKey = "path"
+                    , propertyType = StringParamType
+                    , propertyDescription = "Path of the file to show (a relative path is read from the working directory)"
+                    , propertyRequired = True
+                    }
+                , ParamProperty
+                    { propertyKey = "caption"
+                    , propertyType = StringParamType
+                    , propertyDescription = "Optional caption shown with the file"
+                    , propertyRequired = False
+                    }
+                ]
+            }
+
+-- | The tool behind 'registerShowFileTool'.
+showFileTool :: SystemTools.Toolbox -> Tool ()
+showFileTool box =
+    ToolBase.Tool
+        { ToolBase.toolDef =
+            SystemTool
+                SystemTools.ToolDescription
+                    { SystemTools.toolDescriptionName = "show_file"
+                    , SystemTools.toolDescriptionDescription = box.toolboxDescription
+                    , SystemTools.toolDescriptionToolboxName = box.toolboxName
+                    }
+        , ToolBase.toolRun = run
+        }
+  where
+    run :: Tracer IO Trace -> ToolExecutionContext -> Aeson.Value -> IO (CallResult ())
+    run _tracer ctx (Aeson.Object v) = case KeyMap.lookup "path" v of
+        Just (Aeson.String path) -> do
+            let caption = case KeyMap.lookup "caption" v of
+                    Just (Aeson.String c) -> Just c
+                    _ -> Nothing
+            r <- SystemTools.executeShowFile box ctx.ctxSessionSandbox (Text.unpack path) caption
+            pure $ either (SystemToolError ()) (PresentedFileResult ()) r
+        _ -> pure $ SystemToolError () (SystemTools.MissingParameterError "path")
+    run _ _ _ = pure $ SystemToolError () (SystemTools.SystemInfoError "Arguments must be a JSON object")
 
 -------------------------------------------------------------------------------
 -- Developer Tool Registration

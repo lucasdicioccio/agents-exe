@@ -146,6 +146,7 @@ defaultSystemToolbox =
             , systemToolboxSessionIntrospectionIncludeToolOutputs = Nothing
             , systemToolboxFileSandbox = Just (NamedFileSandbox workspaceSandboxName)
             , systemToolboxCommandFilter = Nothing
+            , systemToolboxShowFileToModel = Nothing
             }
 
 -- | Path of a new agent's memory database, relative to where the agent runs.

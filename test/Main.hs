@@ -116,6 +116,7 @@ import qualified HelperCallModesTests
 import qualified SessionSandboxTests
 import qualified SessionSandboxRunnerTests
 import qualified TailCallTests
+import qualified ShowFileTests
 import qualified OwnerIsolationTests
 import qualified System.Environment as Env
 import qualified HostClientTests
@@ -221,6 +222,7 @@ tests =
         , SessionSandboxTests.tests
         , SessionSandboxRunnerTests.tests
         , TailCallTests.tests
+        , ShowFileTests.tests
         , OwnerIsolationTests.tests
         , RunnerCoordinationTests.tests
         , HostClientTests.tests

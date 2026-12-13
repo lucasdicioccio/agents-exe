@@ -62,7 +62,7 @@ import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 
-import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..))
+import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), presentedModelText)
 import System.Agents.Session.Types (
     EnvironmentSignals (..),
     ExecutionSignals (..),
@@ -824,3 +824,4 @@ extractResponseText (MixedResponse parts) =
   where
     extractPart (TextPart t) = t
     extractPart (MediaPart m) = "[Media: " <> m.mediaMimeType <> "]"
+    extractPart (PresentedPart p) = presentedModelText p

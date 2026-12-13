@@ -71,6 +71,9 @@ import System.Agents.ToolRegistration (ToolRegistration (..))
 import qualified System.Agents.Tools.Base as ToolBase
 import qualified System.Agents.Tools.ScriptService as Svc
 import qualified Data.Aeson.KeyMap as KeyMap
+import System.Agents.Media.Types (MediaAttachment (..), PresentedFile (..))
+import qualified System.Agents.Tools.SystemToolbox as SystemTools
+import qualified ShowFileTests
 
 tests :: TestTree
 tests =
@@ -935,6 +938,25 @@ podmanTests =
             void (idleAll mgr)
             stopped <- withRunningInstance mgr sid (\_ _ -> pure ())
             either (\case NotRunning st -> st @?= SbStopped; _ -> assertFailure "expected NotRunning") (const (assertFailure "expected NotRunning")) stopped
+        , testCase "show_file reads the file inside the container, and starts it for that" $ withPodman $ \mgr _ -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (idleSpec IdleStop){specImage = testImage} False
+            (c, _, e) <- execIn mgr sid ["sh", "-c", "mkdir -p out && printf 'a,b\\n1,2\\n' > out/t.csv"]
+            (c, e) @?= (ExitSuccess, "")
+            armIdle mgr sid
+            void (idleAll mgr)
+            stateOf mgr sid >>= (@?= Just SbStopped)
+            -- no file sandbox on the host: only the session sandbox can serve it
+            box <- ShowFileTests.showFileToolbox [Base.SystemToolShowFile] Nothing Nothing
+            let hook = hookFor mgr (pure 0) sid
+            SystemTools.executeShowFile box (Just hook) "out/t.csv" (Just "the table") >>= \case
+                Right p -> do
+                    (p.presentedMedia.mediaMimeType, p.presentedMedia.mediaFilename, p.presentedSize) @?= ("text/csv", Just "t.csv", 8)
+                    p.presentedCaption @?= Just "the table"
+                Left err -> assertFailure (show err)
+            SystemTools.executeShowFile box (Just hook) "/work/nope.png" Nothing >>= \case
+                Left (SystemTools.SystemInfoError err) -> assertBool (Text.unpack err) ("no such file" `Text.isInfixOf` err)
+                other -> assertFailure ("expected not found, got " <> either show (const "a file") other)
         , testCase "a file written in one run is read after a stop and a start" $ withPodman $ \mgr _ -> do
             sid <- newSid
             _ <- createRecord mgr sid (idleSpec IdleStop){specImage = testImage} False

@@ -53,7 +53,7 @@ import System.IO (stderr)
 import System.Agents.SessionSandbox.RunFile (readSandboxSection, renderSandboxSection)
 import System.Agents.SessionStore (SessionBackend (..), SessionMeta (..), withSqliteBackendIfPresent)
 import System.Agents.LLMs.OpenAI (TokenUsage (..))
-import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..))
+import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), PresentedFile (..), presentedModelText)
 import qualified System.Agents.Session.Base as Session
 import System.Agents.Session.Signals (
     calculateTrajectorySignals,
@@ -514,6 +514,7 @@ calculateByteCounts turns =
     contentPartBytes :: ContentPart -> Int
     contentPartBytes (TextPart txt) = Text.length txt * 4
     contentPartBytes (MediaPart media) = Text.length (media.mediaBase64Data)
+    contentPartBytes (PresentedPart p) = Text.length p.presentedMedia.mediaBase64Data
 
 -- | Format statistics as markdown.
 formatStatistics :: SessionStatistics -> Text.Text
@@ -1107,6 +1108,7 @@ formatContentPart (MediaPart media) =
     let filename = maybe "" (\f -> ", " <> f) (media.mediaFilename)
         bytes = Text.length media.mediaBase64Data
      in "[Media: " <> media.mediaMimeType <> filename <> ", " <> formatBytes bytes <> "]"
+formatContentPart (PresentedPart p) = presentedModelText p
 
 -- | Extract tool name from a tool call.
 extractToolCallName :: Session.LlmToolCall -> Text.Text

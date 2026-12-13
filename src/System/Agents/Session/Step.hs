@@ -36,7 +36,7 @@ import System.Agents.Session.Async.Engine (
 import qualified System.Agents.Session.Async.Engine as Engine
 import System.Agents.Session.Base
 import System.Agents.Session.Compat (parseToolCallFromLlmToolCall)
-import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..))
+import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), PresentedFile (..), presentedImageForModel, presentedModelText)
 import qualified System.Agents.Tools.Bindings as Bindings
 import System.Agents.Tools.Cache (CachedResult (..), ToolCache (..))
 import qualified System.Agents.Tools.Cache as Cache
@@ -1130,10 +1130,11 @@ lateResultsQuery late =
 
     renderPart (TextPart txt) = txt
     renderPart (MediaPart m) = "[attached " <> m.mediaMimeType <> "]"
+    renderPart (PresentedPart p) = presentedModelText p
 
     media tc = case tcResult tc of
         Just (MediaResponse m) -> [m]
-        Just (MixedResponse parts) -> [m | MediaPart m <- parts]
+        Just (MixedResponse parts) -> partsMedia parts
         _ -> []
 
 -- | Combine two optional user queries, joining texts and media.
@@ -1383,16 +1384,28 @@ renderMailEnvelope e = case e.envBody of
 
     renderMailPart (TextPart txt) = txt
     renderMailPart (MediaPart m) = "[attached " <> m.mediaMimeType <> "]"
+    renderMailPart (PresentedPart p) = presentedModelText p
 
 -- | Media attached to a mail envelope's body, if any.
 mailMedia :: Envelope -> [MediaAttachment]
 mailMedia e = case e.envBody of
     UserMessage q -> q.queryMedia
     ToolCallFinished _ _ (MediaResponse m) -> [m]
-    ToolCallFinished _ _ (MixedResponse parts) -> [m | MediaPart m <- parts]
+    ToolCallFinished _ _ (MixedResponse parts) -> partsMedia parts
     ContinuationResult _ (MediaResponse m) -> [m]
-    ContinuationResult _ (MixedResponse parts) -> [m | MediaPart m <- parts]
+    ContinuationResult _ (MixedResponse parts) -> partsMedia parts
     _ -> []
+
+{- | The media of a mixed response the model gets: its media parts, and the
+image of a presented file only when the agent opted in
+('presentedImageForModel'); otherwise a presented file is for the user.
+-}
+partsMedia :: [ContentPart] -> [MediaAttachment]
+partsMedia parts = concatMap one parts
+  where
+    one (MediaPart m) = [m]
+    one (PresentedPart p) = maybe [] pure (presentedImageForModel p)
+    one (TextPart _) = []
 
 {- | R4 (@todos/session-mailbox.md@ §2, D5): ask for a completion, or, when
 'ctxInterruptCompletions' is set and the agent has a mailbox, let an
@@ -1825,6 +1838,7 @@ userToolResponseBytes (MixedResponse parts) = sum (map contentPartBytes parts)
 contentPartBytes :: ContentPart -> Int
 contentPartBytes (TextPart txt) = Text.length txt * 4
 contentPartBytes (MediaPart media) = Text.length media.mediaBase64Data
+contentPartBytes (PresentedPart p) = Text.length p.presentedMedia.mediaBase64Data
 
 -- | Check whether any tracked call is in the 'Ready' state.
 hasReady :: [TrackedToolCall] -> Bool

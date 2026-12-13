@@ -1189,6 +1189,9 @@ data SystemToolCapability
       SystemToolSandbox
     | -- | The session's budget, amounts only (@todos/buckette-integration.md@ §9)
       SystemToolBudget
+    | -- | Present a file to the user in the turn: the tool @show_file@
+      -- (the web UI renders it; the model gets a short line, not the bytes)
+      SystemToolShowFile
     deriving (Show, Ord, Eq, Generic)
 
 -- | Serialize SystemToolCapability as kebab-case strings.
@@ -1220,6 +1223,7 @@ instance ToJSON SystemToolCapability where
     toJSON SystemToolCompact = Aeson.String "compact"
     toJSON SystemToolSandbox = Aeson.String "sandbox"
     toJSON SystemToolBudget = Aeson.String "budget"
+    toJSON SystemToolShowFile = Aeson.String "show-file"
 
 -- | Parse SystemToolCapability from kebab-case strings.
 instance FromJSON SystemToolCapability where
@@ -1252,7 +1256,8 @@ instance FromJSON SystemToolCapability where
             "compact" -> return SystemToolCompact
             "sandbox" -> return SystemToolSandbox
             "budget" -> return SystemToolBudget
-            other -> fail $ "Invalid SystemToolCapability: " ++ Text.unpack other ++ ". Expected one of: date, operating-system, env-vars, running-user, hostname, working-directory, process-info, uptime, attach-file, list-sessions, search-sessions, read-session, get-session-stats, list-directory, execute-command, get-tool-call-status, list-running-tool-calls, cancel-tool-call, wait, send-message, send-to-tool-call, spawn-session, watch-session, unwatch-session, compact, sandbox, budget."
+            "show-file" -> return SystemToolShowFile
+            other -> fail $ "Invalid SystemToolCapability: " ++ Text.unpack other ++ ". Expected one of: date, operating-system, env-vars, running-user, hostname, working-directory, process-info, uptime, attach-file, list-sessions, search-sessions, read-session, get-session-stats, list-directory, execute-command, get-tool-call-status, list-running-tool-calls, cancel-tool-call, wait, send-message, send-to-tool-call, spawn-session, watch-session, unwatch-session, compact, sandbox, budget, show-file."
 
 {- | Scope of accessible sessions for session introspection capabilities.
 
@@ -1350,11 +1355,16 @@ data SystemToolboxDescription
     , systemToolboxSessionIntrospectionIncludeToolOutputs :: Maybe Bool
     -- ^ Whether to include tool outputs in read operations (default: True)
     , systemToolboxFileSandbox :: Maybe FileSandboxSpec
-    -- ^ File sandbox for attach-file capability (default: deny all), inline
+    -- ^ File sandbox for attach-file and show-file (default: deny all), inline
     -- or a reference to one of the agent's @fileSandboxes@
     , systemToolboxCommandFilter :: Maybe Text
     -- ^ Optional hardcoded filter command. When set, the command is run with
     -- the requested command on stdin and must print a JSON acceptance object.
+    , systemToolboxShowFileToModel :: Maybe Bool
+    {- ^ For @show-file@: also send a presented raster image to the model
+    (default: no, the model gets one line naming the file). Text, SVG and
+    other files are never sent.
+    -}
     }
     deriving (Show, Ord, Eq, Generic)
 

@@ -64,6 +64,7 @@ import Data.Time (diffUTCTime, getCurrentTime)
 import Prod.Tracer (Tracer (..), contramap)
 
 import System.Agents.Base (newConversationId)
+import System.Agents.Media.Types (presentedModelText)
 import System.Agents.Session.Types (newSessionId, newTurnId)
 import System.Agents.ToolRegistration (Tool, ToolRegistration (..))
 import qualified System.Agents.ToolRegistration as ToolRegistration
@@ -392,6 +393,14 @@ callResultToJson (SystemToolError _ err) =
     Aeson.object
         [ "type" .= ("error" :: Text)
         , "error" .= show err
+        , "toolType" .= ("system" :: Text)
+        ]
+-- Through the portal (a Lua script calling the tool) the file reaches the
+-- script, not the user: it gets the line the model would, without the bytes.
+callResultToJson (PresentedFileResult _ p) =
+    Aeson.object
+        [ "type" .= ("success" :: Text)
+        , "data" .= presentedModelText p
         , "toolType" .= ("system" :: Text)
         ]
 callResultToJson (DeveloperToolResult _ result) =

@@ -114,13 +114,14 @@ initializeToolboxWithSessionIntrospection _tracer desc mSessionConfig = do
     if null desc.systemToolboxCapabilities
         then pure $ Left "System toolbox must have at least one capability enabled"
         else do
-            -- Create the file sandbox when attach-file is enabled (deny-all
-            -- unless configured), or when one is configured: list-directory
-            -- then stays within it too. Without either, list-directory is
-            -- unrestricted, as it always was.
+            -- Create the file sandbox when attach-file or show-file is
+            -- enabled (deny-all unless configured), or when one is
+            -- configured: list-directory then stays within it too. Without
+            -- either, list-directory is unrestricted, as it always was.
             let config = effectiveFileSandbox defaultFileSandboxConfig desc.systemToolboxFileSandbox
             mFileSandbox <-
                 if SystemToolAttachFile `elem` desc.systemToolboxCapabilities
+                    || SystemToolShowFile `elem` desc.systemToolboxCapabilities
                     || isJust desc.systemToolboxFileSandbox
                     then do
                         createdAt <- getCurrentTime
@@ -279,6 +280,7 @@ capabilityFromName name = case name of
     "compact" -> Just SystemToolCompact
     "sandbox" -> Just SystemToolSandbox
     "budget" -> Just SystemToolBudget
+    "show-file" -> Just SystemToolShowFile
     _ -> Nothing
 
 -- | Get the name for a capability.
@@ -310,6 +312,7 @@ capabilityToName SystemToolUnwatchSession = "unwatch-session"
 capabilityToName SystemToolCompact = "compact"
 capabilityToName SystemToolSandbox = "sandbox"
 capabilityToName SystemToolBudget = "budget"
+capabilityToName SystemToolShowFile = "show-file"
 
 -- | Default timeout for system info gathering (5 seconds).
 defaultTimeoutSeconds :: Int
@@ -380,6 +383,7 @@ getCapabilityInfoInternal capability toolbox mSessionId mQuery mReadParams = do
             SystemToolCompact -> error "Use requestContinue"
             SystemToolSandbox -> error "Use the session's sandbox hook"
             SystemToolBudget -> error "Use the session's budget"
+            SystemToolShowFile -> error "Use the show_file tool"
         pure (name, value)
     case result of
         Left (e :: SomeException) -> pure $ Left $ Text.pack $ show e

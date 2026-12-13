@@ -616,6 +616,7 @@ compactByModelTest = do
                     , Base.systemToolboxSessionIntrospectionIncludeToolOutputs = Nothing
                     , Base.systemToolboxFileSandbox = Nothing
                     , Base.systemToolboxCommandFilter = Nothing
+                    , Base.systemToolboxShowFileToModel = Nothing
                     }
     setTools lead =<< either fail pure =<< registerSystemTools box
     withSessionRunner host $ \runner -> do
