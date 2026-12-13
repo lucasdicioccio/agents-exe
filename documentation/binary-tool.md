@@ -399,6 +399,21 @@ declared path that does not exist fails the call. `net: none` is a network
 namespace with no interface. The tool dies with `agents-exe`. bubblewrap
 needs unprivileged user namespaces, which some distributions restrict.
 
+**DNS under `net: host`.** Name resolution works without declaring
+anything. On a machine running systemd-resolved (Ubuntu's default),
+`/etc/resolv.conf` is a symlink to `/run/systemd/resolve/stub-resolv.conf`,
+which would dangle in a sandbox that only has `/etc`: every lookup would
+fail while raw IP addresses still worked. So for a `net: host` tool,
+`agents-exe` follows `/etc/resolv.conf` at each call and, when it points
+outside the system paths, makes its target readable: under `bwrap` it is
+bound read-only (`--ro-bind-try`), under `landlock` it gets a read rule. It
+is the target's directory when that is at least three levels deep
+(`/run/systemd/resolve`: it holds the stub and no secrets, and binding the
+directory keeps the file current when systemd-resolved replaces it), else
+only the file itself, so that a shallow directory such as `/run` is never
+exposed. A plain or missing `/etc/resolv.conf` adds nothing, and a
+`net: none` tool gets no resolver path at all.
+
 Under `landlock` nothing is hidden: the tool sees the whole file system, but
 the kernel denies every access outside its rules. It may read and execute
 the same system paths, `/proc` and its own directory, read `fs.read`, and do

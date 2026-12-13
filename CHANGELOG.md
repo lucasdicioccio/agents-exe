@@ -4,6 +4,10 @@
 
 ### New Features
 
+#### Bash tool sandbox: DNS works under `net: host`
+- A sandboxed bash tool with `"net": "host"` can now resolve hostnames on a systemd-resolved machine. `/etc/resolv.conf` there is a symlink into `/run/systemd/resolve`, which the sandbox did not have, so every lookup failed (curl: "could not resolve host") while raw IP addresses worked. At each call `agents-exe` follows `/etc/resolv.conf` and, when it points outside the system paths, makes its target readable: `--ro-bind-try` under bwrap, a read rule under Landlock. That is the target's directory when it is at least three levels deep (`/run/systemd/resolve`), else only the file. `net: none` is unchanged. A tool that listed `/run/systemd/resolve` in `sandbox.fs.read` as a workaround can drop it. See documentation/binary-tool.md (DNS under `net: host`)
+- Library: `ScriptRuntime.resolverPaths`, `resolverPathsFor`; `bwrapArgs` and `landlockRules` take the resolver paths (used for `net: host` only)
+
 #### Session sandboxes: Linux capabilities for the container (`capAdd`)
 - A new `sessionSandbox` key, `capAdd` (for example `["NET_RAW"]`, which `ping` needs), adds Linux capabilities to the session's container (`podman create --cap-add`). Names are normalized (case, an optional `CAP_` prefix); `ALL` and anything that is not a capability name are refused, naming the key. Without it, nothing changes, and records stored before it read back the same
 - The operator allows each capability with `--session-sandbox-allow-cap CAP` (repeatable; `serve`, `agents-server`, `run`, `tui`). None is allowed by default. An agent naming one that is not allowed fails to load, and the check runs again whenever an instance is created or restored, so withdrawing a capability also covers sessions recorded with it. See documentation/session-sandboxes.md (Capabilities: `capAdd`)

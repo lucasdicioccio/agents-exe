@@ -53,6 +53,8 @@ module System.Agents.Tools.ScriptRuntime (
     resolveSandbox,
     landlockFieldProblems,
     landlockRules,
+    resolverPaths,
+    resolverPathsFor,
 
     -- * Launching
     Launch (..),
@@ -564,11 +566,16 @@ and execute on the system's executables and libraries, @/proc@ and the
 tool's directory, read on the declared @fs.read@, every access on the
 declared @fs.write@ and (@tmp: shared@) on @/tmp@, and the usual character
 devices. Relative paths are relative to the (absolute) tool directory.
+
+With @net: host@, the given resolver paths ('resolverPaths') are readable
+too, so that name resolution works where @/etc/resolv.conf@ points outside
+@/etc@ (systemd-resolved's stub under @/run/systemd/resolve@).
 -}
-landlockRules :: FilePath -> Sandbox -> [LandlockRule]
-landlockRules toolDir sb =
+landlockRules :: FilePath -> [FilePath] -> Sandbox -> [LandlockRule]
+landlockRules toolDir dnsPaths sb =
     mconcat
         [ [LandlockRule AccessRead p True | p <- systemPaths <> ["/proc", "/dev/random", "/dev/urandom"]]
+        , [LandlockRule AccessRead p True | sb.sandboxNet == NetHost, p <- dnsPaths]
         , [LandlockRule AccessWrite p True | p <- ["/dev/null", "/dev/zero", "/dev/full"]]
         , [LandlockRule AccessWrite "/tmp" True | sb.sandboxTmp == TmpShared]
         , [LandlockRule AccessRead toolDir False]
@@ -576,9 +583,46 @@ landlockRules toolDir sb =
         , [LandlockRule AccessWrite p False | p <- resolve sb.sandboxWrite]
         ]
   where
-    systemPaths = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/nix/store"]
     resolve = mapMaybe (\p -> if Text.null p then Nothing else Just (absolute (Text.unpack p)))
     absolute p = if isAbsolute p then p else toolDir </> p
+
+-- | The system's executables, libraries and configuration, read-only in every sandbox.
+systemPaths :: [FilePath]
+systemPaths = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/nix/store"]
+
+{- | What a @net: host@ sandbox must also make readable for name resolution:
+the place @/etc/resolv.conf@ (the given path) really points to, when that is
+outside the system paths. On a systemd-resolved machine it is a symlink to
+@/run/systemd/resolve/stub-resolv.conf@, which dangles in a sandbox that
+only has @/etc@. Nothing when the file is plain, missing or unreadable.
+See 'resolverPathsFor'.
+-}
+resolverPaths :: FilePath -> IO [FilePath]
+resolverPaths resolvConf = do
+    r <- try $ do
+        target <- canonicalizePath resolvConf
+        exists <- doesFileExist target
+        pure (if exists then resolverPathsFor target else [])
+    pure $ case r of
+        Right paths -> paths
+        Left (_ :: IOException) -> []
+
+{- | The paths to bind for a resolver file whose canonical path is given:
+none under the system paths (already there); else the file's directory when
+it is at least three levels deep (@/run/systemd/resolve@: the stub is
+replaced by a rename when it changes, so a bound directory follows it, and
+it holds no secrets), else only the file, so that a shallow directory such
+as @/run@ (sockets of other services) is never exposed.
+-}
+resolverPathsFor :: FilePath -> [FilePath]
+resolverPathsFor target
+    | not (isAbsolute target) = []
+    | any (\sp -> splitDirectories sp `List.isPrefixOf` parts) systemPaths = []
+    | length (splitDirectories dir) >= 4 = [dir]
+    | otherwise = [target]
+  where
+    parts = splitDirectories target
+    dir = takeDirectory target
 
 -------------------------------------------------------------------------------
 -- Launching
@@ -638,9 +682,10 @@ prepareLaunch cfg path r args baseEnv argEnv = do
         Nothing -> pure (Right (path, args))
         Just sb -> do
             resolved <- resolveSandbox cfg path sb
+            dnsPaths <- if sb.sandboxNet == NetHost then resolverPaths "/etc/resolv.conf" else pure []
             case resolved of
                 Left problem -> pure (Left problem)
-                Right UseBwrap -> pure (Right ("bwrap", bwrapArgs toolDir rundir sb <> concat [["--bind", d, d] | d <- reportDirs] <> ["--", path] <> args))
+                Right UseBwrap -> pure (Right ("bwrap", bwrapArgs toolDir rundir dnsPaths sb <> concat [["--bind", d, d] | d <- reportDirs] <> ["--", path] <> args))
                 Right UseLandlock -> do
                     -- agents-exe itself is the launcher (see
                     -- "System.Agents.Tools.Landlock"); paths are made
@@ -648,7 +693,7 @@ prepareLaunch cfg path r args baseEnv argEnv = do
                     self <- getExecutablePath
                     absTool <- makeAbsolute path
                     absDir <- makeAbsolute toolDir
-                    pure (Right (self, landlockLauncherArgs (landlockRules absDir sb <> [LandlockRule AccessWrite d False | d <- reportDirs]) absTool args))
+                    pure (Right (self, landlockLauncherArgs (landlockRules absDir dnsPaths sb <> [LandlockRule AccessWrite d False | d <- reportDirs]) absTool args))
     pure $ do
         vars <- envdirVars
         () <- mkRundir
@@ -725,14 +770,18 @@ runAsPrefix m ra = case m of
 {- | The bubblewrap options for a sandbox: a mount namespace where only the
 system's executables and libraries (read-only), the tool's directory
 (read-only), and the declared paths exist; @net: none@ is a network
-namespace and @tmp: private@ a fresh tmpfs. The process dies with
-agents-exe. Relative paths are relative to the tool's directory.
+namespace and @tmp: private@ a fresh tmpfs. With @net: host@ the given
+resolver paths ('resolverPaths') are bound read-only, so that DNS works.
+The process dies with agents-exe. Relative paths are relative to the
+tool's directory.
 -}
-bwrapArgs :: FilePath -> Maybe FilePath -> Sandbox -> [String]
-bwrapArgs toolDir mRundir sb =
+bwrapArgs :: FilePath -> Maybe FilePath -> [FilePath] -> Sandbox -> [String]
+bwrapArgs toolDir mRundir dnsPaths sb =
     mconcat
         [ ["--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts"]
         , concat [["--ro-bind-try", p, p] | p <- systemPaths]
+        , -- Name resolution for net: host ('resolverPaths').
+          concat [["--ro-bind-try", p, p] | sb.sandboxNet == NetHost, p <- dnsPaths]
         , ["--proc", "/proc", "--dev", "/dev"]
         , -- Later mounts cover earlier ones: /tmp first, so a tool living
           -- under /tmp stays read-only, then the declared paths.
@@ -746,7 +795,6 @@ bwrapArgs toolDir mRundir sb =
         , maybe [] (\d -> ["--chdir", d]) mRundir
         ]
   where
-    systemPaths = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/nix/store"]
     resolve = mapMaybe (\p -> if Text.null p then Nothing else Just (absolute (Text.unpack p)))
     absolute p = if isAbsolute p then p else toolDir </> p
 
