@@ -44,6 +44,7 @@ module System.Agents.Tools.ToolFs (
     fsValidateWrite,
     fsValidateAccess,
     toolFsFor,
+    fsIgnoredPaths,
 ) where
 
 import Control.Exception (IOException, SomeException, throwIO, try)
@@ -59,7 +60,7 @@ import Data.Time (UTCTime)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import qualified System.Directory as Directory
 import System.Exit (ExitCode (..))
-import System.FilePath (takeDirectory)
+import System.FilePath (dropTrailingPathSeparator, hasTrailingPathSeparator, makeRelative, splitDirectories, takeDirectory, (</>))
 import System.IO (hClose)
 import System.IO.Error (isDoesNotExistError)
 import System.IO.Temp (withTempFile)
@@ -72,7 +73,7 @@ import qualified System.Agents.FileSandbox as FileSandbox
 import System.Agents.FileSandbox.Predicate (PathError (..), evaluatePredicate', normalizePredicatePaths)
 import System.Agents.SessionSandbox.Backend (ExecRequest (..))
 import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..))
-import System.Agents.Tools.DirectoryListing (FileEntry (..), FileType (..), ListDirectoryOp (..), applyFilters, isHiddenFile)
+import System.Agents.Tools.DirectoryListing (FileEntry (..), FileType (..), IgnoreSource (..), IgnoredPaths (..), ListDirectoryOp (..), applyFilters, isHiddenFile)
 import qualified System.Agents.Tools.DirectoryListing as DirectoryListing
 import System.Agents.Tools.ScriptRuntime (Launch (..))
 import System.Agents.OS.Security.FileScope (ScopeError (..))
@@ -320,8 +321,11 @@ sandboxFs run =
             let p = op.targetPath
                 depth = if op.recursive then [] else ["-maxdepth", "1"]
                 hidden = if op.includeHidden then [] else ["-name", ".*", "-prune", "-o"]
+                -- skipped directories are pruned (a cap keeps argv short);
+                -- every skipped path is also dropped from the output below
+                skipped = concat [["-path", findGlobEscape (p </> dropTrailingPathSeparator s), "-prune", "-o"] | s <- take 200 (filter hasTrailingPathSeparator op.skipPaths)]
                 script = "[ -d \"$1\" ] || exit 3; p=\"$1\"; shift; find -L \"$p\" -mindepth 1 \"$@\" -exec stat -L -c '%F|%s|%Y|%a|%n' {} +; exit 0"
-            r <- run (execArgs script (p : depth <> hidden)) BS.empty
+            r <- run (execArgs script (p : depth <> hidden <> skipped)) BS.empty
             case r of
                 Left why -> pure (Left (PathNotResolvable p (Text.unpack why)))
                 Right o -> case o.eoExit of
@@ -329,7 +333,7 @@ sandboxFs run =
                     ExitFailure _ -> pure (Left (PathNotResolvable p (Text.unpack (decode o.eoStderr))))
                     ExitSuccess -> do
                         let entries = catMaybes [toEntry <$> parseStatLine l | l <- Text.lines (decode o.eoStdout)]
-                            visible = [e | e <- entries, op.includeHidden || not (isHiddenFile e.fileEntryPath)]
+                            visible = DirectoryListing.dropSkipped op.skipPaths p [e | e <- entries, op.includeHidden || not (isHiddenFile e.fileEntryPath)]
                         Right . catMaybes <$> mapM (applyFilters op) visible
         , fsExec = \argv ->
             run (ExecRequest argv [] Nothing Nothing False) BS.empty >>= \case
@@ -474,3 +478,51 @@ predicateOk :: ToolFs -> FileSandbox -> FilePath -> IO (Either PathError ())
 predicateOk fs sandbox canonical = do
     base <- fs.fsCanonical "." >>= either (const Directory.getCurrentDirectory) pure
     evaluatePredicate' (normalizePredicatePaths base ((sandboxConfig sandbox).fsbPredicate)) canonical
+
+-------------------------------------------------------------------------------
+-- Ignored paths
+-------------------------------------------------------------------------------
+
+{- | What a recursive listing or search of a directory leaves out by default
+('IgnoredPaths'), found with one command run where the files are (the host,
+or the session's instance):
+
+* in a git work tree, what @.gitignore@ ignores: @git ls-files --others
+  --ignored --exclude-standard --directory@, which collapses an ignored
+  directory to one line; nothing when the directory itself is ignored (the
+  caller named it on purpose);
+* elsewhere, or when git is missing or refuses, the directories named in
+  'DirectoryListing.defaultSkippedDirNames', found with @find@;
+* when neither command runs, nothing.
+
+Hidden paths are not reported unless asked for: the listing leaves them out
+anyway.
+-}
+fsIgnoredPaths :: ToolFs -> Bool -> FilePath -> IO IgnoredPaths
+fsIgnoredPaths fs withHidden dir = do
+    git <- fs.fsExec ["git", "-C", dir, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]
+    case git of
+        Right o | o.eoExit == ExitSuccess ->
+            pure $ IgnoredPaths IgnoredByGitignore $ case DirectoryListing.parseGitIgnoredOutput (decode o.eoStdout) of
+                Nothing -> []
+                Just ps -> visible ps
+        _ -> do
+            let names = concat (zipWith (\i n -> (if i == (0 :: Int) then [] else ["-o"]) <> ["-name", n]) [0 ..] DirectoryListing.defaultSkippedDirNames)
+                hidden = if withHidden then [] else ["-name", ".*", "-prune", "-o"]
+            found <- fs.fsExec (["find", "-H", dir, "-mindepth", "1"] <> hidden <> ["-type", "d", "("] <> names <> [")", "-prune", "-print"])
+            pure $ IgnoredPaths IgnoredByDefaultList $ case found of
+                -- find exits non-zero on an unreadable directory but still
+                -- prints what it found
+                Right o ->
+                    visible $
+                        DirectoryListing.normalizeIgnored
+                            [makeRelative dir (Text.unpack l) <> "/" | l <- Text.lines (decode o.eoStdout), not (Text.null l)]
+                Left _ -> []
+  where
+    visible ps
+        | withHidden = ps
+        | otherwise = [p | p <- ps, not (any isHiddenFile (splitDirectories p))]
+
+{- | A path for @find -path@, its glob characters escaped. -}
+findGlobEscape :: FilePath -> String
+findGlobEscape = concatMap (\c -> if c `elem` ("*?[]\\" :: String) then ['\\', c] else [c])

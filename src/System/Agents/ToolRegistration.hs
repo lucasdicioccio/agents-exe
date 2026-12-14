@@ -2126,6 +2126,21 @@ buildDeveloperToolParams box =
             | hasListing || hasSearch
             ]
 
+        ignoredCaps = [DevToolListDirectory, DevToolTraverseDirectory, DevToolSearchFiles]
+        includeIgnoredParam =
+            [ ParamProperty
+                { propertyKey = "include_ignored"
+                , propertyType = BoolParamType
+                , propertyDescription =
+                    forCaps ignoredCaps
+                        <> "a recursive listing or a directory search leaves out what .gitignore ignores "
+                        <> "(outside a git work tree: dist-newstyle, node_modules, target, _build, __pycache__) and says so in 'ignored'. "
+                        <> "true includes them (default: false); to look inside one ignored directory, give it as 'path' instead"
+                , propertyRequired = False
+                }
+            | hasAny ignoredCaps
+            ]
+
         searchParams =
             if hasSearch
                 then
@@ -2179,6 +2194,7 @@ buildDeveloperToolParams box =
             ++ directoryParams
             ++ listingOutParams
             ++ namePatternsParam
+            ++ includeIgnoredParam
             ++ searchParams
 
 {- | The @max_entries@ and @details@ parameters of a directory listing

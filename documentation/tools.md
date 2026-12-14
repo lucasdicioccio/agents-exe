@@ -1079,6 +1079,35 @@ path, with the target's type and size. A link is listed as `symlink` and not
 followed when it is broken, or when it points to a directory the listing is
 already inside of (a link to `.`, `..` or the listed root), so a recursive
 listing never loops. Both toolboxes' `list-directory` behave the same way.
+**Ignored paths (developer toolbox).** A recursive developer-toolbox
+`list-directory`, a `traverse-directory` and a `search-files` on a directory
+leave out build and vendor trees by default, without walking them:
+
+- in a git work tree, what `.gitignore` ignores (with `.git/info/exclude` and
+  the global excludes file), as `git ls-files --others --ignored
+  --exclude-standard --directory` reports it, so an ignored directory is one
+  path;
+- outside one, or where `git` is missing or refuses the directory, the
+  directories named `dist-newstyle`, `.stack-work`, `node_modules`, `target`,
+  `_build` and `__pycache__`.
+
+The commands run where the files are: on the host, or inside the session's
+instance. When something was left out, the result carries `ignored`:
+
+```json
+"ignored": {
+  "count": 2,
+  "by": ".gitignore",
+  "paths": ["dist-newstyle/", "agents-logfile"],
+  "note": "Not listed or searched, with everything under them: .gitignore ignores them. include_ignored=true includes them, or give one of them as 'path'."
+}
+```
+
+`paths` holds the first ten. `include_ignored: true` lists or searches them as
+before. Naming an ignored directory as `path` lists or searches it: the rules
+apply beneath the given path, never to it. A one-level listing, which shows
+`dist-newstyle/` as one line, and the system toolbox's `list-directory` are
+unchanged.
 
 ### Execute-Command Capability
 
@@ -1516,7 +1545,8 @@ Finds the lines that match a pattern in one file, or in every file under a direc
   "regex": false,
   "ignore_case": false,
   "max_results": 50,
-  "name_patterns": ["*.hs"]
+  "name_patterns": ["*.hs"],
+  "include_ignored": false
 }
 ```
 
@@ -1528,6 +1558,7 @@ Finds the lines that match a pattern in one file, or in every file under a direc
 | `ignore_case` | bool | No | Match regardless of case (default: false) |
 | `max_results` | number | No | Matches returned at most (default: 50, clamped to 1..200) |
 | `name_patterns` | array | No | For a directory: glob patterns matched against file names, not paths (`["*.hs"]`); a single string counts as one pattern |
+| `include_ignored` | bool | No | For a directory: also search what `.gitignore` ignores (outside a git work tree: `dist-newstyle`, `node_modules`, `target`, ...); default false |
 
 **Response:**
 ```json
@@ -1547,7 +1578,7 @@ Finds the lines that match a pattern in one file, or in every file under a direc
 
 Each match is one line: `N<TAB>text` for a file search (the same format as `read-file-range`), `path:N<TAB>text` for a directory search. Lines longer than 240 characters are cut. The matches are capped at `max_results` and 16 KB; past the cap `truncated` is true and `hint` says how to narrow the search. When nothing matches, `hint` says what was searched.
 
-The path and every file read are checked against the toolbox's file sandbox. A directory search skips hidden entries, binary files (a NUL byte in the first 8 KB), files over 16 MB and files the sandbox refuses (counted in `filesSkipped`), and reads at most 5000 files, in path order: past that, `truncated` is true and `hint` says how many files were not read and how to narrow the search.
+The path and every file read are checked against the toolbox's file sandbox. A directory search skips hidden entries, binary files (a NUL byte in the first 8 KB), files over 16 MB and files the sandbox refuses (counted in `filesSkipped`), and reads at most 5000 files, in path order: past that, `truncated` is true and `hint` says how many files were not read and how to narrow the search. Unless `include_ignored` is true, it also leaves out what `.gitignore` ignores (outside a git work tree, the default build/vendor directories) and reports it in `ignored`: see "Ignored paths" under the List-Directory Capability.
 
 When `search-files` is enabled, the hint of a capped whole-file `read-file-range` also points to it.
 

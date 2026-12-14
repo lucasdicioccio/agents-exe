@@ -18,6 +18,7 @@ import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFi
 import System.Timeout (timeout)
 import System.FilePath ((</>))
 import System.IO.Temp (createTempDirectory)
+import System.Process (callProcess)
 import Test.Tasty
 import Test.Tasty.HUnit
 
@@ -37,6 +38,10 @@ import System.Agents.Tools.DirectoryListing (
     FileEntry (..),
     FileType (..),
     ListDirectoryOp (..),
+    IgnoreSource (..),
+    IgnoredPaths (..),
+    isSkippedPath,
+    parseGitIgnoredOutput,
     ListingArgs (..),
     defaultListingArgs,
     defaultListingMaxEntries,
@@ -73,6 +78,7 @@ tests =
         , testCase "the schema names no disabled capability" testSchemaNamesOnlyEnabled
         , discoveryTests
         , symlinkTests
+        , ignoredTests
         ]
 
 -------------------------------------------------------------------------------
@@ -679,7 +685,7 @@ testListingOnlyDenied = withTree $ \root -> do
 -- | A recursive host listing of a directory, cut after 10 seconds.
 listRecursive :: FilePath -> IO [FileEntry]
 listRecursive root = do
-    r <- timeout 10000000 $ DirectoryListing.listDirectory (ListDirectoryOp root [] True False)
+    r <- timeout 10000000 $ DirectoryListing.listDirectory (ListDirectoryOp root [] True False [])
     case r of
         Nothing -> assertFailure "the listing did not finish (followed a symlink cycle?)"
         Just (Left e) -> assertFailure ("listing failed: " <> show e)
@@ -743,3 +749,125 @@ testSystemListSymlinks = withTree $ \root -> do
                 has p = assertBool (Text.unpack p <> " in " <> Text.unpack txt) (p `Text.isInfixOf` txt)
             has (Text.pack (root </> "sub" </> "up") <> "\\tsymlink")
             has (Text.pack (root </> "sub-link" </> "b.hs"))
+-- Ignored paths: build and vendor trees
+-------------------------------------------------------------------------------
+
+ignoredTests :: TestTree
+ignoredTests =
+    testGroup
+        "ignored paths (build and vendor trees)"
+        [ testCase "git's ignored-paths output: topmost paths only, nothing when the root is ignored" testParseGitIgnored
+        , testCase "a skipped path covers what is under it" testIsSkippedPath
+        , testCase "in a git work tree, search-files skips what .gitignore ignores" testSearchSkipsGitignored
+        , testCase "in a git work tree, a recursive listing skips what .gitignore ignores" testListSkipsGitignored
+        , testCase "outside git, the default build/vendor directories are skipped" testDefaultSkipList
+        , testCase "the schema declares include_ignored" testIncludeIgnoredSchema
+        ]
+
+testParseGitIgnored :: Assertion
+testParseGitIgnored = do
+    parseGitIgnoredOutput "dist-newstyle/\0.claude/\0.claude/x.lock\0a.log\0"
+        @?= Just [".claude/", "a.log", "dist-newstyle/"]
+    parseGitIgnoredOutput "" @?= Just []
+    parseGitIgnoredOutput "./\0" @?= Nothing
+
+testIsSkippedPath :: Assertion
+testIsSkippedPath = do
+    let skipped = ["build/", "x.log"]
+    isSkippedPath skipped "/r" "/r/build" @?= True
+    isSkippedPath skipped "/r" "/r/build/deep/o.hs" @?= True
+    isSkippedPath skipped "/r" "/r/x.log" @?= True
+    isSkippedPath skipped "/r" "/r/buildx/o.hs" @?= False
+    isSkippedPath skipped "/r" "/r/src/build" @?= False
+    isSkippedPath skipped "." "./build/o.hs" @?= True
+
+-- | A git work tree: src/a.hs, build/out.hs, x.log, the last two ignored.
+withGitTree :: (FilePath -> IO a) -> IO a
+withGitTree action = withTempDir $ \root -> do
+    callProcess "git" ["init", "-q", root]
+    createDirectoryIfMissing True (root </> "src")
+    createDirectoryIfMissing True (root </> "build" </> "deep")
+    Text.writeFile (root </> ".gitignore") "build/\n*.log\n"
+    Text.writeFile (root </> "src" </> "a.hs") "needle in source\n"
+    Text.writeFile (root </> "build" </> "deep" </> "out.hs") "needle in build output\n"
+    Text.writeFile (root </> "x.log") "needle in a log\n"
+    action root
+
+testSearchSkipsGitignored :: Assertion
+testSearchSkipsGitignored = withGitTree $ \root -> do
+    tb <- searchToolbox
+    r <- search tb root "needle" defaultSearchOptions
+    matchLines r @?= [Text.pack (root </> "src" </> "a.hs") <> ":1\tneedle in source"]
+    searchIgnored r @?= Just (IgnoredPaths IgnoredByGitignore ["build/", "x.log"])
+    case Aeson.toJSON r of
+        Aeson.Object o -> case KeyMap.lookup "ignored" o of
+            Just (Aeson.Object i) -> do
+                KeyMap.lookup "count" i @?= Just (Aeson.Number 2)
+                KeyMap.lookup "by" i @?= Just (Aeson.String ".gitignore")
+            other -> assertFailure ("expected an ignored object, got " <> show other)
+        other -> assertFailure (show other)
+    -- include_ignored reads them too
+    everything <- search tb root "needle" defaultSearchOptions{searchIncludeIgnored = True}
+    searchTotalMatches everything @?= 3
+    searchIgnored everything @?= Nothing
+    -- naming the ignored directory searches it
+    inside <- search tb (root </> "build") "needle" defaultSearchOptions
+    searchTotalMatches inside @?= 1
+    -- nothing matched: the hint names the ignored paths
+    none <- search tb root "nothingLikeThis" defaultSearchOptions
+    case searchHint none of
+        Just h -> assertBool (show h) ("include_ignored=true" `Text.isInfixOf` h)
+        Nothing -> assertFailure "expected a hint"
+    -- the tool call reads include_ignored leniently
+    case parseSearchParams (obj [("pattern", Aeson.String "x"), ("include_ignored", Aeson.String "true")]) of
+        Right (_, _, o) -> searchIncludeIgnored o @?= True
+        Left e -> assertFailure (show e)
+
+testListSkipsGitignored :: Assertion
+testListSkipsGitignored = withGitTree $ \root -> do
+    tb <- mkToolbox [DevToolListDirectory, DevToolTraverseDirectory] AlwaysAllow
+    let paths r = map fileEntryPath (listingEntries r)
+    listed <- executeListDirectory tb ((defaultListingArgs root){listingArgRecursive = True})
+    case listed of
+        Right r -> do
+            paths r @?= [root </> "src", root </> "src" </> "a.hs"]
+            fmap ignoredPaths (listingIgnored r) @?= Just ["build/", "x.log"]
+        Left e -> assertFailure (show e)
+    o <-
+        runTool tb (obj [("capability", Aeson.String "list-directory"), ("path", Aeson.String (Text.pack root)), ("recursive", Aeson.Bool True)])
+            >>= listingJson
+    assertBool (show o) (KeyMap.member "ignored" o)
+    -- include_ignored lists them; one level shows build/ as a line, no 'ignored'
+    withIgnored <- executeListDirectory tb ((defaultListingArgs root){listingArgRecursive = True, listingArgIncludeIgnored = True})
+    fmap (length . listingEntries) withIgnored @?= Right 6
+    oneLevel <- executeListDirectory tb (defaultListingArgs root)
+    fmap paths oneLevel @?= Right [root </> "build", root </> "src", root </> "x.log"]
+    fmap listingIgnored oneLevel @?= Right Nothing
+    -- traverse-directory too
+    traversed <- runTool tb (obj [("capability", Aeson.String "traverse-directory"), ("path", Aeson.String (Text.pack root))]) >>= listingJson
+    KeyMap.lookup "entryCount" traversed @?= Just (Aeson.Number 2)
+
+testDefaultSkipList :: Assertion
+testDefaultSkipList = withTempDir $ \root -> do
+    createDirectoryIfMissing True (root </> "node_modules" </> "pkg")
+    createDirectoryIfMissing True (root </> "src" </> "target")
+    Text.writeFile (root </> "node_modules" </> "pkg" </> "index.js") "needle vendored\n"
+    Text.writeFile (root </> "src" </> "target" </> "t.js") "needle built\n"
+    Text.writeFile (root </> "src" </> "main.js") "needle\n"
+    tb <- searchToolbox
+    r <- search tb root "needle" defaultSearchOptions
+    matchLines r @?= [Text.pack (root </> "src" </> "main.js") <> ":1\tneedle"]
+    searchIgnored r @?= Just (IgnoredPaths IgnoredByDefaultList ["node_modules/", "src/target/"])
+    everything <- search tb root "needle" defaultSearchOptions{searchIncludeIgnored = True}
+    searchTotalMatches everything @?= 3
+
+testIncludeIgnoredSchema :: Assertion
+testIncludeIgnoredSchema = do
+    let keysOf caps = do
+            tb <- mkToolbox caps AlwaysAllow
+            regs <- ToolReg.registerDeveloperTools tb >>= either (assertFailure . show) pure
+            pure (concatMap (map ToolSchema.propertyKey . ToolSchema.toolDescriptionParamProperties . ToolReg.declareTool) regs)
+    withSearch <- keysOf [DevToolSearchFiles]
+    assertBool (show withSearch) ("include_ignored" `elem` withSearch)
+    without <- keysOf [DevToolReadFileRange]
+    assertBool (show without) ("include_ignored" `notElem` without)

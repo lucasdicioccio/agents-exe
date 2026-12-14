@@ -20,10 +20,11 @@ import qualified Data.Text as Text
 import System.Agents.Base (FileSandboxConfig (..))
 import System.Agents.FileSandbox (AccessResult (..), FileSandbox (..))
 import System.Agents.FileSandbox.Predicate (PathPredicate (AlwaysDeny))
-import System.Agents.Tools.ToolFs (ToolFs (..), fsValidateRead)
+import System.Agents.Tools.ToolFs (ToolFs (..), fsIgnoredPaths, fsValidateRead)
 import System.Agents.Tools.DeveloperToolbox.Types
 import System.Agents.Tools.DirectoryListing (
     FileFilter (NameFilter),
+    IgnoredPaths (..),
     ListDirectoryOp (..),
     ListingArgs (..),
     mkListingResult,
@@ -62,21 +63,29 @@ listWith ::
     IO (Either DeveloperToolError DirectoryListingResult)
 listWith canListOneLevel toolbox args = do
     let path = listingArgPath args
+        fs = toolboxFs toolbox
     access <- checkSandboxPath toolbox path
     case access of
         Left refusal -> pure $ Left $ DirectoryScopeError refusal
         Right () -> do
+            -- A recursive listing leaves build and vendor trees out unless
+            -- asked (one level lists them: the model sees they exist).
+            ignored <-
+                if listingArgRecursive args && not (listingArgIncludeIgnored args)
+                    then Just <$> fsIgnoredPaths fs (listingArgIncludeHidden args) path
+                    else pure Nothing
             let op =
                     ListDirectoryOp
                         { targetPath = path
                         , filters = map NameFilter (listingArgNamePatterns args)
                         , recursive = listingArgRecursive args
                         , includeHidden = listingArgIncludeHidden args
+                        , skipPaths = maybe [] ignoredPaths ignored
                         }
-            result <- (toolboxFs toolbox).fsListTree op
+            result <- fs.fsListTree op
             pure $ case result of
                 Left err -> Left $ DirectoryScopeError $ Text.pack $ show err
-                Right entries -> Right $ mkListingResult canListOneLevel args entries
+                Right entries -> Right $ (mkListingResult canListOneLevel args entries){listingIgnored = ignored}
 
 {- | Validate a path against the toolbox's file sandbox, if configured.
 
