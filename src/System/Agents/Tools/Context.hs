@@ -61,7 +61,7 @@ import Control.Concurrent.STM (STM)
 import Data.Aeson (FromJSON, ToJSON, (.:), (.=))
 import qualified Data.Aeson as Aeson
 import Data.Text (Text)
-import Data.Time (NominalDiffTime)
+import Data.Time (NominalDiffTime, UTCTime)
 import GHC.Generics (Generic)
 
 import qualified Data.Map.Strict as Map
@@ -409,6 +409,13 @@ data ToolExecutionContext = ToolExecutionContext
     can report what the call used in the tool's own names
     ("System.Agents.Tools.ResourceReport"). 'Nothing' everywhere else.
     -}
+    , ctxDeadline :: Maybe UTCTime
+    {- ^ When the call this tool runs inside must be over: set by a Lua
+    script for the tools it calls through the portal (its
+    @MaxExecutionTimeSeconds@), so a blocking tool (@wait@, @io_helpers
+    {"op": "wait"}@) can refuse a wait that would outlast the script instead
+    of being killed with it. 'Nothing' everywhere else: no deadline.
+    -}
     }
     deriving (Generic)
 
@@ -540,6 +547,7 @@ instance FromJSON ToolExecutionContext where
             <*> pure []
             <*> pure Map.empty
             <*> pure Nothing
+            <*> pure Nothing
 
 
 {- | Serializable subset of 'ToolExecutionContext' suitable for durable
@@ -625,6 +633,7 @@ hydrateContextSnapshot portal mWorld snap =
         , ctxInheritedBindings = tecsInheritedBindings snap
         , ctxDerivedNarrowings = Map.empty
         , ctxResourceReporter = Nothing
+        , ctxDeadline = Nothing
         }
 -------------------------------------------------------------------------------
 -- Construction Helpers
@@ -672,6 +681,7 @@ mkToolExecutionContext sessId convId tId mAgentId mSession portal stack maxDepth
         , ctxInheritedBindings = []
         , ctxDerivedNarrowings = Map.empty
         , ctxResourceReporter = Nothing
+        , ctxDeadline = Nothing
         }
 
 {- | Create a minimal 'ToolExecutionContext' with only required identifiers.
@@ -727,6 +737,7 @@ mkMinimalContext sessId convId tId portal =
         , ctxInheritedBindings = []
         , ctxDerivedNarrowings = Map.empty
         , ctxResourceReporter = Nothing
+        , ctxDeadline = Nothing
         }
 
 {- | Create a root-level context for the start of agent execution (depth 0).
@@ -790,6 +801,7 @@ mkRootContext sessId convId tId mAgentId mSession portal maxDepth =
         , ctxInheritedBindings = []
         , ctxDerivedNarrowings = Map.empty
         , ctxResourceReporter = Nothing
+        , ctxDeadline = Nothing
         }
 
 {- | Create a context with tool portal support.
@@ -855,6 +867,7 @@ mkPortalContext sessId convId tId mAgentId mSession stack maxDepth portal allowe
         , ctxInheritedBindings = []
         , ctxDerivedNarrowings = Map.empty
         , ctxResourceReporter = Nothing
+        , ctxDeadline = Nothing
         }
 
 {- | Create a nested context for subcall execution with OS integration.

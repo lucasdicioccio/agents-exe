@@ -31,10 +31,17 @@ Security:
 * Execution time is tracked for each portal invocation
 
 Context Propagation:
-When a parent context is provided (Just ctx), the portal propagates the OS
-integration fields (ctxWorld, ctxEmit) AND the conversation identifiers
-(ctxSessionId, ctxConversationId, ctxTurnId, ctxCallStack) to the nested tool
-call. This ensures proper conversation tracking when tools call sub-agents.
+When a parent context is provided (Just ctx), the nested tool call runs as a
+call of the same session: it gets the OS integration fields (ctxWorld,
+ctxEmit), the conversation identifiers (ctxSessionId, ctxConversationId,
+ctxTurnId, ctxCallStack) and the session's hooks ('portalCallContext'): the
+mailbox and mail router, spawn-session and the runner's sub-agent hook,
+watch\/unwatch, cancel, the session sandbox, its parameters and bindings, and
+the caller's deadline. So @io_prompt_agent_\<slug\>@ with @"mode": "detached"@,
+@io_helpers@ and @io_message_parent@ behave from a Lua script as they do when
+the model calls them. What belongs to the one call that runs the script (its
+progress callback, its child-session report) or to the model's turn (the
+tail-call hook) is not carried: a tail call is the model's own.
 When called with Nothing, a fresh minimal context is created without OS
 integration.
 -}
@@ -46,12 +53,12 @@ module System.Agents.ToolPortal (
 
     -- * Portal execution
     callToolViaPortal,
+    portalCallContext,
 
     -- * Utility types
     PortalError (..),
 ) where
 
-import Control.Concurrent.STM (TVar, readTVarIO)
 import Control.Exception (SomeException, try)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
@@ -114,16 +121,13 @@ The portal allows tools to invoke other registered tools. Each invocation:
 4. Executes the tool with a minimal context (no nested portal to prevent loops)
 5. Returns the result as a ToolResult
 
-When called with a parent context (Just ctx), the portal propagates OS
-integration fields (World, EventQueue, ParentConversation) AND conversation
-identifiers (session ID, conversation ID, turn ID, call stack) to ensure proper
-conversation tracking when tools call sub-agents.
+When called with a parent context (Just ctx), the tool runs as a call of the
+caller's session ('portalCallContext').
 
 Example:
 
 @
-regs <- readTVarIO agentTools
-let portal = makeToolPortal myTracer regs
+let portal = makeToolPortal myTracer (readTVarIO agentTools)
 let ctx = mkPortalContext sessId convId turnId mAgentId mSession
                     stack maxDepth (Just portal) ["bash", "sqlite"]
 @
@@ -133,8 +137,11 @@ This variant allows tracing portal invocations for debugging and monitoring.
 makeToolPortal ::
     -- | Tracer for tool execution events
     Tracer IO Trace ->
-    -- | Registered tools available through the portal
-    TVar [ToolRegistration] ->
+    {- | The tools available through the portal, read at each call: the
+    same list the model's own calls see (an agent's node tools and its
+    session tools).
+    -}
+    IO [ToolRegistration] ->
     ToolPortal
 makeToolPortal tracer registrations = portal
   where
@@ -181,13 +188,13 @@ identifiers are propagated to ensure proper conversation tracking.
 callToolViaPortal ::
     Tracer IO ToolRegistration.Trace ->
     ToolPortal ->
-    TVar [ToolRegistration] ->
+    IO [ToolRegistration] ->
     -- | Optional parent context for OS field propagation
     Maybe ToolExecutionContext ->
     ToolCall ->
     IO (Either PortalError (CallResult ToolCall))
 callToolViaPortal tracer portal registrations mParentCtx toolCall = do
-    regs <- readTVarIO registrations
+    regs <- registrations
     -- Find tool by name
     case findToolByName regs (callToolName toolCall) of
         Nothing ->
@@ -245,10 +252,8 @@ findMatchingTool regs call =
 The minimal context has no portal to prevent nested portal calls.
 This is a safety measure to avoid potential infinite recursion.
 
-When a parent context is provided, its OS integration fields (World,
-EventQueue, ParentConversation) AND its identifiers (session ID, conversation
-ID, turn ID, call stack) are propagated to the minimal context.
-This ensures proper conversation tracking when tools call sub-agents.
+When a parent context is provided, the tool runs with 'portalCallContext':
+a call of the caller's session, with its identifiers, OS fields and hooks.
 
 When no parent context is available (Nothing), fresh IDs are generated
 for the tool execution.
@@ -264,22 +269,8 @@ executeTool ::
 executeTool tracer portal mParentCtx tool args =
     case mParentCtx of
         Just parentCtx -> do
-            -- Propagate parent's IDs to maintain conversation continuity
-            let sessId = Ctx.ctxSessionId parentCtx
-            let convId = Ctx.ctxConversationId parentCtx
-            let turnId = Ctx.ctxTurnId parentCtx
-
-            -- Create minimal context with propagated IDs and OS fields
-            let minimalCtx =
-                    (Ctx.mkMinimalContext sessId convId turnId portal)
-                        { Ctx.ctxWorld = Ctx.ctxWorld parentCtx
-                        , Ctx.ctxEmit = Ctx.ctxEmit parentCtx
-                        , Ctx.ctxParentConversation = Just (Ctx.ctxConversationId parentCtx)
-                        , Ctx.ctxCallStack = Ctx.ctxCallStack parentCtx
-                        }
-
-            -- Execute the tool
-            result <- try $ tool.toolRun tracer minimalCtx args
+            -- Execute the tool as a call of the caller's session
+            result <- try $ tool.toolRun tracer (portalCallContext portal parentCtx) args
 
             case result of
                 Left (e :: SomeException) ->
@@ -302,6 +293,42 @@ executeTool tracer portal mParentCtx tool args =
                     pure $ Left $ Text.pack $ show e
                 Right callResult ->
                     pure $ Right callResult
+
+{- | The context a tool called through the portal runs with: a call of the
+caller's session.
+
+It keeps the caller's identifiers and OS fields, and the session's hooks a
+helper tool needs (@todos/helper-call-modes.md@): the mailbox
+('Ctx.ctxAwaitMail'), the mail router, spawn-session and the runner's
+sub-agent hook (detached @prompt_agent@ makes the child a helper of the
+calling session, and @maxDetachedHelpers@ counts it), watch\/unwatch and
+cancel. It also keeps what narrows the session's tools (its sandbox, its
+parameters, its inherited bindings and derived narrowings) so a tool called
+from a script is held to the same as when the model calls it, and the
+caller's deadline ('Ctx.ctxDeadline').
+
+It leaves out what belongs to the one call that runs the script: its
+progress callback, its child-session report, its resource reporter; and
+the tail-call hook, which only the model's own turn may use (a tail call
+made from a script is refused, as for a helper that runs in-tool). The
+nested call is open to every tool the portal resolves ('Ctx.ctxAllowedTools'
+empty): the script's own whitelist has been checked by then.
+-}
+portalCallContext :: ToolPortal -> ToolExecutionContext -> ToolExecutionContext
+portalCallContext portal parentCtx =
+    parentCtx
+        { Ctx.ctxAgentId = Nothing
+        , Ctx.ctxFullSession = Nothing
+        , Ctx.ctxMaxDepth = Nothing
+        , Ctx.ctxToolPortal = portal
+        , Ctx.ctxAllowedTools = []
+        , Ctx.ctxParentConversation = Just (Ctx.ctxConversationId parentCtx)
+        , Ctx.ctxProgressCallback = Nothing
+        , Ctx.ctxRecordChildSession = Nothing
+        , Ctx.ctxContinueAs = Nothing
+        , Ctx.ctxTurnToolCalls = 0
+        , Ctx.ctxResourceReporter = Nothing
+        }
 
 -------------------------------------------------------------------------------
 -- Result Conversion

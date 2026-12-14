@@ -2457,8 +2457,8 @@ data PortalError
 ```haskell
 import System.Agents.ToolPortal
 
--- Create portal from registered tools
-let portal = makeToolPortal tracer registrations
+-- Create portal from the registered tools, read at each call
+let portal = makeToolPortal tracer (readTVarIO registrations)
 
 -- Create context with portal
 let ctx = mkPortalContext
@@ -2488,7 +2488,34 @@ print(result.duration)
 - **Tool whitelist**: Only allowed tools can be called
 - **No nested portals**: Prevents infinite recursion
 - **Execution tracking**: Each portal call is timed and logged
-- **Minimal context**: Portal tools execute without their own portal
+
+### Which tools a script sees, and as whom
+
+A script's `tools.call` reaches the same tools as the model's own calls: the
+agent's tools and its session's tools (an `agents-server` session's declared
+tools, `io_message_parent` for a detached helper), still filtered by the
+toolbox's `AllowedTools`, and by tool isolation when the host has one.
+
+The called tool runs as a call of the calling session. It gets the session's
+ids and its hooks: its mailbox and mail router, spawn-session and the
+runner's sub-agent hook, watch/unwatch, cancel, its sandbox, its parameters
+and bindings. So the helper tools work from a script as they do from the
+model:
+
+| Tool | From a Lua script |
+|------|-------------------|
+| `io_prompt_agent_<slug>` (`return`) | runs the helper and returns its answer |
+| `io_prompt_agent_<slug>` with `"mode": "detached"` | starts the helper as a detached helper **of the calling session**: its reports are that session's mail, and `maxDetachedHelpers` counts it |
+| `io_helpers` (`list`, `send`, `status`, `stop`, `wait`) | works on the calling session's detached helpers |
+| `io_message_parent` | writes to the calling session's parent, when that session is a detached helper |
+| `io_prompt_agent_<slug>` with `"mode": "tail"` | refused: a tail call is the model's own |
+
+`io_helpers {"op": "wait"}` (and the `wait` capability) blocks the script
+while it waits, and the script is stopped at its toolbox's
+`MaxExecutionTimeSeconds`. A wait that would not end at least a second before
+that is refused with an error that says how long the script may still wait,
+instead of the script being killed mid-wait: pass a smaller
+`timeout_seconds`, or leave long waits to the model.
 
 ### Portal Result
 

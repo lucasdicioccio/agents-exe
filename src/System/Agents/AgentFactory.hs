@@ -238,9 +238,12 @@ buildAgent tracer deps role convId node = do
                         (contramap ToolRegistrationTrace tracer)
                         readTools
                         (SessionCompat.parseToolCallFromLlmToolCall, SessionCompat.callResultToUserToolResponse)
-                , toolPortal =
-                    isolatePortal deps.adToolIsolation (readTVarIO node.osNodeTools) $
-                        ToolPortal.makeToolPortal (contramap ToolPortalTrace tracer) node.osNodeTools
+                , -- The portal (a Lua script's @tools.call@) sees the tools
+                  -- the model's own calls see: the node's and this agent's
+                  -- session tools (@io_message_parent@ of a detached helper).
+                  toolPortal =
+                    isolatePortal deps.adToolIsolation readTools $
+                        ToolPortal.makeToolPortal (contramap ToolPortalTrace tracer) readTools
                 , complete = budgetedF
                 , contextConfig = defaultContextConfig
                 , ctxWorld = Nothing

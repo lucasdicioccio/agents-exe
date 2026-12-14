@@ -602,6 +602,16 @@ file. In a tool list they carry the `io_` prefix of every built-in tool, as
   | `stop` | `session` | cancels the helper's run; the session stays |
   | `wait` | `timeout_seconds`? | waits for mail, such as a helper's answer (the `wait` capability, for agents that do not list it) |
 
+**From a Lua script.** A Lua toolbox whose `AllowedTools` lists them can
+call `io_prompt_agent_<slug>` (`return` or `detached`), `io_helpers` and
+`io_message_parent` with `tools.call`, and they behave as when the model
+calls them: a detached helper started from a script is a helper of the
+calling session (its reports are that session's mail, `maxDetachedHelpers`
+counts it), and `io_helpers` works on that session's helpers. `tail` stays
+the model's own. A script's `io_helpers {"op": "wait"}` blocks the script and
+is refused when it would outlast the toolbox's `MaxExecutionTimeSeconds`
+(see `documentation/tools.md`, Tool Portal).
+
 **Reports.** Each time a detached helper's run stops, the server mails its
 parent a `helperReport` (`{tag, sessionId, status, answer}`): the status and,
 when the run ended on a final answer, that answer (cut at 16 KiB, with a
