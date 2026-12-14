@@ -37,6 +37,7 @@ All directory operations are bounded by a FileScope:
 >>>         , filters = [NameFilter "*.hs"]
 >>>         , recursive = True
 >>>         , includeHidden = False
+>>>         , skipPaths = []
 >>>         }
 >>> result <- scopedListDirectory scope op
 >>> -- result = Right [FileEntry {..}, ...]
@@ -85,6 +86,16 @@ module System.Agents.Tools.DirectoryListing (
     maxListingMaxEntries,
     listingMaxBytes,
 
+    -- * Ignored paths (build and vendor trees)
+    IgnoredPaths (..),
+    IgnoreSource (..),
+    ignoredCount,
+    defaultSkippedDirNames,
+    parseGitIgnoredOutput,
+    normalizeIgnored,
+    isSkippedPath,
+    dropSkipped,
+
     -- * Tool Results
     DirectoryListingResult (..),
     mkListingResult,
@@ -123,7 +134,7 @@ import GHC.Generics (Generic)
 import qualified Data.Set as Set
 import qualified System.Directory as Directory
 import System.Directory hiding (isSymbolicLink, listDirectory)
-import System.FilePath (makeRelative, splitDirectories, takeFileName, (</>))
+import System.FilePath (dropTrailingPathSeparator, makeRelative, splitDirectories, takeFileName, (</>))
 import Text.Read (readMaybe)
 import System.FilePath.Glob (compile, match)
 import System.Posix.Files (
@@ -158,6 +169,7 @@ Example:
 >>>         , filters = [NameFilter "*.hs", SizeFilter (MinSize 1024)]
 >>>         , recursive = True
 >>>         , includeHidden = False
+>>>         , skipPaths = []
 >>>         }
 -}
 data ListDirectoryOp = ListDirectoryOp
@@ -169,6 +181,9 @@ data ListDirectoryOp = ListDirectoryOp
     -- ^ Whether to recurse into subdirectories
     , includeHidden :: !Bool
     -- ^ Whether to include hidden files (dotfiles)
+    , skipPaths :: ![FilePath]
+    -- ^ Paths under 'targetPath', relative to it, left out with everything
+    -- under them (see 'IgnoredPaths'); a trailing @/@ marks a directory
     }
     deriving (Show, Eq, Generic)
 
@@ -179,6 +194,7 @@ instance ToJSON ListDirectoryOp where
             , "filters" .= map filterToJSON filters
             , "recursive" .= recursive
             , "includeHidden" .= includeHidden
+            , "skipPaths" .= skipPaths
             ]
 
 -- | Helper to convert FileFilter to JSON
@@ -310,7 +326,7 @@ Returns 'Left' with a 'ScopeError' if:
 Example:
 
 >>> let scope = scopeFromList ["/project/**"]
->>> let op = ListDirectoryOp "/project/src" [] True False
+>>> let op = ListDirectoryOp "/project/src" [] True False []
 >>> result <- scopedListDirectory scope op
 >>> case result of
 >>>     Right entries -> print $ length entries
@@ -345,6 +361,7 @@ scopedTraverseDirectory scope path =
             , filters = []
             , recursive = True
             , includeHidden = False
+            , skipPaths = []
             }
 
 {- | List directory contents without scope validation.
@@ -369,6 +386,7 @@ traverseDirectory path =
             , filters = []
             , recursive = True
             , includeHidden = False
+            , skipPaths = []
             }
 
 -- | Internal implementation shared by scoped and unscoped listings.
@@ -418,11 +436,13 @@ listDirectoryRecursive mScope op ancestors0 rootPath currentPath = do
     contents <- Directory.listDirectory currentPath
     let fullPaths = map (currentPath </>) contents
 
-    -- Filter hidden files if needed
+    -- Filter hidden files if needed, and the skipped paths (pruned here, so
+    -- a skipped node_modules/ is never walked)
     let visiblePaths =
-            if includeHidden op
-                then fullPaths
-                else filter (not . isHiddenFile) fullPaths
+            filter (not . isSkippedPath (skipPaths op) rootPath) $
+                if includeHidden op
+                    then fullPaths
+                    else filter (not . isHiddenFile) fullPaths
 
     -- Process each entry
     entries <- concat <$> mapM (processEntry mScope op ancestors rootPath) visiblePaths
@@ -592,6 +612,9 @@ data ListingArgs = ListingArgs
     -- ^ Entries returned at most (1 to 'maxListingMaxEntries')
     , listingArgDetails :: !Bool
     -- ^ Full metadata per entry (JSON objects) instead of one compact line
+    , listingArgIncludeIgnored :: !Bool
+    -- ^ A recursive listing also walks what .gitignore (or, outside a git
+    -- work tree, 'defaultSkippedDirNames') leaves out
     }
     deriving (Show, Eq)
 
@@ -607,6 +630,7 @@ defaultListingArgs p =
         , listingArgNamePatterns = []
         , listingArgMaxEntries = defaultListingMaxEntries
         , listingArgDetails = False
+        , listingArgIncludeIgnored = False
         }
 
 {- | Entries a listing returns when the call does not say: enough to see a
@@ -631,7 +655,7 @@ listingMaxBytes = 24 * 1024
 {- | Read a list-directory call's arguments: the optional @path@ (default
 @"."@, the working directory), @recursive@, @include_hidden@,
 @name_patterns@, @max_entries@ (default 'defaultListingMaxEntries', at most
-'maxListingMaxEntries') and @details@.
+'maxListingMaxEntries'), @details@ and @include_ignored@.
 
 Lenient on shape, the way a model writes them: booleans may be the strings
 @"true"@ / @"false"@, @max_entries@ a numeric string, and @name_patterns@ one
@@ -656,6 +680,7 @@ parseListingArgs params =
             , listingArgNamePatterns = patterns
             , listingArgMaxEntries = maxEntries
             , listingArgDetails = flag "details"
+            , listingArgIncludeIgnored = flag "include_ignored"
             }
     look k = KeyMap.lookup (AesonKey.fromText k) params
     flag k = case look k of
@@ -676,6 +701,114 @@ parseListingArgs params =
                 _ -> defaultListingMaxEntries
 
 -------------------------------------------------------------------------------
+-- Ignored paths
+-------------------------------------------------------------------------------
+
+-- | Where the ignored paths of a recursive listing or search come from.
+data IgnoreSource
+    = -- | The directory is in a git work tree: what @.gitignore@ (and
+      -- @.git/info/exclude@, the global excludes file) ignores
+      IgnoredByGitignore
+    | -- | Outside a git work tree (or without git): the directories named
+      -- in 'defaultSkippedDirNames'
+      IgnoredByDefaultList
+    deriving (Show, Eq)
+
+{- | The paths a recursive listing or search leaves out by default: build
+and vendor trees (@dist-newstyle/@, @node_modules/@, @target/@), which are
+read like source otherwise and crowd it out (a Haskell checkout's
+@dist-newstyle/@ alone holds thousands of files).
+
+Each path is relative to the listed directory; a directory ends with @/@
+and stands for everything under it. Only the topmost ignored path is kept
+('normalizeIgnored'). As JSON: @count@, @by@, the first ten @paths@ and a
+@note@ saying how to include them.
+-}
+data IgnoredPaths = IgnoredPaths
+    { ignoredSource :: !IgnoreSource
+    , ignoredPaths :: ![FilePath]
+    }
+    deriving (Show, Eq)
+
+ignoredCount :: IgnoredPaths -> Int
+ignoredCount = length . ignoredPaths
+
+instance ToJSON IgnoredPaths where
+    toJSON i =
+        object
+            [ "count" .= ignoredCount i
+            , "by" .= by
+            , "paths" .= take 10 (ignoredPaths i)
+            , "note"
+                .= ( "Not listed or searched, with everything under them: "
+                        <> by
+                        <> " ignores them. include_ignored=true includes them, or give one of them as 'path'." ::
+                        Text
+                   )
+            ]
+      where
+        by :: Text
+        by = case ignoredSource i of
+            IgnoredByGitignore -> ".gitignore"
+            IgnoredByDefaultList -> "the default build/vendor list (not a git work tree)"
+
+{- | The directories a recursive listing or search skips outside a git work
+tree (inside one, @.gitignore@ decides).
+-}
+defaultSkippedDirNames :: [FilePath]
+defaultSkippedDirNames =
+    [ "dist-newstyle"
+    , ".stack-work"
+    , "node_modules"
+    , "target"
+    , "_build"
+    , "__pycache__"
+    ]
+
+{- | The output of @git ls-files -z --others --ignored --exclude-standard
+--directory@ run in the listed directory, normalized ('normalizeIgnored').
+'Nothing' when the directory itself is ignored (git prints @./@): the
+caller named it on purpose, so nothing under it is left out.
+-}
+parseGitIgnoredOutput :: Text -> Maybe [FilePath]
+parseGitIgnoredOutput out
+    | any (`elem` ["./", "."]) paths = Nothing
+    | otherwise = Just (normalizeIgnored paths)
+  where
+    paths = [Text.unpack p | p <- Text.splitOn "\0" out, not (Text.null p)]
+
+{- | Sorted, without duplicates, and without a path under another one
+(git lists @.claude/@ and also @.claude/x.lock@).
+-}
+normalizeIgnored :: [FilePath] -> [FilePath]
+normalizeIgnored = go [] . Set.toAscList . Set.fromList . filter (not . null)
+  where
+    go _ [] = []
+    go kept (p : ps)
+        | any (`isUnder` p) kept = go kept ps
+        | otherwise = p : go (p : kept) ps
+    isUnder parent p =
+        let ds = splitDirectories (dropTrailingPathSeparator parent)
+         in "/" `isSuffixOfStr` parent && take (length ds) (splitDirectories p) == ds
+
+isSuffixOfStr :: String -> String -> Bool
+isSuffixOfStr suf s = reverse suf == take (length suf) (reverse s)
+
+{- | Whether a path (under the root, as the listing builds it) is one of the
+skipped paths or under one.
+-}
+isSkippedPath :: [FilePath] -> FilePath -> FilePath -> Bool
+isSkippedPath [] _ _ = False
+isSkippedPath skipped root p =
+    let rel = splitDirectories (makeRelative root p)
+     in any (\s -> let ds = splitDirectories (dropTrailingPathSeparator s) in not (null ds) && take (length ds) rel == ds) skipped
+
+-- | The entries that are not skipped (for a listing that cannot prune).
+dropSkipped :: [FilePath] -> FilePath -> [FileEntry] -> [FileEntry]
+dropSkipped [] _ es = es
+dropSkipped skipped root es = [e | e <- es, not (isSkippedPath skipped root (fileEntryPath e))]
+
+-------------------------------------------------------------------------------
 -- Tool Results
 -------------------------------------------------------------------------------
 
@@ -687,7 +820,8 @@ As JSON: @path@, @recursive@, @entryCount@ (every entry that matched),
 line per entry, see 'compactEntryLine') or @entries@ (with @details=true@:
 one object per entry with type, size, modification time and permissions).
 A truncated listing carries a @hint@ naming the busiest subdirectories and
-how to narrow the call.
+how to narrow the call; a recursive one that left ignored paths out carries
+@ignored@ (see 'IgnoredPaths').
 -}
 data DirectoryListingResult = DirectoryListingResult
     { listingPath :: FilePath
@@ -701,6 +835,8 @@ data DirectoryListingResult = DirectoryListingResult
     -- ^ Render full metadata objects instead of compact lines
     , listingHint :: Maybe Text
     -- ^ How to narrow the call, when the cap left entries out
+    , listingIgnored :: Maybe IgnoredPaths
+    -- ^ What a recursive listing left out as ignored (build and vendor trees)
     }
     deriving (Show)
 
@@ -718,6 +854,7 @@ instance ToJSON DirectoryListingResult where
                         else ["listing" .= Text.intercalate "\n" (map compactEntryLine (listingEntries r))]
                    )
                 ++ ["hint" .= h | Just h <- [listingHint r]]
+                ++ ["ignored" .= i | Just i <- [listingIgnored r], ignoredCount i > 0]
 
 {- | One entry as a compact line: a directory is its path with a trailing
 @/@, a file its path, a tab and its size in bytes; a symlink or other
@@ -749,6 +886,7 @@ mkListingResult canListOneLevel args allEntries =
         , listingRecursive = listingArgRecursive args
         , listingDetails = listingArgDetails args
         , listingHint = if length shown < total then Just hint else Nothing
+        , listingIgnored = Nothing
         }
   where
     sorted = sortOn fileEntryPath allEntries

@@ -80,6 +80,7 @@ proceedWithListing args = do
                             , filters = map NameFilter (listingArgNamePatterns args)
                             , recursive = listingArgRecursive args
                             , includeHidden = listingArgIncludeHidden args
+                            , skipPaths = []
                             }
             case result of
                 Left (e :: SomeException) ->

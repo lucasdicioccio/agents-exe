@@ -72,7 +72,7 @@ import System.Agents.Base (
     PostgRESTToolboxDescription,
  )
 import System.Agents.FileSandbox (FileSandbox)
-import System.Agents.Tools.DirectoryListing (DirectoryListingResult (..))
+import System.Agents.Tools.DirectoryListing (DirectoryListingResult (..), IgnoredPaths, ignoredCount)
 import System.Agents.Tools.ToolFs (ToolFs)
 import System.Agents.Tools.Skills.Types (SkillName, SkillSource)
 
@@ -679,12 +679,14 @@ data SearchResult = SearchResult
     -- ^ True when some matches were left out by the cap
     , searchHint :: Maybe Text
     -- ^ What to do next, when nothing matched or the result was capped
+    , searchIgnored :: Maybe IgnoredPaths
+    -- ^ What a directory search left out as ignored (build and vendor trees)
     }
     deriving (Show)
 
 instance ToJSON SearchResult where
     toJSON result =
-        Aeson.object
+        Aeson.object $
             [ "path" .= searchPath result
             , "pattern" .= searchPattern result
             , "matches" .= searchMatches result
@@ -696,6 +698,7 @@ instance ToJSON SearchResult where
             , "truncated" .= searchTruncated result
             , "hint" .= searchHint result
             ]
+                ++ ["ignored" .= i | Just i <- [searchIgnored result], ignoredCount i > 0]
 
 -------------------------------------------------------------------------------
 -- Agent/Tool Configuration Types

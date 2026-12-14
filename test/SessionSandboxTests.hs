@@ -760,9 +760,11 @@ toolFsLaws fs dir = do
     fs.fsMkdir (dir <> "/a/c/d") >>= (@?= Right ())
     fs.fsListNames (dir <> "/a") >>= fmap sort . either (assertFailure . show) pure >>= (@?= [".hidden", "b", "c"])
     let names = fmap (sort . map (drop (length dir + 1) . fileEntryPath))
-    fs.fsListTree (ListDirectoryOp (dir <> "/a") [] False False) >>= either (assertFailure . show) pure . names >>= (@?= ["a/b", "a/c"])
-    fs.fsListTree (ListDirectoryOp (dir <> "/a") [] True True) >>= either (assertFailure . show) pure . names >>= (@?= ["a/.hidden", "a/b", "a/b/file.txt", "a/c", "a/c/d"])
-    fs.fsListTree (ListDirectoryOp (dir <> "/nope") [] False False) >>= assertBool "a missing directory fails" . isLeft
+    fs.fsListTree (ListDirectoryOp (dir <> "/a") [] False False []) >>= either (assertFailure . show) pure . names >>= (@?= ["a/b", "a/c"])
+    fs.fsListTree (ListDirectoryOp (dir <> "/a") [] True True []) >>= either (assertFailure . show) pure . names >>= (@?= ["a/.hidden", "a/b", "a/b/file.txt", "a/c", "a/c/d"])
+    fs.fsListTree (ListDirectoryOp (dir <> "/nope") [] False False []) >>= assertBool "a missing directory fails" . isLeft
+    -- skipped paths are left out with what is under them (a directory is pruned)
+    fs.fsListTree (ListDirectoryOp (dir <> "/a") [] True True ["b/", ".hidden"]) >>= either (assertFailure . show) pure . names >>= (@?= ["a/c", "a/c/d"])
     -- remove takes a file or a tree
     fs.fsRemove (dir <> "/a/c") >>= (@?= Right ())
     fsDirExists fs (dir <> "/a/c") >>= (@?= False)

@@ -57,14 +57,16 @@ import Text.Regex.TDFA.Text ()
 import Prod.Tracer (Tracer (..))
 
 import System.Agents.FileSandbox (AccessResult (..))
-import System.Agents.Tools.ToolFs (FileStat (..), ToolFs (..), fsDirExists, fsFileExists, fsIsHost, fsReadOrThrow, fsValidateRead)
+import System.Agents.Tools.ToolFs (FileStat (..), ToolFs (..), fsDirExists, fsFileExists, fsIgnoredPaths, fsIsHost, fsReadOrThrow, fsValidateRead)
 import System.Agents.Tools.DeveloperToolbox.Directory (checkSandboxPath)
 import System.Agents.Tools.DeveloperToolbox.Types
 import System.Agents.Tools.DirectoryListing (
     FileEntry (..),
     FileFilter (NameFilter),
     FileType (File),
+    IgnoredPaths (..),
     ListDirectoryOp (..),
+    ignoredCount,
  )
 
 -- | What a search looks for and how much it returns.
@@ -77,6 +79,9 @@ data SearchOptions = SearchOptions
     -- ^ Matches returned at most (clamped to 1..'maxSearchMaxResults')
     , searchNamePatterns :: [Text]
     -- ^ Glob patterns on file names, for a directory search (empty: every file)
+    , searchIncludeIgnored :: Bool
+    -- ^ A directory search also reads what .gitignore (or, outside a git
+    -- work tree, the default build/vendor list) leaves out
     }
     deriving (Show, Eq)
 
@@ -111,6 +116,7 @@ defaultSearchOptions =
         , searchRegex = False
         , searchMaxResults = defaultSearchMaxResults
         , searchNamePatterns = []
+        , searchIncludeIgnored = False
         }
 
 {- | Compile the pattern into a line predicate. A literal pattern matches
@@ -132,7 +138,7 @@ buildMatcher opts pat
 
 {- | Read a search-files call's arguments: @pattern@, and the optional
 @path@ (default @"."@: every file under the working directory), @regex@,
-@ignore_case@, @max_results@ and @name_patterns@. Booleans and numbers are
+@ignore_case@, @max_results@, @name_patterns@ and @include_ignored@. Booleans and numbers are
 also accepted as strings ("true", "20").
 -}
 parseSearchParams :: Aeson.Object -> Either Text (FilePath, Text, SearchOptions)
@@ -149,6 +155,7 @@ parseSearchParams params =
                     , searchRegex = fromMaybe False (bool "regex")
                     , searchMaxResults = fromMaybe defaultSearchMaxResults (int "max_results")
                     , searchNamePatterns = fromMaybe [] (strs "name_patterns")
+                    , searchIncludeIgnored = fromMaybe False (bool "include_ignored")
                     }
                 )
   where
@@ -183,7 +190,9 @@ searchLines matches ls = [(n, l) | (n, l) <- zip [1 ..] ls, matches l]
 
 Fails when the capability is off, the pattern is empty or invalid, or the
 path is missing or refused by the sandbox. A directory search skips hidden
-entries, binary files, files the sandbox refuses and files over 16 MB.
+entries, binary files, files the sandbox refuses and files over 16 MB, and,
+unless 'searchIncludeIgnored', what @.gitignore@ ignores (outside a git work
+tree: the default build/vendor directories, see 'fsIgnoredPaths').
 -}
 executeSearchFiles ::
     Tracer IO Trace ->
@@ -224,10 +233,14 @@ executeSearchFiles tracer toolbox path pat opts0
     searchFile matcher = do
         found <- matchesIn fs matcher path
         pure $ case found of
-            Nothing -> buildResult path pat opts False 1 1 0 []
-            Just ms -> buildResult path pat opts False 1 0 0 [(path, ms)]
+            Nothing -> buildResult path pat opts False Nothing 1 1 0 []
+            Just ms -> buildResult path pat opts False Nothing 1 0 0 [(path, ms)]
 
     searchDirectory matcher = do
+        ignored <-
+            if searchIncludeIgnored opts
+                then pure Nothing
+                else Just <$> fsIgnoredPaths fs False path
         listed <-
             fs.fsListTree
                 ListDirectoryOp
@@ -235,6 +248,7 @@ executeSearchFiles tracer toolbox path pat opts0
                     , filters = map NameFilter (searchNamePatterns opts)
                     , recursive = True
                     , includeHidden = False
+                    , skipPaths = maybe [] ignoredPaths ignored
                     }
         case listed of
             Left err -> pure $ Left $ DirectoryScopeError $ Text.pack $ show err
@@ -249,7 +263,7 @@ executeSearchFiles tracer toolbox path pat opts0
                 let searched = [r | Just r <- results]
                     skipped = length files - length searched
                     hits = [(f, ms) | (f, ms) <- searched, not (null ms)]
-                pure $ Right $ buildResult path pat opts True (length files) skipped omitted hits
+                pure $ Right $ buildResult path pat opts True ignored (length files) skipped omitted hits
 
     -- A file of a directory search: Nothing when skipped.
     searchOne matcher f = do
@@ -310,6 +324,8 @@ buildResult ::
     SearchOptions ->
     -- | directory search
     Bool ->
+    -- | what the directory search left out as ignored
+    Maybe IgnoredPaths ->
     -- | files searched
     Int ->
     -- | files skipped
@@ -318,7 +334,7 @@ buildResult ::
     Int ->
     [(FilePath, [(Int, Text)])] ->
     SearchResult
-buildResult root pat opts isDir nFiles nSkipped nOmitted hits =
+buildResult root pat opts isDir ignored nFiles nSkipped nOmitted hits =
     SearchResult
         { searchPath = root
         , searchPattern = pat
@@ -330,6 +346,7 @@ buildResult root pat opts isDir nFiles nSkipped nOmitted hits =
         , searchFilesSkipped = nSkipped
         , searchTruncated = truncated || nOmitted > 0
         , searchHint = combineHints hint omittedHint
+        , searchIgnored = ignored
         }
   where
     total = sum (map (length . snd) hits)
@@ -364,6 +381,7 @@ buildResult root pat opts isDir nFiles nSkipped nOmitted hits =
                     <> ". Try a shorter pattern"
                     <> (if searchIgnoreCase opts then "" else " or ignore_case=true")
                     <> "."
+                    <> ignoredText
         | truncated =
             Just $
                 "showing "
@@ -378,6 +396,13 @@ buildResult root pat opts isDir nFiles nSkipped nOmitted hits =
                     <> (if isDir then ", a narrower path or name_patterns" else "")
                     <> ", or read a range around the lines shown with read-file-range."
         | otherwise = Nothing
+    ignoredText = case ignored of
+        Just i
+            | ignoredCount i > 0 ->
+                " "
+                    <> tshow (ignoredCount i)
+                    <> " ignored path(s) were not searched (see 'ignored'): include_ignored=true searches them too."
+        _ -> ""
     -- A directory with more files than the cap: the files past it (in path
     -- order) were never read, so a match there is missing without a word.
     omittedHint
