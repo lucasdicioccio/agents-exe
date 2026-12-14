@@ -14,7 +14,8 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as Text
-import System.Directory (createDirectoryIfMissing, createFileLink, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, createDirectoryLink, createFileLink, removeDirectoryRecursive)
+import System.Timeout (timeout)
 import System.FilePath ((</>))
 import System.IO.Temp (createTempDirectory)
 import Test.Tasty
@@ -34,6 +35,8 @@ import System.Agents.Tools.DeveloperToolbox as DeveloperToolbox
 import System.Agents.Tools.DirectoryListing (
     DirectoryListingResult (..),
     FileEntry (..),
+    FileType (..),
+    ListDirectoryOp (..),
     ListingArgs (..),
     defaultListingArgs,
     defaultListingMaxEntries,
@@ -43,6 +46,8 @@ import System.Agents.Tools.DirectoryListing (
  )
 import qualified System.Agents.Base as Base
 import qualified ShowFileTests
+import qualified System.Agents.Tools.DirectoryListing as DirectoryListing
+import qualified System.Agents.Tools.SystemToolbox as SystemTools
 
 tests :: TestTree
 tests =
@@ -67,6 +72,7 @@ tests =
         , testCase "a disabled capability is refused before its arguments are checked" testDisabledBeforeArgs
         , testCase "the schema names no disabled capability" testSchemaNamesOnlyEnabled
         , discoveryTests
+        , symlinkTests
         ]
 
 -------------------------------------------------------------------------------
@@ -631,3 +637,109 @@ testListingByteBudget = withTempDir $ \root -> do
     KeyMap.lookup "truncated" o @?= Just (Aeson.Bool True)
     let size = BS.length (BS.toStrict (Aeson.encode o))
     assertBool ("listing of " <> show size <> " bytes") (size < listingMaxBytes + 2048)
+
+-------------------------------------------------------------------------------
+-- Listing-only toolboxes and symlinks
+-------------------------------------------------------------------------------
+
+symlinkTests :: TestTree
+symlinkTests =
+    testGroup
+        "listing sandbox default and symlinks"
+        [ testCase "a listing-only toolbox without a FileSandbox lists nothing" testListingOnlyDenied
+        , testCase "a relative symlink resolves against the link's directory" testRelativeSymlink
+        , testCase "a link to an enclosing directory is not followed" testSymlinkCycle
+        , testCase "a broken link is listed as a symlink" testBrokenSymlink
+        , testCase "system list-directory: links resolved and cycles cut" testSystemListSymlinks
+        ]
+
+testListingOnlyDenied :: Assertion
+testListingOnlyDenied = withTree $ \root -> do
+    let desc =
+            DeveloperToolboxDescription
+                { developerToolboxName = "list-only"
+                , developerToolboxDescription = "no sandbox"
+                , developerToolboxCapabilities = [DevToolListDirectory, DevToolTraverseDirectory]
+                , developerToolboxActivation = Nothing
+                , developerToolboxBuildCommand = Nothing
+                , developerToolboxWholeReadMaxLines = Nothing
+                , developerToolboxWholeReadMaxBytes = Nothing
+                , developerToolboxFileSandbox = Nothing
+                }
+    tb <- DeveloperToolbox.initializeToolbox silent desc >>= either (assertFailure . show) pure
+    listed <- executeListDirectory tb (defaultListingArgs root)
+    case listed of
+        Left (DirectoryScopeError msg) -> assertBool (show msg) ("no file access configured" `Text.isInfixOf` msg)
+        other -> assertFailure ("expected a refusal, got " <> show (fmap listingEntryCount other))
+    traversed <- executeTraverseDirectory tb (defaultListingArgs root)
+    case traversed of
+        Left (DirectoryScopeError _) -> pure ()
+        other -> assertFailure ("expected a refusal, got " <> show (fmap listingEntryCount other))
+
+-- | A recursive host listing of a directory, cut after 10 seconds.
+listRecursive :: FilePath -> IO [FileEntry]
+listRecursive root = do
+    r <- timeout 10000000 $ DirectoryListing.listDirectory (ListDirectoryOp root [] True False)
+    case r of
+        Nothing -> assertFailure "the listing did not finish (followed a symlink cycle?)"
+        Just (Left e) -> assertFailure ("listing failed: " <> show e)
+        Just (Right es) -> pure es
+
+entryOf :: [FileEntry] -> FilePath -> Maybe FileType
+entryOf es p = lookup p [(fileEntryPath e, fileEntryType e) | e <- es]
+
+testRelativeSymlink :: Assertion
+testRelativeSymlink = withTree $ \root -> do
+    -- Relative to the link's directory (sub/), not to the working directory.
+    createDirectoryLink ".." (root </> "sub" </> "parent-link")
+    createDirectoryIfMissing True (root </> "data")
+    Text.writeFile (root </> "data" </> "real.txt") "hello\n"
+    createDirectoryLink (".." </> "data") (root </> "sub" </> "data-link")
+    createFileLink (".." </> "data" </> "real.txt") (root </> "sub" </> "file-link.txt")
+    es <- listRecursive root
+    -- Entries reached through a link keep the link's path.
+    entryOf es (root </> "sub" </> "data-link") @?= Just Directory
+    entryOf es (root </> "sub" </> "data-link" </> "real.txt") @?= Just File
+    entryOf es (root </> "sub" </> "file-link.txt") @?= Just File
+    lookup (root </> "sub" </> "file-link.txt") [(fileEntryPath e, fileEntrySize e) | e <- es] @?= Just (Just 6)
+    -- The link to sub's parent (the root) is not followed.
+    entryOf es (root </> "sub" </> "parent-link") @?= Just Symlink
+
+testSymlinkCycle :: Assertion
+testSymlinkCycle = withTree $ \root -> do
+    createDirectoryLink "." (root </> "self")
+    createDirectoryLink (root </> "sub") (root </> "sub" </> "again")
+    createDirectoryIfMissing True (root </> "sub" </> "deep")
+    createDirectoryLink (".." </> "..") (root </> "sub" </> "deep" </> "top")
+    es <- listRecursive root
+    entryOf es (root </> "self") @?= Just Symlink
+    entryOf es (root </> "sub" </> "again") @?= Just Symlink
+    entryOf es (root </> "sub" </> "deep" </> "top") @?= Just Symlink
+    entryOf es (root </> "sub" </> "b.hs") @?= Just File
+    assertBool "nothing listed under a cut link" (not (any (\e -> (root </> "self/") `isPrefixOfS` fileEntryPath e) es))
+  where
+    isPrefixOfS a b = take (length a) b == a
+
+testBrokenSymlink :: Assertion
+testBrokenSymlink = withTree $ \root -> do
+    createFileLink "does-not-exist" (root </> "dangling")
+    es <- listRecursive root
+    entryOf es (root </> "dangling") @?= Just Symlink
+    entryOf es (root </> "a.hs") @?= Just File
+
+testSystemListSymlinks :: Assertion
+testSystemListSymlinks = withTree $ \root -> do
+    createDirectoryLink ".." (root </> "sub" </> "up")
+    createDirectoryLink "sub" (root </> "sub-link")
+    box <- ShowFileTests.showFileToolbox [Base.SystemToolListDirectory] Nothing (Just root)
+    r <-
+        timeout 10000000 $
+            SystemTools.executeListDirectory silent box ((defaultListingArgs root){listingArgRecursive = True, listingArgMaxEntries = maxListingMaxEntries})
+    case r of
+        Nothing -> assertFailure "the listing did not finish (followed a symlink cycle?)"
+        Just (Left e) -> assertFailure ("listing failed: " <> show e)
+        Just (Right v) -> do
+            let txt = Text.decodeUtf8 (BS.toStrict (Aeson.encode v))
+                has p = assertBool (Text.unpack p <> " in " <> Text.unpack txt) (p `Text.isInfixOf` txt)
+            has (Text.pack (root </> "sub" </> "up") <> "\\tsymlink")
+            has (Text.pack (root </> "sub-link" </> "b.hs"))
