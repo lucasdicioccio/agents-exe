@@ -20,6 +20,7 @@ module System.Agents.CLI.ToolCall (
     createToolCallAgent,
 ) where
 
+import Control.Concurrent.STM (readTVarIO)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Text as Text
@@ -137,7 +138,7 @@ handleToolCall tracer opts apiKeysFile templateLibraries agentFiles = do
                         -- Create ToolCallAgent
                         let agent = createToolCallAgent tree
 
-                        let portal = makeToolPortal (contramap ToolPortalTrace tracer) (osNodeTools agent.toolCallNode)
+                        let portal = makeToolPortal (contramap ToolPortalTrace tracer) (readTVarIO (osNodeTools agent.toolCallNode))
 
                         -- Create the tool call
                         let toolCall =

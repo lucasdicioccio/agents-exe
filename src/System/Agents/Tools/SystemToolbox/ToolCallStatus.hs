@@ -34,6 +34,8 @@ import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Aeson.Types (parseMaybe)
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Text (Text)
+import qualified Data.Text as Text
+import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
 import qualified Data.UUID as UUID
 import System.Timeout (timeout)
 
@@ -211,15 +213,22 @@ on mail sees both this result and the mail itself in the same reply.
 
 The timeout is capped by 'maxWaitSeconds' so two agents waiting on each
 other cannot deadlock forever.
+
+A caller with a deadline ('ctxDeadline': a Lua script calling @wait@ or
+@io_helpers {"op": "wait"}@ through the portal, bounded by its
+@MaxExecutionTimeSeconds@) is refused a wait that would not end at least a
+second before it, rather than being killed mid-wait with the script.
 -}
 waitForCallsOrMail :: ToolExecutionContext -> WaitParams -> IO (Either QueryError WaitResult)
 waitForCallsOrMail ctx params = do
     targetE <- resolveTarget ctx (waitFor params)
-    case targetE of
-        Left err -> pure $ Left err
-        Right target -> do
+    let seconds = clampWaitSeconds (waitTimeoutSeconds params)
+    overDeadline <- exceedsDeadline seconds (ctxDeadline ctx)
+    case (targetE, overDeadline) of
+        (Left err, _) -> pure $ Left err
+        (_, Just err) -> pure $ Left err
+        (Right target, Nothing) -> do
             eids <- targetEntities ctx target
-            let seconds = clampWaitSeconds (waitTimeoutSeconds params)
             timeoutVar <- registerDelay (seconds * 1000000)
             outcome <-
                 atomically $
@@ -250,6 +259,31 @@ waitForCallsOrMail ctx params = do
     mailArm c = case ctxAwaitMail c of
         Nothing -> retry
         Just hook -> WokenByMail <$ hook
+
+{- | The refusal for a wait of that many seconds when the caller must be
+done by a deadline it would not leave a second before.
+-}
+exceedsDeadline :: Int -> Maybe UTCTime -> IO (Maybe QueryError)
+exceedsDeadline _ Nothing = pure Nothing
+exceedsDeadline seconds (Just deadline) = do
+    now <- getCurrentTime
+    let left = floor (realToFrac (diffUTCTime deadline now) :: Double) :: Int
+        usable = max 0 (left - 1)
+    pure $
+        if seconds <= usable
+            then Nothing
+            else
+                Just . SystemInfoError $
+                    "a wait of "
+                        <> tshow seconds
+                        <> " s would outlast the Lua script that calls it, which is stopped in "
+                        <> tshow (max 0 left)
+                        <> " s (its toolbox's MaxExecutionTimeSeconds): pass timeout_seconds of at most "
+                        <> tshow usable
+                        <> ", or wait from the model instead of from the script"
+  where
+    tshow :: Int -> Text
+    tshow = Text.pack . show
 
 -- | Clamp a requested wait timeout to @[0, maxWaitSeconds]@.
 clampWaitSeconds :: Int -> Int

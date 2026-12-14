@@ -143,7 +143,7 @@ import Control.Monad (replicateM, when)
 import qualified Data.Aeson as Aeson
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import Data.Time (NominalDiffTime, diffUTCTime, getCurrentTime)
+import Data.Time (NominalDiffTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Foreign.C.Types (CInt (..), CSize (..))
 import qualified HsLua as Lua
 
@@ -748,11 +748,19 @@ executeScriptWithPortal tracer toolbox script parentCtx portal = do
     -- Trace script execution start with full script content
     runTracer tracer (ScriptExecutionStartTrace script)
 
+    -- The tools the script calls learn when it will be stopped, so a
+    -- blocking one (io_helpers wait) can refuse to outlast it.
+    let scriptDeadline = addUTCTime (fromIntegral maxTime) startTime
+        portalCtx =
+            parentCtx
+                { ctxDeadline = Just (maybe scriptDeadline (min scriptDeadline) (ctxDeadline parentCtx))
+                }
+
     -- Execute with a fresh Lua state using bracket pattern
     result <-
         try $
             bracket
-                (createFreshState tracer desc parentCtx portal)
+                (createFreshState tracer desc portalCtx portal)
                 (destroyState tracer)
                 (\lstate -> executeScriptInternal tracer lstate script maxTime maxMemory)
 

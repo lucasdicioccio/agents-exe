@@ -9,7 +9,7 @@ scripted LLM on SQLite.
 -}
 module HelperCallModesTests (tests) where
 
-import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, putMVar, readMVar)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, putMVar, readMVar, tryPutMVar)
 import Control.Concurrent.STM (atomically, writeTVar)
 import Control.Monad (void)
 import qualified Data.Aeson as Aeson
@@ -20,7 +20,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Data.Time (getCurrentTime)
+import Data.Time (addUTCTime, getCurrentTime)
 import qualified Data.UUID as UUID
 import Data.UUID.V4 (nextRandom)
 import Database.SQLite.Simple (Only (..), execute, execute_, open, query_)
@@ -44,13 +44,15 @@ import System.Agents.Session.Base hiding (SessionProgress (..))
 import System.Agents.Session.Mailbox (MailboxInfo (..), Mailbox (..), newInMemoryMailbox, newMailRouter)
 import System.Agents.Session.Step (renderMailEnvelope)
 import System.Agents.SessionStore hiding (listSessions)
-import System.Agents.ToolRegistration (ToolRegistration (..))
+import System.Agents.ToolRegistration (ToolRegistration (..), registerLuaTool)
 import System.Agents.ToolSchema (ParamProperty (..), ParamType (..), ToolDescription (..))
 import System.Agents.Tools.Context (ToolPortal, ToolResult (..), mkMinimalContext)
 import qualified System.Agents.Tools.Context as Ctx
 import qualified System.Agents.Tools.Helpers as Helpers
+import qualified System.Agents.Tools.LuaToolbox as LuaTools
+import System.Agents.Tools.SystemToolbox.ToolCallStatus (waitForCallsOrMail)
 import qualified System.Agents.Tools.SystemToolbox.Mail as Mail
-import System.Agents.Tools.SystemToolbox.Types (SendMessageParams (..))
+import System.Agents.Tools.SystemToolbox.Types (QueryError (..), SendMessageParams (..), WaitParams (..))
 
 tests :: TestTree
 tests =
@@ -84,6 +86,12 @@ tests =
             , testCase "spawn-session takes the detached path: header, relation, report" spawnSessionDetachedTest
             , testCase "listing filters on the relation" relationFilterTest
             , testCase "agent files: call-modes gives the mode argument, helpers and message_parent" agentFilesTest
+            ]
+        , testGroup
+            "from a Lua script (tools.call)"
+            [ testCase "a script's wait refuses to outlast the script's deadline" luaWaitDeadlineUnitTest
+            , testCase "detached prompt_agent, helpers list, wait and send; a tool off AllowedTools is refused" luaDetachedHelpersTest
+            , testCase "a detached helper's script writes to its parent with io_message_parent" luaMessageParentTest
             ]
         ]
 
@@ -909,3 +917,179 @@ agentFilesTest =
 
 _unused :: IO (MVar ())
 _unused = newMVar ()
+
+-------------------------------------------------------------------------------
+-- From a Lua script
+-------------------------------------------------------------------------------
+
+{- | A Lua toolbox named @name@ whose scripts may call @allowed@ and run for
+at most @seconds@: its one tool is @lua_\<name\>_execute@.
+-}
+luaToolbox :: Text -> [Text] -> Int -> IO ToolRegistration
+luaToolbox name allowed seconds = do
+    box <-
+        either fail pure
+            =<< LuaTools.initializeToolbox
+                silent
+                Base.LuaToolboxDescription
+                    { Base.luaToolboxName = name
+                    , Base.luaToolboxDescription = "orchestration"
+                    , Base.luaToolboxMaxMemoryMB = 64
+                    , Base.luaToolboxMaxExecutionTimeSeconds = seconds
+                    , Base.luaToolboxAllowedTools = allowed
+                    , Base.luaToolboxAllowedHosts = []
+                    , Base.luaToolboxHttpMode = Nothing
+                    , Base.luaToolboxDeniedHosts = Nothing
+                    , Base.luaToolboxActivation = Nothing
+                    , Base.luaToolboxFileSandbox = Nothing
+                    }
+    either fail pure (registerLuaTool box)
+
+-- | A call of a Lua toolbox's tool with this script.
+luaCall :: Text -> Text -> Text -> LlmToolCall
+luaCall callId name script =
+    call callId ("lua_" <> name <> "_execute") (decodeText (Aeson.encode (Aeson.object ["script" Aeson..= script])))
+  where
+    decodeText = Text.pack . LBS8.unpack
+
+-- | A script that calls one tool and returns its status and its result.
+callScript :: Text -> Text -> Text
+callScript tool payload =
+    "local r = tools.call(\"" <> tool <> "\", " <> payload <> ")\nreturn r.status .. \" \" .. r.result_txt"
+
+-- | The tool results of a session, oldest first.
+toolResults :: Session -> [Text]
+toolResults sess =
+    reverse [asText r | UserTurn content _ <- sess.turns, (_, r) <- content.userToolResponses]
+  where
+    asText (TextResponse t) = t
+    asText (JsonResponse v) = Text.pack (LBS8.unpack (Aeson.encode v))
+    asText other = Text.pack (show other)
+
+luaWaitDeadlineUnitTest :: Assertion
+luaWaitDeadlineUnitTest = do
+    turnId <- newTurnId
+    now <- getCurrentTime
+    let base = mkMinimalContext (sidN 1) (sessionIdToConversationId (sidN 1)) turnId dummyPortal
+        inFive = base{Ctx.ctxDeadline = Just (addUTCTime 5 now)}
+    refused <- waitForCallsOrMail inFive (WaitParams "mail" 20)
+    case refused of
+        Left (SystemInfoError msg) ->
+            assertBool ("names the limit and what to pass: " <> show msg) $
+                "would outlast the Lua script" `Text.isInfixOf` msg && "MaxExecutionTimeSeconds" `Text.isInfixOf` msg && "at most 3" `Text.isInfixOf` msg
+        other -> assertFailure ("expected a refusal, got " <> show (fmap (const ()) other))
+    -- A wait that ends in time runs (and times out: no mail here).
+    allowed <- waitForCallsOrMail inFive (WaitParams "mail" 0)
+    assertBool "a short wait runs" (either (const False) (const True) allowed)
+    -- Without a deadline, nothing changes.
+    unbounded <- waitForCallsOrMail base (WaitParams "mail" 0)
+    assertBool "no deadline, no refusal" (either (const False) (const True) unbounded)
+
+{- | The lead's model drives everything through one Lua toolbox whose
+AllowedTools are the reviewer's prompt_agent tool and io_helpers: (a) a
+detached call starts a helper under the lead, (b) helpers list sees it and
+helpers wait receives its report, (c) helpers send with interrupt reaches
+it; (e) a tool off the whitelist is refused; and a wait longer than a
+script may run is refused with the reason.
+-}
+luaDetachedHelpersTest :: Assertion
+luaDetachedHelpersTest = do
+    pair <- mkPair "" ""
+    reviewerGate <- newEmptyMVar
+    childVar <- newEmptyMVar
+    reviewerCount <- newIORef 0
+    leadCount <- newIORef 0
+    lua <- luaToolbox "orch" ["io_prompt_agent_reviewer", "io_helpers"] 60
+    short <- luaToolbox "short" ["io_helpers"] 5
+    host <- testHost [pair.pLead] $ \node _completion ->
+        if isReviewer node
+            then
+                nth reviewerCount >>= \n -> case n of
+                    1 -> readMVar reviewerGate >> answer "report-1: the migration drops an index"
+                    _ -> answer "noted"
+            else
+                nth leadCount >>= \n -> case n of
+                    1 -> calls [luaCall "c1" "orch" (callScript "io_prompt_agent_reviewer" "{what = \"review the migration\", mode = \"detached\"}")]
+                    2 -> calls [luaCall "c2" "orch" (callScript "io_helpers" "{op = \"list\"}")]
+                    3 -> calls [luaCall "c3" "orch" (callScript "lua_short_execute" "{script = \"return 1\"}")]
+                    4 -> calls [luaCall "c4" "short" (callScript "io_helpers" "{op = \"wait\", timeout_seconds = 20}")]
+                    5 -> do
+                        void (tryPutMVar reviewerGate ())
+                        calls [luaCall "c5" "orch" (callScript "io_helpers" "{op = \"wait\", timeout_seconds = 20}")]
+                    6 -> do
+                        child <- readMVar childVar
+                        calls [luaCall "c6" "orch" (callScript "io_helpers" ("{op = \"send\", session = \"" <> child <> "\", text = \"postgres\", interrupt = true}"))]
+                    _ -> answer "ok"
+    wire host pair detachedRef [lua, short]
+    withSessionRunner host $ \runner -> do
+        leadMeta <- expectRight =<< createSession runner "lead" (message "go") (Just UntilBlocked)
+        let lead = leadMeta.smSessionId
+        -- (a) the helper is a detached child of the lead.
+        waitUntil $ not . null <$> childrenOf runner lead
+        [childMeta] <- childrenOf runner lead
+        let child = childMeta.smSessionId
+            childText = case child of SessionId uuid -> UUID.toText uuid
+        (childMeta.smRelation, childMeta.smParent, childMeta.smAgent) @?= (Just RelationDetached, Just lead, Just "reviewer")
+        putMVar childVar childText
+        -- (c) the lead's interrupt reaches the helper.
+        waitUntil $ idleWith runner child (\s -> not (null [() | e <- folded s, AgentMessage{} <- [e.envBody]]))
+        (childSess, _) <- loaded runner child
+        [fromLead] <- pure [e | e <- folded childSess, AgentMessage{} <- [e.envBody]]
+        fromLead.envPriority @?= Interrupt
+        fromLead.envFrom @?= FromSession lead (Just "lead")
+        waitUntil $ idleWith runner lead (\s -> "ok" `elem` answers s)
+        (leadSess, _) <- loaded runner lead
+        case toolResults leadSess of
+            [detached, listed, notAllowed, tooLong, waited, sent] -> do
+                assertBool ("(a) the call returns the detached result: " <> show detached) $
+                    "ok " `Text.isInfixOf` detached && "detached" `Text.isInfixOf` detached && childText `Text.isInfixOf` detached
+                assertBool ("(b) list sees the helper: " <> show listed) $
+                    childText `Text.isInfixOf` listed && "unread_reports" `Text.isInfixOf` listed
+                assertBool ("(e) a tool off AllowedTools is refused: " <> show notAllowed) $
+                    "not-allowed" `Text.isInfixOf` notAllowed
+                assertBool ("a wait past the script's time is refused: " <> show tooLong) $
+                    "would outlast the Lua script" `Text.isInfixOf` tooLong
+                assertBool ("(b) wait receives the report: " <> show waited) $
+                    "woken_by" `Text.isInfixOf` waited && "mail" `Text.isInfixOf` waited
+                assertBool ("(c) send went out: " <> show sent) $
+                    "ok " `Text.isInfixOf` sent && not ("error" `Text.isInfixOf` sent)
+            other -> assertFailure ("expected six tool results, got " <> show other)
+        -- The report reached the lead as its mail.
+        assertBool "the helper's report is the lead's mail" $
+            any (\e -> e.envFrom == FromSession child (Just "reviewer")) [e | e <- folded leadSess, HelperReport{} <- [e.envBody]]
+
+{- | (d) The reviewer, started detached by the lead's model, calls its own Lua
+toolbox, whose script calls io_message_parent (a session tool of a
+detached helper): the lead gets the message as mail.
+-}
+luaMessageParentTest :: Assertion
+luaMessageParentTest = do
+    pair <- mkPair "" ""
+    reviewerLua <- luaToolbox "rev" ["io_message_parent"] 60
+    atomically $ writeTVar pair.pReviewer.osNodeTools [reviewerLua]
+    leadCount <- newIORef 0
+    host <- testHost [pair.pLead] $ \node completion ->
+        if isReviewer node
+            then
+                if null completion.completeToolResponses
+                    then calls [luaCall "c1" "rev" (callScript "io_message_parent" "{text = \"which database?\", expects_reply = true}")]
+                    else answer "asked"
+            else nth leadCount >>= \n -> if n == 1 then calls [detachedCall] else answer "ok"
+    wire host pair detachedRef []
+    withSessionRunner host $ \runner -> do
+        leadMeta <- expectRight =<< createSession runner "lead" (message "go") (Just UntilBlocked)
+        let lead = leadMeta.smSessionId
+        waitUntil $ not . null <$> childrenOf runner lead
+        [childMeta] <- childrenOf runner lead
+        let child = childMeta.smSessionId
+        waitUntil $ idleWith runner child (\s -> "asked" `elem` answers s)
+        (childSess, _) <- loaded runner child
+        case toolResults childSess of
+            [sent] -> assertBool ("the script's call went out: " <> show sent) $ "ok " `Text.isInfixOf` sent && not ("error" `Text.isInfixOf` sent)
+            other -> assertFailure ("expected one tool result, got " <> show other)
+        waitUntil $ do
+            mail <- expectRight =<< listMail runner lead False
+            pure (not (null [() | e <- mail, AgentMessage{} <- [e.envBody]]))
+        mail <- expectRight =<< listMail runner lead False
+        [question] <- pure [e | e <- mail, AgentMessage{} <- [e.envBody]]
+        question.envFrom @?= FromSession child (Just "reviewer")

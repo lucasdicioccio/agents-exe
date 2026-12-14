@@ -9,7 +9,6 @@ including portal execution, error handling, tracing, and the makeToolPortal func
 {-# LANGUAGE ScopedTypeVariables #-}
 module ToolPortalTests where
 
-import Control.Concurrent.STM.TVar (newTVarIO)
 import Data.Aeson (Value(..), object, (.=))
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.IORef (newIORef, readIORef, modifyIORef')
@@ -90,7 +89,7 @@ portalExecutionTests =
                     , callArgs = object []
                     }
             
-            registrations <- newTVarIO []
+            let registrations = pure []
             result <- callToolViaPortal silent (error "portal recursive loop") registrations Nothing toolCall
             
             case result of
@@ -105,7 +104,7 @@ portalExecutionTests =
                     }
             
             let mockReg = makeMockRegistration "mock-tool"
-            registrations <- newTVarIO [mockReg]
+            let registrations = pure [mockReg]
             
             result <- callToolViaPortal silent (error "portal recusrive loop") registrations Nothing toolCall
             
