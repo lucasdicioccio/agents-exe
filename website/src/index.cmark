@@ -83,7 +83,8 @@ local model:
 [**The demo**](/demo.html) has the rest of the run and the commands to
 reproduce it. [**How agents-exe compares**](/comparison.html) places it
 next to LangGraph, AutoGen, the OpenAI Agents SDK, the Claude Agent SDK and
-CrewAI.
+CrewAI, and [**among agent harnesses**](/agent-harnesses.html) next to pi,
+OpenCode, Hermes and OpenClaw.
 
 ## The terminal UI
 
@@ -110,6 +111,10 @@ endpoints) is shared, so an agent behaves the same in each mode.
   recorded, with the commands to run it.
 - [**How agents-exe compares**](/comparison.html): what it is and is not,
   next to five other agent frameworks.
+- [**agents-exe among agent harnesses**](/agent-harnesses.html): the
+  building blocks of a harness (compaction, sessions, steering, subagents,
+  skills, memory), and what agents-exe has of each next to pi, OpenCode,
+  Hermes and OpenClaw.
 - [**Getting started**](/getting-started.html): build it, write a first
   agent, store an API key, and run it in each mode.
 - [**Architecture**](/docs-architecture.html): the layers, the OS model
