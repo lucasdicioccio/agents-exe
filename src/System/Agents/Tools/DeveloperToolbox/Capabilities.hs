@@ -110,11 +110,11 @@ getCapabilityInfo DevToolRestoreFile =
     )
 getCapabilityInfo DevToolListDirectory =
     ( "list-directory"
-    , "Lists directory contents with metadata (type, size, permissions, modification time)"
+    , "Lists directory contents with metadata (type, size, permissions, modification time), recursively and filtered by file-name globs if asked"
     )
 getCapabilityInfo DevToolTraverseDirectory =
     ( "traverse-directory"
-    , "Recursively traverses a directory tree and returns all entries within scope"
+    , "Recursively traverses a directory tree and returns all entries within scope (large on a big tree: prefer list-directory or search-files)"
     )
 getCapabilityInfo DevToolBuildCommand =
     ( "build-command"

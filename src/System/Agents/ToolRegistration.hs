@@ -78,6 +78,7 @@ module System.Agents.ToolRegistration (
     mapArg,
 ) where
 
+import qualified System.Agents.Tools.DirectoryListing as DirectoryListing
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as AesonKey
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -1259,7 +1260,7 @@ and optional parameters:
 - 'query' for the 'search-sessions' capability
 - 'take_n', 'drop_n', 'offset', 'limit' for session slicing (read-session)
 - 'include_thinking', 'include_tool_responses' for content filtering (read-session)
-- 'path', 'recursive', 'include_hidden', 'order_by', 'limit' for the 'list-directory' capability
+- 'path', 'recursive', 'include_hidden', 'name_patterns' for the 'list-directory' capability
 
 The activation is extracted from the toolbox configuration's
 'systemToolboxActivation' field.
@@ -1587,7 +1588,7 @@ buildSystemToolParams box =
                     [ ParamProperty
                         { propertyKey = "path"
                         , propertyType = StringParamType
-                        , propertyDescription = "For list-directory: Directory path to list"
+                        , propertyDescription = "For list-directory: Directory path to list (default: '.', the current directory)"
                         , propertyRequired = False
                         }
                     , ParamProperty
@@ -1603,9 +1604,12 @@ buildSystemToolParams box =
                         , propertyRequired = False
                         }
                     , ParamProperty
-                        { propertyKey = "order_by"
-                        , propertyType = StringParamType
-                        , propertyDescription = "For list-directory: Sort order - 'name', 'size', 'mod_time', or 'type' (default: 'name')"
+                        { propertyKey = "name_patterns"
+                        , propertyType = OpaqueParamType "array"
+                        , propertyDescription =
+                            "For list-directory: only entries whose file NAME (not path) matches one of these glob patterns, "
+                                <> "e.g. [\"*.md\"] or [\"*Test*\"]; with recursive=true this finds files by name in a whole tree. "
+                                <> "Entries are sorted by path."
                         , propertyRequired = False
                         }
                     ]
@@ -1900,7 +1904,16 @@ buildDeveloperToolParams box =
             ParamProperty
                 { propertyKey = "capability"
                 , propertyType = StringParamType
-                , propertyDescription = "Capability to execute: " <> Text.intercalate ", " (map devCapabilityToText box.toolboxCapabilities)
+                , propertyDescription =
+                    "Capability to execute: "
+                        <> Text.intercalate ", " (map devCapabilityToText box.toolboxCapabilities)
+                        <> ( if hasCapability DevToolTraverseDirectory
+                                then
+                                    ". traverse-directory returns every entry of a tree with metadata (large)"
+                                        <> whenCap DevToolListDirectory "; to find files by name, prefer list-directory with recursive=true and name_patterns"
+                                        <> whenCap DevToolSearchFiles "; to find text in files, prefer search-files"
+                                else ""
+                           )
                 , propertyRequired = True
                 }
 
@@ -1944,7 +1957,19 @@ buildDeveloperToolParams box =
             [ ParamProperty
                 { propertyKey = "path"
                 , propertyType = StringParamType
-                , propertyDescription = forCaps pathCaps <> "Path to the file or directory"
+                , propertyDescription =
+                    forCaps pathCaps
+                        <> "Path to the file or directory"
+                        <> ( case [devCapabilityToText c | c <- [DevToolListDirectory, DevToolSearchFiles], hasCapability c] of
+                                [] -> ""
+                                names ->
+                                    " ("
+                                        <> Text.intercalate " and " names
+                                        <> (if length names > 1 then " default" else " defaults")
+                                        <> " to '.', the current directory"
+                                        <> whenCap DevToolSearchFiles ": omit it to search the whole tree"
+                                        <> ")"
+                           )
                 , propertyRequired = False
                 }
             | hasAny pathCaps
@@ -2069,7 +2094,7 @@ buildDeveloperToolParams box =
                     [ ParamProperty
                         { propertyKey = "recursive"
                         , propertyType = BoolParamType
-                        , propertyDescription = "For list-directory: Include subdirectories recursively (default: false)"
+                        , propertyDescription = "For list-directory: Include subdirectories recursively (default: false). Entries are sorted by path."
                         , propertyRequired = False
                         }
                     , ParamProperty
@@ -2088,7 +2113,9 @@ buildDeveloperToolParams box =
                 , propertyDescription =
                     "For "
                         <> Text.intercalate " and " (["list-directory" | hasListing] ++ ["search-files on a directory" | hasSearch])
-                        <> ": Glob patterns to filter entries by name, e.g. [\"*.hs\"]"
+                        <> ": glob patterns matched against each file NAME, not its path, e.g. [\"*.hs\"] or [\"*Test*\"] "
+                        <> "(a pattern with a '/' such as 'src/*.hs' never matches: narrow the directory with 'path' instead)"
+                        <> whenCap DevToolListDirectory "; with list-directory recursive=true it finds files by name in a whole tree"
                 , propertyRequired = False
                 }
             | hasListing || hasSearch
@@ -2851,23 +2878,21 @@ systemTool box =
 
     -- Handle the list-directory capability
     handleListDirectory :: Tracer IO Trace -> Aeson.Object -> IO (CallResult ())
-    handleListDirectory tracer params = do
-        case KeyMap.lookup (AesonKey.fromText "path") params of
-            Just (Aeson.String dirPath) -> do
-                let doRecurse = case KeyMap.lookup (AesonKey.fromText "recursive") params of
-                        Just (Aeson.Bool b) -> b
-                        _ -> False
-                let doHidden = case KeyMap.lookup (AesonKey.fromText "include_hidden") params of
-                        Just (Aeson.Bool b) -> b
-                        _ -> False
-                let namePatterns = case KeyMap.lookup (AesonKey.fromText "name_patterns") params of
-                        Just (Aeson.Array arr) -> [t | Aeson.String t <- foldr (:) [] arr]
-                        _ -> []
-                result <- SystemTools.executeListDirectory (Prod.contramap SystemToolsTrace tracer) box (Text.unpack dirPath) doRecurse doHidden namePatterns
+    handleListDirectory tracer params =
+        case DirectoryListing.parseListingArgs params of
+            Left msg -> pure $ SystemToolError call (SystemTools.SystemInfoError msg)
+            Right args -> do
+                result <-
+                    SystemTools.executeListDirectory
+                        (Prod.contramap SystemToolsTrace tracer)
+                        box
+                        (DirectoryListing.listingArgPath args)
+                        (DirectoryListing.listingArgRecursive args)
+                        (DirectoryListing.listingArgIncludeHidden args)
+                        (DirectoryListing.listingArgNamePatterns args)
                 case result of
                     Left err -> pure $ SystemToolError call err
                     Right listResult -> pure $ SystemToolResult call (SystemTools.QueryResult "list-directory" listResult 0)
-            _ -> pure $ SystemToolError call (SystemTools.SystemInfoError "Missing 'path' parameter for list-directory capability")
 
     -- Handle the execute-command capability
     handleExecuteCommand :: Tracer IO Trace -> Aeson.Object -> IO (CallResult ())
@@ -3107,17 +3132,20 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
         -- Generate and return the help message based on activated capabilities
         let helpText = generateDeveloperToolboxHelp box
         pure $ DeveloperToolSpecResult () helpText
-    "list-directory" -> do
-        case KeyMap.lookup (AesonKey.fromText "path") params of
-            Just (Aeson.String dirPath) -> do
-                let recursive = Maybe.fromMaybe False (KeyMap.lookup (AesonKey.fromText "recursive") params >>= parseBoolValue)
-                let includeHidden = Maybe.fromMaybe False (KeyMap.lookup (AesonKey.fromText "include_hidden") params >>= parseBoolValue)
-                let namePatterns = Maybe.fromMaybe [] (KeyMap.lookup (AesonKey.fromText "name_patterns") params >>= parseTextArray)
-                result <- DeveloperTools.executeListDirectory box (Text.unpack dirPath) recursive includeHidden namePatterns
+    "list-directory" ->
+        case DirectoryListing.parseListingArgs params of
+            Left msg -> pure $ DeveloperToolError () (DeveloperTools.ValidationError msg)
+            Right args -> do
+                result <-
+                    DeveloperTools.executeListDirectory
+                        box
+                        (DirectoryListing.listingArgPath args)
+                        (DirectoryListing.listingArgRecursive args)
+                        (DirectoryListing.listingArgIncludeHidden args)
+                        (DirectoryListing.listingArgNamePatterns args)
                 case result of
                     Left err -> pure $ DeveloperToolError () err
                     Right listingResult -> pure $ DeveloperToolDirectoryListingResult () listingResult
-            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter")
     "traverse-directory" -> do
         case KeyMap.lookup (AesonKey.fromText "path") params of
             Just (Aeson.String dirPath) -> do
@@ -3125,7 +3153,7 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
                 case result of
                     Left err -> pure $ DeveloperToolError () err
                     Right listingResult -> pure $ DeveloperToolDirectoryListingResult () listingResult
-            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter")
+            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter: the root directory to traverse, e.g. path='src'.")
     "search-files" ->
         case DeveloperTools.parseSearchParams params of
             Left msg -> pure $ DeveloperToolError () (DeveloperTools.ValidationError msg)
@@ -3173,15 +3201,6 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
     parseTextValue (Aeson.String t) = Just t
     parseTextValue _ = Nothing
 
-    -- Parse a JSON value as Bool, returning Nothing for non-boolean values
-    parseBoolValue :: Aeson.Value -> Maybe Bool
-    parseBoolValue (Aeson.Bool b) = Just b
-    parseBoolValue _ = Nothing
-
-    -- Parse a JSON array value as a list of Text, returning Nothing for non-array values
-    parseTextArray :: Aeson.Value -> Maybe [Text]
-    parseTextArray (Aeson.Array arr) = Just $ Maybe.mapMaybe parseTextValue (toList arr)
-    parseTextArray _ = Nothing
 
 -- | Generate a comprehensive help message for the Developer Toolbox based on activated capabilities.
 generateDeveloperToolboxHelp :: DeveloperTools.Toolbox -> Text
@@ -3630,15 +3649,20 @@ formatCapabilityHelp DevToolListDirectory =
         , "--------------------------------------------------------------------------------"
         , ""
         , "Description: Lists directory contents with metadata (type, size, permissions,"
-        , "             modification time). Supports filtering by name pattern."
+        , "             modification time), sorted by path. Supports filtering by name."
         , ""
         , "Parameters:"
-        , "  - path           (string, required): Directory path to list"
+        , "  - path           (string, optional): Directory to list (default: '.')"
         , "  - recursive      (bool, optional):   Recurse into subdirectories (default: false)"
         , "  - include_hidden (bool, optional):   Include hidden files/dotfiles (default: false)"
-        , "  - name_patterns  (array, optional):  Glob patterns to filter by name"
+        , "  - name_patterns  (array, optional):  Glob patterns matched against file NAMES, not"
+        , "                                       paths, e.g. [\"*.md\"]. With recursive=true,"
+        , "                                       finds files by name in a whole tree."
         , ""
         , "Returns: DirectoryListingResult with path, entries, entryCount, recursive."
+        , ""
+        , "Example (every Markdown file under docs):"
+        , "  {\"capability\": \"list-directory\", \"path\": \"docs\", \"recursive\": true, \"name_patterns\": [\"*.md\"]}"
         , ""
         ]
 formatCapabilityHelp DevToolTraverseDirectory =
@@ -3648,7 +3672,9 @@ formatCapabilityHelp DevToolTraverseDirectory =
         , "--------------------------------------------------------------------------------"
         , ""
         , "Description: Recursively traverses a directory tree and returns all entries"
-        , "             within the configured scope."
+        , "             within the configured scope, with metadata. The result grows with"
+        , "             the tree: to find files by name use list-directory with"
+        , "             recursive=true and name_patterns; to find text use search-files."
         , ""
         , "Parameters:"
         , "  - path (string, required): Root directory path to traverse"
@@ -3682,12 +3708,13 @@ formatCapabilityHelp DevToolSearchFiles =
         , "             edit a range around it, instead of paging through the file."
         , ""
         , "Parameters:"
-        , "  - path          (string, required): File or directory to search"
+        , "  - path          (string, optional): File or directory to search (default: '.')"
         , "  - pattern       (string, required): Text to look for (literal substring)"
         , "  - regex         (bool, optional):   Treat pattern as a POSIX extended regex (default: false)"
         , "  - ignore_case   (bool, optional):   Match regardless of case (default: false)"
         , "  - max_results   (number, optional): Matches returned at most (default: 50, max: 200)"
-        , "  - name_patterns (array, optional):  For a directory, glob patterns on file names"
+        , "  - name_patterns (array, optional):  For a directory, glob patterns on file NAMES"
+        , "                                      (not paths), e.g. [\"*.hs\"]"
         , ""
         , "Returns: SearchResult with matches (one per line: 'N<TAB>text' for a file,"
         , "         'path:N<TAB>text' for a directory), matchCount, totalMatches,"

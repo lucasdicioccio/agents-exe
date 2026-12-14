@@ -30,6 +30,9 @@ import qualified System.Agents.ToolSchema as ToolSchema
 import System.Agents.Tools.Base (CallResult (..), Tool (..))
 import System.Agents.Tools.Context (ToolCall (..), mkMinimalContext)
 import System.Agents.Tools.DeveloperToolbox as DeveloperToolbox
+import System.Agents.Tools.DirectoryListing (ListingArgs (..), parseListingArgs)
+import qualified System.Agents.Base as Base
+import qualified ShowFileTests
 
 tests :: TestTree
 tests =
@@ -53,6 +56,7 @@ tests =
         , testCase "a capped read points to search-files when enabled" testReadHint
         , testCase "a disabled capability is refused before its arguments are checked" testDisabledBeforeArgs
         , testCase "the schema names no disabled capability" testSchemaNamesOnlyEnabled
+        , discoveryTests
         ]
 
 -------------------------------------------------------------------------------
@@ -404,3 +408,98 @@ testSchemaNamesOnlyEnabled = do
                         ]
         )
         subsets
+
+-------------------------------------------------------------------------------
+-- File discovery (upkeep sweep #2): the shapes a ~25B model writes
+-------------------------------------------------------------------------------
+
+discoveryTests :: TestTree
+discoveryTests =
+    testGroup
+        "file discovery arguments"
+        [ testCase "search-files without path searches the current directory" testSearchDefaultPath
+        , testCase "list-directory arguments: default path, string booleans, bare-string pattern" testListingArgs
+        , testCase "list-directory dispatch takes a bare-string name_patterns and sorts by path" testListDispatchBarePattern
+        , testCase "a toolbox with no file access says so" testDenyAllExplained
+        , testCase "system list-directory declares name_patterns, not the ignored order_by" testSystemListSchema
+        ]
+
+obj :: [(Aeson.Key, Aeson.Value)] -> Aeson.Object
+obj = KeyMap.fromList
+
+testSearchDefaultPath :: Assertion
+testSearchDefaultPath = do
+    case parseSearchParams (obj [("pattern", Aeson.String "foo")]) of
+        Right (p, pat, _) -> do
+            p @?= "."
+            pat @?= "foo"
+        Left e -> assertFailure (show e)
+    case parseSearchParams (obj [("pattern", Aeson.String "foo"), ("path", Aeson.Number 3)]) of
+        Left msg -> assertBool (show msg) ("'path'" `Text.isInfixOf` msg)
+        Right _ -> assertFailure "a non-string path must be refused"
+
+testListingArgs :: Assertion
+testListingArgs = do
+    parseListingArgs (obj []) @?= Right (ListingArgs "." False False [])
+    parseListingArgs
+        (obj [("path", Aeson.String "docs"), ("recursive", Aeson.String "true"), ("include_hidden", Aeson.Bool True), ("name_patterns", Aeson.String "*.md")])
+        @?= Right (ListingArgs "docs" True True ["*.md"])
+    parseListingArgs (obj [("path", Aeson.String "src"), ("name_patterns", Aeson.toJSON ["*.hs" :: Text, "*.md"])])
+        @?= Right (ListingArgs "src" False False ["*.hs", "*.md"])
+    case parseListingArgs (obj [("path", Aeson.Bool True)]) of
+        Left msg -> assertBool (show msg) ("'path'" `Text.isInfixOf` msg)
+        Right a -> assertFailure ("expected a refusal, got " <> show a)
+
+testListDispatchBarePattern :: Assertion
+testListDispatchBarePattern = withTree $ \root -> do
+    tb <- mkToolbox [DevToolListDirectory] AlwaysAllow
+    res <-
+        runTool tb $
+            obj
+                [ ("capability", Aeson.String "list-directory")
+                , ("path", Aeson.String (Text.pack root))
+                , ("recursive", Aeson.String "true")
+                , ("name_patterns", Aeson.String "*.hs")
+                ]
+    case res of
+        DeveloperToolDirectoryListingResult _ r -> do
+            let paths = [p | Aeson.Object e <- listingEntries r, Just (Aeson.String p) <- [KeyMap.lookup "path" e]]
+            paths @?= [Text.pack (root </> "a.hs"), Text.pack (root </> "sub" </> "b.hs")]
+        other -> assertFailure ("expected a listing, got " <> show other)
+
+testDenyAllExplained :: Assertion
+testDenyAllExplained = withTree $ \root -> do
+    let desc =
+            DeveloperToolboxDescription
+                { developerToolboxName = "deny-test"
+                , developerToolboxDescription = "no sandbox"
+                , developerToolboxCapabilities = [DevToolListDirectory, DevToolSearchFiles]
+                , developerToolboxActivation = Nothing
+                , developerToolboxBuildCommand = Nothing
+                , developerToolboxWholeReadMaxLines = Nothing
+                , developerToolboxWholeReadMaxBytes = Nothing
+                , developerToolboxFileSandbox = Nothing
+                }
+    tb <- DeveloperToolbox.initializeToolbox silent desc >>= either (assertFailure . show) pure
+    listed <- executeListDirectory tb root False False []
+    case listed of
+        Left (DirectoryScopeError msg) -> assertBool (show msg) ("no file access configured" `Text.isInfixOf` msg)
+        other -> assertFailure ("expected a refusal, got " <> show (fmap listingEntryCount other))
+    searched <- executeSearchFiles silent tb root "x" defaultSearchOptions
+    case searched of
+        Left (FileAccessDeniedError _ msg) -> assertBool (show msg) ("no file access configured" `Text.isInfixOf` msg)
+        other -> assertFailure ("expected a refusal, got " <> show (fmap searchMatches other))
+    -- A sandbox that allows some paths names the refused one instead.
+    narrow <- mkToolbox [DevToolListDirectory] (DirectoryRecursive (root </> "sub"))
+    outside <- executeListDirectory narrow (root </> ".hidden") False False []
+    case outside of
+        Left (DirectoryScopeError msg) -> assertBool (show msg) (Text.pack (root </> ".hidden") `Text.isInfixOf` msg)
+        other -> assertFailure ("expected a refusal, got " <> show (fmap listingEntryCount other))
+
+testSystemListSchema :: Assertion
+testSystemListSchema = do
+    box <- ShowFileTests.showFileToolbox [Base.SystemToolListDirectory] Nothing Nothing
+    regs <- ToolReg.registerSystemTools box >>= either assertFailure pure
+    let keys = concatMap (map ToolSchema.propertyKey . ToolSchema.toolDescriptionParamProperties . ToolReg.declareTool) regs
+    assertBool (show keys) ("name_patterns" `elem` keys)
+    assertBool (show keys) ("order_by" `notElem` keys)

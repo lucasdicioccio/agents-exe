@@ -10,6 +10,7 @@ module System.Agents.Tools.DeveloperToolbox.Init (
     initializeToolbox,
 ) where
 
+import Data.Maybe (isJust)
 import Data.Time (getCurrentTime)
 import System.Agents.Tools.ToolFs (hostFs)
 import Prod.Tracer (Tracer (..))
@@ -50,10 +51,13 @@ initializeToolbox _tracer desc = do
         else if DevToolBuildCommand `elem` desc.developerToolboxCapabilities && maybe True null desc.developerToolboxBuildCommand
             then pure $ Left "Developer toolbox capability build-command requires a non-empty buildCommand"
         else do
-            -- Create file sandbox if any file-related capability is enabled
+            -- Create the file sandbox if any file-related capability is
+            -- enabled, or if one is configured: list-directory and
+            -- traverse-directory check it too, and a toolbox with only those
+            -- used to drop a configured sandbox and list any directory.
             let config = effectiveFileSandbox defaultDeveloperFileSandbox desc.developerToolboxFileSandbox
             mFileSandbox <-
-                if any (`elem` desc.developerToolboxCapabilities) fileCapabilities
+                if any (`elem` desc.developerToolboxCapabilities) fileCapabilities || isJust desc.developerToolboxFileSandbox
                     then do
                         createdAt <- getCurrentTime
                         let sandbox =

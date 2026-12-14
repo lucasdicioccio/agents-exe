@@ -9,6 +9,7 @@ module System.Agents.Tools.SystemToolbox.Directory (
 
 import Control.Exception (SomeException, try)
 import qualified Data.Aeson as Aeson
+import Data.List (sortOn)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Prod.Tracer (Tracer (..), runTracer)
@@ -86,7 +87,7 @@ proceedWithListing path doRecurse doHidden namePatterns = do
                 Right entries ->
                     pure $ Right $ Aeson.object
                         [ "path" Aeson..= path
-                        , "entries" Aeson..= map Aeson.toJSON entries
+                        , "entries" Aeson..= map Aeson.toJSON (sortOn fileEntryPath entries)
                         , "entryCount" Aeson..= length entries
                         , "recursive" Aeson..= doRecurse
                         ]
