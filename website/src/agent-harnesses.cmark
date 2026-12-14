@@ -89,7 +89,7 @@ What sets it apart in this list is what a harness is made of:
   `describe` and `run`, an MCP server, an OpenAPI document, a PostgREST
   endpoint, a SQLite database, a Lua sandbox, a skill directory, or a
   builtin toolbox ([tools](/docs-tools.html)).
-- **Helper agents are tools.** A root agent calls `prompt_agent_<slug>` the
+- **Helper agents are tools.** A root agent calls `io_prompt_agent_<slug>` the
   way it calls any tool, and helpers have helpers.
 - **One agent, several front ends**: a one-shot command, a terminal UI, a
   stdio MCP server, and `agents-server`, an HTTP server with a chat page.
@@ -220,7 +220,7 @@ that returns only a short summary; Hermes runs several subagents in
 parallel, one level deep, and merges their reports.
 
 *agents-exe:* this is the part it is built around. A helper is a tool
-(`prompt_agent_<slug>`), and a helper can have helpers of its own, more
+(`io_prompt_agent_<slug>`), and a helper can have helpers of its own, more
 than one level deep. A call has a **mode** ([detached helpers](/docs-agents-server.html#detached-helpers)):
 `return` (the classic subagent: the caller gets the answer), `detached`
 (the helper keeps running next to its caller, mails it reports and can be

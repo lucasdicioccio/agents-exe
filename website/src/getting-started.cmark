@@ -60,23 +60,31 @@ cabal run durable-workflow-demo
 agents-exe init
 ```
 
-walks you through writing an `agent.json` and its tools directory. The
-result looks like this:
+writes a starter `agent.json` and an empty `tools` directory next to it,
+then, if the API-key file does not exist yet, creates it with a placeholder
+key and opens it in your editor. The agent it writes looks like this (system
+prompt shortened):
 
 ```json
 {
-  "slug": "my-agent",
-  "apiKeyId": "openai",
-  "flavor": "openai",
-  "modelUrl": "https://api.openai.com/v1",
-  "modelName": "gpt-4",
-  "announce": "A helpful assistant",
-  "systemPrompt": ["You are a helpful assistant."],
-  "toolDirectory": "tools",
-  "mcpServers": [],
-  "extraAgents": []
+  "tag": "OpenAIAgentDescription",
+  "contents": {
+    "slug": "main-agent",
+    "apiKeyId": "main-key",
+    "flavor": "OpenAIv1",
+    "modelUrl": "https://api.openai.com/v1",
+    "modelName": "gpt-4-turbo",
+    "announce": "a helpful puppet-master capable of orchestrating other agents ensuring",
+    "systemPrompt": ["You are a helpful software agent trying to solve user requests", "..."],
+    "toolDirectory": "tools",
+    "mcpServers": [],
+    "builtinToolboxes": []
+  }
 }
 ```
+
+The `tag`/`contents` envelope is required: a file with only the inner
+object does not load.
 
 An agent is a repeatable, parameterized LLM: an endpoint, a model, a system
 prompt, a directory of command-line tools, MCP servers, and helper agents it
@@ -101,7 +109,7 @@ Agents authenticate against their LLM endpoint with a key looked up by id in
 {
   "keys": [
     {
-      "id": "openai",
+      "id": "main-key",
       "value": "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
     }
   ]

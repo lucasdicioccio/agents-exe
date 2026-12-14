@@ -12,6 +12,8 @@ Parameters, bindings and narrowing: https://lucasdicioccio.github.io/agents-exe/
 agents-server (HTTP): https://lucasdicioccio.github.io/agents-exe/docs-agents-server.html
 Session sandboxes (a podman container per session): https://lucasdicioccio.github.io/agents-exe/docs-session-sandboxes.html
 Session sandboxes, the design (article): https://lucasdicioccio.github.io/agents-exe/session-sandboxes-design.html
+Budgets (report and reserve on buckette): https://lucasdicioccio.github.io/agents-exe/docs-budgets.html
+The dev fleet's budget, live (article; a public buckette monitor): https://lucasdicioccio.github.io/agents-exe/budget-monitor.html
 Docs index: https://lucasdicioccio.github.io/agents-exe/docs.html
 Specs index (design documents, each with a Status line): https://lucasdicioccio.github.io/agents-exe/specs.html
 
