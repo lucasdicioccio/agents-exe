@@ -1019,7 +1019,7 @@ newAgent runner live owner sessionTools relation node = do
     mailbox <- newDurableMailbox host.hostMail sid
     readTVarIO live.lsLatest >>= mapM_ (\(sess, _) -> mailbox.mbMarkRead sess.mailCursor)
     let turnCount = maybe 0 (length . (.turns) . fst) <$> getSession runner sid
-        sandboxed a = a{ctxSessionSandbox = (\mgr -> Sandbox.hookFor mgr turnCount sid) <$> host.hostSandbox}
+        sandboxed a = a{ctxSessionSandbox = (\mgr -> Sandbox.hookFor mgr turnCount (sandboxMail runner sid) sid) <$> host.hostSandbox}
     pure $
         sandboxed $
         withEmit (emit runner sid . toEventBody) $

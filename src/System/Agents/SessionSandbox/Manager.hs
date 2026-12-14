@@ -79,7 +79,7 @@ import Control.Monad (filterM, forM, forM_)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
-import Data.Foldable (for_)
+import Data.Foldable (for_, traverse_)
 import Data.List (sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
@@ -1332,9 +1332,14 @@ recoverSandbox mgr sid choice turnCount =
 a sandbox, ensure its instance runs, then wrap the command. It reads the
 record at each call, so a session whose record is written after its agent
 was built is covered.
+
+When the call is what started the instance (@start: first-call@, or an
+instance restored in the middle of a run), the restore line (§6.3) is
+taken and given to @notify@, which posts it as mail the model reads at the
+run's next receive point.
 -}
-hookFor :: SandboxManager -> IO Int -> SessionId -> SessionSandboxHook
-hookFor mgr turnCount sid =
+hookFor :: SandboxManager -> IO Int -> (Text -> IO ()) -> SessionId -> SessionSandboxHook
+hookFor mgr turnCount notify sid =
     SessionSandboxHook
         { sshActive = isJust <$> ownerOf mgr sid
         , sshStatus = fmap Aeson.toJSON <$> sandboxStatus mgr sid
@@ -1347,7 +1352,7 @@ hookFor mgr turnCount sid =
             ownerOf mgr sid >>= \case
                 Nothing -> pure (Left "this session has no sandbox")
                 Just (_, r) ->
-                    ensureRunning mgr sid >>= \case
+                    running >>= \case
                         Left e -> pure (Left (sandboxErrorText e))
                         Right inst -> case mgr.smHosts.shBackend inst.irHost of
                             Nothing -> pure (Left (sandboxErrorText (SandboxElsewhere inst.irHost)))
@@ -1356,6 +1361,15 @@ hookFor mgr turnCount sid =
                                     <$> SandboxFiles.readSandboxFile (b.sbExec inst) r.recSpec.specWorkdir mgr.smConfig.scFileMaxBytes path
         }
   where
+    -- The instance, started if need be; a restore line it left is passed on.
+    running :: IO (Either SandboxError InstanceRef)
+    running = do
+        res <- ensureRunning mgr sid
+        case res of
+            Right _ -> takeNotice mgr sid >>= traverse_ notify
+            Left _ -> pure ()
+        pure res
+
     withInstance :: ([(String, String)] -> FilePath -> [(String, String)] -> SandboxBackend -> InstanceRef -> Launch) -> IO (Either Text Launch)
     withInstance k =
         ownerOf mgr sid >>= \case
@@ -1364,7 +1378,7 @@ hookFor mgr turnCount sid =
                 hostEnv <- getEnvironment
                 let workdir = r.recSpec.specWorkdir
                     ctxVars = [("AGENT_SANDBOX", "1"), ("AGENT_SANDBOX_WORKDIR", workdir)]
-                ensureRunning mgr sid >>= \case
+                running >>= \case
                     Left e -> pure (Left (sandboxErrorText e))
                     Right inst -> case mgr.smHosts.shBackend inst.irHost of
                         Nothing -> pure (Left (sandboxErrorText (SandboxElsewhere inst.irHost)))

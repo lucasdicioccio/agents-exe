@@ -404,7 +404,7 @@ lifecycleTests =
             assertBool "the next run tries again" (isRight r2)
         , testCase "a hook fails closed and wraps the command" $ withManager defaultSandboxConfig $ \fb mgr -> do
             sid <- newSid
-            let hook = hookFor mgr (pure 0) sid
+            let hook = hookFor mgr (pure 0) (\_ -> pure ()) sid
             sshActive hook >>= (@?= False)
             _ <- createRecord mgr sid (defaultSandboxSpec "img") False
             sshActive hook >>= (@?= True)
@@ -414,8 +414,23 @@ lifecycleTests =
             atomically $ writeTVar fb.fbFailCreate True
             sid2 <- newSid
             _ <- createRecord mgr sid2 (defaultSandboxSpec "img") False
-            r <- sshWrap (hookFor mgr (pure 0) sid2) (Launch "/tools/t" [] [] Nothing)
+            r <- sshWrap (hookFor mgr (pure 0) (\_ -> pure ()) sid2) (Launch "/tools/t" [] [] Nothing)
             assertBool "refused" (isLeft r)
+        , testCase "first-call: the tool call that restores the instance passes the restore line on, once" $ withManager defaultSandboxConfig $ \_ mgr -> do
+            sid <- newSid
+            _ <- createRecord mgr sid (idleSpec IdleSnapshot){specStart = StartFirstCall} False
+            seen <- newIORef []
+            let hook = hookFor mgr (pure 0) (\l -> modifyIORef' seen (l :)) sid
+            Right _ <- sshWrap hook (Launch "/tools/t" [] [] Nothing)
+            readIORef seen >>= (@?= [])
+            armIdle mgr sid
+            idleAll mgr >>= (@?= [sid])
+            Right _ <- sshWrap hook (Launch "/tools/t" [] [] Nothing)
+            Right _ <- sshWrap hook (Launch "/tools/t" [] [] Nothing)
+            lines' <- readIORef seen
+            length lines' @?= 1
+            assertBool "restore line" (all ("restored from a filesystem snapshot taken after turn 3" `Text.isInfixOf`) lines')
+            takeNotice mgr sid >>= (@?= Nothing)
         , testCase "a share child uses its owner's instance" $ withManager defaultSandboxConfig $ \fb mgr -> do
             parent <- newSid
             child <- newSid
@@ -901,7 +916,7 @@ assertFailure' e = assertFailure e >> fail e
 sandboxCtx :: SandboxManager -> SessionId -> IO ToolExecutionContext
 sandboxCtx mgr sid = do
     let base = mkMinimalContext sid (ConversationId nil) (TurnId nil) (\_ _ -> fail "no portal")
-    pure base{ctxSessionSandbox = Just (hookFor mgr (pure 0) sid)}
+    pure base{ctxSessionSandbox = Just (hookFor mgr (pure 0) (\_ -> pure ()) sid)}
 
 writeTool :: FilePath -> String -> IO ()
 writeTool path content = do
@@ -940,7 +955,7 @@ waitFor seconds cond = go (seconds * 5)
 
 execIn :: SandboxManager -> SessionId -> [String] -> IO (ExitCode, String, String)
 execIn mgr sid argv =
-    sshExec (hookFor mgr (pure 0) sid) (ExecRequest argv [] Nothing Nothing False) >>= \case
+    sshExec (hookFor mgr (pure 0) (\_ -> pure ()) sid) (ExecRequest argv [] Nothing Nothing False) >>= \case
         Left e -> assertFailure (Text.unpack e) >> pure (ExitFailure 1, "", "")
         Right l -> readCreateProcessWithExitCode (proc (launchCommand l) (launchArgs l)) ""
 
@@ -990,7 +1005,7 @@ podmanTests =
             stateOf mgr sid >>= (@?= Just SbStopped)
             -- no file sandbox on the host: only the session sandbox can serve it
             box <- ShowFileTests.showFileToolbox [Base.SystemToolShowFile] Nothing Nothing
-            let hook = hookFor mgr (pure 0) sid
+            let hook = hookFor mgr (pure 0) (\_ -> pure ()) sid
             SystemTools.executeShowFile box (Just hook) "out/t.csv" (Just "the table") >>= \case
                 Right p -> do
                     (p.presentedMedia.mediaMimeType, p.presentedMedia.mediaFilename, p.presentedSize) @?= ("text/csv", Just "t.csv", 8)
@@ -1013,7 +1028,7 @@ podmanTests =
         , testCase "secrets go through exec, never create; tool variables reach the process" $ withPodman $ \mgr _ -> do
             sid <- newSid
             _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
-            Right l <- sshWrap (hookFor mgr (pure 0) sid) (Launch "sh" ["-c", "echo $MY_SECRET $AGENT_SANDBOX"] [("MY_SECRET", "s3cr3t")] Nothing)
+            Right l <- sshWrap (hookFor mgr (pure 0) (\_ -> pure ()) sid) (Launch "sh" ["-c", "echo $MY_SECRET $AGENT_SANDBOX"] [("MY_SECRET", "s3cr3t")] Nothing)
             (_, out, _) <- readCreateProcessWithExitCode (proc (launchCommand l) (launchArgs l)) ""
             out @?= "s3cr3t 1\n"
             Just r <- recordOf mgr sid
@@ -1097,7 +1112,7 @@ podmanTests =
         , testCase "the file interface and the developer toolbox work inside the instance" $ withPodman $ \mgr _ -> do
             sid <- newSid
             _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
-            let fs = sandboxFs (hookExecRunner (hookFor mgr (pure 0) sid))
+            let fs = sandboxFs (hookExecRunner (hookFor mgr (pure 0) (\_ -> pure ()) sid))
             void (execIn mgr sid ["mkdir", "-p", "/work/laws"])
             toolFsLaws fs "/work/laws"
             void (execIn mgr sid ["rm", "-rf", "/work/laws"])
@@ -1157,7 +1172,7 @@ podmanTests =
         , testCase "a cancelled exec stops the process inside, and its children" $ withPodman $ \mgr _ -> do
             sid <- newSid
             _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
-            Right l <- sshExec (hookFor mgr (pure 0) sid) (ExecRequest ["sh", "-c", "sleep 300 & sleep 301"] [] Nothing Nothing True)
+            Right l <- sshExec (hookFor mgr (pure 0) (\_ -> pure ()) sid) (ExecRequest ["sh", "-c", "sleep 300 & sleep 301"] [] Nothing Nothing True)
             (_, _, _, ph) <- createProcess (proc l.launchCommand l.launchArgs){env = Just l.launchEnv, create_group = True, std_in = CreatePipe}
             let inside = (\(_, o, _) -> o) <$> execIn mgr sid ["sh", "-c", "cat /proc/[0-9]*/cmdline | tr '\\0' ' '"]
                 sleeping = ("sleep 30" `isInfixOf`) <$> inside

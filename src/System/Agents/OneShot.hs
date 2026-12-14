@@ -194,13 +194,29 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
     -- @todos/session-sandbox.md@ §10: the root session's sandbox. Its file
     -- carries the records, so it is written here rather than by the agent.
     latest <- newIORef session0
+    spawnEnv <- newSpawnEnv store tracer loadedApiKeys
     notice <- maybe (pure Nothing) (\mgr -> runSandboxBefore mgr sid node) config.runSandbox
     let sandboxFile = (,) <$> config.runSandbox <*> config.extraSavePath
         agentPath = maybe config.extraSavePath (const Nothing) sandboxFile
         track progress = do
             for_ (progressSession progress) (writeIORef latest)
             for_ sandboxFile $ \(mgr, path) -> for_ (progressSession progress) (writeSessionWithSandbox mgr.smStore path)
-        hook = (\mgr -> Sandbox.hookFor mgr (length . (.turns) <$> readIORef latest) sid) <$> config.runSandbox
+        -- §6.3: a restore line from an instance a tool call started
+        -- (@start: first-call@) is mail the model reads after that call.
+        sandboxMail line =
+            spawnEnv.seRouter.mrLookup sid >>= \case
+                Nothing -> pure ()
+                Just (_, mb) ->
+                    void $
+                        mb.mbSend
+                            Outgoing
+                                { outId = Nothing
+                                , outFrom = FromSystem "sandbox"
+                                , outPriority = Normal
+                                , outHops = 0
+                                , outBody = AgentMessage line Nothing False
+                                }
+        hook = (\mgr -> Sandbox.hookFor mgr (length . (.turns) <$> readIORef latest) sandboxMail sid) <$> config.runSandbox
         build node' = do
             built <- nodeToAgentWithThinking store agentPath config.thinkingOutput config.mediaAttachments convId tracer loadedApiKeys node'
             pure (agentWithSessionProgress track built){ctxSessionSandbox = hook}
@@ -212,7 +228,6 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
     -- as threads with their own in-memory mailbox, tracked here so they can
     -- be cancelled together with the root, the same way background calls
     -- already are via 'withEngineShutdown' inside 'runUntilBlocked'.
-    spawnEnv <- newSpawnEnv store tracer loadedApiKeys
     let query' = maybe query (\line -> line <> "\n\n" <> query) notice
     agentWithQuery <-
         agentSetQuery (UserQuery query' []) $

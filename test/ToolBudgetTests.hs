@@ -621,13 +621,13 @@ podmanReportTest = do
                 _ <- createRecord mgr sid (defaultSandboxSpec (Text.pack image)){specMounts = [SandboxMount dir dir False]} False
                 let t = dir </> "t"
                 writeTool t (reportingTool "")
-                (out, rep, _) <- runReporting defaultToolRuntimeConfig ctx0{ctxSessionSandbox = Just (hookFor mgr (pure 0) sid)} t
+                (out, rep, _) <- runReporting defaultToolRuntimeConfig ctx0{ctxSessionSandbox = Just (hookFor mgr (pure 0) (\_ -> pure ()) sid)} t
                 either assertFailure (const (pure ())) out
                 rep @?= Map.fromList [("usd", 0.25), ("pages", 3)]
                 -- the directory is gone from the instance, and was never on the host
                 case out of
                     Right path -> do
-                        Right l <- (hookFor mgr (pure 0) sid).sshExec (ExecRequest ["test", "-e", Text.unpack path] [] Nothing Nothing False)
+                        Right l <- (hookFor mgr (pure 0) (\_ -> pure ()) sid).sshExec (ExecRequest ["test", "-e", Text.unpack path] [] Nothing Nothing False)
                         (c, _, _) <- readCreateProcessWithExitCode (proc l.launchCommand l.launchArgs) ""
                         c @?= ExitFailure 1
                     Left _ -> pure ()

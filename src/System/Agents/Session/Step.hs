@@ -88,17 +88,24 @@ runStepMSync convId agent sess =
                 (uQuery0, blockForLate) <- askUserQuery ctx agent0' missing sess0
                 (sessLate0, lateBefore) <- collectLateResultsBefore ctx agent0'.ctxMailbox agent0'.ctxAsyncYieldStrategy blockForLate missing.missingToolCalls sess0
                 let shouldBlockForMail = blockForLate && null lateBefore && null missing.missingToolCalls
-                (sessMail0, mailEnvelopes) <- receiveMailForTurn agent0' shouldBlockForMail sessLate0
-                let mMailBlock = mailQuery mailEnvelopes
+                (sessMail0, mailBefore) <- receiveMailForTurn agent0' shouldBlockForMail sessLate0
                 -- Execute tool calls with optional OS entity tracking
                 tracked <- traverse (mkReadyTrackedCall ctx agent0') missing.missingToolCalls
                 trackedWithEntities <- ensureTrackedCallEntities ctx tracked
                 resultsWithTracked <- traverse (executeTrackedCallWithEntity agent0' ctx) trackedWithEntities
                 let toolResponses0 = map fst resultsWithTracked
+                -- Mail that arrived while the calls ran (a sandbox's restore
+                -- line, say) is read with their results, not a turn later.
+                (sessMail1, mailDuring) <-
+                    if null missing.missingToolCalls
+                        then pure (sessMail0, [])
+                        else receiveMailAfterCalls agent0' sessMail0
+                let mailEnvelopes = mailBefore ++ mailDuring
+                    mMailBlock = mailQuery mailEnvelopes
                 -- Late results are collected once this round's calls ran, so a
                 -- result the model just read with get-tool-call-status is
                 -- known to be read (see 'collectLateResultsBefore').
-                (sessMail, lateAfter) <- collectLateResults ctx agent0'.ctxAsyncYieldStrategy False sessMail0
+                (sessMail, lateAfter) <- collectLateResults ctx agent0'.ctxAsyncYieldStrategy False sessMail1
                 let uQueryBase = mergeUserQueries uQuery0 (lateResultsQuery (lateBefore ++ lateAfter))
                 -- Design §5 "What the LLM sees" (@todos/os-as-standalone-
                 -- server.md@): a provider that rejects a user message right
@@ -348,17 +355,20 @@ executeTrackedCalls ctx agent sess replaceHead sPrompt sTools uQuery mailEnvelop
             trackedWithEntities
     let processedOrdered = map (applyAttachOutcome attachOutcome) processedPolled
 
-    -- An interrupt detaches every attached call at once and is folded into
-    -- this same turn (R1's mail-rendering, reused rather than duplicated),
-    -- so the LLM sees both the placeholders and why they appeared ("^Z then
-    -- talk"). A non-interrupt outcome (a deadline, or the yield strategy)
-    -- leaves mail for the next ordinary receive point.
-    (sessMailed, uQueryMailed, mailEnvelopes') <-
-        if attachOutcome.awoInterrupted
-            then do
-                (sessMail, moreMail) <- receiveMailForTurn agent False sess
-                pure (sessMail, mergeUserQueries uQuery (mailQuery moreMail), mailEnvelopes ++ moreMail)
-            else pure (sess, uQuery, mailEnvelopes)
+    -- Mail that arrived while this round's calls ran is folded into this
+    -- same turn (R1's mail-rendering, reused rather than duplicated): an
+    -- interrupt, so the LLM sees both the placeholders and why they appeared
+    -- ("^Z then talk"), and any other mail, such as the restore line of a
+    -- sandbox one of the calls started (@start: first-call@), so the LLM
+    -- reads it with the results it concerns rather than at the next user
+    -- message.
+    (sessMailed, uQueryMailed, mailEnvelopes') <- do
+        (sessMail, moreMail) <-
+            if attachOutcome.awoInterrupted
+                then receiveMailForTurn agent False sess
+                else receiveMailAfterCalls agent sess
+        -- rendered once, with the rest of the round's mail, below
+        pure (sessMail, uQuery, mailEnvelopes ++ moreMail)
 
     -- Background calls from earlier turns that finished by now are delivered
     -- with this turn. Collected after this round's calls ran, so a result the
@@ -1143,6 +1153,25 @@ mergeUserQueries Nothing q = q
 mergeUserQueries q Nothing = q
 mergeUserQueries (Just (UserQuery t1 m1)) (Just (UserQuery t2 m2)) =
     Just $ UserQuery (t1 <> "\n\n" <> t2) (m1 <> m2)
+
+{- | The read once a round's tool calls ran: the mail that arrived while they
+ran, folded into the round's turn (a sandbox's restore line, an interrupt).
+When control mail is among it (a tail call the round asked for, say), nothing
+is read, and it all waits for the next receive point, where the loop acts on
+the control mail as before.
+-}
+receiveMailAfterCalls :: Agent r -> Session -> IO (Session, [Envelope])
+receiveMailAfterCalls agent sess = case agent.ctxMailbox of
+    Nothing -> pure (sess, [])
+    Just mb -> do
+        unread <- atomically (mbUnread mb sess.mailCursor)
+        let isControl :: Envelope -> Bool
+            isControl e = case e.envBody of
+                Control _ -> True
+                _ -> False
+        if any isControl unread
+            then pure (sess, [])
+            else receiveMailForTurn agent False sess
 
 {- | Receive points R1 and R2 (@todos/session-mailbox.md@ §2).
 
