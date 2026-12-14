@@ -14,8 +14,6 @@ module System.Agents.Tools.DeveloperToolbox.Directory (
     checkSandboxPath,
 ) where
 
-import qualified Data.Aeson as Aeson
-import Data.List (sortOn)
 import Data.Text (Text)
 import qualified Data.Text as Text
 
@@ -25,64 +23,60 @@ import System.Agents.FileSandbox.Predicate (PathPredicate (AlwaysDeny))
 import System.Agents.Tools.ToolFs (ToolFs (..), fsValidateRead)
 import System.Agents.Tools.DeveloperToolbox.Types
 import System.Agents.Tools.DirectoryListing (
-    FileEntry (..),
     FileFilter (NameFilter),
     ListDirectoryOp (..),
+    ListingArgs (..),
+    mkListingResult,
  )
 
--- | List directory contents with optional filtering and recursive traversal.
+{- | List directory contents with optional filtering and recursive traversal,
+sorted by path and capped (see 'mkListingResult').
+-}
 executeListDirectory ::
     Toolbox ->
-    FilePath ->
-    Bool ->
-    Bool ->
-    [Text] ->
+    ListingArgs ->
     IO (Either DeveloperToolError DirectoryListingResult)
-executeListDirectory toolbox path doRecurse doHidden namePatterns = do
+executeListDirectory toolbox args = listWith True toolbox args
+
+{- | Recursively traverse a directory tree: list-directory with
+@recursive=true@ and no name filter, capped the same way.
+-}
+executeTraverseDirectory ::
+    Toolbox ->
+    ListingArgs ->
+    IO (Either DeveloperToolError DirectoryListingResult)
+executeTraverseDirectory toolbox args =
+    listWith
+        False
+        toolbox
+        args
+            { listingArgRecursive = True
+            , listingArgIncludeHidden = False
+            , listingArgNamePatterns = []
+            }
+
+listWith ::
+    Bool ->
+    Toolbox ->
+    ListingArgs ->
+    IO (Either DeveloperToolError DirectoryListingResult)
+listWith canListOneLevel toolbox args = do
+    let path = listingArgPath args
     access <- checkSandboxPath toolbox path
     case access of
-      Left refusal -> pure $ Left $ DirectoryScopeError refusal
-      Right () -> do
+        Left refusal -> pure $ Left $ DirectoryScopeError refusal
+        Right () -> do
             let op =
                     ListDirectoryOp
                         { targetPath = path
-                        , filters = map NameFilter namePatterns
-                        , recursive = doRecurse
-                        , includeHidden = doHidden
+                        , filters = map NameFilter (listingArgNamePatterns args)
+                        , recursive = listingArgRecursive args
+                        , includeHidden = listingArgIncludeHidden args
                         }
             result <- (toolboxFs toolbox).fsListTree op
-            case result of
-                Left err ->
-                    pure $ Left $ DirectoryScopeError $ Text.pack $ show err
-                Right entries ->
-                    pure $ Right $ DirectoryListingResult
-                        { listingPath = path
-                        , listingEntries = map Aeson.toJSON (sortOn fileEntryPath entries)
-                        , listingEntryCount = length entries
-                        , listingRecursive = doRecurse
-                        }
-
--- | Recursively traverse a directory tree.
-executeTraverseDirectory ::
-    Toolbox ->
-    FilePath ->
-    IO (Either DeveloperToolError DirectoryListingResult)
-executeTraverseDirectory toolbox path = do
-    access <- checkSandboxPath toolbox path
-    case access of
-      Left refusal -> pure $ Left $ DirectoryScopeError refusal
-      Right () -> do
-            result <- (toolboxFs toolbox).fsListTree (ListDirectoryOp path [] True False)
-            case result of
-                Left err ->
-                    pure $ Left $ DirectoryScopeError $ Text.pack $ show err
-                Right entries ->
-                    pure $ Right $ DirectoryListingResult
-                        { listingPath = path
-                        , listingEntries = map Aeson.toJSON (sortOn fileEntryPath entries)
-                        , listingEntryCount = length entries
-                        , listingRecursive = True
-                        }
+            pure $ case result of
+                Left err -> Left $ DirectoryScopeError $ Text.pack $ show err
+                Right entries -> Right $ mkListingResult canListOneLevel args entries
 
 {- | Validate a path against the toolbox's file sandbox, if configured.
 

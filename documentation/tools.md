@@ -1018,7 +1018,8 @@ sent to the model as an image; an SVG, text or anything else never is.
 
 ### List-Directory Capability
 
-The `list-directory` capability lists directory contents with metadata:
+The `list-directory` capability lists directory contents, one compact line per
+entry, capped:
 
 ```json
 // Input:
@@ -1033,12 +1034,11 @@ The `list-directory` capability lists directory contents with metadata:
 // Output:
 {
   "path": "./src",
-  "entries": [
-    {"path": "./src/Main.hs", "type": "file", "size": null, "modifiedTime": "2024-01-15T10:30:00Z", "permissions": "-rw-r--r--"},
-    {"path": "./src/Utils/Text.hs", "type": "file", "size": null, "modifiedTime": "2024-01-14T08:00:00Z", "permissions": "-rw-r--r--"}
-  ],
+  "recursive": true,
   "entryCount": 2,
-  "recursive": true
+  "shown": 2,
+  "truncated": false,
+  "listing": "./src/Main.hs\t2310\n./src/Utils/Text.hs\t845"
 }
 ```
 
@@ -1047,8 +1047,30 @@ All parameters are optional. `path` defaults to `.` (the working directory).
 name, not its path (`["*.md"]`, `["*Test*"]`); a single string is taken as a
 one-pattern list. With `recursive: true` the listing still descends into
 directories whose names do not match, so `name_patterns` finds files by name
-in a whole tree. `recursive` and `include_hidden` also accept `"true"` and
-`"false"`. Entries are sorted by path.
+in a whole tree. `recursive`, `include_hidden` and `details` also accept
+`"true"` and `"false"`. Entries are sorted by path.
+
+**Output.** `listing` has one line per entry: a directory is its path with a
+trailing `/`, a file its path, a tab and its size in bytes (a symlink or a
+special file: a tab and `symlink` / `other`). With `details: true` the result
+carries `entries` instead, one object per entry
+(`{"path", "type", "size", "modifiedTime", "permissions"}`), about four times
+larger.
+
+**Cap.** A listing returns at most `max_entries` entries (default 200, at most
+1000; a numeric string is accepted), and at most 24 KB of rendered entries
+whatever `max_entries` says, so it stays under the 32 KB a tool result is cut
+to in an LLM request (`toolResultMaxBytes`). `entryCount` is the number of
+entries that matched, `shown` the number returned. When some were left out,
+`truncated` is `true` and `hint` says how to narrow the call, naming the
+subdirectories that hold the most entries, e.g.
+`Most entries are under: dist-newstyle/ (52341), src/ (812).` A recursive
+listing of a checkout used to return every entry of `dist-newstyle/` or
+`node_modules/` as a 170-byte object each.
+
+The developer toolbox's `list-directory` and `traverse-directory` take the same
+`max_entries` and `details` and return the same shape; `traverse-directory` is
+`list-directory` with `recursive: true` (it takes no `name_patterns`).
 
 ### Execute-Command Capability
 
@@ -1312,8 +1334,8 @@ The Developer Toolbox provides utilities for writing and validating agents and t
 | `write-file-range` | Replaces line ranges with multi-turn session support |
 | `patch-file` | Applies a unified diff patch to a file with rich error context |
 | `search-files` | Finds the lines matching a pattern in a file or directory tree, with their line numbers (capped) |
-| `list-directory` | Lists a directory (optionally recursive, filtered by file-name globs), entries sorted by path |
-| `traverse-directory` | Lists every entry of a directory tree; prefer `list-directory` with `recursive` and `name_patterns`, or `search-files` |
+| `list-directory` | Lists a directory (optionally recursive, filtered by file-name globs), one compact line per entry sorted by path, capped at `max_entries` (default 200); `details: true` for full metadata. See List-Directory Capability |
+| `traverse-directory` | Lists a directory tree, capped like `list-directory`; prefer `list-directory` with `recursive` and `name_patterns`, or `search-files` |
 
 ### Configuration
 

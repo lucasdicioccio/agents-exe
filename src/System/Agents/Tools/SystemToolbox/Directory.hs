@@ -9,12 +9,12 @@ module System.Agents.Tools.SystemToolbox.Directory (
 
 import Control.Exception (SomeException, try)
 import qualified Data.Aeson as Aeson
-import Data.List (sortOn)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Prod.Tracer (Tracer (..), runTracer)
 import System.Directory (
     doesDirectoryExist,
+    getFileSize,
     getModificationTime,
     getPermissions,
     listDirectory,
@@ -31,7 +31,7 @@ import System.Agents.Tools.DirectoryListing (
     formatFilePermissions,
     isHiddenFile,
  )
-import System.Agents.Tools.DirectoryListing (ListDirectoryOp (..))
+import System.Agents.Tools.DirectoryListing (ListDirectoryOp (..), ListingArgs (..), mkListingResult)
 import System.Agents.Tools.SystemToolbox.Types (
     QueryError (..),
     Toolbox (..),
@@ -48,12 +48,10 @@ read-file-range. Relative paths are supported.
 executeListDirectory ::
     Tracer IO Trace ->
     Toolbox ->
-    FilePath ->
-    Bool ->
-    Bool ->
-    [Text] ->
+    ListingArgs ->
     IO (Either QueryError Aeson.Value)
-executeListDirectory tracer toolbox path doRecurse doHidden namePatterns = do
+executeListDirectory tracer toolbox args = do
+    let path = listingArgPath args
     runTracer tracer $ SystemInfoRequestedTrace "list-directory"
     if SystemToolListDirectory `notElem` toolbox.toolboxCapabilities
         then pure $ Left $ CapabilityNotEnabledError "list-directory"
@@ -65,32 +63,33 @@ executeListDirectory tracer toolbox path doRecurse doHidden namePatterns = do
                         AccessDenied err ->
                             pure $ Left $ SystemInfoError $ "Access denied: " <> Text.pack (show err)
                         AccessGranted ->
-                            proceedWithListing path doRecurse doHidden namePatterns
+                            proceedWithListing args
                 Nothing ->
-                    proceedWithListing path doRecurse doHidden namePatterns
+                    proceedWithListing args
 
-proceedWithListing ::
-    FilePath ->
-    Bool ->
-    Bool ->
-    [Text] ->
-    IO (Either QueryError Aeson.Value)
-proceedWithListing path doRecurse doHidden namePatterns = do
+{- | List, then sort by path and cap like the developer toolbox's
+list-directory (compact lines by default, metadata objects with
+@details=true@).
+-}
+proceedWithListing :: ListingArgs -> IO (Either QueryError Aeson.Value)
+proceedWithListing args = do
+    let path = listingArgPath args
     isDir <- doesDirectoryExist path
     if not isDir
         then pure $ Left $ SystemInfoError $ "Not a directory: " <> Text.pack path
         else do
-            result <- try $ collectEntries path doRecurse doHidden namePatterns
+            result <-
+                try $
+                    collectEntries
+                        path
+                        (listingArgRecursive args)
+                        (listingArgIncludeHidden args)
+                        (listingArgNamePatterns args)
             case result of
                 Left (e :: SomeException) ->
                     pure $ Left $ SystemInfoError $ Text.pack $ show e
                 Right entries ->
-                    pure $ Right $ Aeson.object
-                        [ "path" Aeson..= path
-                        , "entries" Aeson..= map Aeson.toJSON (sortOn fileEntryPath entries)
-                        , "entryCount" Aeson..= length entries
-                        , "recursive" Aeson..= doRecurse
-                        ]
+                    pure $ Right $ Aeson.toJSON $ mkListingResult True args entries
 
 collectEntries ::
     FilePath ->
@@ -120,10 +119,14 @@ processEntry op doRecurse entryPath = do
     mtime <- getModificationTime entryPath
     perms <- getPermissions entryPath
     let ftype = if isDir then Directory else File
+    size <-
+        if isDir
+            then pure Nothing
+            else either (\(_ :: SomeException) -> Nothing) Just <$> try (getFileSize entryPath)
     let entry = FileEntry
             { fileEntryPath = entryPath
             , fileEntryType = ftype
-            , fileEntrySize = Nothing
+            , fileEntrySize = size
             , fileEntryModifiedTime = mtime
             , fileEntryPermissions = formatFilePermissions perms ftype
             }

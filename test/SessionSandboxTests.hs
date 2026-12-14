@@ -61,7 +61,7 @@ import System.FilePath (takeFileName)
 import System.Agents.Base (DeveloperToolCapability (..), DeveloperToolboxDescription (..), FileSandboxConfig (..), FileSandboxSpec (..))
 import System.Agents.FileSandbox.Predicate (PathPredicate (..))
 import qualified System.Agents.Tools.DeveloperToolbox as Dev
-import System.Agents.Tools.DirectoryListing (FileEntry (..), ListDirectoryOp (..))
+import System.Agents.Tools.DirectoryListing (FileEntry (..), ListDirectoryOp (..), defaultListingArgs)
 import System.Agents.Tools.ToolFs
 import qualified System.Agents.Base as Base
 import System.Agents.AgentTree.ToolLoader (loadMcpServers)
@@ -802,7 +802,7 @@ devToolboxOn fs root = do
     Dev.executeSearchFiles nullTracer box root "TWO" Dev.defaultSearchOptions >>= \case
         Right r -> Dev.searchTotalMatches r @?= 1
         Left e -> assertFailure (show e)
-    Dev.executeListDirectory box root False False [] >>= \case
+    Dev.executeListDirectory box (defaultListingArgs root) >>= \case
         Right r -> Dev.listingEntryCount r @?= 1
         Left e -> assertFailure (show e)
     -- the file sandbox reads paths of this filesystem

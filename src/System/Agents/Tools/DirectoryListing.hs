@@ -76,6 +76,15 @@ module System.Agents.Tools.DirectoryListing (
     -- * Tool Arguments
     ListingArgs (..),
     parseListingArgs,
+    defaultListingArgs,
+    defaultListingMaxEntries,
+    maxListingMaxEntries,
+    listingMaxBytes,
+
+    -- * Tool Results
+    DirectoryListingResult (..),
+    mkListingResult,
+    compactEntryLine,
 
     -- * Filtering Functions
     applyFilters,
@@ -94,15 +103,22 @@ import Data.Aeson (ToJSON (..), object, (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as AesonKey
 import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.ByteString.Lazy as LByteString
 import Data.Foldable (toList)
+import Data.List (sortOn)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
+import Data.Ord (Down (..))
+import qualified Data.Scientific as Scientific
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEncoding
 import Data.Time (UTCTime)
 import GHC.Generics (Generic)
 import qualified System.Directory as Directory
 import System.Directory hiding (isSymbolicLink, listDirectory)
-import System.FilePath (takeFileName, (</>))
+import System.FilePath (makeRelative, splitDirectories, takeFileName, (</>))
+import Text.Read (readMaybe)
 import System.FilePath.Glob (compile, match)
 import System.Posix.Files (
     FileStatus,
@@ -546,18 +562,56 @@ data ListingArgs = ListingArgs
     , listingArgRecursive :: !Bool
     , listingArgIncludeHidden :: !Bool
     , listingArgNamePatterns :: ![Text]
+    , listingArgMaxEntries :: !Int
+    -- ^ Entries returned at most (1 to 'maxListingMaxEntries')
+    , listingArgDetails :: !Bool
+    -- ^ Full metadata per entry (JSON objects) instead of one compact line
     }
     deriving (Show, Eq)
 
+{- | A call that names only a path: one level, no hidden files, no name
+filter, compact output, 'defaultListingMaxEntries'.
+-}
+defaultListingArgs :: FilePath -> ListingArgs
+defaultListingArgs p =
+    ListingArgs
+        { listingArgPath = p
+        , listingArgRecursive = False
+        , listingArgIncludeHidden = False
+        , listingArgNamePatterns = []
+        , listingArgMaxEntries = defaultListingMaxEntries
+        , listingArgDetails = False
+        }
+
+{- | Entries a listing returns when the call does not say: enough to see a
+directory or a narrowed tree, far less than a whole repository (a recursive
+listing of a checkout with @dist-newstyle@ or @node_modules@ runs to tens of
+thousands of entries).
+-}
+defaultListingMaxEntries :: Int
+defaultListingMaxEntries = 200
+
+-- | The most entries a call may ask for with @max_entries@.
+maxListingMaxEntries :: Int
+maxListingMaxEntries = 1000
+
+{- | The rendered entries of one listing stay within this many bytes (UTF-8,
+a newline each), whatever @max_entries@ says: under the 32 KB a tool result
+is cut to in an LLM request, so the cut never drops the middle of a listing.
+-}
+listingMaxBytes :: Int
+listingMaxBytes = 24 * 1024
+
 {- | Read a list-directory call's arguments: the optional @path@ (default
-@"."@, the working directory), @recursive@, @include_hidden@ and
-@name_patterns@.
+@"."@, the working directory), @recursive@, @include_hidden@,
+@name_patterns@, @max_entries@ (default 'defaultListingMaxEntries', at most
+'maxListingMaxEntries') and @details@.
 
 Lenient on shape, the way a model writes them: booleans may be the strings
-@"true"@ / @"false"@, and @name_patterns@ may be one bare string instead of
-an array. Before, both were silently dropped, so @name_patterns: "*.hs"@
-listed every file and @recursive: "true"@ listed one level. A @path@ that is
-not a string is refused.
+@"true"@ / @"false"@, @max_entries@ a numeric string, and @name_patterns@ one
+bare string instead of an array. Before, both were silently dropped, so
+@name_patterns: "*.hs"@ listed every file and @recursive: "true"@ listed one
+level. A @path@ that is not a string is refused.
 -}
 parseListingArgs :: Aeson.Object -> Either Text ListingArgs
 parseListingArgs params =
@@ -570,11 +624,12 @@ parseListingArgs params =
         Just _ -> Left "'path' must be a string: the directory to list, e.g. path='src' ('.' for the current directory)."
   where
     args p =
-        ListingArgs
-            { listingArgPath = p
-            , listingArgRecursive = flag "recursive"
+        (defaultListingArgs p)
+            { listingArgRecursive = flag "recursive"
             , listingArgIncludeHidden = flag "include_hidden"
             , listingArgNamePatterns = patterns
+            , listingArgMaxEntries = maxEntries
+            , listingArgDetails = flag "details"
             }
     look k = KeyMap.lookup (AesonKey.fromText k) params
     flag k = case look k of
@@ -585,6 +640,144 @@ parseListingArgs params =
         Just (Aeson.Array arr) -> [t | Aeson.String t <- toList arr, not (Text.null t)]
         Just (Aeson.String t) | not (Text.null t) -> [t]
         _ -> []
+    maxEntries =
+        let requested = case look "max_entries" of
+                Just (Aeson.Number n) -> Scientific.toBoundedInteger n
+                Just (Aeson.String t) -> readMaybe (Text.unpack (Text.strip t))
+                _ -> Nothing
+         in case requested of
+                Just n | n >= 1 -> min maxListingMaxEntries n
+                _ -> defaultListingMaxEntries
+
+-------------------------------------------------------------------------------
+-- Tool Results
+-------------------------------------------------------------------------------
+
+{- | What list-directory and traverse-directory return: the entries sorted by
+path, capped at the call's @max_entries@ and at 'listingMaxBytes'.
+
+As JSON: @path@, @recursive@, @entryCount@ (every entry that matched),
+@shown@ and @truncated@, then either @listing@ (the default: one compact
+line per entry, see 'compactEntryLine') or @entries@ (with @details=true@:
+one object per entry with type, size, modification time and permissions).
+A truncated listing carries a @hint@ naming the busiest subdirectories and
+how to narrow the call.
+-}
+data DirectoryListingResult = DirectoryListingResult
+    { listingPath :: FilePath
+    -- ^ The directory listed, as given
+    , listingEntries :: [FileEntry]
+    -- ^ The entries shown, sorted by path
+    , listingEntryCount :: Int
+    -- ^ Entries that matched, before the cap
+    , listingRecursive :: Bool
+    , listingDetails :: Bool
+    -- ^ Render full metadata objects instead of compact lines
+    , listingHint :: Maybe Text
+    -- ^ How to narrow the call, when the cap left entries out
+    }
+    deriving (Show)
+
+instance ToJSON DirectoryListingResult where
+    toJSON r =
+        object $
+            [ "path" .= listingPath r
+            , "recursive" .= listingRecursive r
+            , "entryCount" .= listingEntryCount r
+            , "shown" .= length (listingEntries r)
+            , "truncated" .= (length (listingEntries r) < listingEntryCount r)
+            ]
+                ++ ( if listingDetails r
+                        then ["entries" .= listingEntries r]
+                        else ["listing" .= Text.intercalate "\n" (map compactEntryLine (listingEntries r))]
+                   )
+                ++ ["hint" .= h | Just h <- [listingHint r]]
+
+{- | One entry as a compact line: a directory is its path with a trailing
+@/@, a file its path, a tab and its size in bytes; a symlink or other
+special file its path, a tab and @symlink@ / @other@.
+
+>>> compactEntryLine (FileEntry "src/Main.hs" File (Just 1234) t "-rw-r--r--")
+"src/Main.hs\t1234"
+-}
+compactEntryLine :: FileEntry -> Text
+compactEntryLine e =
+    let p = Text.pack (fileEntryPath e)
+     in case fileEntryType e of
+            Directory -> if "/" `Text.isSuffixOf` p then p else p <> "/"
+            File -> maybe p (\n -> p <> "\t" <> Text.pack (show n)) (fileEntrySize e)
+            Symlink -> p <> "\tsymlink"
+            Other -> p <> "\tother"
+
+{- | Sort a listing's entries by path and keep what fits: at most
+@max_entries@ of them and 'listingMaxBytes' of rendered output. The first
+argument says whether the call can list one level instead (list-directory
+can; traverse-directory always recurses), for the hint.
+-}
+mkListingResult :: Bool -> ListingArgs -> [FileEntry] -> DirectoryListingResult
+mkListingResult canListOneLevel args allEntries =
+    DirectoryListingResult
+        { listingPath = listingArgPath args
+        , listingEntries = shown
+        , listingEntryCount = total
+        , listingRecursive = listingArgRecursive args
+        , listingDetails = listingArgDetails args
+        , listingHint = if length shown < total then Just hint else Nothing
+        }
+  where
+    sorted = sortOn fileEntryPath allEntries
+    total = length sorted
+    shown = takeWithinBytes listingMaxBytes (take (listingArgMaxEntries args) sorted)
+    entryBytes e
+        | listingArgDetails args = fromIntegral (LByteString.length (Aeson.encode e)) + 1
+        | otherwise = textBytes (compactEntryLine e) + 1
+    takeWithinBytes budget = go 0
+      where
+        go _ [] = []
+        go used (e : es)
+            | used + entryBytes e > budget = []
+            | otherwise = e : go (used + entryBytes e) es
+    tshow :: Int -> Text
+    tshow = Text.pack . show
+    -- The subdirectories (one level under the listed path) holding the most
+    -- entries: where a recursive listing went, so the model can narrow.
+    busiest =
+        take 5 $
+            sortOn (\(d, n) -> (Down n, d)) $
+                Map.toList $
+                    Map.fromListWith (+) $
+                        [ (d, 1 :: Int)
+                        | e <- sorted
+                        , d : _ : _ <- [splitDirectories (makeRelative (listingArgPath args) (fileEntryPath e))]
+                        ]
+    busiestText
+        | listingArgRecursive args && not (null busiest) =
+            " Most entries are under: "
+                <> Text.intercalate ", " [Text.pack d <> "/ (" <> tshow n <> ")" | (d, n) <- busiest]
+                <> "."
+        | otherwise = ""
+    hint =
+        "showing the first "
+            <> tshow (length shown)
+            <> " of "
+            <> tshow total
+            <> " entries (sorted by path; capped at "
+            <> tshow (listingArgMaxEntries args)
+            <> " entries / "
+            <> tshow listingMaxBytes
+            <> " bytes)."
+            <> busiestText
+            <> " Narrow 'path' to the directory you mean"
+            <> (if canListOneLevel then ", filter by file name with name_patterns (e.g. [\"*.hs\"])" else "")
+            <> (if canListOneLevel && listingArgRecursive args then ", or list one level (recursive=false)" else "")
+            <> ( if listingArgMaxEntries args < maxListingMaxEntries && length shown == listingArgMaxEntries args
+                    then "; or raise max_entries (at most " <> tshow maxListingMaxEntries <> ")"
+                    else ""
+               )
+            <> "."
+
+textBytes :: Text -> Int
+textBytes = fromIntegral . LByteString.length . LByteString.fromStrict . TextEncoding.encodeUtf8
 
 -------------------------------------------------------------------------------
 -- Filtering Functions

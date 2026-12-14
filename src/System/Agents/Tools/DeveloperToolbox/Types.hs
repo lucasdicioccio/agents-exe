@@ -72,6 +72,7 @@ import System.Agents.Base (
     PostgRESTToolboxDescription,
  )
 import System.Agents.FileSandbox (FileSandbox)
+import System.Agents.Tools.DirectoryListing (DirectoryListingResult (..))
 import System.Agents.Tools.ToolFs (ToolFs)
 import System.Agents.Tools.Skills.Types (SkillName, SkillSource)
 
@@ -653,25 +654,6 @@ data Hunk = Hunk
     -- ^ Ordered context/change segments making up the hunk body
     }
     deriving (Show, Eq)
-
--- | Result of a directory listing or traversal operation.
-data DirectoryListingResult = DirectoryListingResult
-    { listingPath :: FilePath
-    , listingEntries :: [Aeson.Value]
-    , listingEntryCount :: Int
-    , listingRecursive :: Bool
-    }
-    deriving (Show)
-
--- | JSON serialization for DirectoryListingResult.
-instance ToJSON DirectoryListingResult where
-    toJSON result =
-        Aeson.object
-            [ "path" .= listingPath result
-            , "entries" .= listingEntries result
-            , "entryCount" .= listingEntryCount result
-            , "recursive" .= listingRecursive result
-            ]
 
 {- | Result of search-files: the matching lines, capped like a whole-file
 read, with counts so the caller knows what was left out.

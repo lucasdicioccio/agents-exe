@@ -8,6 +8,7 @@ import Control.Exception (bracket)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as BS
+import Data.Foldable (toList)
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -30,7 +31,16 @@ import qualified System.Agents.ToolSchema as ToolSchema
 import System.Agents.Tools.Base (CallResult (..), Tool (..))
 import System.Agents.Tools.Context (ToolCall (..), mkMinimalContext)
 import System.Agents.Tools.DeveloperToolbox as DeveloperToolbox
-import System.Agents.Tools.DirectoryListing (ListingArgs (..), parseListingArgs)
+import System.Agents.Tools.DirectoryListing (
+    DirectoryListingResult (..),
+    FileEntry (..),
+    ListingArgs (..),
+    defaultListingArgs,
+    defaultListingMaxEntries,
+    listingMaxBytes,
+    maxListingMaxEntries,
+    parseListingArgs,
+ )
 import qualified System.Agents.Base as Base
 import qualified ShowFileTests
 
@@ -422,6 +432,11 @@ discoveryTests =
         , testCase "list-directory dispatch takes a bare-string name_patterns and sorts by path" testListDispatchBarePattern
         , testCase "a toolbox with no file access says so" testDenyAllExplained
         , testCase "system list-directory declares name_patterns, not the ignored order_by" testSystemListSchema
+        , testCase "list-directory: max_entries is read leniently and clamped" testMaxEntriesArg
+        , testCase "list-directory is compact by default, full metadata with details=true" testCompactListing
+        , testCase "a recursive listing is capped, with the busiest subdirectories in the hint" testListingCapped
+        , testCase "traverse-directory takes max_entries" testTraverseCapped
+        , testCase "a detailed listing stays within the byte budget" testListingByteBudget
         ]
 
 obj :: [(Aeson.Key, Aeson.Value)] -> Aeson.Object
@@ -440,12 +455,12 @@ testSearchDefaultPath = do
 
 testListingArgs :: Assertion
 testListingArgs = do
-    parseListingArgs (obj []) @?= Right (ListingArgs "." False False [])
+    parseListingArgs (obj []) @?= Right (defaultListingArgs ".")
     parseListingArgs
         (obj [("path", Aeson.String "docs"), ("recursive", Aeson.String "true"), ("include_hidden", Aeson.Bool True), ("name_patterns", Aeson.String "*.md")])
-        @?= Right (ListingArgs "docs" True True ["*.md"])
+        @?= Right ((defaultListingArgs "docs"){listingArgRecursive = True, listingArgIncludeHidden = True, listingArgNamePatterns = ["*.md"]})
     parseListingArgs (obj [("path", Aeson.String "src"), ("name_patterns", Aeson.toJSON ["*.hs" :: Text, "*.md"])])
-        @?= Right (ListingArgs "src" False False ["*.hs", "*.md"])
+        @?= Right ((defaultListingArgs "src"){listingArgNamePatterns = ["*.hs", "*.md"]})
     case parseListingArgs (obj [("path", Aeson.Bool True)]) of
         Left msg -> assertBool (show msg) ("'path'" `Text.isInfixOf` msg)
         Right a -> assertFailure ("expected a refusal, got " <> show a)
@@ -463,8 +478,7 @@ testListDispatchBarePattern = withTree $ \root -> do
                 ]
     case res of
         DeveloperToolDirectoryListingResult _ r -> do
-            let paths = [p | Aeson.Object e <- listingEntries r, Just (Aeson.String p) <- [KeyMap.lookup "path" e]]
-            paths @?= [Text.pack (root </> "a.hs"), Text.pack (root </> "sub" </> "b.hs")]
+            map fileEntryPath (listingEntries r) @?= [root </> "a.hs", root </> "sub" </> "b.hs"]
         other -> assertFailure ("expected a listing, got " <> show other)
 
 testDenyAllExplained :: Assertion
@@ -481,7 +495,7 @@ testDenyAllExplained = withTree $ \root -> do
                 , developerToolboxFileSandbox = Nothing
                 }
     tb <- DeveloperToolbox.initializeToolbox silent desc >>= either (assertFailure . show) pure
-    listed <- executeListDirectory tb root False False []
+    listed <- executeListDirectory tb (defaultListingArgs root)
     case listed of
         Left (DirectoryScopeError msg) -> assertBool (show msg) ("no file access configured" `Text.isInfixOf` msg)
         other -> assertFailure ("expected a refusal, got " <> show (fmap listingEntryCount other))
@@ -491,7 +505,7 @@ testDenyAllExplained = withTree $ \root -> do
         other -> assertFailure ("expected a refusal, got " <> show (fmap searchMatches other))
     -- A sandbox that allows some paths names the refused one instead.
     narrow <- mkToolbox [DevToolListDirectory] (DirectoryRecursive (root </> "sub"))
-    outside <- executeListDirectory narrow (root </> ".hidden") False False []
+    outside <- executeListDirectory narrow (defaultListingArgs (root </> ".hidden"))
     case outside of
         Left (DirectoryScopeError msg) -> assertBool (show msg) (Text.pack (root </> ".hidden") `Text.isInfixOf` msg)
         other -> assertFailure ("expected a refusal, got " <> show (fmap listingEntryCount other))
@@ -503,3 +517,117 @@ testSystemListSchema = do
     let keys = concatMap (map ToolSchema.propertyKey . ToolSchema.toolDescriptionParamProperties . ToolReg.declareTool) regs
     assertBool (show keys) ("name_patterns" `elem` keys)
     assertBool (show keys) ("order_by" `notElem` keys)
+    assertBool (show keys) ("max_entries" `elem` keys)
+    assertBool (show keys) ("details" `elem` keys)
+
+testMaxEntriesArg :: Assertion
+testMaxEntriesArg = do
+    let maxOf o = either (const (-1)) listingArgMaxEntries (parseListingArgs (obj o))
+    maxOf [] @?= defaultListingMaxEntries
+    maxOf [("max_entries", Aeson.Number 7)] @?= 7
+    maxOf [("max_entries", Aeson.String "12")] @?= 12
+    maxOf [("max_entries", Aeson.Number 50000)] @?= maxListingMaxEntries
+    maxOf [("max_entries", Aeson.Number 0)] @?= defaultListingMaxEntries
+    maxOf [("max_entries", Aeson.String "lots")] @?= defaultListingMaxEntries
+    either (const False) listingArgDetails (parseListingArgs (obj [("details", Aeson.String "true")])) @?= True
+
+-- | The JSON a listing call returns to the model.
+listingJson :: CallResult ToolCall -> IO Aeson.Object
+listingJson res = case res of
+    DeveloperToolDirectoryListingResult _ r -> case Aeson.toJSON r of
+        Aeson.Object o -> pure o
+        other -> assertFailure ("not an object: " <> show other)
+    other -> assertFailure ("expected a listing, got " <> show other)
+
+testCompactListing :: Assertion
+testCompactListing = withTree $ \root -> do
+    tb <- mkToolbox [DevToolListDirectory] AlwaysAllow
+    let call extra = runTool tb (obj ([("capability", Aeson.String "list-directory"), ("path", Aeson.String (Text.pack root))] ++ extra))
+    compact <- call [] >>= listingJson
+    case KeyMap.lookup "listing" compact of
+        Just (Aeson.String l) ->
+            Text.lines l
+                @?= [ Text.pack (root </> "a.hs") <> "\t" <> Text.pack (show (BS.length (Text.encodeUtf8 "module A where\nfoo = hasCapability x\nbar = 1\n")))
+                    , Text.pack (root </> "bin.dat") <> "\t7"
+                    , Text.pack (root </> "sub") <> "/"
+                    ]
+        other -> assertFailure ("expected a listing text, got " <> show other)
+    assertBool "no entries objects by default" (not (KeyMap.member "entries" compact))
+    KeyMap.lookup "truncated" compact @?= Just (Aeson.Bool False)
+    assertBool "no hint when nothing is left out" (not (KeyMap.member "hint" compact))
+    detailed <- call [("details", Aeson.Bool True)] >>= listingJson
+    assertBool "no listing text with details" (not (KeyMap.member "listing" detailed))
+    case KeyMap.lookup "entries" detailed of
+        Just (Aeson.Array es) -> do
+            length es @?= 3
+            case toList es of
+                Aeson.Object e : _ -> assertBool (show e) (KeyMap.member "permissions" e && KeyMap.member "modifiedTime" e)
+                _ -> assertFailure "expected entry objects"
+        other -> assertFailure ("expected entries, got " <> show other)
+
+-- | A tree with 30 files under big/ and 2 under small/.
+withBigTree :: (FilePath -> IO a) -> IO a
+withBigTree action = withTempDir $ \root -> do
+    createDirectoryIfMissing True (root </> "big")
+    createDirectoryIfMissing True (root </> "small")
+    mapM_ (\i -> Text.writeFile (root </> "big" </> ("f" <> show (i :: Int) <> ".txt")) "x") [10 .. 39]
+    mapM_ (\i -> Text.writeFile (root </> "small" </> ("g" <> show (i :: Int) <> ".hs")) "y") [1, 2]
+    action root
+
+testListingCapped :: Assertion
+testListingCapped = withBigTree $ \root -> do
+    tb <- mkToolbox [DevToolListDirectory] AlwaysAllow
+    res <-
+        runTool tb $
+            obj
+                [ ("capability", Aeson.String "list-directory")
+                , ("path", Aeson.String (Text.pack root))
+                , ("recursive", Aeson.Bool True)
+                , ("max_entries", Aeson.Number 10)
+                ]
+    case res of
+        DeveloperToolDirectoryListingResult _ r -> do
+            length (listingEntries r) @?= 10
+            listingEntryCount r @?= 34
+            -- sorted by path: big/ first, then its files
+            map fileEntryPath (take 2 (listingEntries r)) @?= [root </> "big", root </> "big" </> "f10.txt"]
+        other -> assertFailure ("expected a listing, got " <> show other)
+    o <- listingJson res
+    KeyMap.lookup "truncated" o @?= Just (Aeson.Bool True)
+    KeyMap.lookup "shown" o @?= Just (Aeson.Number 10)
+    case KeyMap.lookup "hint" o of
+        Just (Aeson.String h) -> do
+            assertBool (show h) ("big/ (30), small/ (2)" `Text.isInfixOf` h)
+            assertBool (show h) ("name_patterns" `Text.isInfixOf` h)
+            assertBool (show h) ("recursive=false" `Text.isInfixOf` h)
+            assertBool (show h) ("max_entries" `Text.isInfixOf` h)
+        other -> assertFailure ("expected a hint, got " <> show other)
+    -- the default cap leaves this small tree whole
+    whole <- executeListDirectory tb ((defaultListingArgs root){listingArgRecursive = True})
+    fmap (\r -> (length (listingEntries r), listingHint r)) whole @?= Right (34, Nothing)
+
+testTraverseCapped :: Assertion
+testTraverseCapped = withBigTree $ \root -> do
+    tb <- mkToolbox [DevToolTraverseDirectory] AlwaysAllow
+    o <-
+        runTool tb (obj [("capability", Aeson.String "traverse-directory"), ("path", Aeson.String (Text.pack root)), ("max_entries", Aeson.String "5")])
+            >>= listingJson
+    KeyMap.lookup "shown" o @?= Just (Aeson.Number 5)
+    KeyMap.lookup "entryCount" o @?= Just (Aeson.Number 34)
+    case KeyMap.lookup "hint" o of
+        Just (Aeson.String h) -> do
+            assertBool (show h) ("Narrow 'path'" `Text.isInfixOf` h)
+            -- traverse-directory has no name_patterns or recursive=false to offer
+            assertBool (show h) (not ("recursive=false" `Text.isInfixOf` h))
+        other -> assertFailure ("expected a hint, got " <> show other)
+
+testListingByteBudget :: Assertion
+testListingByteBudget = withTempDir $ \root -> do
+    mapM_ (\i -> Text.writeFile (root </> ("file-number-" <> show (i :: Int) <> ".txt")) "z") [1 .. 300]
+    tb <- mkToolbox [DevToolListDirectory] AlwaysAllow
+    o <-
+        runTool tb (obj [("capability", Aeson.String "list-directory"), ("path", Aeson.String (Text.pack root)), ("details", Aeson.Bool True), ("max_entries", Aeson.Number 1000)])
+            >>= listingJson
+    KeyMap.lookup "truncated" o @?= Just (Aeson.Bool True)
+    let size = BS.length (BS.toStrict (Aeson.encode o))
+    assertBool ("listing of " <> show size <> " bytes") (size < listingMaxBytes + 2048)
