@@ -53,8 +53,8 @@ to help you choose where to start.
   service.
 - [**MCP**](/docs-mcp.html): agents-exe as an MCP server, and MCP servers
   as tool providers.
-- [**Export and import**](/docs-export-import.html): moving sessions and
-  agents between stores.
+- [**Export and import**](/docs-export-import.html): the `export` and
+  `import` commands were removed; the page lists what to use instead.
 - [**Budgets**](/docs-budgets.html): report a fleet's usage to
   [buckette](https://buckette.co), reserve before a run, and pace runs by
   class. The dev fleet's own budget is [live on a public monitor](/budget-monitor.html).
@@ -67,6 +67,9 @@ to help you choose where to start.
   self-description protocol a program follows to become a tool.
 - [**Parameters, bindings and narrowing sub-agents**](/docs-parameters-and-bindings.html):
   pre-bound arguments, declared parameters, and narrowed helpers.
+- [**Agent templates**](/docs-agent-templates.html): an agent file
+  written as a [tramaj](https://github.com/lucasdicioccio/tramaj) program,
+  evaluated at load into the JSON an agent file holds.
 - [**Internal tool mapping**](/docs-internal-tool-mapping.html): the
   built-in system toolbox and what each capability maps to.
 - [**File loader**](/docs-file-loader.html): how agent files and
@@ -103,8 +106,8 @@ to help you choose where to start.
 
 ## For people and agents working in the code
 
-- [**Agents, the framework overview**](/docs-README.html): the `docs/`
-  directory's own index.
+- [**Agents, the framework overview**](/docs-README.html): the
+  `documentation/` directory's own index.
 - [**AI context**](/docs-AI-CONTEXT.html) and
   [**AI assistant guidelines**](/docs-ai-assistant-guidelines.html): the
   conventions and context an assistant should load before changing the
