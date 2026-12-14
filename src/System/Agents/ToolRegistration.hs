@@ -1613,6 +1613,7 @@ buildSystemToolParams box =
                         , propertyRequired = False
                         }
                     ]
+                        ++ listingOutputParams "For list-directory: "
                 else []
 
         -- Add optional parameters only if their respective capabilities are enabled
@@ -1909,7 +1910,7 @@ buildDeveloperToolParams box =
                         <> Text.intercalate ", " (map devCapabilityToText box.toolboxCapabilities)
                         <> ( if hasCapability DevToolTraverseDirectory
                                 then
-                                    ". traverse-directory returns every entry of a tree with metadata (large)"
+                                    ". traverse-directory lists a whole tree (capped at max_entries)"
                                         <> whenCap DevToolListDirectory "; to find files by name, prefer list-directory with recursive=true and name_patterns"
                                         <> whenCap DevToolSearchFiles "; to find text in files, prefer search-files"
                                 else ""
@@ -2106,6 +2107,10 @@ buildDeveloperToolParams box =
                     ]
                 else []
 
+        listingCaps = [DevToolListDirectory, DevToolTraverseDirectory]
+        listingOutParams =
+            if hasAny listingCaps then listingOutputParams (forCaps listingCaps) else []
+
         namePatternsParam =
             [ ParamProperty
                 { propertyKey = "name_patterns"
@@ -2172,8 +2177,40 @@ buildDeveloperToolParams box =
             ++ expectedSnapshotRefParam
             ++ patchParam
             ++ directoryParams
+            ++ listingOutParams
             ++ namePatternsParam
             ++ searchParams
+
+{- | The @max_entries@ and @details@ parameters of a directory listing
+(list-directory, traverse-directory), each description starting with the
+given prefix ("For list-directory: ").
+-}
+listingOutputParams :: Text -> [ParamProperty]
+listingOutputParams prefix =
+    [ ParamProperty
+        { propertyKey = "max_entries"
+        , propertyType = NumberParamType
+        , propertyDescription =
+            prefix
+                <> "entries returned at most (default: "
+                <> Text.pack (show DirectoryListing.defaultListingMaxEntries)
+                <> ", max: "
+                <> Text.pack (show DirectoryListing.maxListingMaxEntries)
+                <> "). A longer listing says truncated=true, how many entries matched (entryCount) and where they are: "
+                <> "narrow 'path' or filter with name_patterns rather than listing a whole tree"
+        , propertyRequired = False
+        }
+    , ParamProperty
+        { propertyKey = "details"
+        , propertyType = BoolParamType
+        , propertyDescription =
+            prefix
+                <> "false (default) returns 'listing', one line per entry: a directory ends with '/', "
+                <> "a file is followed by a tab and its size in bytes. "
+                <> "true returns 'entries' instead, one object per entry with type, size, modification time and permissions (larger)"
+        , propertyRequired = False
+        }
+    ]
 
 -- Helper to convert developer capability to text
 devCapabilityToText :: DeveloperToolCapability -> Text
@@ -2886,10 +2923,7 @@ systemTool box =
                     SystemTools.executeListDirectory
                         (Prod.contramap SystemToolsTrace tracer)
                         box
-                        (DirectoryListing.listingArgPath args)
-                        (DirectoryListing.listingArgRecursive args)
-                        (DirectoryListing.listingArgIncludeHidden args)
-                        (DirectoryListing.listingArgNamePatterns args)
+                        args
                 case result of
                     Left err -> pure $ SystemToolError call err
                     Right listResult -> pure $ SystemToolResult call (SystemTools.QueryResult "list-directory" listResult 0)
@@ -3136,20 +3170,14 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
         case DirectoryListing.parseListingArgs params of
             Left msg -> pure $ DeveloperToolError () (DeveloperTools.ValidationError msg)
             Right args -> do
-                result <-
-                    DeveloperTools.executeListDirectory
-                        box
-                        (DirectoryListing.listingArgPath args)
-                        (DirectoryListing.listingArgRecursive args)
-                        (DirectoryListing.listingArgIncludeHidden args)
-                        (DirectoryListing.listingArgNamePatterns args)
+                result <- DeveloperTools.executeListDirectory box args
                 case result of
                     Left err -> pure $ DeveloperToolError () err
                     Right listingResult -> pure $ DeveloperToolDirectoryListingResult () listingResult
     "traverse-directory" -> do
-        case KeyMap.lookup (AesonKey.fromText "path") params of
-            Just (Aeson.String dirPath) -> do
-                result <- DeveloperTools.executeTraverseDirectory box (Text.unpack dirPath)
+        case (KeyMap.lookup (AesonKey.fromText "path") params, DirectoryListing.parseListingArgs params) of
+            (Just (Aeson.String dirPath), Right args) | not (Text.null dirPath) -> do
+                result <- DeveloperTools.executeTraverseDirectory box args
                 case result of
                     Left err -> pure $ DeveloperToolError () err
                     Right listingResult -> pure $ DeveloperToolDirectoryListingResult () listingResult
@@ -3648,8 +3676,9 @@ formatCapabilityHelp DevToolListDirectory =
         , "CAPABILITY: list-directory"
         , "--------------------------------------------------------------------------------"
         , ""
-        , "Description: Lists directory contents with metadata (type, size, permissions,"
-        , "             modification time), sorted by path. Supports filtering by name."
+        , "Description: Lists directory contents sorted by path, one compact line per"
+        , "             entry ('dir/' or 'file<TAB>size'), capped at max_entries."
+        , "             Supports filtering by name."
         , ""
         , "Parameters:"
         , "  - path           (string, optional): Directory to list (default: '.')"
@@ -3658,8 +3687,15 @@ formatCapabilityHelp DevToolListDirectory =
         , "  - name_patterns  (array, optional):  Glob patterns matched against file NAMES, not"
         , "                                       paths, e.g. [\"*.md\"]. With recursive=true,"
         , "                                       finds files by name in a whole tree."
+        , "  - max_entries    (number, optional): Entries returned at most (default: 200,"
+        , "                                       max: 1000)"
+        , "  - details        (bool, optional):   Full metadata objects (type, size,"
+        , "                                       modification time, permissions) instead"
+        , "                                       of compact lines (default: false)"
         , ""
-        , "Returns: DirectoryListingResult with path, entries, entryCount, recursive."
+        , "Returns: DirectoryListingResult with path, recursive, entryCount (all matches),"
+        , "shown, truncated, listing (or entries with details=true), and a hint on how to"
+        , "narrow the call when truncated."
         , ""
         , "Example (every Markdown file under docs):"
         , "  {\"capability\": \"list-directory\", \"path\": \"docs\", \"recursive\": true, \"name_patterns\": [\"*.md\"]}"
@@ -3671,15 +3707,17 @@ formatCapabilityHelp DevToolTraverseDirectory =
         , "CAPABILITY: traverse-directory"
         , "--------------------------------------------------------------------------------"
         , ""
-        , "Description: Recursively traverses a directory tree and returns all entries"
-        , "             within the configured scope, with metadata. The result grows with"
-        , "             the tree: to find files by name use list-directory with"
+        , "Description: Recursively traverses a directory tree and returns its entries"
+        , "             within the configured scope, sorted by path, capped at"
+        , "             max_entries. To find files by name use list-directory with"
         , "             recursive=true and name_patterns; to find text use search-files."
         , ""
         , "Parameters:"
-        , "  - path (string, required): Root directory path to traverse"
+        , "  - path        (string, required): Root directory path to traverse"
+        , "  - max_entries (number, optional): Entries returned at most (default: 200, max: 1000)"
+        , "  - details     (bool, optional):   Full metadata objects instead of compact lines"
         , ""
-        , "Returns: DirectoryListingResult with path, entries, entryCount, recursive."
+        , "Returns: DirectoryListingResult, as for list-directory (recursive is always true)."
         , ""
         ]
 formatCapabilityHelp DevToolBuildCommand =

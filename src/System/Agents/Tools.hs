@@ -376,20 +376,14 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
         case DirectoryListing.parseListingArgs params of
             Left msg -> pure $ DeveloperToolError () (DeveloperTools.ValidationError msg)
             Right args -> do
-                result <-
-                    DeveloperTools.executeListDirectory
-                        box
-                        (DirectoryListing.listingArgPath args)
-                        (DirectoryListing.listingArgRecursive args)
-                        (DirectoryListing.listingArgIncludeHidden args)
-                        (DirectoryListing.listingArgNamePatterns args)
+                result <- DeveloperTools.executeListDirectory box args
                 case result of
                     Left err -> pure $ DeveloperToolError () err
                     Right listingResult -> pure $ DeveloperToolDirectoryListingResult () listingResult
     "traverse-directory" -> do
-        case KeyMap.lookup (AesonKey.fromText "path") params of
-            Just (Aeson.String dirPath) -> do
-                result <- DeveloperTools.executeTraverseDirectory box (Text.unpack dirPath)
+        case (KeyMap.lookup (AesonKey.fromText "path") params, DirectoryListing.parseListingArgs params) of
+            (Just (Aeson.String dirPath), Right args) | not (Text.null dirPath) -> do
+                result <- DeveloperTools.executeTraverseDirectory box args
                 case result of
                     Left err -> pure $ DeveloperToolError () err
                     Right listingResult -> pure $ DeveloperToolDirectoryListingResult () listingResult

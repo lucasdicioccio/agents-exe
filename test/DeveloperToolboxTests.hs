@@ -43,6 +43,7 @@ import qualified System.Agents.ToolSchema as ToolSchema
 import System.Agents.Tools.Base (CallResult (..), Tool (..))
 import System.Agents.Tools.Context (ToolCall (..), mkMinimalContext)
 import System.Agents.Tools.DeveloperToolbox.Types (DirectoryListingResult (..))
+import System.Agents.Tools.DirectoryListing (FileEntry (..), ListingArgs (..), defaultListingArgs)
 
 
 -- | Test data: a simple multi-line file for testing
@@ -1209,17 +1210,13 @@ withTestDirectoryTree action = withTempDir $ \tmpDir -> do
     Text.writeFile (root </> "subdir" </> "file2.txt") "world\n"
     action root
 
--- | Extract the path field from a directory listing entry JSON object.
-entryPath :: Aeson.Value -> FilePath
-entryPath (Aeson.Object obj) =
-    case KeyMap.lookup "path" obj of
-        Just (Aeson.String p) -> Text.unpack p
-        _ -> ""
-entryPath _ = ""
+-- | The path of a directory listing entry.
+entryPath :: FileEntry -> FilePath
+entryPath = fileEntryPath
 testListDirectory :: Assertion
 testListDirectory = withTestDirectoryTree $ \root -> do
     toolbox <- testDirectoryToolbox
-    result <- DeveloperToolbox.executeListDirectory toolbox root False False []
+    result <- DeveloperToolbox.executeListDirectory toolbox (defaultListingArgs root)
     case result of
         Left err -> assertFailure $ show err
         Right listing -> do
@@ -1231,7 +1228,7 @@ testListDirectory = withTestDirectoryTree $ \root -> do
 testListDirectoryRecursive :: Assertion
 testListDirectoryRecursive = withTestDirectoryTree $ \root -> do
     toolbox <- testDirectoryToolbox
-    result <- DeveloperToolbox.executeListDirectory toolbox root True False []
+    result <- DeveloperToolbox.executeListDirectory toolbox (defaultListingArgs root){listingArgRecursive = True}
     case result of
         Left err -> assertFailure $ show err
         Right listing -> do
@@ -1244,7 +1241,7 @@ testListDirectoryRecursive = withTestDirectoryTree $ \root -> do
 testTraverseDirectory :: Assertion
 testTraverseDirectory = withTestDirectoryTree $ \root -> do
     toolbox <- testDirectoryToolbox
-    result <- DeveloperToolbox.executeTraverseDirectory toolbox root
+    result <- DeveloperToolbox.executeTraverseDirectory toolbox (defaultListingArgs root)
     case result of
         Left err -> assertFailure $ show err
         Right listing -> do
