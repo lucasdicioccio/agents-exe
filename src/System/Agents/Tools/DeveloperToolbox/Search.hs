@@ -58,6 +58,7 @@ import Prod.Tracer (Tracer (..))
 
 import System.Agents.FileSandbox (AccessResult (..))
 import System.Agents.Tools.ToolFs (FileStat (..), ToolFs (..), fsDirExists, fsFileExists, fsIsHost, fsReadOrThrow, fsValidateRead)
+import System.Agents.Tools.DeveloperToolbox.Directory (checkSandboxPath)
 import System.Agents.Tools.DeveloperToolbox.Types
 import System.Agents.Tools.DirectoryListing (
     FileEntry (..),
@@ -129,14 +130,15 @@ buildMatcher opts pat
     compOpt = defaultCompOpt{caseSensitive = not (searchIgnoreCase opts), multiline = False}
     execOpt = defaultExecOpt{captureGroups = False}
 
-{- | Read a search-files call's arguments: @path@, @pattern@, and the
-optional @regex@, @ignore_case@, @max_results@ and @name_patterns@.
-Booleans and numbers are also accepted as strings ("true", "20").
+{- | Read a search-files call's arguments: @pattern@, and the optional
+@path@ (default @"."@: every file under the working directory), @regex@,
+@ignore_case@, @max_results@ and @name_patterns@. Booleans and numbers are
+also accepted as strings ("true", "20").
 -}
 parseSearchParams :: Aeson.Object -> Either Text (FilePath, Text, SearchOptions)
 parseSearchParams params =
-    case (str "path", str "pattern") of
-        (Nothing, _) -> Left "Missing 'path' parameter: the file or directory to search."
+    case (path, str "pattern") of
+        (Nothing, _) -> Left "'path' must be a string: the file or directory to search, e.g. path='src' (omit it to search the current directory)."
         (_, Nothing) -> Left "Missing 'pattern' parameter: the text to look for, e.g. pattern='hasCapability'."
         (Just p, Just pat) ->
             Right
@@ -151,6 +153,11 @@ parseSearchParams params =
                 )
   where
     look k = KeyMap.lookup (AesonKey.fromText k) params
+    path = case look "path" of
+        Nothing -> Just "."
+        Just Aeson.Null -> Just "."
+        Just (Aeson.String t) -> Just (if Text.null t then "." else t)
+        Just _ -> Nothing
     str k = case look k of
         Just (Aeson.String t) -> Just t
         _ -> Nothing
@@ -193,10 +200,10 @@ executeSearchFiles tracer toolbox path pat opts0
             Left msg -> pure $ Left $ ValidationError msg
             Right matcher -> do
                 runTracer tracer (SearchFilesStartedTrace path pat)
-                allowed <- sandboxAllows toolbox path
-                if not allowed
-                    then pure $ Left $ FileAccessDeniedError path "Access denied by file sandbox"
-                    else do
+                access <- checkSandboxPath toolbox path
+                case access of
+                  Left refusal -> pure $ Left $ FileAccessDeniedError path refusal
+                  Right () -> do
                         isFile <- fsFileExists fs path
                         isDir <- fsDirExists fs path
                         result <-
@@ -217,8 +224,8 @@ executeSearchFiles tracer toolbox path pat opts0
     searchFile matcher = do
         found <- matchesIn fs matcher path
         pure $ case found of
-            Nothing -> buildResult path pat opts False 1 1 []
-            Just ms -> buildResult path pat opts False 1 0 [(path, ms)]
+            Nothing -> buildResult path pat opts False 1 1 0 []
+            Just ms -> buildResult path pat opts False 1 0 0 [(path, ms)]
 
     searchDirectory matcher = do
         listed <-
@@ -232,7 +239,9 @@ executeSearchFiles tracer toolbox path pat opts0
         case listed of
             Left err -> pure $ Left $ DirectoryScopeError $ Text.pack $ show err
             Right entries -> do
-                let files = take maxFilesSearched $ sortOn fileEntryPath [e | e <- entries, fileEntryType e == File]
+                let allFiles = sortOn fileEntryPath [e | e <- entries, fileEntryType e == File]
+                    files = take maxFilesSearched allFiles
+                    omitted = length allFiles - length files
                 results <-
                     if fsIsHost fs
                         then mapM (\e -> searchOne matcher (fileEntryPath e)) files
@@ -240,7 +249,7 @@ executeSearchFiles tracer toolbox path pat opts0
                 let searched = [r | Just r <- results]
                     skipped = length files - length searched
                     hits = [(f, ms) | (f, ms) <- searched, not (null ms)]
-                pure $ Right $ buildResult path pat opts True (length files) skipped hits
+                pure $ Right $ buildResult path pat opts True (length files) skipped omitted hits
 
     -- A file of a directory search: Nothing when skipped.
     searchOne matcher f = do
@@ -305,9 +314,11 @@ buildResult ::
     Int ->
     -- | files skipped
     Int ->
+    -- | files left out by the 'maxFilesSearched' cap (never read)
+    Int ->
     [(FilePath, [(Int, Text)])] ->
     SearchResult
-buildResult root pat opts isDir nFiles nSkipped hits =
+buildResult root pat opts isDir nFiles nSkipped nOmitted hits =
     SearchResult
         { searchPath = root
         , searchPattern = pat
@@ -317,8 +328,8 @@ buildResult root pat opts isDir nFiles nSkipped hits =
         , searchFilesSearched = nFiles - nSkipped
         , searchFilesWithMatches = length hits
         , searchFilesSkipped = nSkipped
-        , searchTruncated = truncated
-        , searchHint = hint
+        , searchTruncated = truncated || nOmitted > 0
+        , searchHint = combineHints hint omittedHint
         }
   where
     total = sum (map (length . snd) hits)
@@ -367,6 +378,19 @@ buildResult root pat opts isDir nFiles nSkipped hits =
                     <> (if isDir then ", a narrower path or name_patterns" else "")
                     <> ", or read a range around the lines shown with read-file-range."
         | otherwise = Nothing
+    -- A directory with more files than the cap: the files past it (in path
+    -- order) were never read, so a match there is missing without a word.
+    omittedHint
+        | nOmitted > 0 =
+            Just $
+                "only the first "
+                    <> tshow nFiles
+                    <> " files (in path order) were searched, "
+                    <> tshow nOmitted
+                    <> " more were not: narrow 'path' to the directory you mean (e.g. 'src') or filter with name_patterns (e.g. [\"*.hs\"])."
+        | otherwise = Nothing
+    combineHints (Just a) (Just b) = Just (a <> " Also, " <> b)
+    combineHints a b = maybe b Just a
 
 -- | The leading lines within a count and a byte budget (each line counts
 -- its UTF-8 bytes plus a newline).

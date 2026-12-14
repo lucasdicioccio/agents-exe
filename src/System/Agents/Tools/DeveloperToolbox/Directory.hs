@@ -11,16 +11,21 @@ without an additional FileScope boundary (the sandbox is the authority).
 module System.Agents.Tools.DeveloperToolbox.Directory (
     executeListDirectory,
     executeTraverseDirectory,
+    checkSandboxPath,
 ) where
 
 import qualified Data.Aeson as Aeson
+import Data.List (sortOn)
 import Data.Text (Text)
 import qualified Data.Text as Text
 
-import System.Agents.FileSandbox (AccessResult (..))
+import System.Agents.Base (FileSandboxConfig (..))
+import System.Agents.FileSandbox (AccessResult (..), FileSandbox (..))
+import System.Agents.FileSandbox.Predicate (PathPredicate (AlwaysDeny))
 import System.Agents.Tools.ToolFs (ToolFs (..), fsValidateRead)
 import System.Agents.Tools.DeveloperToolbox.Types
 import System.Agents.Tools.DirectoryListing (
+    FileEntry (..),
     FileFilter (NameFilter),
     ListDirectoryOp (..),
  )
@@ -34,10 +39,10 @@ executeListDirectory ::
     [Text] ->
     IO (Either DeveloperToolError DirectoryListingResult)
 executeListDirectory toolbox path doRecurse doHidden namePatterns = do
-    accessGranted <- checkSandbox toolbox path
-    if not accessGranted
-        then pure $ Left $ DirectoryScopeError "Access denied by file sandbox"
-        else do
+    access <- checkSandboxPath toolbox path
+    case access of
+      Left refusal -> pure $ Left $ DirectoryScopeError refusal
+      Right () -> do
             let op =
                     ListDirectoryOp
                         { targetPath = path
@@ -52,7 +57,7 @@ executeListDirectory toolbox path doRecurse doHidden namePatterns = do
                 Right entries ->
                     pure $ Right $ DirectoryListingResult
                         { listingPath = path
-                        , listingEntries = map Aeson.toJSON entries
+                        , listingEntries = map Aeson.toJSON (sortOn fileEntryPath entries)
                         , listingEntryCount = length entries
                         , listingRecursive = doRecurse
                         }
@@ -63,10 +68,10 @@ executeTraverseDirectory ::
     FilePath ->
     IO (Either DeveloperToolError DirectoryListingResult)
 executeTraverseDirectory toolbox path = do
-    accessGranted <- checkSandbox toolbox path
-    if not accessGranted
-        then pure $ Left $ DirectoryScopeError "Access denied by file sandbox"
-        else do
+    access <- checkSandboxPath toolbox path
+    case access of
+      Left refusal -> pure $ Left $ DirectoryScopeError refusal
+      Right () -> do
             result <- (toolboxFs toolbox).fsListTree (ListDirectoryOp path [] True False)
             case result of
                 Left err ->
@@ -74,18 +79,34 @@ executeTraverseDirectory toolbox path = do
                 Right entries ->
                     pure $ Right $ DirectoryListingResult
                         { listingPath = path
-                        , listingEntries = map Aeson.toJSON entries
+                        , listingEntries = map Aeson.toJSON (sortOn fileEntryPath entries)
                         , listingEntryCount = length entries
                         , listingRecursive = True
                         }
 
--- | Validate a path against the toolbox's file sandbox, if configured.
-checkSandbox :: Toolbox -> FilePath -> IO Bool
-checkSandbox toolbox path =
+{- | Validate a path against the toolbox's file sandbox, if configured.
+
+The refusal says which path and why. A toolbox whose sandbox refuses every
+path (no @FileSandbox@ configured: the default denies all) says so, so a
+model stops instead of trying path after path.
+-}
+checkSandboxPath :: Toolbox -> FilePath -> IO (Either Text ())
+checkSandboxPath toolbox path =
     case toolboxFileSandbox toolbox of
-        Nothing -> pure True
+        Nothing -> pure (Right ())
         Just sandbox -> do
             accessResult <- fsValidateRead (toolboxFs toolbox) sandbox path
             pure $ case accessResult of
-                AccessGranted -> True
-                AccessDenied _ -> False
+                AccessGranted -> Right ()
+                AccessDenied err
+                    | fsbPredicate (sandboxConfig sandbox) == AlwaysDeny ->
+                        Left $
+                            "Access denied: this toolbox has no file access configured (its file sandbox refuses every path), "
+                                <> "so no other path will work either. Tell the user the toolbox needs a FileSandbox."
+                    | otherwise ->
+                        Left $
+                            "Access denied by the file sandbox for '"
+                                <> Text.pack path
+                                <> "' ("
+                                <> Text.pack (show err)
+                                <> "): only paths inside the sandbox can be listed or searched."

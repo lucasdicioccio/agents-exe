@@ -73,6 +73,10 @@ module System.Agents.Tools.DirectoryListing (
     scopedTraverseDirectory,
     listDirectory,
     traverseDirectory,
+    -- * Tool Arguments
+    ListingArgs (..),
+    parseListingArgs,
+
     -- * Filtering Functions
     applyFilters,
     matchesNameFilter,
@@ -88,6 +92,9 @@ module System.Agents.Tools.DirectoryListing (
 import Control.Exception (IOException, try)
 import Data.Aeson (ToJSON (..), object, (.=))
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as AesonKey
+import qualified Data.Aeson.KeyMap as KeyMap
+import Data.Foldable (toList)
 import Data.Maybe (isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -528,6 +535,56 @@ getFileSizeSafe path ftype =
                 Left (_ :: IOException) -> pure Nothing
                 Right status -> pure $ Just $ fromIntegral $ fileSize status
         _ -> pure Nothing
+
+-------------------------------------------------------------------------------
+-- Tool Arguments
+-------------------------------------------------------------------------------
+
+-- | The arguments of a list-directory call, as a tool reads them.
+data ListingArgs = ListingArgs
+    { listingArgPath :: !FilePath
+    , listingArgRecursive :: !Bool
+    , listingArgIncludeHidden :: !Bool
+    , listingArgNamePatterns :: ![Text]
+    }
+    deriving (Show, Eq)
+
+{- | Read a list-directory call's arguments: the optional @path@ (default
+@"."@, the working directory), @recursive@, @include_hidden@ and
+@name_patterns@.
+
+Lenient on shape, the way a model writes them: booleans may be the strings
+@"true"@ / @"false"@, and @name_patterns@ may be one bare string instead of
+an array. Before, both were silently dropped, so @name_patterns: "*.hs"@
+listed every file and @recursive: "true"@ listed one level. A @path@ that is
+not a string is refused.
+-}
+parseListingArgs :: Aeson.Object -> Either Text ListingArgs
+parseListingArgs params =
+    case look "path" of
+        Nothing -> Right (args ".")
+        Just Aeson.Null -> Right (args ".")
+        Just (Aeson.String p)
+            | Text.null p -> Right (args ".")
+            | otherwise -> Right (args (Text.unpack p))
+        Just _ -> Left "'path' must be a string: the directory to list, e.g. path='src' ('.' for the current directory)."
+  where
+    args p =
+        ListingArgs
+            { listingArgPath = p
+            , listingArgRecursive = flag "recursive"
+            , listingArgIncludeHidden = flag "include_hidden"
+            , listingArgNamePatterns = patterns
+            }
+    look k = KeyMap.lookup (AesonKey.fromText k) params
+    flag k = case look k of
+        Just (Aeson.Bool b) -> b
+        Just (Aeson.String t) -> Text.toLower t == "true"
+        _ -> False
+    patterns = case look "name_patterns" of
+        Just (Aeson.Array arr) -> [t | Aeson.String t <- toList arr, not (Text.null t)]
+        Just (Aeson.String t) | not (Text.null t) -> [t]
+        _ -> []
 
 -------------------------------------------------------------------------------
 -- Filtering Functions

@@ -13,6 +13,15 @@
 - The operator allows each capability with `--session-sandbox-allow-cap CAP` (repeatable; `serve`, `agents-server`, `run`, `tui`). None is allowed by default. An agent naming one that is not allowed fails to load, and the check runs again whenever an instance is created or restored, so withdrawing a capability also covers sessions recorded with it. See documentation/session-sandboxes.md (Capabilities: `capAdd`)
 - Library: `SandboxSpec.specCapAdd`, `Spec.normalizeCapability`; `SandboxConfig.scAllowedCaps`, `Manager.capsNotAllowed`; `SessionSandboxFlags.ssfAllowedCaps`
 
+#### File discovery a ~25B model gets right the first time (list-directory, search-files)
+- `list-directory` (developer and system toolboxes) and `search-files`: `path` is optional and defaults to `.`, so "search the repository for X" works without a guess at the root. `name_patterns` given as one string (`"*.hs"`) counts as a one-pattern list, and `recursive` / `include_hidden` accept `"true"` / `"false"`: both used to be dropped silently, listing every file or one level only. Entries are sorted by path
+- System toolbox `list-directory`: the schema declared `order_by`, which was ignored, and not `name_patterns`, which works; it now declares `name_patterns` and no `order_by`
+- A developer toolbox with only `list-directory` / `traverse-directory` ignored its configured `FileSandbox` and listed any directory. A configured sandbox now always applies; a listing-only toolbox with no `FileSandbox` lists as before
+- A refused path now says why: a toolbox with no file access configured says so (a model used to try path after path), otherwise the refused path and the reason
+- `search-files` on a directory with more than 5000 files (read in path order, so `dist-newstyle/` can crowd out `src/`) now sets `truncated` and says how many files were not read, instead of missing matches without a word
+- Schema and `help`: `name_patterns` matches file names, not paths; `traverse-directory` points to `list-directory` (recursive + `name_patterns`) or `search-files`. See documentation/tools.md (List-Directory Capability, search-files)
+- Library: `DirectoryListing.ListingArgs`, `parseListingArgs`; `DeveloperToolbox.Directory.checkSandboxPath`
+
 #### An agent can show a file to the user: `show_file` (`show-file` capability)
 - A new system toolbox capability, `show-file` (JSON and tramaj agent files; off unless listed), gives the agent a tool of its own, `system_<Name>_show_file(path, caption?)`. The file is read inside the session's sandbox when the session has one (capped by `--session-sandbox-file-max-mb`), else on the host within the toolbox's `FileSandbox` (deny-all when none; 20 MiB cap). A missing, refused or oversized file is an error result
 - The web UI renders a presented file in the agent's turn, with the sandbox file browser's viewer (image, SVG, CSV/TSV table, text and code including `.tramaj`, HTML in a sandboxed iframe), its caption and a Download button
