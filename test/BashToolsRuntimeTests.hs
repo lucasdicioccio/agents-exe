@@ -105,7 +105,7 @@ resolveTests =
 landlockLaunchTests :: [TestTree]
 landlockLaunchTests =
     [ testCase "landlock rules: system read, declared paths, tool dir read-only, shared /tmp" $ do
-        let rules = landlockRules "/opt/tools" (Sandbox ["data", "/srv/ro"] ["/var/out"] NetHost TmpShared)
+        let rules = landlockRules "/opt/tools" [] (Sandbox ["data", "/srv/ro"] ["/var/out"] NetHost TmpShared)
         assertBool "tool dir read" (LandlockRule AccessRead "/opt/tools" False `elem` rules)
         assertBool "relative read resolved" (LandlockRule AccessRead "/opt/tools/data" False `elem` rules)
         assertBool "absolute read" (LandlockRule AccessRead "/srv/ro" False `elem` rules)
@@ -163,7 +163,7 @@ launchTests =
         r <- runAsPrefix RunAsSetpriv (RunAs "svc" (Just "grp"))
         r @?= Right ["setpriv", "--reuid=svc", "--regid=grp", "--init-groups", "--"]
     , testCase "bwrap: declared paths, net none, private tmp, rundir" $ do
-        let args = bwrapArgs "/tools" (Just "/tools/state") (Sandbox ["data", "/srv/ro"] ["/var/out"] NetNone TmpPrivate)
+        let args = bwrapArgs "/tools" (Just "/tools/state") ["/run/systemd/resolve"] (Sandbox ["data", "/srv/ro"] ["/var/out"] NetNone TmpPrivate)
         assertBool "tool dir read-only" (hasSeq ["--ro-bind", "/tools", "/tools"] args)
         assertBool "relative read resolved" (hasSeq ["--ro-bind", "/tools/data", "/tools/data"] args)
         assertBool "absolute read" (hasSeq ["--ro-bind", "/srv/ro", "/srv/ro"] args)
@@ -171,10 +171,28 @@ launchTests =
         assertBool "private tmp" (hasSeq ["--tmpfs", "/tmp"] args)
         assertBool "no network" ("--unshare-net" `elem` args)
         assertBool "rundir" (hasSeq ["--chdir", "/tools/state"] args)
+        assertBool "no resolver bind without a network" ("/run/systemd/resolve" `notElem` args)
     , testCase "bwrap: host network and shared tmp by default" $ do
-        let args = bwrapArgs "/tools" Nothing (Sandbox [] [] NetHost TmpShared)
+        let args = bwrapArgs "/tools" Nothing [] (Sandbox [] [] NetHost TmpShared)
         assertBool "network kept" ("--unshare-net" `notElem` args)
         assertBool "shared tmp" (hasSeq ["--bind-try", "/tmp", "/tmp"] args)
+    , testCase "bwrap: net host binds the resolver's directory" $ do
+        let args = bwrapArgs "/tools" Nothing ["/run/systemd/resolve"] (Sandbox [] [] NetHost TmpShared)
+        assertBool "resolver bound read-only" (hasSeq ["--ro-bind-try", "/run/systemd/resolve", "/run/systemd/resolve"] args)
+    , testCase "landlock: net host reads the resolver's directory, net none does not" $ do
+        let rule = LandlockRule AccessRead "/run/systemd/resolve" True
+        assertBool "host" (rule `elem` landlockRules "/opt/tools" ["/run/systemd/resolve"] (Sandbox [] [] NetHost TmpShared))
+        assertBool "none" (rule `notElem` landlockRules "/opt/tools" ["/run/systemd/resolve"] (Sandbox [] [] NetNone TmpShared))
+    , testCase "resolver paths: systemd-resolved stub, plain file, shallow target" $ do
+        resolverPathsFor "/run/systemd/resolve/stub-resolv.conf" @?= ["/run/systemd/resolve"]
+        resolverPathsFor "/etc/resolv.conf" @?= []
+        resolverPathsFor "/usr/lib/systemd/resolv.conf" @?= []
+        resolverPathsFor "/run/resolv.conf" @?= ["/run/resolv.conf"]
+        resolverPathsFor "/run/NetworkManager/resolv.conf" @?= ["/run/NetworkManager/resolv.conf"]
+        resolverPathsFor "/etcetera/x/y/resolv.conf" @?= ["/etcetera/x/y"]
+    , testCase "resolver paths: a missing file gives nothing to bind" $ do
+        r <- resolverPaths "/nonexistent-dir/resolv.conf"
+        r @?= []
     , testCase "run_as wraps the sandbox, which wraps the tool" $
         withSystemTempDirectory "runtime-launch" $ \dir -> do
             let rt = emptyScriptRuntime{runtimeRunAs = Just (RunAs "svc" (Just "grp")), runtimeSandbox = Just (Sandbox [] [] NetHost TmpShared)}
@@ -259,6 +277,25 @@ runTests =
                 has "tmp:ok"
                 has "pwd:" -- the rundir
                 assertBool "rundir is the working directory" (Text.pack ("pwd:" <> dir <> "/out") `Text.isInfixOf` txt)
+    , testCase "net host resolves names without declaring the resolver (bwrap)" $
+        withBwrap $
+            withTool (runtimeTool "{\"sandbox\": {\"net\": \"host\"}}" resolverBody) $ \_ path -> do
+                let cfg = defaultToolRuntimeConfig{sandboxMechanism = Just SandboxBwrap}
+                desc <- loadWith cfg path
+                r <- Bash.runValueWith cfg nullTracer desc Nothing (Aeson.object [])
+                out <- either (\e -> assertFailure (show e)) pure r
+                let txt = Text.decodeUtf8With lenientDecode out
+                assertBool (Text.unpack txt) ("resolv:ok" `Text.isInfixOf` txt)
+                assertBool (Text.unpack txt) ("hosts:ok" `Text.isInfixOf` txt)
+    , testCase "net host resolves names without declaring the resolver (landlock)" $
+        withLandlock $
+            withToolOutsideTmp (runtimeTool "{\"sandbox\": {\"net\": \"host\"}}" resolverBody) $ \_ path -> do
+                desc <- loadWith landlockConfig path
+                r <- Bash.runValueWith landlockConfig nullTracer desc Nothing (Aeson.object [])
+                out <- either (\e -> assertFailure (show e)) pure r
+                let txt = Text.decodeUtf8With lenientDecode out
+                assertBool (Text.unpack txt) ("resolv:ok" `Text.isInfixOf` txt)
+                assertBool (Text.unpack txt) ("hosts:ok" `Text.isInfixOf` txt)
     , testCase "a tool's children stay confined (landlock)" $
         withLandlock $
             withToolOutsideTmp (runtimeTool "{\"sandbox\": {}}" "bash -c 'if echo x > \"$(dirname \"$0\")/g\" 2>/dev/null; then echo child:ok; else echo child:denied; fi' \"$0\"") $ \_ path -> do
@@ -293,6 +330,17 @@ landlockBody =
         , "if echo x > \"$dir/in/f\" 2>/dev/null; then echo inwrite:ok; else echo inwrite:denied; fi"
         , "if ls \"$HOME\" > /dev/null 2>&1; then echo home:ok; else echo home:denied; fi"
         , "t=$(mktemp) && echo x > \"$t\" && rm -f \"$t\" && echo tmp:ok"
+        ]
+
+{- | Reads @/etc/resolv.conf@ (through its symlink, on a systemd-resolved
+machine) and resolves @localhost@: what a @net: host@ tool needs for DNS.
+Where the host has no resolv.conf at all, there is nothing to check.
+-}
+resolverBody :: String
+resolverBody =
+    unlines
+        [ "if [ ! -e /etc/resolv.conf ] && [ ! -L /etc/resolv.conf ]; then echo resolv:ok; elif cat /etc/resolv.conf > /dev/null 2>&1; then echo resolv:ok; else echo resolv:denied; fi"
+        , "if getent hosts localhost > /dev/null 2>&1; then echo hosts:ok; else echo hosts:failed; fi"
         ]
 
 allConfigured :: ToolRuntimeConfig
