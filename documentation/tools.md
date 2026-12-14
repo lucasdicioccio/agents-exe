@@ -1072,6 +1072,14 @@ The developer toolbox's `list-directory` and `traverse-directory` take the same
 `max_entries` and `details` and return the same shape; `traverse-directory` is
 `list-directory` with `recursive: true` (it takes no `name_patterns`).
 
+**Symlinks.** A listing follows a symbolic link the way the system does (a
+relative target is relative to the link's own directory) and shows the entry,
+and with `recursive: true` what is under a linked directory, at the link's
+path, with the target's type and size. A link is listed as `symlink` and not
+followed when it is broken, or when it points to a directory the listing is
+already inside of (a link to `.`, `..` or the listed root), so a recursive
+listing never loops. Both toolboxes' `list-directory` behave the same way.
+
 ### Execute-Command Capability
 
 The `execute-command` capability allows the agent to execute arbitrary shell commands with an optional approval filter:
@@ -1365,7 +1373,7 @@ The Developer Toolbox provides utilities for writing and validating agents and t
 
 ### File Sandbox for Developer Tools
 
-The `read-file-range`, `write-file-range`, `patch-file` and `search-files` capabilities require a file sandbox to be configured. These capabilities operate on file content and need explicit permission to access the filesystem.
+The `read-file-range`, `write-file-range`, `patch-file`, `search-files`, `list-directory` and `traverse-directory` capabilities require a file sandbox to be configured. These capabilities read or change the filesystem and need explicit permission to access it: without a `FileSandbox`, they refuse every path (the default sandbox denies all), and the refusal says the toolbox has no file access configured. Before 0.2.0.0 a toolbox whose only file capabilities were `list-directory` / `traverse-directory` listed any directory on the host without one; such a toolbox now needs a `FileSandbox` (e.g. `{"fsbPredicate": {"tag": "DirectoryRecursive", "contents": "."}}`) to keep listing.
 
 **Example: Allow editing source files only:**
 

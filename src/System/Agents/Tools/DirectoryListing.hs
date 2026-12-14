@@ -1,4 +1,5 @@
 {-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -15,7 +16,10 @@ filtering, metadata collection, and security checks.
 All directory operations are bounded by a FileScope:
 
 * Paths outside the scope are rejected with clear error messages
-* Symlinks are followed safely - targets must be within scope
+* Symlinks are followed safely - targets must be within scope; a relative
+  target is resolved against the link's directory, an entry reached through
+  a link keeps the link's path, and a link to a directory the listing is
+  already inside of is not followed (no endless recursion)
 * Hidden files are excluded by default (configurable)
 * Path traversal attempts are blocked
 
@@ -114,7 +118,9 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
 import Data.Time (UTCTime)
+import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import GHC.Generics (Generic)
+import qualified Data.Set as Set
 import qualified System.Directory as Directory
 import System.Directory hiding (isSymbolicLink, listDirectory)
 import System.FilePath (makeRelative, splitDirectories, takeFileName, (</>))
@@ -124,7 +130,9 @@ import System.Posix.Files (
     FileStatus,
     fileSize,
     getFileStatus,
+    getSymbolicLinkStatus,
     isDirectory,
+    modificationTimeHiRes,
     isRegularFile,
     isSymbolicLink,
  )
@@ -379,23 +387,33 @@ listDirectoryInternal mScope op = do
             if not isDir
                 then pure $ Left $ PathDoesNotExist canonicalPath
                 else do
-                    entries <- listDirectoryRecursive mScope op canonicalPath canonicalPath
+                    entries <- listDirectoryRecursive mScope op Set.empty canonicalPath canonicalPath
                     pure $ Right entries
 
 -------------------------------------------------------------------------------
 -- Internal Implementation
 -------------------------------------------------------------------------------
 
+{- | The directories a listing is inside of (the one being listed and its
+ancestors up to the listed root), as canonical paths: a symlink to one of
+them is listed as a symlink and not followed, so a link to @..@ or to the
+root does not make a recursive listing recurse forever.
+-}
+type Ancestors = Set.Set FilePath
+
 -- | Recursively list directory contents with full metadata collection.
 listDirectoryRecursive ::
     Maybe FileScope ->
     ListDirectoryOp ->
+    Ancestors ->
     -- | Root path (for calculating relative paths in results)
     FilePath ->
     -- | Current directory being listed
     FilePath ->
     IO [FileEntry]
-listDirectoryRecursive mScope op rootPath currentPath = do
+listDirectoryRecursive mScope op ancestors0 rootPath currentPath = do
+    canonicalCurrent <- canonicalizeOrSelf currentPath
+    let ancestors = Set.insert canonicalCurrent ancestors0
     -- Get raw directory contents
     contents <- Directory.listDirectory currentPath
     let fullPaths = map (currentPath </>) contents
@@ -407,7 +425,7 @@ listDirectoryRecursive mScope op rootPath currentPath = do
                 else filter (not . isHiddenFile) fullPaths
 
     -- Process each entry
-    entries <- concat <$> mapM (processEntry mScope op rootPath) visiblePaths
+    entries <- concat <$> mapM (processEntry mScope op ancestors rootPath) visiblePaths
 
     pure entries
 
@@ -415,12 +433,13 @@ listDirectoryRecursive mScope op rootPath currentPath = do
 processEntry ::
     Maybe FileScope ->
     ListDirectoryOp ->
+    Ancestors ->
     -- | Root path
     FilePath ->
     -- | Entry path
     FilePath ->
     IO [FileEntry]
-processEntry mScope op rootPath entryPath = do
+processEntry mScope op ancestors rootPath entryPath = do
     -- Check if path is within scope (when a scope is provided)
     inScope <- case mScope of
         Nothing -> pure True
@@ -431,49 +450,48 @@ processEntry mScope op rootPath entryPath = do
             -- Determine if it's a symlink
             isSymlink <- pathIsSymbolicLink entryPath
             if isSymlink
-                then processSymlink mScope op rootPath entryPath
-                else processRegularEntry mScope op rootPath entryPath
+                then processSymlink mScope op ancestors rootPath entryPath
+                else processRegularEntry mScope op ancestors rootPath entryPath
 
--- | Process a symbolic link safely.
+{- | Process a symbolic link safely.
+
+The link is resolved the way the system resolves it (a relative target is
+relative to the link's own directory; a chain of links is followed) and the
+entry keeps the link's path, with its target's type and metadata, so a
+recursive listing shows what is under a linked directory as under the link.
+The link is listed as a 'Symlink' and not followed when it is broken, when
+its target is outside the scope, or when its target is a directory the
+listing is already inside of ('Ancestors').
+-}
 processSymlink ::
     Maybe FileScope ->
     ListDirectoryOp ->
+    Ancestors ->
     FilePath ->
     FilePath ->
     IO [FileEntry]
-processSymlink mScope op rootPath linkPath = do
-    -- Get the link target
-    targetResult <- try $ getSymbolicLinkTarget linkPath
-    case targetResult of
-        Left (_ :: IOException) -> do
-            -- Cannot read link, include as broken symlink
-            entry <- createFileEntry linkPath Symlink
-            filtered <- applyFilters op entry
-            pure $ maybeToList filtered
+processSymlink mScope op ancestors rootPath linkPath = do
+    resolved <- try $ canonicalizePath linkPath
+    case resolved of
+        Left (_ :: IOException) -> linkOnly
         Right target -> do
-            -- Make target absolute if relative
-            let absoluteTarget =
-                    if isAbsolutePath target
-                        then target
-                        else takeFileName linkPath </> target
-
-            -- Check if target is within scope (when a scope is provided)
-            targetInScope <- case mScope of
-                Nothing -> pure True
-                Just scope -> isPathInScopeIO scope absoluteTarget
-            if not targetInScope
-                then do
-                    -- Target outside scope - include link but don't follow
-                    entry <- createFileEntry linkPath Symlink
-                    filtered <- applyFilters op entry
-                    pure $ maybeToList filtered
+            exists <- doesPathExist target
+            if not exists
+                then linkOnly -- broken link
                 else do
-                    -- Target is within scope, follow it
-                    processRegularEntry mScope op rootPath absoluteTarget
+                    -- Check if target is within scope (when a scope is provided)
+                    targetInScope <- case mScope of
+                        Nothing -> pure True
+                        Just scope -> isPathInScopeIO scope target
+                    isDir <- doesDirectoryExist target
+                    if not targetInScope || (isDir && target `Set.member` ancestors)
+                        then linkOnly
+                        else processRegularEntry mScope op ancestors rootPath linkPath
   where
-    isAbsolutePath p = case p of
-        ('/' : _) -> True
-        _ -> False
+    linkOnly = do
+        entry <- createFileEntry linkPath Symlink
+        filtered <- applyFilters op entry
+        pure $ maybeToList filtered
     maybeToList (Just x) = [x]
     maybeToList Nothing = []
 
@@ -481,10 +499,11 @@ processSymlink mScope op rootPath linkPath = do
 processRegularEntry ::
     Maybe FileScope ->
     ListDirectoryOp ->
+    Ancestors ->
     FilePath ->
     FilePath ->
     IO [FileEntry]
-processRegularEntry mScope op rootPath entryPath = do
+processRegularEntry mScope op ancestors rootPath entryPath = do
     isDir <- doesDirectoryExist entryPath
     if isDir
         then do
@@ -496,7 +515,7 @@ processRegularEntry mScope op rootPath entryPath = do
             -- Recurse if needed
             children <-
                 if recursive op
-                    then listDirectoryRecursive mScope op rootPath entryPath
+                    then listDirectoryRecursive mScope op ancestors rootPath entryPath
                     else pure []
 
             pure (dirEntry ++ children)
@@ -511,6 +530,10 @@ processRegularEntry mScope op rootPath entryPath = do
     maybeToList (Just x) = [x]
     maybeToList Nothing = []
 
+-- | 'canonicalizePath', or the path itself when it cannot be resolved.
+canonicalizeOrSelf :: FilePath -> IO FilePath
+canonicalizeOrSelf p = either (\(_ :: IOException) -> p) id <$> try (canonicalizePath p)
+
 -- | Check if a path is within scope (IO wrapper).
 isPathInScopeIO :: FileScope -> FilePath -> IO Bool
 isPathInScopeIO scope path = do
@@ -522,14 +545,17 @@ isPathInScopeIO scope path = do
 -- | Create a FileEntry from a path with full metadata.
 createFileEntry :: FilePath -> FileType -> IO FileEntry
 createFileEntry path ftype = do
-    -- Get modification time
-    mtime <- getModificationTime path
+    -- Get modification time (of a broken symlink: the link's own)
+    mtime <-
+        try (getModificationTime path) >>= \case
+            Right t -> pure t
+            Left (_ :: IOException) -> posixSecondsToUTCTime . modificationTimeHiRes <$> getSymbolicLinkStatus path
 
     -- Get size (if applicable)
     size <- getFileSizeSafe path ftype
 
-    -- Get permissions
-    perms <- getPermissions path
+    -- Get permissions (a broken symlink has none to report)
+    perms <- either (\(_ :: IOException) -> emptyPermissions) id <$> try (getPermissions path)
     let permStr = formatFilePermissions perms ftype
 
     pure $

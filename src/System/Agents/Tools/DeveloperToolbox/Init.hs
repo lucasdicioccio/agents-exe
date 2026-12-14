@@ -24,13 +24,20 @@ import System.Agents.Tools.DeveloperToolbox.Types (
     emptySnapshotStore,
  )
 
--- | File-related capabilities that require sandbox validation.
+{- | File-related capabilities that require sandbox validation. With any of
+them and no @FileSandbox@ configured, the toolbox gets the default sandbox,
+which denies every path ('defaultDeveloperFileSandbox'). The listing
+capabilities are among them: a listing-only toolbox without a sandbox used to
+list any directory on the host.
+-}
 fileCapabilities :: [DeveloperToolCapability]
 fileCapabilities =
     [ DevToolReadFileRange
     , DevToolWriteFileRange
     , DevToolPatchFile
     , DevToolSearchFiles
+    , DevToolListDirectory
+    , DevToolTraverseDirectory
     ]
 
 {- | Initialize a developer toolbox from a description.
@@ -52,9 +59,8 @@ initializeToolbox _tracer desc = do
             then pure $ Left "Developer toolbox capability build-command requires a non-empty buildCommand"
         else do
             -- Create the file sandbox if any file-related capability is
-            -- enabled, or if one is configured: list-directory and
-            -- traverse-directory check it too, and a toolbox with only those
-            -- used to drop a configured sandbox and list any directory.
+            -- enabled (the default one denies every path), or if one is
+            -- configured.
             let config = effectiveFileSandbox defaultDeveloperFileSandbox desc.developerToolboxFileSandbox
             mFileSandbox <-
                 if any (`elem` desc.developerToolboxCapabilities) fileCapabilities || isJust desc.developerToolboxFileSandbox
