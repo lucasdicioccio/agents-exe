@@ -172,6 +172,7 @@ including a runnable mock-LLM demonstrator.
 - [Tool System](tools.md) - Tool registration and execution
 - [MCP Protocol](mcp.md) - Model Context Protocol integration
 - [Session Management](sessions.md) - Session lifecycle and persistence
+- [Session Sandboxes](session-sandboxes.md) - A podman container per session, snapshotted when idle, restored on resume
 - [Budgets](budgets.md) - Optional buckette budgets for a fleet of agents
 - [Agent Templates](agent-templates.md) - Write an agent file as a tramaj program: shared sandboxes and toolboxes, values picked by the operator
 - [Parameters, Bindings & Narrowing Sub-Agents](parameters-and-bindings.md) - Bind tool arguments to declared parameters, keep secrets out of the model, and narrow sub-agents at call time
@@ -180,7 +181,7 @@ including a runnable mock-LLM demonstrator.
 - [Asynchronous Tool Calls](async-tool-calls.md) - Background tool calls, progress and cancellation
 - [Terminal UI](tui.md) - TUI interface
 - [CLI Reference](cli-commands.md) - Command reference
-- [Export/Import](export-import.md) - Tool sharing and distribution
+- [Export/Import](export-import.md) - Removed; what to use instead
 - [File Loader](file-loader.md) - File loading utilities
 
 ## Architecture Overview

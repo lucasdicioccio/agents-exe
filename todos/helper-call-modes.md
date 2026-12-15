@@ -1,8 +1,9 @@
 # Spec: helper call modes (return, detached, tail call) and compaction
 
 Status: Delivery 1 (detached helpers, mode (b)) and Delivery 2 (tail calls
-and compaction, mode (c)) are built: see §10 for what they do differently
-from the text below. Delivery 3 (the serve web UI) is not built.
+and compaction, mode (c)) and Delivery 3 (the serve web UI, PR
+https://github.com/lucasdicioccio/agents-exe/pull/668) are built: see §10
+for what they do differently from the text below.
 The proposal is from 2026-12-07, from an owner request in the project chat
 (projectz feature 5a16253f). The code references were checked against `main`
 at `ac9d00f`; functions are named rather than line numbers.

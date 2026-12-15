@@ -48,6 +48,18 @@
 - Schema and `help`: `name_patterns` matches file names, not paths; `traverse-directory` points to `list-directory` (recursive + `name_patterns`) or `search-files`. See documentation/tools.md (List-Directory Capability, search-files)
 - Library: `DirectoryListing.ListingArgs`, `parseListingArgs`; `DeveloperToolbox.Directory.checkSandboxPath`
 
+#### Serve web UI: browse, view and download a session sandbox's files
+- `agents-server`/`serve`: `GET /v1/sessions/:id/sandbox/files?path=` lists a directory of the session's running container and `GET /v1/sessions/:id/sandbox/file?path=[&download=1]` serves one file (`nosniff`, `Content-Security-Policy: sandbox`, `Content-Disposition`). Both read with an exec inside the container, never from the host and never starting it (`409 sandbox_not_running`); a file past `--session-sandbox-file-max-mb` (20 by default) is `413`
+- Chat page: a **files** button next to the sandbox badge: a listing with breadcrumbs, a viewer (images and SVG as `<img>`, CSV/TSV as a table, text, HTML in an `<iframe sandbox>` without same-origin, or as source) and a download button per file. See documentation/session-sandboxes.md and documentation/agents-server.md
+
+#### LLM HTTP errors keep the provider's error message
+- A non-2xx answer from the LLM endpoint used to fail the session with only the status. The error now carries the provider's message (`error.message`, else `error`/`message` as a string, else the body), on one line, `Bearer` tokens blanked, cut to 1 KiB. A non-JSON error body on the non-streamed path is kept as text instead of failing with "json decode body error"
+- `agents-server`: `session.failed` gets the category `llm_context_overflow` when that message says the request is too long for the model's context. See documentation/agents-server.md (Logs)
+
+#### Lua toolbox: HTTP denylist mode, `DeniedHosts`, re-checked redirects
+- A Lua toolbox's `HttpMode` is `"allowlist"` (the default: only `AllowedHosts`, existing configs unchanged) or `"denylist"` (every host except `DeniedHosts`; a non-empty `AllowedHosts` is then a parse error). `DeniedHosts` applies in both modes and wins over `AllowedHosts`; an IP-literal entry also refuses hosts that resolve to it. `AllowedHosts` may be left out
+- **Behaviour change:** redirects are followed by hand (at most 10 hops) and each hop is checked again; before, a redirect from an allowed host could reach any host. See documentation/tools.md (HTTP access: allowlist or denylist)
+
 #### An agent can show a file to the user: `show_file` (`show-file` capability)
 - A new system toolbox capability, `show-file` (JSON and tramaj agent files; off unless listed), gives the agent a tool of its own, `system_<Name>_show_file(path, caption?)`. The file is read inside the session's sandbox when the session has one (capped by `--session-sandbox-file-max-mb`), else on the host within the toolbox's `FileSandbox` (deny-all when none; 20 MiB cap). A missing, refused or oversized file is an error result
 - The web UI renders a presented file in the agent's turn, with the sandbox file browser's viewer (image, SVG, CSV/TSV table, text and code including `.tramaj`, HTML in a sandboxed iframe), its caption and a Download button
@@ -71,8 +83,8 @@
 #### Serve mode: proposed values for agent template parameters (a model picker)
 - An agent template can annotate a parameter a session supplies with values to choose from, using a tramaj constraint: `!constraint("one-of", $ctx.model, [...])` accepts only those values, and `!constraint("proposed", $ctx.tone, [...])` accepts others too. The list can be computed, for example `map($models, (m) => $m.name)`. `agents-exe` evaluates templates in concrete mode, which ignores these annotations
 - The server reads them with tramaj's symbolic evaluation. Each `!` statement is sliced out with the bindings it reads, and evaluated with the missing parameters seeded as symbols. `GET /v1/agents` lists the values in `template_parameters[].proposed`, plus a new `closed` flag. `POST /v1/sessions` refuses a value outside a `one-of` list (`422 template_failed`); the check runs only when a session is created
-- The probe tries each parameter's first proposed value before the generic placeholders. A template that looks a row up by the parameter (a table of models) now loads in `serve` mode instead of failing
-- Chat page: the New-chat form draws a select for a parameter with proposed values. "Other…" and a text field appear only when the list is open
+- The probe fills a missing parameter with its declared literal default, else its first proposed value, else a generic placeholder (the default came second until a later fix). A template that looks a row up by the parameter (a table of models) now loads in `serve` mode instead of failing
+- Chat page: the New-chat form draws a select for a parameter with proposed values. "Other…" and a text field appear only when the list is open. When every field is a closed select, the form's hint says each value is one of the listed choices instead of advising JSON
 - Example: `examples/agent-templates/model-picker.tramaj`. Library: `Template.templateProposals`, `annotationSlices`, `Proposal`; `TemplateParam.tpClosed`
 
 #### Serve mode: agent template parameters as a form on New chat, pinned per session
@@ -472,6 +484,7 @@
 
 ### Improvements
 
+- Serve web UI on phones: a collapsible left sidebar, a session list that scrolls instead of squashing its entries, the composer on its own row with a compact action menu, message bubbles that fit and tables that render. A **Check** button next to the token field verifies the bearer token (one `GET /v1/agents`) and reloads the page when it is accepted
 - Developer toolbox: the tool's schema names only the enabled capabilities. Before, the shared parameter descriptions were fixed strings that listed every capability (`path` named `search-files` even with it disabled), and `spec_name` and `snapshot_ref` were always declared; with `search-files` disabled the model still called it in 8 of 12 runs of Files sweep #2 (https://github.com/lucasdicioccio/agents-exe/pull/656). `recursive`, `include_hidden` and `name_patterns` are declared for `list-directory` only, since `traverse-directory` takes only a path. A call to a capability that is not enabled now answers `CapabilityNotEnabledError` at once, before its arguments are checked (it used to say "Missing 'pattern'" first), and an unknown capability's error lists the enabled ones. Library: `disabledCapability` in `System.Agents.Tools.DeveloperToolbox`
 - Better experience when running `agents-exe` outside of a project directory
 - Default configuration structure is automatically created in `~/.config/agents-exe/`

@@ -2152,7 +2152,8 @@ many more were cut. `category` is a short cause read off that text:
 |---|---|
 | `llm_connection` | the LLM endpoint could not be reached (connection refused, unresolved, timed out connecting) |
 | `llm_timeout` | the LLM endpoint was reached but did not answer in time |
-| `llm_http_status` | the LLM endpoint answered with an error status |
+| `llm_context_overflow` | the LLM endpoint answered with an error status saying the request is too long for the model's context (the provider's message names a context size or length, or too many tokens) |
+| `llm_http_status` | the LLM endpoint answered with any other error status |
 | `llm_bad_response` | the LLM endpoint answered something that is not a completion |
 | `llm_error` | any other failed LLM call |
 | `narrowing_lost` | a narrowed helper session lost its narrowing |
