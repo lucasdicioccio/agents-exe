@@ -1,7 +1,9 @@
 # Spec: sessions that carry a sandbox (podman, later a VM) in lockstep
 
 Status: built by the core delivery (projectz feature 6a5feef2,
-https://github.com/lucasdicioccio/agents-exe/pull/670); proposal of
+https://github.com/lucasdicioccio/agents-exe/pull/670), with three
+additions since: recovering a stuck sandbox (#684, §8), browsing a sandbox's
+files from the web UI (#697, §10) and `capAdd` (#700, §3); proposal of
 2026-12-09, from an owner request in the project chat (projectz feature
 fbea7ad2). The code references were
 checked against `main` at `06e9656`; functions are named rather than line
@@ -251,6 +253,7 @@ the **operator says how it is provided**.
 | `snapshot.kind` | `filesystem`. `memory` is future work (§6.2): until it is built, the value fails to load naming the key | `filesystem` |
 | `snapshot.keep` | snapshots kept per session, on top of those an archive or a fork points at | the operator's default (3) |
 | `snapshot.maxAgeSeconds` | age after which a snapshot nothing points at is dropped, the newest one excepted | the operator's default (none) |
+| `capAdd` | Linux capabilities added to the container (`podman create --cap-add`), each allowed by the operator with `--session-sandbox-allow-cap`; `ALL` is refused. *Built after the core delivery* (#700) | none |
 
 **The operator** enables a backend on the host: `--session-sandbox podman`
 on `agents-server` and the TUI (`HostConfig`, next to
@@ -877,6 +880,13 @@ snapshots, disk use, the retention and limits in force, its per-session
 MCP servers and whether each is running), `POST /v1/sessions/:id/sandbox/snapshot` (`reason: manual`),
 `POST /v1/sessions/:id/sandbox/stop` (idle now). `POST /v1/sessions` and
 fork accept nothing new: the spec comes from the agent.
+
+*Built after the core delivery* (#697): `GET
+/v1/sessions/:id/sandbox/files?path=` lists a directory of the running
+instance and `GET /v1/sessions/:id/sandbox/file?path=[&download=1]` serves
+one file, both read with an exec inside (never from the host, never starting
+it: `409 sandbox_not_running`), a file past `--session-sandbox-file-max-mb`
+refused with `413`. The chat page's `files` button uses them.
 
 **For the model**: a System Toolbox capability `sandbox` with `status` and
 `snapshot {"label"}`, for an agent that wants a restore point before a

@@ -18,6 +18,19 @@ agents-exe [GLOBAL_OPTS] COMMAND [COMMAND_OPTS]
 | `--log-file FILE` | `agents-logfile` | Raw log output file |
 | `--log-http URL` | - | HTTP endpoint for JSON logs |
 | `--log-json-file FILE` | - | Local JSON log file |
+| `--envdir-root DIR` | - | Directory of the envdirs bash tools may declare (`runtime.envdir`). See [binary-tool.md](binary-tool.md#protocol-v2-runtime) |
+| `--run-as-mechanism setpriv\|sudo\|runuser` | - | How bash tools declaring `runtime.run_as` are run as their user |
+| `--sandbox bwrap\|landlock\|auto` | - | How bash tools declaring `runtime.sandbox` are confined |
+| `--backend CAPABILITY=BACKEND` | - | Try this backend of a bash-tool capability first; repeatable |
+| `--buckette-url URL`, `--buckette-key KEY-ID` | (from `buckette` in the config) | The buckette tenant and the id of its key in the `--api-keys` file. Without both, no budget code runs. See [budgets.md](budgets.md) |
+| `--budget-bucket BUCKET`, `--budget-class CLASS`, `--agent-class SLUG=CLASS` | - | The default bucket, the process's class, one agent's class (repeatable) |
+| `--budget-on-unreachable open\|closed` | - | What runs do when buckette cannot be reached |
+| `--budget-dry-run` | off | Check and report budgets, reserve and refuse nothing |
+| `--no-budget` | off | Run agents that declare a `budget` without it |
+
+A bash tool that declares `envdir`, `run_as` or `sandbox` fails to load
+until the matching option is given, and an agent that declares a `budget`
+fails to load unless buckette is configured or `--no-budget` is given.
 
 ## Commands
 
@@ -26,7 +39,7 @@ agents-exe [GLOBAL_OPTS] COMMAND [COMMAND_OPTS]
 Validate agent configuration and display loaded tools.
 
 ```bash
-agents-exe check [--tools MODE] [--show-config]
+agents-exe check [--tools MODE] [--show-config] [--probe [--json]]
 ```
 
 **Options:**
@@ -35,6 +48,8 @@ agents-exe check [--tools MODE] [--show-config]
 |--------|-------------|
 | `--tools MODE` | Tool display mode: `none`, `list`, `agents-exe`, `openai` (default: `none`) |
 | `--show-config` | Print each agent file's JSON before its check line; for a `.tramaj` [template](agent-templates.md), the JSON it evaluates to |
+| `--probe` | Run every bash tool's `check` verb under its runtime and report `ok`/`failed`/`unverified`/`skipped` and the sandbox mechanism used; exits `2` when a tool has no active backend. See [binary-tool.md](binary-tool.md) (Protocol v2: check) |
+| `--json` | With `--probe`, print the probe report as JSON |
 
 **Output:**
 ```
@@ -902,6 +917,7 @@ endpoints".
 | `--socket PATH` | (none) | Also listen on this Unix domain socket, in addition to `--bind`/`--port`; created `0600`, a stale file removed at start, closed and unlinked on shutdown. The socket is the local trust boundary: no `Origin`, no bearer token beyond `--auth-tokens`. |
 | `--owner-api-keys OWNER=FILE` | (none) | This owner's sessions call the LLM with the keys in `FILE` instead of the shared ones; repeatable (needs `--auth-tokens`) |
 | `--isolate-tools docker:IMAGE\|process:PATH` | (none) | Run bash and MCP tool calls outside the server, in a worker you provide |
+| `--session-sandbox podman` and `--session-sandbox-*` | off | A podman container per session for agents that declare `sessionSandbox`; see [Session sandboxes](#session-sandboxes) below |
 
 See [agents-server.md](agents-server.md) for everything the running server
 does (the HTTP API, sessions, deferred calls, CORS, authentication, running
@@ -919,6 +935,44 @@ agents-exe serve --port 8080
 # One agent from a multi-agent config, over a local socket only auth-tokens gate
 agents-exe serve --agent architect --socket /run/agents-exe/agents.sock --auth-tokens ./tokens.json
 ```
+
+### Session sandboxes
+
+`run`, `tui` and `serve` (and `agents-server`) take the same options to give
+each session of an agent that declares `sessionSandbox` its own podman
+container. Off by default: such an agent then fails to load.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--session-sandbox podman` | off | Turn session sandboxes on (podman is the only backend) |
+| `--session-sandbox-images PATTERN` | any | Glob an agent's image must match; repeatable |
+| `--session-sandbox-idle-seconds N` | `300` | Idle time after a run before a sandbox is snapshotted or stopped |
+| `--session-sandbox-keep N` | `3` | Snapshots kept per session |
+| `--session-sandbox-snapshot-max-age SECONDS` | no limit | Age after which an unreferenced snapshot is dropped |
+| `--session-sandbox-max-running N` | `8` | Sandboxes running at once on this host |
+| `--session-sandbox-disk-quota-mb N` | not limited | Disk used by all snapshots on this host |
+| `--session-sandbox-host-id ID` | the hostname | This machine's sandbox host id |
+| `--session-sandbox-file-max-mb N` | `20` | Largest file the web UI's sandbox file browser reads |
+| `--session-sandbox-allow-cap CAP` | none | A Linux capability an agent's `sessionSandbox.capAdd` may add; repeatable |
+
+See [session-sandboxes.md](session-sandboxes.md#reference-operator-options).
+
+### budget
+
+The fleet's [buckette](budgets.md) budget, from the global `--buckette-*`
+options or the config's `buckette` block.
+
+```bash
+agents-exe budget status [--json]
+agents-exe budget init --spec FILE --admin-key-env VAR [--key-id ID] [--no-key]
+```
+
+| Subcommand | Description |
+|------------|-------------|
+| `status` | Show the configured bucket: balances, holds, open reservations, pacing, use by agent and by class. Read only. `--json` for JSON |
+| `init` | Set up the fleet's bucket and classes from `--spec FILE`, with a buckette admin key read from the environment variable `--admin-key-env` (never printed nor stored), and mint a run-time key stored under `--key-id` (default `buckette`) in the `--api-keys` file; `--no-key` sets up the bucket and classes only |
+
+See [budgets.md](budgets.md#setting-up-with-budget-init).
 
 ### check-tool-call
 

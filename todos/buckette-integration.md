@@ -2,7 +2,11 @@
 
 Status: proposal, 2026-11-23, asked for by the owner in the project chat;
 revised 2026-11-24 with the owner's answers (see "Decisions (2026-11-24)").
-Nothing here is implemented. The whole mechanism is **optional and off by
+Built in three deliveries on 2026-12-10 (PRs
+https://github.com/lucasdicioccio/agents-exe/pull/674, #676 and #679):
+"Delivery 1 as built", "Delivery 2 as built" and "Delivery 3 as built" at the
+end say where the build differs from the text below, and
+`documentation/budgets.md` is the user's guide. The whole mechanism is **optional and off by
 default**: an agent description without a `budget` field, run by a process
 without buckette configuration, behaves exactly as today (§8).
 
