@@ -50,11 +50,50 @@ figure_of() {
     *) echo "" ;;
   esac
 }
+# Where a guide sits on the site: "group order" (sidebar group, position).
+# The groups, in sidebar order: Start here (<100: docs.cmark,
+# getting-started.cmark), Articles (1xx, hand-written), How-tos (2xx),
+# Reference (3xx), Log (5xx, hand-written), Developer notes (7xx), Design
+# specs (8xx: specs.cmark). An underscore in a group name stands for a space.
+doc_place() {
+  case "$1" in
+    durable-workflows-howto) echo "How-tos 210" ;;
+    ITERATIVE-WORKFLOW) echo "How-tos 220" ;;
+    cli-commands) echo "Reference 310" ;;
+    advanced-configuration) echo "Reference 315" ;;
+    agents-server) echo "Reference 320" ;;
+    tui) echo "Reference 325" ;;
+    sessions) echo "Reference 330" ;;
+    async-tool-calls) echo "Reference 335" ;;
+    session-sandboxes) echo "Reference 340" ;;
+    tools) echo "Reference 345" ;;
+    binary-tool) echo "Reference 350" ;;
+    parameters-and-bindings) echo "Reference 355" ;;
+    agent-templates) echo "Reference 360" ;;
+    mcp) echo "Reference 365" ;;
+    budgets) echo "Reference 370" ;;
+    file-loader) echo "Reference 375" ;;
+    internal-tool-mapping) echo "Reference 380" ;;
+    architecture) echo "Reference 385" ;;
+    OS-API) echo "Reference 390" ;;
+    export-import) echo "Reference 395" ;;
+    README) echo "Developer_notes 710" ;;
+    AI-CONTEXT) echo "Developer_notes 720" ;;
+    ai-assistant-guidelines) echo "Developer_notes 730" ;;
+    MIGRATION-GUIDE) echo "Developer_notes 740" ;;
+    MIGRATION-OS) echo "Developer_notes 750" ;;
+    CHANGELOG-OS-MIGRATION) echo "Developer_notes 760" ;;
+    sqq-flow) echo "Developer_notes 770" ;;
+    sqq-dag) echo "Developer_notes 780" ;;
+    *) echo "Reference 399" ;;
+  esac
+}
 for src in documentation/*.md; do
   name="$(basename "$src" .md)"
   fig="$(figure_of "$name")"
+  read -r group order <<<"$(doc_place "$name")"
   $MIRROR --kind docs ${fig:+--figure "$fig"} --source "$src" --title "$(title_of "$src")" --topic docs \
-    --keywords "guide, documentation" --summary "$(summary_of "$src")" \
+    --keywords "guide, documentation" --group "${group//_/ }" --order "$order" --summary "$(summary_of "$src")" \
     --github "$GITHUB/$src" --date "$DATE" > "$OUT/docs-$name.cmark"
 done
 
@@ -78,6 +117,7 @@ done
 $MIRROR --kind readme-section --source README.md --title "Command reference" \
   --topic reference --keywords "cli, commands, options, check, init, tui, run, serve, mcp-server" \
   --summary "The global options and every agents-exe command, as the README lists them." \
+  --group "Reference" --order 305 \
   --github "$GITHUB/README.md" --date "$DATE" \
   --section-from "## Command Reference" --section-to "## Using as a Tool" \
   --intro "# Command reference
@@ -100,8 +140,10 @@ produced with: [agents-exe --help](/gen/out/commands.cmark__help-agents-exe.txt)
 {
   cat <<EOF
 =base:build-info.json
-{"layout":"article"
+{"layout":"documentation"
 ,"publicationStatus":"Public"
+,"group":"Design specs"
+,"order":800
 }
 
 =base:preamble.json
@@ -152,6 +194,7 @@ EOF
   , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
   , "@import \"`$ctx.pathPrefix`/css/article.css\";"
   , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
   ]
 }
 EOF

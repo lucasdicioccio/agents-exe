@@ -1,0 +1,267 @@
+=base:build-info.json
+{"layout":"documentation"
+,"publicationStatus":"Public"
+,"group":"Articles"
+,"order":120
+}
+
+=base:preamble.json
+{"author": "Lucas DiCioccio"
+,"date": "2026-12-20T12:00:00Z"
+,"title": "serve: a container and a config per session"
+,"imageLink": "/gen/images/serve-session.dot.png"
+}
+
+=base:topic.json
+{"topics":["architecture"]
+,"keywords":["serve", "agents-server", "session sandbox", "podman", "parameters", "agent templates", "declared tools", "deferred calls", "design"]
+}
+
+=base:social.json
+{"twitter": "lucasdicioccio"
+,"linkedin": "lucasdicioccio"
+,"github": "lucasdicioccio"
+,"mastodon": "https://fosstodon.org/@lucasdicioccio"
+}
+
+=base:summary.cmark
+agents-exe serve builds each session's agent from two halves: the agent file the operator gave, and what the request that creates the session brings (parameter values, template values, tools of its own). The session can also carry its own podman container. Here is how these fit together, and why the combination is unusual.
+
+=base:main-content.cmark
+
+# serve: a container and a config per session
+
+`agents-exe serve` runs agents behind an HTTP API, with a chat page, MCP over
+HTTP and durable sessions in SQLite or Postgres. (`agents-server` is the same
+code without agents-exe's config loading.) Many tools can put an agent
+behind HTTP. What `serve` does differently is how it builds **each
+session's agent**, and where that agent's tools run:
+
+* the **operator** writes the agent file and starts the server: which tools,
+  which helpers, which parameters, which container image, which limits;
+* the **request** that creates a session completes that config: values for
+  the agent's parameters, values for its template, and tools that the
+  session's creator offers and runs itself;
+* the session can carry **its own container**, where its programs run, and
+  which follows it through idle periods, restarts and forks.
+
+![How serve builds one session's agent: the agent file and the operator's flags on one side, the request's template values, parameters, offered tools and token on the other; calls go to the session's container, the server process, or back to the client](/gen/images/serve-session.dot.png)
+
+This article walks through the three, then puts them together. It assumes
+the four ideas of [How agents-exe is put together](/article-architecture.html).
+The full reference is the [agents-server guide](/docs-agents-server.html).
+
+## The operator's half
+
+The agent file is where the operator decides what an agent may do. It
+declares its tools and helpers, and also what a caller may change:
+
+* **parameters**, each with a scope: `process` (only the operator, at start),
+  `session` (set when the session is created, kept for its life) or
+  `message` (one run only). A parameter can be bound into a tool argument,
+  and the argument then disappears from the schema the model sees;
+* a **session sandbox**: the image, the working directory, the network, the
+  resources, and when to snapshot.
+
+The flags given to the server set the limits around that. `--pin NAME=VALUE`
+fixes a parameter so that no session can override it. `--session-sandbox
+podman` turns sandboxes on, `--session-sandbox-images` lists the images an
+agent may name, `--session-sandbox-allow-cap` lists the Linux capabilities it
+may ask for. `--owner-api-keys` gives each owner (each bearer token) its own
+LLM keys.
+
+## The request's half
+
+`POST /v1/sessions` takes the agent's slug and a prompt, and can bring three
+things on top.
+
+**Parameter values** (`params`). A `session`-scope value is kept for the life
+of the session, a `message`-scope value for one run. The server checks them
+before anything runs: a name the agent does not declare is refused, and so is
+a `process`-scope or pinned parameter (`403 forbidden_params`). A secret
+value is never stored and never returned by any endpoint; after a restart
+the client gives it again. A typical use is a tenant id, or a token for the
+end user's own account, bound into the arguments of the tools that need it:
+the model uses the tool without ever seeing the value.
+
+```console
+curl -sS localhost:8080/v1/sessions \
+  -d '{"agent": "invoices-agent", "prompt": "how many invoices are overdue?",
+       "params": {"tenant": "acme-corp"}}'
+```
+
+**Template values** (`template_params`). When the agent file is a
+[template](/docs-agent-templates.html) that reads a value the operator did
+not supply, the server loads it once per session, with the values the
+request brings. A template produces the whole agent file, so a session value
+can change any part of it: the system prompt, the model, the toolboxes, the
+sandbox's image. Two things keep the operator in charge. The operator's own
+values win over the session's. The result goes through the same load-time
+checks as any agent file, so an image outside `--session-sandbox-images` is
+refused. A template can also offer a fixed list of choices
+(`one-of`), which the server enforces and the chat page shows as a select.
+The values are stored with the session, so a resume, a restart or a fork
+builds the same agent again.
+
+```console
+curl -sS localhost:8080/v1/sessions \
+  -d '{"agent": "coder", "prompt": "hello", "template_params": {"workspace": "/srv/app"}}'
+```
+
+**Tools of its own** (`tools`): see the next section.
+
+On top of these, the bearer token decides the **owner** of the session, and
+so which LLM keys its agent calls the model with. With `"seal": true` no one
+but the owner can change the session's parameters afterwards. With
+`"session_token": true` the server returns a token for that one session,
+which a backend can hand to a browser so that it talks to the session
+directly, without being able to reach anything else.
+
+## Tools offered by whoever creates the session
+
+The request can add tools to the session it creates. Each one is a name, a
+description and a JSON Schema, the shape of an MCP `tools/list` entry:
+
+```console
+curl -s localhost:8080/v1/sessions -H 'content-type: application/json' -d '{
+  "agent": "weather",
+  "prompt": "Is ACME up today?",
+  "tools": [{"name": "lookup_stock", "description": "Latest price of a stock",
+             "inputSchema": {"type": "object",
+                             "properties": {"ticker": {"type": "string"}},
+                             "required": ["ticker"]}}]
+}'
+```
+
+The model sees these tools next to the agent's own. The server never runs
+them. When the model calls one:
+
+1. the call is deferred: the session stops in `waiting_external`, a
+   `calls.deferred` event carries the call, and the session's `pending`
+   list shows it with a continuation token;
+2. the client runs the tool however it likes: in its own process, with its
+   own permissions, against systems the server cannot reach;
+3. the client posts the result to `POST /v1/continuations/:token`, and the
+   run continues.
+
+Nothing here depends on the client staying connected or on the server
+staying up. The offered tools are stored with the session and added again
+when the server rebuilds the session's agent after a restart; a fork
+inherits them. Each pending call keeps the `tool_call_id` the model gave it,
+so a worker that may run a call twice can use it as an idempotency key, and
+a second result for the same token is refused (`409`).
+
+A few rules keep this predictable. An offered tool cannot have the name of
+one of the agent's tools (`422 tool_name_clash`). The tools are fixed when
+the session is created, and a later message cannot add more (`422
+tools_fixed`). The agent's own tools win if the agent later gains one with
+the same name.
+
+## Sessions in containers
+
+An agent file can ask for every session to have its own container:
+
+```json
+{ "sessionSandbox": {
+    "image": "docker.io/library/debian:13",
+    "workdir": "/work",
+    "net": "private",
+    "resources": { "cpus": 2, "memoryMb": 4096 },
+    "idle": { "afterSeconds": 300, "then": "snapshot" } } }
+```
+
+With `--session-sandbox podman`, the server starts the container when the
+session's first run starts (or at creation, or at the first tool call: the
+agent file says which). The agent's bash tools, its file tools and its MCP
+servers run inside it, never on the host: a run that cannot get its
+container fails rather than falling back to the host. When the session goes
+quiet, the container is snapshotted and removed. When the session resumes,
+the container is restored from the snapshot, and the model is told. A fork
+starts from a snapshot of its source, so forking a session also branches its
+files. A helper can share its caller's container, fork it, get a fresh one,
+or have none. Secrets reach a tool through each call's environment, never
+through the container's configuration, so no snapshot holds them. The chat
+page shows the container's state, and lets you browse and download its
+files.
+
+The [session sandboxes guide](/docs-session-sandboxes.html) has the details,
+and [A session that carries its machine](/session-sandboxes-design.html) the
+design.
+
+## Putting it together
+
+Here is what the three give a backend that opens agent conversations for
+its own users. For each user, it creates a session of one agent the operator
+wrote:
+
+* `template_params` pick the model and the workspace, among the values the
+  template allows;
+* `params` carry the user's tenant and an access token, bound into the tool
+  arguments that need them and never shown to the model;
+* `tools` offer the actions only the backend can perform for this user (say,
+  `open_ticket` in its own database), which it runs when the model calls
+  them;
+* the agent's `sessionSandbox` gives the conversation its own machine for
+  whatever code it runs;
+* `seal` and `session_token` let the user's browser talk to that one
+  session, without letting it change any of the above.
+
+The operator wrote one agent file. Every session gets an agent built for it,
+and running in a container of its own. All of it is stored, so the session
+survives a restart, a long pause or a fork.
+
+## Why this is unusual
+
+Each piece exists elsewhere. Agent frameworks let you define an agent's
+tools, usually in code, when you write the agent. Model APIs let a client
+send tool schemas with each request, but then the client runs every call,
+and usually keeps the conversation too. Sandboxes for agent code are
+common too.
+
+`serve` puts these in one place, as one durable session:
+
+* tools the server runs (in the session's container or in its own
+  process) and tools the session's creator runs, called by the same model
+  in the same conversation;
+* values the creator supplies, which reach the tools without reaching the
+  model;
+* a config completed per session, from a template the operator controls,
+  rather than one agent per variant;
+* all of it stored, and rebuilt the same way after a restart.
+
+The client does not have to host the agent, and the operator does not have
+to write a new agent for each way a client wants to use it.
+
+## What is not done yet
+
+* Sandboxes: one backend (podman), one host per sandbox, snapshots of files
+  only (processes do not survive a snapshot).
+* `--session-sandbox` and `--isolate-tools` (one container per tool call,
+  in a worker you provide) cannot be used together.
+* Secret parameter values live in memory only: after a restart or an idle
+  eviction, the client supplies them again.
+* Offered tools are fixed at creation. A client that wants a different set
+  forks the session or creates a new one.
+* Authentication is off unless `--auth-tokens` is given. The server binds
+  to `127.0.0.1` by default.
+
+## Read next
+
+- [**agents-server**](/docs-agents-server.html): the guide and API reference
+  (`serve` takes the same flags).
+- [**Parameters, bindings and narrowing**](/docs-parameters-and-bindings.html)
+  and [**agent templates**](/docs-agent-templates.html).
+- [**Session sandboxes**](/docs-session-sandboxes.html).
+- [**How-tos**](/howtos.html): one task per line, for each of the above.
+
+=base:main-css.tramaj-json
+{ "format": "css"
+, "contents":
+  [ ""
+  , "@import \"`$ctx.pathPrefix`/css/dev.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/article.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
+  ]
+}
