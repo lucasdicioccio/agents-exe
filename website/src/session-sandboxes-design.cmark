@@ -1,6 +1,8 @@
 =base:build-info.json
-{"layout":"article"
+{"layout":"documentation"
 ,"publicationStatus":"Public"
+,"group":"Log"
+,"order":510
 }
 
 =base:preamble.json
@@ -316,5 +318,6 @@ case where *movable* is ever answered.
   , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
   , "@import \"`$ctx.pathPrefix`/css/article.css\";"
   , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
   ]
 }

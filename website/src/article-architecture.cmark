@@ -1,0 +1,213 @@
+=base:build-info.json
+{"layout":"documentation"
+,"publicationStatus":"Public"
+,"group":"Articles"
+,"order":110
+}
+
+=base:preamble.json
+{"author": "Lucas DiCioccio"
+,"date": "2026-12-20T12:00:00Z"
+,"title": "How agents-exe is put together"
+,"imageLink": "/gen/images/architecture-layers.dot.png"
+}
+
+=base:topic.json
+{"topics":["architecture"]
+,"keywords":["architecture", "agent tree", "tools", "sessions", "session runner", "durable", "design"]
+}
+
+=base:social.json
+{"twitter": "lucasdicioccio"
+,"linkedin": "lucasdicioccio"
+,"github": "lucasdicioccio"
+,"mastodon": "https://fosstodon.org/@lucasdicioccio"
+}
+
+=base:summary.cmark
+The four ideas agents-exe is built on: an agent is data, every capability reaches the model as a tool, a session is stored data that can stop and resume anywhere, and one session runner serves every interface.
+
+=base:main-content.cmark
+
+# How agents-exe is put together
+
+agents-exe has a lot of commands and options. They all rest on four ideas,
+and once you know them the rest of the site is easier to read:
+
+1. **An agent is data.** It is a file, not code you compile.
+2. **Every capability is a tool.** Programs, MCP servers, HTTP APIs, other
+   agents and tools a client declares all reach the model the same way.
+3. **A session is data too.** It is stored turn by turn, it can stop
+   halfway through a tool call, and it can resume later, in another process.
+4. **One runner, many interfaces.** The terminal UI, the HTTP server and its
+   chat page all drive the same session runner.
+
+This article goes through each one, then shows how they combine in
+[`serve`](/article-serve.html), where most of what is unusual about
+agents-exe shows up. The [architecture reference](/docs-architecture.html)
+covers the same ground module by module.
+
+![The layers of agents-exe: the CLI, TUI, MCP server and HTTP server on top of the session runner and agent tree, over sessions, tools and LLM endpoints](/gen/images/architecture-layers.dot.png)
+
+## An agent is data
+
+An agent file is JSON: an LLM endpoint and model, the key to call it with, a
+system prompt, toolboxes, helper agents (`extraAgents`), a tool call policy,
+and optionally parameters, a budget and a session sandbox. `agents-exe init`
+writes one, and `agents-exe check` loads it and says what is wrong without
+calling the model.
+
+An agent file can also be a [tramaj](https://github.com/lucasdicioccio/tramaj)
+*template*. A template is a small program that is evaluated when the agent is
+loaded and produces the same JSON
+([agent templates](/docs-agent-templates.html)). That way several agents can
+share a toolbox definition, and one definition can vary with a value given at
+load time.
+
+An agent and its helpers form a **tree**, or more generally a graph: a helper
+can refer back to its caller, and an agent can refer to itself. Agents are
+built in two phases: first an empty shell for each one, then the wiring
+between them. That is why cycles are allowed, and why a reference to a
+missing helper is reported when the agent loads rather than when it is first
+called.
+
+Because an agent is data, it does not care how it is run. The same file runs
+one-shot (`agents-exe run`), in the terminal UI (`agents-exe tui`), as an MCP
+server (`agents-exe mcp-server`), and behind HTTP (`agents-exe serve` or the
+standalone `agents-server`). An agent can also be stored over the HTTP API
+(`PUT /v1/agents/:slug`) instead of being read from a file.
+
+## Every capability is a tool
+
+The model sees functions: a name, a description, a JSON Schema for the
+arguments. agents-exe turns everything an agent can do into one internal
+shape, a *tool registration*, whatever it comes from:
+
+| Source | What it is |
+|---|---|
+| bash | an executable in a tools directory that describes itself when asked ([the protocol](/docs-binary-tool.html)) |
+| mcp | the tools of an MCP server, over stdio |
+| openapi, postgrest | the operations of an OpenAPI document, or a PostgREST schema |
+| helper | another agent: calling it starts a conversation with that agent, and its final answer is the tool result |
+| lua, builtin, skill | a Lua script, the system and developer toolboxes, skills |
+| declared, session | tools known only by their schema: the model can call them, and something outside agents-exe answers |
+
+The last row matters most for the server. A *declared* tool is never run by
+agents-exe: when the model calls it, the call is deferred and the session
+waits for the result to arrive. This is how a client can offer tools of its
+own to a session (see [the serve article](/article-serve.html#tools-offered-by-whoever-creates-the-session)).
+
+Two mechanisms work on every tool, whatever its source:
+
+* **The tool call policy** (`toolCallPolicyConfig`) decides how each call is
+  handled: run it now (`runSync`), run it in the background and let the
+  model carry on (`runAsync`), or defer it to something outside the process
+  (`defer`). It can also wrap a call with retries, timeouts and approval
+  hooks. See [asynchronous tool calls](/docs-async-tool-calls.html).
+* **Parameters and bindings** fill tool arguments with values the model never
+  sees, such as a tenant id or a token. An agent declares a parameter and who
+  may set it (the operator, a session, or a single message), and binds it to
+  an argument. The argument then disappears from the schema the model gets.
+  See [parameters, bindings and narrowing](/docs-parameters-and-bindings.html).
+
+Helpers are tools too, so the same narrowing applies to them: an agent can
+hand a helper a restricted version of its own tools, with some arguments
+already filled in.
+
+## A session is data too
+
+A session is a list of turns: what was sent, what the model answered, which
+tools it called and with what results. One step is one LLM call followed by
+the tool calls it asked for. `agents-exe run` keeps a session in a JSON file
+(`--session-file`); the TUI and the server keep theirs in SQLite, and the
+server can use Postgres instead.
+
+What makes a session more than a log is that **a run can stop in the
+middle**:
+
+* on a deferred call, until a worker posts the result;
+* on background calls, until they finish;
+* waiting for mail from another session (helpers, detached helpers, clients).
+
+The stopped session is stored. It can be resumed later, by the same process
+or another one, and the run continues where it stopped. On top of that, a
+long session can be **compacted** into an archive and continued, it can make
+a **tail call** into another agent, and it can be **forked** at any turn.
+See [sessions](/docs-sessions.html) and the
+[durable workflows how-to](/docs-durable-workflows-howto.html).
+
+Since the server added [session sandboxes](/docs-session-sandboxes.html), a
+session can also carry a podman container. The container follows the
+session: it is snapshotted when the session goes idle, restored when it
+resumes, and branched when the session is forked. So a session's state is
+both its words and its files ([the design](/session-sandboxes-design.html)).
+
+## One runner, many interfaces
+
+In a long-lived process, one component owns the live sessions: the **session
+runner**. For each session it keeps:
+
+* a lock, so that every change to the session happens one at a time;
+* at most one run: a background thread that steps the session until it
+  stops;
+* the session's built agent, kept between runs, so that a background call
+  started by one run is picked up by the next.
+
+Every write is a compare-and-store. If a second process writes the same
+session, the conflict is detected instead of one write silently replacing
+the other. Results of deferred calls arrive as mail on the session's durable
+mailbox, the same channel as every other kind of mail.
+
+The terminal UI and the HTTP server are both clients of this runner, through
+one interface. The TUI can run its own runner in-process, or attach to a
+server's runner over HTTP (`agents-exe tui --attach`). The chat page,
+`agents-exe spectate` and any program you write use the same HTTP API. So a
+session started in a browser can be continued in the terminal, and the
+other way round.
+
+The one-shot and MCP modes skip the runner and use the agent tree directly.
+They share everything below it (tools, sessions, LLM calls), so an agent
+behaves the same in every mode.
+
+## Where it is going, and what is not done
+
+The structure above is what the code does today. Some parts are newer or
+narrower than others:
+
+* **Session sandboxes** have one backend (podman, rootless works), keep
+  files but not processes across a snapshot, and live on one host. A
+  server never restores a sandbox made on another host.
+* **Tool isolation** (`--isolate-tools`) is opt-in. It covers bash and MCP
+  tools only, and needs a worker image you provide.
+* **Helper calls with narrowing** still run inside the parent's tool call
+  rather than as sessions of their own, unlike plain helper calls.
+* The **OS model** layer (entities, components, resources), described in the
+  [architecture reference](/docs-architecture.html), is internal structure:
+  it tracks agents, toolboxes and conversations for the layers above. You do
+  not need it to use agents-exe.
+
+The [specs](/specs.html) say, for each larger feature, what of it has
+shipped.
+
+## Read next
+
+- [**serve: a container and a config per session**](/article-serve.html):
+  the four ideas combined, behind HTTP.
+- [**Getting started**](/getting-started.html): build it and run a first
+  agent in each mode.
+- [**Architecture reference**](/docs-architecture.html): the layers, the OS
+  model, the modules.
+- [**How agents-exe compares**](/comparison.html) and
+  [**agents-exe among agent harnesses**](/agent-harnesses.html).
+
+=base:main-css.tramaj-json
+{ "format": "css"
+, "contents":
+  [ ""
+  , "@import \"`$ctx.pathPrefix`/css/dev.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/article.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
+  ]
+}

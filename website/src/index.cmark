@@ -25,6 +25,13 @@ command-line tools, MCP servers, and helper agents it can prompt in turn.
 The same agent runs as a one-shot command, in a terminal UI, as an MCP
 server, or behind an HTTP server that keeps sessions across restarts.
 
+Two things set it apart. Its **architecture**: agents, tools and sessions
+are all data, and one session runner serves every interface. And
+**`serve`**, which builds each session's agent from the operator's file plus
+what the session's creator brings (parameter values, template values, tools
+the creator runs itself), and can run each session in a container of its
+own.
+
 ```sh
 agents-exe init                                              # write an agent.json and its tools directory
 agents-exe run --agent-file agent.json --prompt "Hello!"     # one shot
@@ -33,12 +40,51 @@ agents-exe serve --agent-file agent.json                     # sessions over HTT
 agents-exe mcp-server --agent-file agent.json                # every agent as an MCP tool
 ```
 
-Tools are plain executables that describe themselves, MCP servers, or
-OpenAPI operations; helper agents are exposed to the model as functions the
-same way, so a root agent delegates to specialised ones and their results
-come back as tool results. Sessions are durable: a run can stop on a tool
-call that needs an external answer, a background call, or a message from
-another agent, and be resumed later, in the same process or another one.
+## How it is put together
+
+![The layers of agents-exe: the CLI, TUI, MCP server and HTTP server on top of the session runner and agent tree, over sessions, tools and LLM endpoints](/gen/images/architecture-layers.dot.png)
+
+Four ideas carry the whole design:
+
+- **An agent is data**: a JSON file, or a template that produces one. The
+  same file runs in every mode.
+- **Every capability is a tool**: executables that describe themselves, MCP
+  servers, OpenAPI operations, other agents, and tools known only by their
+  schema all reach the model as functions.
+- **A session is data too**: stored turn by turn, it can stop on a tool call
+  that needs an outside answer, a background call or a message from another
+  agent, and resume later, in the same process or another one. It can be
+  compacted, continued into another agent, and forked at any turn.
+- **One runner, many interfaces**: the terminal UI, the HTTP server, its
+  chat page and `spectate` all drive the same session runner, so a session
+  started in a browser can be continued in the terminal.
+
+[**How agents-exe is put together**](/article-architecture.html) explains
+each one.
+
+## serve: a container and a config per session
+
+![How serve builds one session's agent: the operator's agent file and flags on one side, the request's template values, parameters and offered tools on the other](/gen/images/serve-session.dot.png)
+
+`agents-exe serve` puts agents behind HTTP, with durable sessions in SQLite
+or Postgres. It builds **each session's agent** from two halves. The
+operator's agent file says what the agent may do. The request that creates
+the session completes it:
+
+- **parameter values**, bound into tool arguments the model never sees (a
+  tenant, a user's token);
+- **template values**, when the agent file is a template: one agent file,
+  evaluated once per session, within the choices the operator allows;
+- **tools of its own**: the session's creator offers tools by schema, the
+  model calls them next to the agent's own, and the creator runs them and
+  posts the results, even after a server restart.
+
+The session can also carry **its own podman container**, where its bash
+tools, file tools and MCP servers run. The container is snapshotted when
+the session goes idle, restored when it resumes, and branched when the
+session is forked. [**serve: a container and a config per
+session**](/article-serve.html) shows how these combine, and why that is
+unusual.
 
 The code is on GitHub at
 [`lucasdicioccio/agents-exe`](https://github.com/lucasdicioccio/agents-exe).
@@ -96,53 +142,35 @@ calls a run is waiting on. The screenshot is produced by the end-to-end
 tests, which drive the real binary in a pseudo-terminal against a scripted
 model. [**The TUI guide**](/docs-tui.html) has the keys and the other views.
 
-## How it fits together
-
-![The layers of agents-exe: the CLI, TUI, MCP server and HTTP server on top of the session runner and agent tree, over sessions, tools and LLM endpoints](/gen/images/architecture-layers.dot.png)
-
-The interfaces are thin: the terminal UI and the HTTP server are both clients
-of one session runner, while the one-shot, MCP and inspection commands go
-straight to the agent tree. Everything below the tree (sessions, tools, LLM
-endpoints) is shared, so an agent behaves the same in each mode.
-
 ## Explore
 
-- [**The demo**](/demo.html): a root agent and three helpers at work,
-  recorded, with the commands to run it.
-- [**How agents-exe compares**](/comparison.html): what it is and is not,
-  next to five other agent frameworks.
-- [**agents-exe among agent harnesses**](/agent-harnesses.html): the
-  building blocks of a harness (compaction, sessions, steering, subagents,
-  skills, memory), and what agents-exe has of each next to pi, OpenCode,
-  Hermes and OpenClaw.
-- [**Getting started**](/getting-started.html): build it, write a first
-  agent, store an API key, and run it in each mode.
-- [**Architecture**](/docs-architecture.html): the layers, the OS model
-  underneath (entities, resources, conversations), and where a session
-  lives.
-- [**Command reference**](/commands.html): the global options and every
-  `agents-exe` command, one entry each.
-- [**Tools**](/docs-tools.html) and [**executable tools**](/docs-binary-tool.html):
-  how a program describes itself to the agent, and how MCP servers and
-  OpenAPI documents become tools.
-- [**Parameters, bindings and narrowing**](/docs-parameters-and-bindings.html):
-  pre-bind tool arguments, declare parameters an operator or a client
-  supplies, and hand a narrowed helper to a sub-agent.
-- [**agents-server**](/docs-agents-server.html): agents over HTTP, durable
-  sessions, event streams, the chat page, MCP over HTTP.
-- [**Sessions**](/docs-sessions.html) and [**asynchronous tool calls**](/docs-async-tool-calls.html):
-  turns, deferred and background calls, resuming.
-- [**The TUI**](/docs-tui.html): the terminal UI, its keys and its views.
-- [**Session sandboxes**](/docs-session-sandboxes.html): a podman container
-  per session that follows it through idle periods, restarts, forks and
-  helpers; [**the design behind it**](/session-sandboxes-design.html).
-- [**Budgets**](/docs-budgets.html): a fleet that reports and reserves
-  what it spends on [buckette](https://buckette.co); [**the dev fleet's
-  budget, live**](/budget-monitor.html).
-- [**About**](/about.html): the author ([dicioccio.fr](https://dicioccio.fr/))
-  and the network of connected websites this site belongs to.
-- [**Docs**](/docs.html) and [**Specs**](/specs.html): every guide and
-  reference, and the design documents with what of each has shipped.
+**Start here.** [Getting started](/getting-started.html) builds it and runs a
+first agent in each mode. [All documentation](/docs.html) has the map.
+
+**Articles.** [How agents-exe is put together](/article-architecture.html)
+and [serve: a container and a config per session](/article-serve.html).
+[How agents-exe compares](/comparison.html) with LangGraph, AutoGen, the
+OpenAI Agents SDK, the Claude Agent SDK and CrewAI, and
+[among agent harnesses](/agent-harnesses.html) with pi, OpenCode, Hermes and
+OpenClaw. [The demo](/demo.html): four agents on one screen.
+
+**How-tos.** [One task per line](/howtos.html), from writing a first tool to
+offering a session tools your client runs.
+
+**Reference.** [The index](/reference.html), mirrored from the repository:
+the [command reference](/commands.html) with each command's exact `--help`,
+[agents-server](/docs-agents-server.html) (what `serve` runs),
+[session sandboxes](/docs-session-sandboxes.html), [tools](/docs-tools.html),
+[parameters and bindings](/docs-parameters-and-bindings.html),
+[agent templates](/docs-agent-templates.html),
+[budgets](/docs-budgets.html) and [the dev fleet's budget, live](/budget-monitor.html).
+
+**Log.** [A session that carries its machine](/session-sandboxes-design.html):
+the design of session sandboxes. [All log articles](/log.html), and the
+[design specs](/specs.html), each headed by what of it has shipped.
+
+**About.** [The author](/about.html) ([dicioccio.fr](https://dicioccio.fr/))
+and the network of connected websites this site belongs to.
 
 <script src="js/topicgraph.js"></script>
 

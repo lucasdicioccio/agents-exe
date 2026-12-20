@@ -1,6 +1,8 @@
 =base:build-info.json
-{"layout":"article"
+{"layout":"documentation"
 ,"publicationStatus":"Public"
+,"group":"Articles"
+,"order":140
 }
 
 =base:preamble.json
@@ -156,5 +158,6 @@ Read on 2026-10-03:
   , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
   , "@import \"`$ctx.pathPrefix`/css/article.css\";"
   , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
   ]
 }

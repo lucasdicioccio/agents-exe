@@ -1,0 +1,37 @@
+// How serve builds one session's agent: the operator's half, the request's half, and what runs where.
+digraph serve_session {
+  rankdir=LR;
+  bgcolor="transparent";
+  node [fontname="Helvetica", fontsize=11, shape=box, style="rounded,filled", fillcolor="#e3f2fd", color="#1565c0"];
+  edge [fontname="Helvetica", fontsize=10, color="#555555"];
+
+  subgraph cluster_op { label="The operator (at start)"; style="rounded"; color="#1565c0";
+    file [label="agent file or template\n(tools, helpers, parameters,\nsessionSandbox)"];
+    flags [label="flags: --pin, --set,\n--session-sandbox podman,\nallowed images, owner keys"];
+  }
+
+  subgraph cluster_req { label="The request (POST /v1/sessions)"; style="rounded"; color="#ef6c00";
+    tparams [label="template_params\n(evaluate the template)", fillcolor="#fff3e0", color="#ef6c00"];
+    params [label="params\n(bound into tool arguments)", fillcolor="#fff3e0", color="#ef6c00"];
+    tools [label="tools\n(offered by the creator)", fillcolor="#fff3e0", color="#ef6c00"];
+    owner [label="bearer token\n(the owner: its LLM keys)", fillcolor="#fff3e0", color="#ef6c00"];
+  }
+
+  agent [label="the session's agent\n(built per session, rebuilt\nthe same way after a restart)", fillcolor="#f3e5f5", color="#6a1b9a"];
+
+  subgraph cluster_run { label="Where its tool calls go"; style="rounded"; color="#2e7d32";
+    box [label="the session's container\n(bash, file tools, MCP servers)", fillcolor="#e8f5e9", color="#2e7d32"];
+    host [label="the server process\n(OpenAPI, SQLite, system tools)", fillcolor="#eeeeee", color="#555555"];
+    client [label="the client\n(posts the result to\n/v1/continuations/:token)", fillcolor="#fff3e0", color="#ef6c00"];
+  }
+
+  file -> agent;
+  flags -> agent [label="operator values win"];
+  tparams -> agent;
+  params -> agent;
+  tools -> agent;
+  owner -> agent;
+  agent -> box;
+  agent -> host;
+  agent -> client [label="calls to offered tools\nare deferred"];
+}

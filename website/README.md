@@ -7,8 +7,12 @@ page is a `.cmark` file split into *sections* (content, metadata, CSS);
 Kitchen-Sink assembles them into a static site.
 
 - `src/` — the source: `kitchen-sink.json` (site config), the hand-written
-  pages (`index.cmark`, `getting-started.cmark`, `docs.cmark`, `llms.txt`),
-  the layout pages (`topics`, `hashtags`, `glossary`) and the CSS/JS they reference.
+  pages (`index.cmark`, `getting-started.cmark`, the hubs `docs.cmark`,
+  `howtos.cmark`, `reference.cmark` and `log.cmark`, the articles
+  `article-*.cmark`, `comparison.cmark`, `agent-harnesses.cmark`,
+  `demo.cmark`, the log article `session-sandboxes-design.cmark`,
+  `llms.txt`), the layout pages (`topics`, `hashtags`, `glossary`) and the
+  CSS/JS they reference.
 - `scripts/` — `sync-repo-docs.sh` regenerates the mirrored pages
   (`docs-*.cmark` from `documentation/`, `specs-*.cmark` and `specs.cmark` from
   `todos/`, `commands.cmark` from the README's command reference);
@@ -19,11 +23,21 @@ Kitchen-Sink assembles them into a static site.
   site is produced into the repository's `docs/`, which GitHub Pages serves
   from `main` (`scripts/publish.sh`).
 
+## The sidebar
+
+Pages with the `documentation` layout are listed in the sidebar, by
+`group`, then `order` (their `build-info.json`). The groups, in order:
+Start here (below 100), Articles (1xx), How-tos (2xx), Reference (3xx),
+Log (5xx), Developer notes (7xx), Design specs (8xx). The hand-written
+pages set theirs; `scripts/sync-repo-docs.sh` sets the mirrored pages'
+(`doc_place` there), so a new file under `documentation/` lands in
+Reference until it is given a place.
+
 ## Diagrams and generated listings
 
 Diagrams are [graphviz](https://graphviz.org/) `.dot` files in `src/`
 (`architecture-layers`, `agent-tree`, `session-lifecycle`, `async-tool-call`,
-`server-overview`, `module-docs-graph`, `session-sandbox`). `kitchen-sink produce`/`serve` renders
+`server-overview`, `module-docs-graph`, `session-sandbox`, `serve-session`). `kitchen-sink produce`/`serve` renders
 each to `/gen/images/<name>.dot.png`, which the pages reference. The hand-written
 pages embed theirs directly; `scripts/sync-repo-docs.sh` adds one under the
 title of the mirrored pages it belongs to (`figure_of` there). The PNGs are

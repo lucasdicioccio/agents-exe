@@ -1,0 +1,54 @@
+=base:build-info.json
+{"layout":"documentation"
+,"publicationStatus":"Public"
+,"group":"Log"
+,"order":500
+}
+
+=base:preamble.json
+{"author": "Lucas DiCioccio"
+,"date": "2026-12-20T12:00:00Z"
+,"title": "Log"
+}
+
+=base:topic.json
+{"topics":["log"]
+,"keywords":["log", "articles", "design"]
+}
+
+=base:social.json
+{"twitter": "lucasdicioccio"
+,"linkedin": "lucasdicioccio"
+,"github": "lucasdicioccio"
+,"mastodon": "https://fosstodon.org/@lucasdicioccio"
+}
+
+=base:summary.cmark
+Dated articles on how parts of agents-exe were designed and built, and what was left open.
+
+=base:main-content.cmark
+
+# Log
+
+Dated articles on how a part of agents-exe was designed and built, what was
+measured, and what was left open on purpose. Where an article and the
+reference disagree, the reference is newer.
+
+- [**A session that carries its machine**](/session-sandboxes-design.html)
+  (2026-12-09): session sandboxes, a podman container that follows its
+  session through idle periods, restarts, forks and helpers.
+
+The [specs](/specs.html) are the longer form: each design document is
+headed by what of it has shipped.
+
+=base:main-css.tramaj-json
+{ "format": "css"
+, "contents":
+  [ ""
+  , "@import \"`$ctx.pathPrefix`/css/dev.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/article.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
+  ]
+}

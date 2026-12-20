@@ -15,6 +15,7 @@ repository-relative link becomes a GitHub blob URL, so nothing on the site
 points at a path that only exists in a checkout.
 """
 import argparse
+import json
 import os
 import re
 import sys
@@ -85,6 +86,8 @@ def main():
     p.add_argument("--intro", default="")
     p.add_argument("--figure", action="append", default=[],
                    help="NAME.dot|caption: a diagram from website/src, shown under the page's title")
+    p.add_argument("--group", default="", help="documentation layout: the sidebar group the page is listed under")
+    p.add_argument("--order", default="", help="documentation layout: the page's position in the sidebar")
     a = p.parse_args()
 
     text = open(a.source).read()
@@ -110,11 +113,15 @@ def main():
     kw = ", ".join('"%s"' % k.replace('"', '\\"') for k in keywords)
     title = a.title.replace('"', '\\"')
     summary = summary_text.replace('"', '\\"')
-    # the guides and references are technical documentation; the specs and
-    # the command reference keep the article layout
-    is_doc = a.kind == "docs"
+    # a page given a --group is technical documentation (the sidebar lists
+    # pages by group, then order); one without stays an ordinary article
+    is_doc = bool(a.group)
     layout = "documentation" if is_doc else "article"
-    group = ',"group":"Guides and references"' if is_doc else ""
+    group = ""
+    if is_doc:
+        group = ',"group":%s' % json.dumps(a.group)
+        if a.order:
+            group += '\n,"order":%d' % int(a.order)
     doc_css = '  , "@import \\"`$ctx.pathPrefix`/css/documentation.css\\";"\n' if is_doc else ""
     out = f'''=base:build-info.json
 {{"layout":"{layout}"

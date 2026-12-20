@@ -1,18 +1,20 @@
 =base:build-info.json
-{"layout":"article"
+{"layout":"documentation"
 ,"publicationStatus":"Public"
+,"group":"Start here"
+,"order":5
 }
 
 =base:preamble.json
 {"author": "Lucas DiCioccio"
-,"date": "2026-09-25T12:00:00Z"
-,"title": "Docs"
-,"imageLink": "/gen/images/module-docs-graph.dot.png"
+,"date": "2026-12-20T12:00:00Z"
+,"title": "Documentation"
+,"imageLink": "/gen/images/architecture-layers.dot.png"
 }
 
 =base:topic.json
 {"topics":["docs"]
-,"keywords":["documentation", "guide", "reference", "architecture", "tools", "server", "tui", "sandbox"]
+,"keywords":["documentation", "guide", "articles", "how-to", "reference", "log"]
 }
 
 =base:social.json
@@ -23,102 +25,88 @@
 }
 
 =base:summary.cmark
-The guides and references, mirrored from the repository's documentation/ directory: architecture, tools, the server, sessions, the TUI, parameters, and the migration and workflow notes.
+Where everything is: articles that explain agents-exe, how-tos for one task each, the reference, the log, and the notes for people working in the code.
 
 =base:main-content.cmark
 
-# Docs
+# Documentation
 
-These pages are generated straight from the `documentation/` directory of the
-[agents-exe repository](https://github.com/lucasdicioccio/agents-exe/tree/main/documentation):
-the repository is always the canonical source, and may be ahead of what is
-published here.
+The site has four parts, plus notes for contributors. If you are new, read
+[Getting started](/getting-started.html), then
+[How agents-exe is put together](/article-architecture.html); come back to
+the rest when you have a task in mind.
 
-The map below shows how the documents and the modules they describe relate,
-to help you choose where to start.
+Most pages are generated from the
+[agents-exe repository](https://github.com/lucasdicioccio/agents-exe), which
+is the canonical source and may be ahead of what is published here.
 
-![How the guides relate to each other and to the modules they describe](/gen/images/module-docs-graph.dot.png)
+## Articles: what agents-exe is and why
 
-## Using agents-exe
+- [**How agents-exe is put together**](/article-architecture.html): an
+  agent is data, every capability is a tool, a session is stored data that
+  can stop and resume, and one runner serves every interface.
+- [**serve: a container and a config per session**](/article-serve.html):
+  each session's agent built from the operator's file and the request's
+  values and tools, in a container of its own.
+- [**How agents-exe compares**](/comparison.html) with LangGraph, AutoGen,
+  the OpenAI Agents SDK, the Claude Agent SDK and CrewAI.
+- [**agents-exe among agent harnesses**](/agent-harnesses.html): next to
+  pi, OpenCode, Hermes and OpenClaw, building block by building block.
+- [**See it work**](/demo.html): four agents on one screen, recorded, with
+  the commands to reproduce it.
 
-- [**Command reference**](/commands.html): the global options and every
-  command, from the README.
-- [**CLI reference**](/docs-cli-commands.html): the same commands in
-  depth, with their options and examples.
-- [**Advanced configuration**](/docs-advanced-configuration.html):
-  `agents-exe.cfg.json`, agent directories, and per-project settings.
-- [**The TUI**](/docs-tui.html): the terminal UI.
-- [**agents-server**](/docs-agents-server.html): agents over HTTP, durable
-  sessions, event streams, the chat page, MCP over HTTP, running as a
-  service.
-- [**MCP**](/docs-mcp.html): agents-exe as an MCP server, and MCP servers
-  as tool providers.
-- [**Export and import**](/docs-export-import.html): the `export` and
-  `import` commands were removed; the page lists what to use instead.
-- [**Budgets**](/docs-budgets.html): report a fleet's usage to
-  [buckette](https://buckette.co), reserve before a run, and pace runs by
-  class. The dev fleet's own budget is [live on a public monitor](/budget-monitor.html).
+## How-tos: one task each
 
-## Tools and agents
+[**All how-tos**](/howtos.html), by task. The long ones:
 
-- [**Tool system**](/docs-tools.html): how tools are registered and
-  exposed to the model.
-- [**Executable-program tools**](/docs-binary-tool.html): the
-  self-description protocol a program follows to become a tool.
-- [**Parameters, bindings and narrowing sub-agents**](/docs-parameters-and-bindings.html):
-  pre-bound arguments, declared parameters, and narrowed helpers.
-- [**Agent templates**](/docs-agent-templates.html): an agent file
-  written as a [tramaj](https://github.com/lucasdicioccio/tramaj) program,
-  evaluated at load into the JSON an agent file holds.
-- [**Internal tool mapping**](/docs-internal-tool-mapping.html): the
-  built-in system toolbox and what each capability maps to.
-- [**File loader**](/docs-file-loader.html): how agent files and
-  directories are discovered and loaded.
+- [**Durable workflows**](/docs-durable-workflows-howto.html): long-running,
+  resumable work, from the command line or your own program.
+- [**The iterative workflow**](/docs-ITERATIVE-WORKFLOW.html): the build,
+  check and run loop while writing agents.
 
-## Sessions and workflows
+## Reference
 
-- [**Session management**](/docs-sessions.html): turns, storage, and
-  resuming.
-- [**Session sandboxes**](/docs-session-sandboxes.html): a podman
-  container per session, snapshotted when idle, restored on resume, and
-  carried through compactions, forks and helpers. The design is told in
-  [an article](/session-sandboxes-design.html).
-- [**Asynchronous tool calls**](/docs-async-tool-calls.html): deferred and
-  background calls, and how a run yields on them.
-- [**Durable workflows how-to**](/docs-durable-workflows-howto.html): the
-  patterns for long-running, resumable work.
-- [**Iterative development workflow**](/docs-ITERATIVE-WORKFLOW.html): the
-  build, check and run loop while writing agents.
+[**Reference**](/reference.html) has the index, mirrored from the
+repository's documentation. The most used pages:
 
-## Under the hood
+- [**Command reference**](/commands.html): every command, with its exact
+  `--help` text.
+- [**agents-server**](/docs-agents-server.html): agents over HTTP, which is
+  also what `agents-exe serve` runs.
+- [**Session sandboxes**](/docs-session-sandboxes.html),
+  [**tools**](/docs-tools.html),
+  [**parameters and bindings**](/docs-parameters-and-bindings.html),
+  [**agent templates**](/docs-agent-templates.html).
 
-- [**Architecture**](/docs-architecture.html): the layers and the OS model.
-- [**OS model API reference**](/docs-OS-API.html): entities, components,
-  resources and conversations.
-- [**OS model migration guide**](/docs-MIGRATION-OS.html) and its
-  [**changelog**](/docs-CHANGELOG-OS-MIGRATION.html): how the codebase
-  moved onto the OS model.
-- [**Migration guide**](/docs-MIGRATION-GUIDE.html): earlier breaking
-  changes and how to follow them.
-- [**SQQ agent flow**](/docs-sqq-flow.html) and
-  [**issue dependencies as a DAG**](/docs-sqq-dag.html): notes from the
-  issue-processing agent.
+## Log: how things were built
+
+Dated articles on the design of a part, and what was left open.
+[All log articles](/log.html).
+
+- [**A session that carries its machine**](/session-sandboxes-design.html)
 
 ## For people and agents working in the code
 
 - [**Agents, the framework overview**](/docs-README.html): the
   `documentation/` directory's own index.
 - [**AI context**](/docs-AI-CONTEXT.html) and
-  [**AI assistant guidelines**](/docs-ai-assistant-guidelines.html): the
-  conventions and context an assistant should load before changing the
-  code.
-
-Two more documents exist only in the repository:
-
+  [**AI assistant guidelines**](/docs-ai-assistant-guidelines.html): what an
+  assistant should load before changing the code.
+- [**Migration guides**](/docs-MIGRATION-GUIDE.html), the
+  [**OS model migration**](/docs-MIGRATION-OS.html) and its
+  [**changelog**](/docs-CHANGELOG-OS-MIGRATION.html).
+- [**SQQ agent flow**](/docs-sqq-flow.html) and
+  [**issue dependencies as a DAG**](/docs-sqq-dag.html): notes from the
+  issue-processing agent.
+- [**Design specs**](/specs.html): the design documents under `todos/`,
+  each headed by what of it has shipped.
 - [`CHANGELOG.md`](https://github.com/lucasdicioccio/agents-exe/blob/main/CHANGELOG.md):
   release history.
-- [`todos/`](/specs.html): the design documents, indexed on the
-  [Specs](/specs.html) page with what of each has shipped.
+
+## About
+
+- [**About**](/about.html): the author, and the sites this one is
+  connected to.
 
 =base:main-css.tramaj-json
 { "format": "css"
@@ -128,5 +116,6 @@ Two more documents exist only in the repository:
   , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
   , "@import \"`$ctx.pathPrefix`/css/article.css\";"
   , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
   ]
 }
