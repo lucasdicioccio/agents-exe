@@ -1,5 +1,8 @@
 https://lucasdicioccio.github.io/agents-exe/docs.html
+https://lucasdicioccio.github.io/agents-exe/article-serve.html
+https://lucasdicioccio.github.io/agents-exe/howtos.html
 https://lucasdicioccio.github.io/agents-exe/specs-salmon-preview-deployment.html
+https://lucasdicioccio.github.io/agents-exe/article-architecture.html
 https://lucasdicioccio.github.io/agents-exe/docs-tui.html
 https://lucasdicioccio.github.io/agents-exe/docs-architecture.html
 https://lucasdicioccio.github.io/agents-exe/docs-OS-API.html
@@ -13,6 +16,7 @@ https://lucasdicioccio.github.io/agents-exe/docs-session-sandboxes.html
 https://lucasdicioccio.github.io/agents-exe/docs-ai-assistant-guidelines.html
 https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows-cli-start-plan.html
 https://lucasdicioccio.github.io/agents-exe/commands.html
+https://lucasdicioccio.github.io/agents-exe/reference.html
 https://lucasdicioccio.github.io/agents-exe/docs-agents-server.html
 https://lucasdicioccio.github.io/agents-exe/getting-started.html
 https://lucasdicioccio.github.io/agents-exe/specs-async-tool-calls.html
@@ -25,6 +29,7 @@ https://lucasdicioccio.github.io/agents-exe/docs-binary-tool.html
 https://lucasdicioccio.github.io/agents-exe/docs-internal-tool-mapping.html
 https://lucasdicioccio.github.io/agents-exe/docs-durable-workflows-howto.html
 https://lucasdicioccio.github.io/agents-exe/docs-parameters-and-bindings.html
+https://lucasdicioccio.github.io/agents-exe/agent-harnesses.html
 https://lucasdicioccio.github.io/agents-exe/docs-README.html
 https://lucasdicioccio.github.io/agents-exe/docs-mcp.html
 https://lucasdicioccio.github.io/agents-exe/docs-MIGRATION-OS.html
@@ -53,3 +58,4 @@ https://lucasdicioccio.github.io/agents-exe/about.html
 https://lucasdicioccio.github.io/agents-exe/session-sandboxes-design.html
 https://lucasdicioccio.github.io/agents-exe/specs-web-server-embedding.html
 https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows.html
+https://lucasdicioccio.github.io/agents-exe/log.html

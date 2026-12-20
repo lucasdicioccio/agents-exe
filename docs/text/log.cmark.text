@@ -1,0 +1,10 @@
+# Log
+
+Dated articles on how a part of agents-exe was designed and built, what was measured, and what was left open on purpose. Where an article and the reference disagree, the reference is newer.
+
+- [**A session that carries its machine**](/session-sandboxes-design.html ) (2026-12-09): session sandboxes, a podman container that follows its session through idle periods, restarts, forks and helpers.
+
+
+The [specs](/specs.html ) are the longer form: each design document is headed by what of it has shipped.
+
+

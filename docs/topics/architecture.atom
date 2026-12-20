@@ -1,0 +1,384 @@
+<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">agents-exe</title><id>https://lucasdicioccio.github.io/agents-exe/atom.xml</id><updated>2026-12-20T12:00:00Z</updated><entry><id>https://lucasdicioccio.github.io/agents-exe/article-architecture.html</id><title type="text">How agents-exe is put together</title><updated>2026-12-20T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="how-agents-exe-is-put-together"&gt;How agents-exe is put together&lt;/h2&gt;
+&lt;p&gt;agents-exe has a lot of commands and options. They all rest on four ideas,
+and once you know them the rest of the site is easier to read:&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;&lt;strong&gt;An agent is data.&lt;/strong&gt; It is a file, not code you compile.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Every capability is a tool.&lt;/strong&gt; Programs, MCP servers, HTTP APIs, other
+agents and tools a client declares all reach the model the same way.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;A session is data too.&lt;/strong&gt; It is stored turn by turn, it can stop
+halfway through a tool call, and it can resume later, in another process.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;One runner, many interfaces.&lt;/strong&gt; The terminal UI, the HTTP server and its
+chat page all drive the same session runner.
+&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;This article goes through each one, then shows how they combine in
+&lt;a href="/agents-exe/article-serve.html"&gt;&lt;code&gt;serve&lt;/code&gt;&lt;/a&gt;, where most of what is unusual about
+agents-exe shows up. The &lt;a href="/agents-exe/docs-architecture.html"&gt;architecture reference&lt;/a&gt;
+covers the same ground module by module.&lt;/p&gt;
+&lt;p&gt;&lt;img src="/agents-exe/gen/images/architecture-layers.dot.png" alt="The layers of agents-exe: the CLI, TUI, MCP server and HTTP server on top of the session runner and agent tree, over sessions, tools and LLM endpoints" /&gt;&lt;/p&gt;
+&lt;h3 id="an-agent-is-data"&gt;An agent is data&lt;/h3&gt;
+&lt;p&gt;An agent file is JSON: an LLM endpoint and model, the key to call it with, a
+system prompt, toolboxes, helper agents (&lt;code&gt;extraAgents&lt;/code&gt;), a tool call policy,
+and optionally parameters, a budget and a session sandbox. &lt;code&gt;agents-exe init&lt;/code&gt;
+writes one, and &lt;code&gt;agents-exe check&lt;/code&gt; loads it and says what is wrong without
+calling the model.&lt;/p&gt;
+&lt;p&gt;An agent file can also be a &lt;a href="https://github.com/lucasdicioccio/tramaj"&gt;tramaj&lt;/a&gt;
+&lt;em&gt;template&lt;/em&gt;. A template is a small program that is evaluated when the agent is
+loaded and produces the same JSON
+(&lt;a href="/agents-exe/docs-agent-templates.html"&gt;agent templates&lt;/a&gt;). That way several agents can
+share a toolbox definition, and one definition can vary with a value given at
+load time.&lt;/p&gt;
+&lt;p&gt;An agent and its helpers form a &lt;strong&gt;tree&lt;/strong&gt;, or more generally a graph: a helper
+can refer back to its caller, and an agent can refer to itself. Agents are
+built in two phases: first an empty shell for each one, then the wiring
+between them. That is why cycles are allowed, and why a reference to a
+missing helper is reported when the agent loads rather than when it is first
+called.&lt;/p&gt;
+&lt;p&gt;Because an agent is data, it does not care how it is run. The same file runs
+one-shot (&lt;code&gt;agents-exe run&lt;/code&gt;), in the terminal UI (&lt;code&gt;agents-exe tui&lt;/code&gt;), as an MCP
+server (&lt;code&gt;agents-exe mcp-server&lt;/code&gt;), and behind HTTP (&lt;code&gt;agents-exe serve&lt;/code&gt; or the
+standalone &lt;code&gt;agents-server&lt;/code&gt;). An agent can also be stored over the HTTP API
+(&lt;code&gt;PUT /v1/agents/:slug&lt;/code&gt;) instead of being read from a file.&lt;/p&gt;
+&lt;h3 id="every-capability-is-a-tool"&gt;Every capability is a tool&lt;/h3&gt;
+&lt;p&gt;The model sees functions: a name, a description, a JSON Schema for the
+arguments. agents-exe turns everything an agent can do into one internal
+shape, a &lt;em&gt;tool registration&lt;/em&gt;, whatever it comes from:&lt;/p&gt;
+&lt;p&gt;| Source | What it is |
+|—|—|
+| bash | an executable in a tools directory that describes itself when asked (&lt;a href="/agents-exe/docs-binary-tool.html"&gt;the protocol&lt;/a&gt;) |
+| mcp | the tools of an MCP server, over stdio |
+| openapi, postgrest | the operations of an OpenAPI document, or a PostgREST schema |
+| helper | another agent: calling it starts a conversation with that agent, and its final answer is the tool result |
+| lua, builtin, skill | a Lua script, the system and developer toolboxes, skills |
+| declared, session | tools known only by their schema: the model can call them, and something outside agents-exe answers |&lt;/p&gt;
+&lt;p&gt;The last row matters most for the server. A &lt;em&gt;declared&lt;/em&gt; tool is never run by
+agents-exe: when the model calls it, the call is deferred and the session
+waits for the result to arrive. This is how a client can offer tools of its
+own to a session (see &lt;a href="/agents-exe/article-serve.html#tools-offered-by-whoever-creates-the-session"&gt;the serve article&lt;/a&gt;).&lt;/p&gt;
+&lt;p&gt;Two mechanisms work on every tool, whatever its source:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;The tool call policy&lt;/strong&gt; (&lt;code&gt;toolCallPolicyConfig&lt;/code&gt;) decides how each call is
+handled: run it now (&lt;code&gt;runSync&lt;/code&gt;), run it in the background and let the
+model carry on (&lt;code&gt;runAsync&lt;/code&gt;), or defer it to something outside the process
+(&lt;code&gt;defer&lt;/code&gt;). It can also wrap a call with retries, timeouts and approval
+hooks. See &lt;a href="/agents-exe/docs-async-tool-calls.html"&gt;asynchronous tool calls&lt;/a&gt;.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Parameters and bindings&lt;/strong&gt; fill tool arguments with values the model never
+sees, such as a tenant id or a token. An agent declares a parameter and who
+may set it (the operator, a session, or a single message), and binds it to
+an argument. The argument then disappears from the schema the model gets.
+See &lt;a href="/agents-exe/docs-parameters-and-bindings.html"&gt;parameters, bindings and narrowing&lt;/a&gt;.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Helpers are tools too, so the same narrowing applies to them: an agent can
+hand a helper a restricted version of its own tools, with some arguments
+already filled in.&lt;/p&gt;
+&lt;h3 id="a-session-is-data-too"&gt;A session is data too&lt;/h3&gt;
+&lt;p&gt;A session is a list of turns: what was sent, what the model answered, which
+tools it called and with what results. One step is one LLM call followed by
+the tool calls it asked for. &lt;code&gt;agents-exe run&lt;/code&gt; keeps a session in a JSON file
+(&lt;code&gt;--session-file&lt;/code&gt;); the TUI and the server keep theirs in SQLite, and the
+server can use Postgres instead.&lt;/p&gt;
+&lt;p&gt;What makes a session more than a log is that &lt;strong&gt;a run can stop in the
+middle&lt;/strong&gt;:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;on a deferred call, until a worker posts the result;
+&lt;/li&gt;
+&lt;li&gt;on background calls, until they finish;
+&lt;/li&gt;
+&lt;li&gt;waiting for mail from another session (helpers, detached helpers, clients).
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The stopped session is stored. It can be resumed later, by the same process
+or another one, and the run continues where it stopped. On top of that, a
+long session can be &lt;strong&gt;compacted&lt;/strong&gt; into an archive and continued, it can make
+a &lt;strong&gt;tail call&lt;/strong&gt; into another agent, and it can be &lt;strong&gt;forked&lt;/strong&gt; at any turn.
+See &lt;a href="/agents-exe/docs-sessions.html"&gt;sessions&lt;/a&gt; and the
+&lt;a href="/agents-exe/docs-durable-workflows-howto.html"&gt;durable workflows how-to&lt;/a&gt;.&lt;/p&gt;
+&lt;p&gt;Since the server added &lt;a href="/agents-exe/docs-session-sandboxes.html"&gt;session sandboxes&lt;/a&gt;, a
+session can also carry a podman container. The container follows the
+session: it is snapshotted when the session goes idle, restored when it
+resumes, and branched when the session is forked. So a session’s state is
+both its words and its files (&lt;a href="/agents-exe/session-sandboxes-design.html"&gt;the design&lt;/a&gt;).&lt;/p&gt;
+&lt;h3 id="one-runner-many-interfaces"&gt;One runner, many interfaces&lt;/h3&gt;
+&lt;p&gt;In a long-lived process, one component owns the live sessions: the &lt;strong&gt;session
+runner&lt;/strong&gt;. For each session it keeps:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;a lock, so that every change to the session happens one at a time;
+&lt;/li&gt;
+&lt;li&gt;at most one run: a background thread that steps the session until it
+stops;
+&lt;/li&gt;
+&lt;li&gt;the session’s built agent, kept between runs, so that a background call
+started by one run is picked up by the next.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;Every write is a compare-and-store. If a second process writes the same
+session, the conflict is detected instead of one write silently replacing
+the other. Results of deferred calls arrive as mail on the session’s durable
+mailbox, the same channel as every other kind of mail.&lt;/p&gt;
+&lt;p&gt;The terminal UI and the HTTP server are both clients of this runner, through
+one interface. The TUI can run its own runner in-process, or attach to a
+server’s runner over HTTP (&lt;code&gt;agents-exe tui --attach&lt;/code&gt;). The chat page,
+&lt;code&gt;agents-exe spectate&lt;/code&gt; and any program you write use the same HTTP API. So a
+session started in a browser can be continued in the terminal, and the
+other way round.&lt;/p&gt;
+&lt;p&gt;The one-shot and MCP modes skip the runner and use the agent tree directly.
+They share everything below it (tools, sessions, LLM calls), so an agent
+behaves the same in every mode.&lt;/p&gt;
+&lt;h3 id="where-it-is-going-and-what-is-not-done"&gt;Where it is going, and what is not done&lt;/h3&gt;
+&lt;p&gt;The structure above is what the code does today. Some parts are newer or
+narrower than others:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Session sandboxes&lt;/strong&gt; have one backend (podman, rootless works), keep
+files but not processes across a snapshot, and live on one host. A
+server never restores a sandbox made on another host.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Tool isolation&lt;/strong&gt; (&lt;code&gt;--isolate-tools&lt;/code&gt;) is opt-in. It covers bash and MCP
+tools only, and needs a worker image you provide.
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Helper calls with narrowing&lt;/strong&gt; still run inside the parent’s tool call
+rather than as sessions of their own, unlike plain helper calls.
+&lt;/li&gt;
+&lt;li&gt;The &lt;strong&gt;OS model&lt;/strong&gt; layer (entities, components, resources), described in the
+&lt;a href="/agents-exe/docs-architecture.html"&gt;architecture reference&lt;/a&gt;, is internal structure:
+it tracks agents, toolboxes and conversations for the layers above. You do
+not need it to use agents-exe.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The &lt;a href="/agents-exe/specs.html"&gt;specs&lt;/a&gt; say, for each larger feature, what of it has
+shipped.&lt;/p&gt;
+&lt;h3 id="read-next"&gt;Read next&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href="/agents-exe/article-serve.html"&gt;&lt;strong&gt;serve: a container and a config per session&lt;/strong&gt;&lt;/a&gt;:
+the four ideas combined, behind HTTP.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/getting-started.html"&gt;&lt;strong&gt;Getting started&lt;/strong&gt;&lt;/a&gt;: build it and run a first
+agent in each mode.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-architecture.html"&gt;&lt;strong&gt;Architecture reference&lt;/strong&gt;&lt;/a&gt;: the layers, the OS
+model, the modules.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/comparison.html"&gt;&lt;strong&gt;How agents-exe compares&lt;/strong&gt;&lt;/a&gt; and
+&lt;a href="/agents-exe/agent-harnesses.html"&gt;&lt;strong&gt;agents-exe among agent harnesses&lt;/strong&gt;&lt;/a&gt;.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/article-architecture.html" rel="alternate"/><summary type="text">The four ideas agents-exe is built on: an agent is data, every capability reaches the model as a tool, a session is stored data that can stop and resume anywhere, and one session runner serves every interface.</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/article-serve.html</id><title type="text">serve: a container and a config per session</title><updated>2026-12-20T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="serve-a-container-and-a-config-per-session"&gt;serve: a container and a config per session&lt;/h2&gt;
+&lt;p&gt;&lt;code&gt;agents-exe serve&lt;/code&gt; runs agents behind an HTTP API, with a chat page, MCP over
+HTTP and durable sessions in SQLite or Postgres. (&lt;code&gt;agents-server&lt;/code&gt; is the same
+code without agents-exe’s config loading.) Many tools can put an agent
+behind HTTP. What &lt;code&gt;serve&lt;/code&gt; does differently is how it builds &lt;strong&gt;each
+session’s agent&lt;/strong&gt;, and where that agent’s tools run:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;the &lt;strong&gt;operator&lt;/strong&gt; writes the agent file and starts the server: which tools,
+which helpers, which parameters, which container image, which limits;
+&lt;/li&gt;
+&lt;li&gt;the &lt;strong&gt;request&lt;/strong&gt; that creates a session completes that config: values for
+the agent’s parameters, values for its template, and tools that the
+session’s creator offers and runs itself;
+&lt;/li&gt;
+&lt;li&gt;the session can carry &lt;strong&gt;its own container&lt;/strong&gt;, where its programs run, and
+which follows it through idle periods, restarts and forks.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;&lt;img src="/agents-exe/gen/images/serve-session.dot.png" alt="How serve builds one session’s agent: the agent file and the operator’s flags on one side, the request’s template values, parameters, offered tools and token on the other; calls go to the session’s container, the server process, or back to the client" /&gt;&lt;/p&gt;
+&lt;p&gt;This article walks through the three, then puts them together. It assumes
+the four ideas of &lt;a href="/agents-exe/article-architecture.html"&gt;How agents-exe is put together&lt;/a&gt;.
+The full reference is the &lt;a href="/agents-exe/docs-agents-server.html"&gt;agents-server guide&lt;/a&gt;.&lt;/p&gt;
+&lt;h3 id="the-operators-half"&gt;The operator’s half&lt;/h3&gt;
+&lt;p&gt;The agent file is where the operator decides what an agent may do. It
+declares its tools and helpers, and also what a caller may change:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;parameters&lt;/strong&gt;, each with a scope: &lt;code&gt;process&lt;/code&gt; (only the operator, at start),
+&lt;code&gt;session&lt;/code&gt; (set when the session is created, kept for its life) or
+&lt;code&gt;message&lt;/code&gt; (one run only). A parameter can be bound into a tool argument,
+and the argument then disappears from the schema the model sees;
+&lt;/li&gt;
+&lt;li&gt;a &lt;strong&gt;session sandbox&lt;/strong&gt;: the image, the working directory, the network, the
+resources, and when to snapshot.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The flags given to the server set the limits around that. &lt;code&gt;--pin NAME=VALUE&lt;/code&gt;
+fixes a parameter so that no session can override it. &lt;code&gt;--session-sandbox podman&lt;/code&gt; turns sandboxes on, &lt;code&gt;--session-sandbox-images&lt;/code&gt; lists the images an
+agent may name, &lt;code&gt;--session-sandbox-allow-cap&lt;/code&gt; lists the Linux capabilities it
+may ask for. &lt;code&gt;--owner-api-keys&lt;/code&gt; gives each owner (each bearer token) its own
+LLM keys.&lt;/p&gt;
+&lt;h3 id="the-requests-half"&gt;The request’s half&lt;/h3&gt;
+&lt;p&gt;&lt;code&gt;POST /v1/sessions&lt;/code&gt; takes the agent’s slug and a prompt, and can bring three
+things on top.&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Parameter values&lt;/strong&gt; (&lt;code&gt;params&lt;/code&gt;). A &lt;code&gt;session&lt;/code&gt;-scope value is kept for the life
+of the session, a &lt;code&gt;message&lt;/code&gt;-scope value for one run. The server checks them
+before anything runs: a name the agent does not declare is refused, and so is
+a &lt;code&gt;process&lt;/code&gt;-scope or pinned parameter (&lt;code&gt;403 forbidden_params&lt;/code&gt;). A secret
+value is never stored and never returned by any endpoint; after a restart
+the client gives it again. A typical use is a tenant id, or a token for the
+end user’s own account, bound into the arguments of the tools that need it:
+the model uses the tool without ever seeing the value.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-console"&gt;curl -sS localhost:8080/v1/sessions \
+  -d '{&amp;quot;agent&amp;quot;: &amp;quot;invoices-agent&amp;quot;, &amp;quot;prompt&amp;quot;: &amp;quot;how many invoices are overdue?&amp;quot;,
+       &amp;quot;params&amp;quot;: {&amp;quot;tenant&amp;quot;: &amp;quot;acme-corp&amp;quot;}}'
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;strong&gt;Template values&lt;/strong&gt; (&lt;code&gt;template_params&lt;/code&gt;). When the agent file is a
+&lt;a href="/agents-exe/docs-agent-templates.html"&gt;template&lt;/a&gt; that reads a value the operator did
+not supply, the server loads it once per session, with the values the
+request brings. A template produces the whole agent file, so a session value
+can change any part of it: the system prompt, the model, the toolboxes, the
+sandbox’s image. Two things keep the operator in charge. The operator’s own
+values win over the session’s. The result goes through the same load-time
+checks as any agent file, so an image outside &lt;code&gt;--session-sandbox-images&lt;/code&gt; is
+refused. A template can also offer a fixed list of choices
+(&lt;code&gt;one-of&lt;/code&gt;), which the server enforces and the chat page shows as a select.
+The values are stored with the session, so a resume, a restart or a fork
+builds the same agent again.&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-console"&gt;curl -sS localhost:8080/v1/sessions \
+  -d '{&amp;quot;agent&amp;quot;: &amp;quot;coder&amp;quot;, &amp;quot;prompt&amp;quot;: &amp;quot;hello&amp;quot;, &amp;quot;template_params&amp;quot;: {&amp;quot;workspace&amp;quot;: &amp;quot;/srv/app&amp;quot;}}'
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;&lt;strong&gt;Tools of its own&lt;/strong&gt; (&lt;code&gt;tools&lt;/code&gt;): see the next section.&lt;/p&gt;
+&lt;p&gt;On top of these, the bearer token decides the &lt;strong&gt;owner&lt;/strong&gt; of the session, and
+so which LLM keys its agent calls the model with. With &lt;code&gt;&amp;quot;seal&amp;quot;: true&lt;/code&gt; no one
+but the owner can change the session’s parameters afterwards. With
+&lt;code&gt;&amp;quot;session_token&amp;quot;: true&lt;/code&gt; the server returns a token for that one session,
+which a backend can hand to a browser so that it talks to the session
+directly, without being able to reach anything else.&lt;/p&gt;
+&lt;h3 id="tools-offered-by-whoever-creates-the-session"&gt;Tools offered by whoever creates the session&lt;/h3&gt;
+&lt;p&gt;The request can add tools to the session it creates. Each one is a name, a
+description and a JSON Schema, the shape of an MCP &lt;code&gt;tools/list&lt;/code&gt; entry:&lt;/p&gt;
+&lt;pre&gt;&lt;code class="language-console"&gt;curl -s localhost:8080/v1/sessions -H 'content-type: application/json' -d '{
+  &amp;quot;agent&amp;quot;: &amp;quot;weather&amp;quot;,
+  &amp;quot;prompt&amp;quot;: &amp;quot;Is ACME up today?&amp;quot;,
+  &amp;quot;tools&amp;quot;: [{&amp;quot;name&amp;quot;: &amp;quot;lookup_stock&amp;quot;, &amp;quot;description&amp;quot;: &amp;quot;Latest price of a stock&amp;quot;,
+             &amp;quot;inputSchema&amp;quot;: {&amp;quot;type&amp;quot;: &amp;quot;object&amp;quot;,
+                             &amp;quot;properties&amp;quot;: {&amp;quot;ticker&amp;quot;: {&amp;quot;type&amp;quot;: &amp;quot;string&amp;quot;}},
+                             &amp;quot;required&amp;quot;: [&amp;quot;ticker&amp;quot;]}}]
+}'
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;The model sees these tools next to the agent’s own. The server never runs
+them. When the model calls one:&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;the call is deferred: the session stops in &lt;code&gt;waiting_external&lt;/code&gt;, a
+&lt;code&gt;calls.deferred&lt;/code&gt; event carries the call, and the session’s &lt;code&gt;pending&lt;/code&gt;
+list shows it with a continuation token;
+&lt;/li&gt;
+&lt;li&gt;the client runs the tool however it likes: in its own process, with its
+own permissions, against systems the server cannot reach;
+&lt;/li&gt;
+&lt;li&gt;the client posts the result to &lt;code&gt;POST /v1/continuations/:token&lt;/code&gt;, and the
+run continues.
+&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;Nothing here depends on the client staying connected or on the server
+staying up. The offered tools are stored with the session and added again
+when the server rebuilds the session’s agent after a restart; a fork
+inherits them. Each pending call keeps the &lt;code&gt;tool_call_id&lt;/code&gt; the model gave it,
+so a worker that may run a call twice can use it as an idempotency key, and
+a second result for the same token is refused (&lt;code&gt;409&lt;/code&gt;).&lt;/p&gt;
+&lt;p&gt;A few rules keep this predictable. An offered tool cannot have the name of
+one of the agent’s tools (&lt;code&gt;422 tool_name_clash&lt;/code&gt;). The tools are fixed when
+the session is created, and a later message cannot add more (&lt;code&gt;422 tools_fixed&lt;/code&gt;). The agent’s own tools win if the agent later gains one with
+the same name.&lt;/p&gt;
+&lt;h3 id="sessions-in-containers"&gt;Sessions in containers&lt;/h3&gt;
+&lt;p&gt;An agent file can ask for every session to have its own container:&lt;/p&gt;
+&lt;div class="code code--highlighted"&gt;&lt;div class="sourceCode"&gt;&lt;pre class="sourceCode"&gt;&lt;code class="sourceCode"&gt;&lt;span id="1"&gt;&lt;a href="#1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;sessionSandbox&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt;&lt;/span&gt;
+&lt;span id="2"&gt;&lt;a href="#2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;image&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;docker.io/library/debian:13&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="3"&gt;&lt;a href="#3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;workdir&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;/work&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="4"&gt;&lt;a href="#4" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;net&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;private&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
+&lt;span id="5"&gt;&lt;a href="#5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;resources&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;cpus&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;2&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;memoryMb&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;4096&lt;/span&gt; &lt;span class="fu"&gt;},&lt;/span&gt;&lt;/span&gt;
+&lt;span id="6"&gt;&lt;a href="#6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="dt"&gt;&amp;quot;idle&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;afterSeconds&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="dv"&gt;300&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt; &lt;span class="dt"&gt;&amp;quot;then&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;snapshot&amp;quot;&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt; &lt;span class="fu"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;&lt;p&gt;With &lt;code&gt;--session-sandbox podman&lt;/code&gt;, the server starts the container when the
+session’s first run starts (or at creation, or at the first tool call: the
+agent file says which). The agent’s bash tools, its file tools and its MCP
+servers run inside it, never on the host: a run that cannot get its
+container fails rather than falling back to the host. When the session goes
+quiet, the container is snapshotted and removed. When the session resumes,
+the container is restored from the snapshot, and the model is told. A fork
+starts from a snapshot of its source, so forking a session also branches its
+files. A helper can share its caller’s container, fork it, get a fresh one,
+or have none. Secrets reach a tool through each call’s environment, never
+through the container’s configuration, so no snapshot holds them. The chat
+page shows the container’s state, and lets you browse and download its
+files.&lt;/p&gt;
+&lt;p&gt;The &lt;a href="/agents-exe/docs-session-sandboxes.html"&gt;session sandboxes guide&lt;/a&gt; has the details,
+and &lt;a href="/agents-exe/session-sandboxes-design.html"&gt;A session that carries its machine&lt;/a&gt; the
+design.&lt;/p&gt;
+&lt;h3 id="putting-it-together"&gt;Putting it together&lt;/h3&gt;
+&lt;p&gt;Here is what the three give a backend that opens agent conversations for
+its own users. For each user, it creates a session of one agent the operator
+wrote:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;template_params&lt;/code&gt; pick the model and the workspace, among the values the
+template allows;
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;params&lt;/code&gt; carry the user’s tenant and an access token, bound into the tool
+arguments that need them and never shown to the model;
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;tools&lt;/code&gt; offer the actions only the backend can perform for this user (say,
+&lt;code&gt;open_ticket&lt;/code&gt; in its own database), which it runs when the model calls
+them;
+&lt;/li&gt;
+&lt;li&gt;the agent’s &lt;code&gt;sessionSandbox&lt;/code&gt; gives the conversation its own machine for
+whatever code it runs;
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;seal&lt;/code&gt; and &lt;code&gt;session_token&lt;/code&gt; let the user’s browser talk to that one
+session, without letting it change any of the above.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The operator wrote one agent file. Every session gets an agent built for it,
+and running in a container of its own. All of it is stored, so the session
+survives a restart, a long pause or a fork.&lt;/p&gt;
+&lt;h3 id="why-this-is-unusual"&gt;Why this is unusual&lt;/h3&gt;
+&lt;p&gt;Each piece exists elsewhere. Agent frameworks let you define an agent’s
+tools, usually in code, when you write the agent. Model APIs let a client
+send tool schemas with each request, but then the client runs every call,
+and usually keeps the conversation too. Sandboxes for agent code are
+common too.&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;serve&lt;/code&gt; puts these in one place, as one durable session:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;tools the server runs (in the session’s container or in its own
+process) and tools the session’s creator runs, called by the same model
+in the same conversation;
+&lt;/li&gt;
+&lt;li&gt;values the creator supplies, which reach the tools without reaching the
+model;
+&lt;/li&gt;
+&lt;li&gt;a config completed per session, from a template the operator controls,
+rather than one agent per variant;
+&lt;/li&gt;
+&lt;li&gt;all of it stored, and rebuilt the same way after a restart.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The client does not have to host the agent, and the operator does not have
+to write a new agent for each way a client wants to use it.&lt;/p&gt;
+&lt;h3 id="what-is-not-done-yet"&gt;What is not done yet&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Sandboxes: one backend (podman), one host per sandbox, snapshots of files
+only (processes do not survive a snapshot).
+&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;--session-sandbox&lt;/code&gt; and &lt;code&gt;--isolate-tools&lt;/code&gt; (one container per tool call,
+in a worker you provide) cannot be used together.
+&lt;/li&gt;
+&lt;li&gt;Secret parameter values live in memory only: after a restart or an idle
+eviction, the client supplies them again.
+&lt;/li&gt;
+&lt;li&gt;Offered tools are fixed at creation. A client that wants a different set
+forks the session or creates a new one.
+&lt;/li&gt;
+&lt;li&gt;Authentication is off unless &lt;code&gt;--auth-tokens&lt;/code&gt; is given. The server binds
+to &lt;code&gt;127.0.0.1&lt;/code&gt; by default.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3 id="read-next"&gt;Read next&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-agents-server.html"&gt;&lt;strong&gt;agents-server&lt;/strong&gt;&lt;/a&gt;: the guide and API reference
+(&lt;code&gt;serve&lt;/code&gt; takes the same flags).
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-parameters-and-bindings.html"&gt;&lt;strong&gt;Parameters, bindings and narrowing&lt;/strong&gt;&lt;/a&gt;
+and &lt;a href="/agents-exe/docs-agent-templates.html"&gt;&lt;strong&gt;agent templates&lt;/strong&gt;&lt;/a&gt;.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-session-sandboxes.html"&gt;&lt;strong&gt;Session sandboxes&lt;/strong&gt;&lt;/a&gt;.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/howtos.html"&gt;&lt;strong&gt;How-tos&lt;/strong&gt;&lt;/a&gt;: one task per line, for each of the above.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/article-serve.html" rel="alternate"/><summary type="text">agents-exe serve builds each session's agent from two halves: the agent file the operator gave, and what the request that creates the session brings (parameter values, template values, tools of its own). The session can also carry its own podman container. Here is how these fit together, and why the combination is unusual.</summary></entry></feed>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">agents-exe</title><id>https://lucasdicioccio.github.io/agents-exe/atom.xml</id><updated>2026-12-20T12:00:00Z</updated><entry><id>https://lucasdicioccio.github.io/agents-exe/log.html</id><title type="text">Log</title><updated>2026-12-20T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="log"&gt;Log&lt;/h2&gt;
+&lt;p&gt;Dated articles on how a part of agents-exe was designed and built, what was
+measured, and what was left open on purpose. Where an article and the
+reference disagree, the reference is newer.&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href="/agents-exe/session-sandboxes-design.html"&gt;&lt;strong&gt;A session that carries its machine&lt;/strong&gt;&lt;/a&gt;
+(2026-12-09): session sandboxes, a podman container that follows its
+session through idle periods, restarts, forks and helpers.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The &lt;a href="/agents-exe/specs.html"&gt;specs&lt;/a&gt; are the longer form: each design document is
+headed by what of it has shipped.&lt;/p&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/log.html" rel="alternate"/><summary type="text">Dated articles on how parts of agents-exe were designed and built, and what was left open.</summary></entry></feed>

@@ -167,7 +167,7 @@ A model that set something up and finds it gone otherwise loops on it.
 
 ## Snapshots and lineage
 
-A snapshot is a `podman commit` of the container to a local image. Only the `filesystem` kind exists: files come back, processes do not. Snapshots are rows of the store, each with the turn count of its session, its reason (`idle`, `continue`, `fork`, `helper-fork`, `shutdown`, `manual`), its parent snapshot and its size. That is what lets the lineage of a session cover its files and not only its turns:
+A snapshot is a `podman commit` of the container to a local image. Only the `filesystem` kind exists: files come back, processes do not. Snapshots are rows of the store, each with the turn count of its session, its reason (`idle`, `continue`, `fork`, `helper-fork`, `shutdown`, `manual`, `recover`), its parent snapshot and its size. That is what lets the lineage of a session cover its files and not only its turns:
 
 ```html
 <table>
@@ -184,7 +184,36 @@ A snapshot is a `podman commit` of the container to a local image. Only the `fil
 
 The model can take a restore point itself: the System Toolbox capability `sandbox` gives `status` (the record, the snapshots, the limits) and `snapshot` with a `label`. Forking the session at that point is the undo.
 
-**Retention.** A snapshot that a session, an archive or a fork points at is never dropped, nor a session's newest while it is the only copy of the files. Beyond that a session keeps its `snapshot.keep` newest and drops those older than `snapshot.maxAgeSeconds`. Each restore and snapshot adds a layer to the image; a snapshot whose image would reach 100 layers is committed with `--squash` into one.
+**Retention.** A snapshot that a session, an archive or a fork points at is never dropped, nor a session's newest while it is the only copy of the files. Beyond that a session keeps its `snapshot.keep` newest and drops those older than `snapshot.maxAgeSeconds`. A recovery's snapshot, and the last good snapshot it was taken after, are kept until the session is deleted (see below). Each restore and snapshot adds a layer to the image; a snapshot whose image would reach 100 layers is committed with `--squash` into one.
+
+## Recovering a stuck sandbox
+
+A session can get stuck on its sandbox: its status says `failed` (a run failed) or `ready` (a message waits and every run is refused with `sandbox_failed`), and the sandbox's state says `failed` or `lost`, with the backend's message as its last error. Recovering it is an operator's action, with an explicit choice about the files of the current container:
+
+```html
+<table>
+<tr><th>choice</th><th>what it does</th><th>keeps</th><th>loses</th></tr>
+<tr><td><code>keep</code></td><td>commits the container as a snapshot (<code>reason: recover</code>), removes it, and starts a new container from that snapshot</td><td>every file, including the changes since the last snapshot</td><td>processes (service processes, MCP servers) and what they held in memory</td></tr>
+<tr><td><code>discard</code></td><td>removes the container and starts from the last good snapshot: the newest of the session's chain that the backend still has, or the image when there is none</td><td>the files as they were in that snapshot</td><td>every file change made since, and processes</td></tr>
+</table>
+```
+
+`keep` needs a container: when podman no longer has it (the state is `lost`, or someone removed it), there is nothing left to keep and the choice is refused (`409 sandbox_recover_refused`); `discard` is always possible. When `keep`'s commit fails, the container is left as it was.
+
+Before acting, `GET /v1/sessions/:id/sandbox/recover` (or the panel of the serve web UI and the TUI) shows the session's status, the sandbox's state, the container and whether podman still has it, the last error, the last good snapshot, the snapshots the record names that podman no longer has, and for each choice where it restarts from and what it keeps and loses. Nothing changes until `POST .../sandbox/recover {"choice": "keep" | "discard", "resume"?: true}`; with `resume`, the session's run starts again after, as a `resume` would.
+
+What a recovery never does:
+
+- **delete a snapshot.** `keep` adds one; `discard` removes the container only. A recovery's snapshot and the one it was taken after are exempt from retention until the session is deleted. A snapshot row whose image is gone stays in the store; `discard` skips it and says so.
+
+- **run during a reconciliation.** Recoveries and the startup reconciliation (`sandbox.reconciled`) take one lock, so a snapshot a recovery has committed and not yet recorded is never seen as a stray.
+
+- **run while a run uses the sandbox** (the session's or a `share` helper's): `409 run_in_progress`; cancel or pause it first.
+
+
+Each recovery is a `sandbox.recovered` event on the session's feed (`choice`, `previous_state`, `previous_error`, `snapshot_taken`, `started_from`, `started`, `detail`) and a `sandbox.recovered` line in the server log; the model is told at its next run, in one generated line, whether its recent file changes were kept or discarded.
+
+**Reconciliation keeps what someone may want.** At start, a podman image with no row is dropped only when it carries this store's label and its session has no record here; an image of a session that still has a record is kept and reported as `kept` in `sandbox.reconciled`, and an image of another store on the same host (another server, or one committed before snapshots carried the store's label) is never listed, so never dropped.
 
 ## Helpers: share, fork, fresh, none
 
@@ -248,10 +277,26 @@ The rule: what runs a process or touches files for the model goes inside; what i
 <tr><td><code>snapshot.kind</code></td><td><code>filesystem</code>; <code>memory</code> is not supported and fails to load</td><td><code>filesystem</code></td></tr>
 <tr><td><code>snapshot.keep</code></td><td>snapshots kept per session, on top of those something points at</td><td>the operator's default, 3</td></tr>
 <tr><td><code>snapshot.maxAgeSeconds</code></td><td>age after which a snapshot nothing points at is dropped</td><td>the operator's default, none</td></tr>
+<tr><td><code>capAdd</code></td><td>Linux capabilities added to the container (<code>podman create --cap-add</code>), such as <code>["NET_RAW"]</code> for <code>ping</code>; case and a <code>CAP_</code> prefix do not matter, <code>ALL</code> is refused. Each must be allowed by the operator's <code>--session-sandbox-allow-cap</code></td><td>none</td></tr>
 </table>
 ```
 
 The spec is copied into the session's record when it is created: a changed `image` applies to new sessions only, while `idle` and the retention keys are read from the current agent file.
+
+### Capabilities: `capAdd`
+
+A container gets podman's default capabilities, which leave out `CAP_NET_RAW` since podman 4. Tools that need one fail in a way that does not name it: Ubuntu's `ping` has the file capability `cap_net_raw=ep`, and the kernel refuses to run it (`/usr/bin/ping: Operation not permitted`, exit 126) in a container that cannot grant it. An agent asks for the capability, and the operator allows it:
+
+```json
+"sessionSandbox": { "image": "docker.io/library/ubuntu:24.04", "capAdd": ["NET_RAW"] }
+```
+
+```bash
+agents-exe --agent-file ./workbench-ubuntu.json \
+  serve --session-sandbox podman --session-sandbox-allow-cap NET_RAW
+```
+
+Without `--session-sandbox-allow-cap NET_RAW` the agent fails to load: `sessionSandbox.capAdd: NET_RAW is not allowed by --session-sandbox-allow-cap`. The operator allows nothing by default, unlike images: a capability loosens the container. The list is checked again each time an instance is created or restored, so a capability the operator stops allowing is not given back to a session recorded with it; that session's sandbox fails to start, naming the capability. `capAdd` is copied into the session's record with the rest of the spec, so a changed `capAdd` applies to new sessions.
 
 ## Reference: operator options
 
@@ -262,11 +307,13 @@ The spec is copied into the session's record when it is created: a changed `imag
 <tr><th>option</th><th>what it sets</th><th>default</th></tr>
 <tr><td><code>--session-sandbox podman</code></td><td>enables the backend; without it an agent with <code>sessionSandbox</code> fails to load</td><td>off</td></tr>
 <tr><td><code>--session-sandbox-images PATTERN</code></td><td>glob an image must match (repeatable)</td><td>any</td></tr>
+<tr><td><code>--session-sandbox-allow-cap CAP</code></td><td>a Linux capability an agent's <code>capAdd</code> may name (repeatable); an agent naming one not allowed fails to load, and an instance is never created with one</td><td>none</td></tr>
 <tr><td><code>--session-sandbox-idle-seconds N</code></td><td><code>idle.afterSeconds</code> for agents that do not say</td><td>300</td></tr>
 <tr><td><code>--session-sandbox-keep N</code></td><td><code>snapshot.keep</code> for agents that do not say</td><td>3</td></tr>
 <tr><td><code>--session-sandbox-snapshot-max-age S</code></td><td><code>snapshot.maxAgeSeconds</code> for agents that do not say</td><td>no limit</td></tr>
 <tr><td><code>--session-sandbox-max-running N</code></td><td>instances running at once on this host; a start beyond is refused</td><td>8</td></tr>
 <tr><td><code>--session-sandbox-disk-quota-mb N</code></td><td>disk used by all snapshots; a snapshot beyond fails and leaves the instance</td><td>reported, not limited</td></tr>
+<tr><td><code>--session-sandbox-file-max-mb N</code></td><td>the largest file <code>GET .../sandbox/file</code> (the web UI's file browser) reads from a sandbox; a larger one is <code>413</code></td><td>20</td></tr>
 <tr><td><code>--session-sandbox-host-id ID</code></td><td>this machine's sandbox host id, stable across restarts</td><td>the hostname</td></tr>
 </table>
 ```
@@ -299,12 +346,16 @@ Without `--session-file` nothing can resume the session, so its container and sn
 <tr><td><code>GET /v1/sessions/:id/sandbox</code></td><td>the record (without host paths), its snapshots, the disk they use and the limits; <code>404 no_sandbox</code> when the session has none</td></tr>
 <tr><td><code>POST /v1/sessions/:id/sandbox/stop</code></td><td>applies the idle step now</td></tr>
 <tr><td><code>POST /v1/sessions/:id/sandbox/snapshot</code> <code>{"label"?}</code></td><td>takes a snapshot (<code>reason: manual</code>)</td></tr>
+<tr><td><code>GET /v1/sessions/:id/sandbox/recover</code></td><td>what recovering the sandbox would do: the session's status, the sandbox's state, last error, last good snapshot, <code>busy</code>, <code>stuck</code>, and per choice <code>available</code>, <code>starts_from</code>, <code>keeps</code>, <code>loses</code></td></tr>
+<tr><td><code>POST /v1/sessions/:id/sandbox/recover</code> <code>{"choice", "resume"?, "mode"?}</code></td><td>recovers it (<code>keep</code> or <code>discard</code>) and starts it; <code>resume</code> resumes the session after. Answers <code>started</code>, <code>started_from</code>, <code>snapshot_taken</code>, <code>start_error</code>, <code>resumed</code> or <code>resume_error</code>. <code>409 run_in_progress</code>, <code>409 sandbox_recover_refused</code>, <code>503 sandbox_failed</code></td></tr>
+<tr><td><code>GET /v1/sessions/:id/sandbox/files?path=</code></td><td>a directory's entries inside the running container (the workdir by default; a relative path is from it): <code>{path, entries: [{name, type, link, size, mtime}], truncated}</code>, directories first, <code>path</code> resolved inside. Read with an exec in the container, never from the host, and never starting it: <code>409 sandbox_not_running</code> otherwise. <code>404 sandbox_file_not_found</code>, <code>400 sandbox_file_wrong_kind</code></td></tr>
+<tr><td><code>GET /v1/sessions/:id/sandbox/file?path=[&amp;download=1]</code></td><td>one file's bytes, typed by extension (<code>text/plain</code> for other UTF-8), with <code>X-Content-Type-Options: nosniff</code>, <code>Content-Security-Policy: sandbox</code> and <code>Content-Disposition</code> (<code>attachment</code> with <code>download</code>). <code>413 sandbox_file_too_large</code> past <code>--session-sandbox-file-max-mb</code>; otherwise as <code>/files</code></td></tr>
 </table>
 ```
 
-Events on the session's feed, each with `host`: `sandbox.started` (`from`: `image`, `stopped` or a snapshot id), `sandbox.snapshotted` (`snapshot`, `kind`, `reason`, `size_bytes`, `seconds`), `sandbox.stopped`, `sandbox.removed`, `sandbox.failed` (`step`, `detail`). `GET /healthz` reports under `sandboxes` the instances running, the snapshots, their bytes and the limits in force. A delete's plan counts `sandbox_instances` and `sandbox_snapshots`.
+Events on the session's feed, each with `host`: `sandbox.started` (`from`: `image`, `stopped` or a snapshot id), `sandbox.snapshotted` (`snapshot`, `kind`, `reason`, `size_bytes`, `seconds`), `sandbox.stopped`, `sandbox.removed`, `sandbox.failed` (`step`, `detail`), `sandbox.recovered` (see above). `GET /healthz` reports under `sandboxes` the instances running, the snapshots, their bytes and the limits in force. A delete's plan counts `sandbox_instances` and `sandbox_snapshots`.
 
-The TUI shows the events in its status bar and a `[sandbox running]` (stopped, snapshotted, failed) badge on the conversation; the serve web UI shows the state in the header and, in the history view, the snapshot each archive holds.
+The TUI shows the events in its status bar and a `[sandbox running]` (stopped, snapshotted, failed) badge on the conversation; the serve web UI shows the state in the header and, in the history view, the snapshot each archive holds. Clicking the header's sandbox badge (marked `recover` when the sandbox or the session is stuck) opens the recovery panel, one card per choice, stacked on a phone; in the TUI, Meta+R opens the same view (K keeps, D discards, each pressed twice; A toggles resuming after).
 
 ## Limits
 

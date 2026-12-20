@@ -1,0 +1,169 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - How agents-exe is put together</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/article-architecture.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="architecture, agent tree, tools, sessions, session runner, durable, design"><meta name="description" content="The four ideas agents-exe is built on: an agent is data, every capability reaches the model as a tool, a session is stored data that can stop and resume anywhere, and one session runner serves every interface."><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - How agents-exe is put together"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="The four ideas agents-exe is built on: an agent is data, every capability reaches the model as a tool, a session is stored data that can stop and resume anywhere, and one session runner serves every interface."><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - How agents-exe is put together"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/article-architecture.html"><meta property="og:description" content="The four ideas agents-exe is built on: an agent is data, every capability reaches the model as a tool, a session is stored data that can stop and resume anywhere, and one session runner serves every interface."><meta name="article:published_time" content="2026-12-20T12:00:00Z"><meta name="article:modified_time" content="2026-12-20T12:00:00Z"><meta name="ks:article_json" content="/agents-exe/json/article-architecture.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/article-architecture.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-20T12:00:00Z","datePublished":"2026-12-20T12:00:00Z","description":"The four ideas agents-exe is built on: an agent is data, every capability reaches the model as a tool, a session is stored data that can stop and resume anywhere, and one session runner serves every interface.","headline":"How agents-exe is put together","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/article-architecture.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="architecture"><meta name="article:tag" content="agent tree"><meta name="article:tag" content="tools"><meta name="article:tag" content="sessions"><meta name="article:tag" content="session runner"><meta name="article:tag" content="durable"><meta name="article:tag" content="design"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/agents-exe/docs.html">Documentation</a></li><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/agents-exe/article-architecture.html" class="doc-nav-current" aria-current="page">How agents-exe is put together</a></li><li><a href="/agents-exe/article-serve.html">serve: a container and a config per session</a></li><li><a href="/agents-exe/comparison.html">How agents-exe compares</a></li><li><a href="/agents-exe/agent-harnesses.html">agents-exe among agent harnesses</a></li><li><a href="/agents-exe/demo.html">See it work: four agents on one screen</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/agents-exe/howtos.html">How-tos</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/agents-exe/reference.html">Reference</a></li><li><a href="/agents-exe/commands.html">Command reference</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-advanced-configuration.html">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agents-server.html">agents-server: agents over HTTP</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-session-sandboxes.html">Session sandboxes</a></li><li><a href="/agents-exe/docs-tools.html">Tool System</a></li><li><a href="/agents-exe/docs-binary-tool.html">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-budgets.html">Budgets (buckette)</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/agents-exe/log.html">Log</a></li><li><a href="/agents-exe/session-sandboxes-design.html">A session that carries its machine</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-ai-assistant-guidelines.html">AI Assistant Guidelines - Agents Framework</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-MIGRATION-OS.html">OS Model Migration Guide</a></li><li><a href="/agents-exe/docs-CHANGELOG-OS-MIGRATION.html">Changelog: OS Model Migration</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/agents-exe/specs.html">Specs</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#how-agents-exe-is-put-together">How agents-exe is put together</a></li><li class="doc-toc-level-3"><a href="#an-agent-is-data">An agent is data</a></li><li class="doc-toc-level-3"><a href="#every-capability-is-a-tool">Every capability is a tool</a></li><li class="doc-toc-level-3"><a href="#a-session-is-data-too">A session is data too</a></li><li class="doc-toc-level-3"><a href="#one-runner-many-interfaces">One runner, many interfaces</a></li><li class="doc-toc-level-3"><a href="#where-it-is-going-and-what-is-not-done">Where it is going, and what is not done</a></li><li class="doc-toc-level-3"><a href="#read-next">Read next</a></li></ul></nav><article><header class="heading"><h1>How agents-exe is put together</h1><p>On <span>Sun, 20 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 1262 words, 0 code snippets, 19 links, 1images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><span class="topic-nav-boundary">|</span></span><a class="topic-link" href="/agents-exe/topics/architecture.html"><span class="topic-name">architecture</span><span class="topic-count">1/2</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/article-serve.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><h2 id="how-agents-exe-is-put-together">How agents-exe is put together</h2>
+<p>agents-exe has a lot of commands and options. They all rest on four ideas,
+and once you know them the rest of the site is easier to read:</p>
+<ol>
+<li><strong>An agent is data.</strong> It is a file, not code you compile.
+</li>
+<li><strong>Every capability is a tool.</strong> Programs, MCP servers, HTTP APIs, other
+agents and tools a client declares all reach the model the same way.
+</li>
+<li><strong>A session is data too.</strong> It is stored turn by turn, it can stop
+halfway through a tool call, and it can resume later, in another process.
+</li>
+<li><strong>One runner, many interfaces.</strong> The terminal UI, the HTTP server and its
+chat page all drive the same session runner.
+</li>
+</ol>
+<p>This article goes through each one, then shows how they combine in
+<a href="/agents-exe/article-serve.html"><code>serve</code></a>, where most of what is unusual about
+agents-exe shows up. The <a href="/agents-exe/docs-architecture.html">architecture reference</a>
+covers the same ground module by module.</p>
+<p><img src="/agents-exe/gen/images/architecture-layers.dot.png" alt="The layers of agents-exe: the CLI, TUI, MCP server and HTTP server on top of the session runner and agent tree, over sessions, tools and LLM endpoints" /></p>
+<h3 id="an-agent-is-data">An agent is data</h3>
+<p>An agent file is JSON: an LLM endpoint and model, the key to call it with, a
+system prompt, toolboxes, helper agents (<code>extraAgents</code>), a tool call policy,
+and optionally parameters, a budget and a session sandbox. <code>agents-exe init</code>
+writes one, and <code>agents-exe check</code> loads it and says what is wrong without
+calling the model.</p>
+<p>An agent file can also be a <a href="https://github.com/lucasdicioccio/tramaj">tramaj</a>
+<em>template</em>. A template is a small program that is evaluated when the agent is
+loaded and produces the same JSON
+(<a href="/agents-exe/docs-agent-templates.html">agent templates</a>). That way several agents can
+share a toolbox definition, and one definition can vary with a value given at
+load time.</p>
+<p>An agent and its helpers form a <strong>tree</strong>, or more generally a graph: a helper
+can refer back to its caller, and an agent can refer to itself. Agents are
+built in two phases: first an empty shell for each one, then the wiring
+between them. That is why cycles are allowed, and why a reference to a
+missing helper is reported when the agent loads rather than when it is first
+called.</p>
+<p>Because an agent is data, it does not care how it is run. The same file runs
+one-shot (<code>agents-exe run</code>), in the terminal UI (<code>agents-exe tui</code>), as an MCP
+server (<code>agents-exe mcp-server</code>), and behind HTTP (<code>agents-exe serve</code> or the
+standalone <code>agents-server</code>). An agent can also be stored over the HTTP API
+(<code>PUT /v1/agents/:slug</code>) instead of being read from a file.</p>
+<h3 id="every-capability-is-a-tool">Every capability is a tool</h3>
+<p>The model sees functions: a name, a description, a JSON Schema for the
+arguments. agents-exe turns everything an agent can do into one internal
+shape, a <em>tool registration</em>, whatever it comes from:</p>
+<p>| Source | What it is |
+|—|—|
+| bash | an executable in a tools directory that describes itself when asked (<a href="/agents-exe/docs-binary-tool.html">the protocol</a>) |
+| mcp | the tools of an MCP server, over stdio |
+| openapi, postgrest | the operations of an OpenAPI document, or a PostgREST schema |
+| helper | another agent: calling it starts a conversation with that agent, and its final answer is the tool result |
+| lua, builtin, skill | a Lua script, the system and developer toolboxes, skills |
+| declared, session | tools known only by their schema: the model can call them, and something outside agents-exe answers |</p>
+<p>The last row matters most for the server. A <em>declared</em> tool is never run by
+agents-exe: when the model calls it, the call is deferred and the session
+waits for the result to arrive. This is how a client can offer tools of its
+own to a session (see <a href="/agents-exe/article-serve.html#tools-offered-by-whoever-creates-the-session">the serve article</a>).</p>
+<p>Two mechanisms work on every tool, whatever its source:</p>
+<ul>
+<li><strong>The tool call policy</strong> (<code>toolCallPolicyConfig</code>) decides how each call is
+handled: run it now (<code>runSync</code>), run it in the background and let the
+model carry on (<code>runAsync</code>), or defer it to something outside the process
+(<code>defer</code>). It can also wrap a call with retries, timeouts and approval
+hooks. See <a href="/agents-exe/docs-async-tool-calls.html">asynchronous tool calls</a>.
+</li>
+<li><strong>Parameters and bindings</strong> fill tool arguments with values the model never
+sees, such as a tenant id or a token. An agent declares a parameter and who
+may set it (the operator, a session, or a single message), and binds it to
+an argument. The argument then disappears from the schema the model gets.
+See <a href="/agents-exe/docs-parameters-and-bindings.html">parameters, bindings and narrowing</a>.
+</li>
+</ul>
+<p>Helpers are tools too, so the same narrowing applies to them: an agent can
+hand a helper a restricted version of its own tools, with some arguments
+already filled in.</p>
+<h3 id="a-session-is-data-too">A session is data too</h3>
+<p>A session is a list of turns: what was sent, what the model answered, which
+tools it called and with what results. One step is one LLM call followed by
+the tool calls it asked for. <code>agents-exe run</code> keeps a session in a JSON file
+(<code>--session-file</code>); the TUI and the server keep theirs in SQLite, and the
+server can use Postgres instead.</p>
+<p>What makes a session more than a log is that <strong>a run can stop in the
+middle</strong>:</p>
+<ul>
+<li>on a deferred call, until a worker posts the result;
+</li>
+<li>on background calls, until they finish;
+</li>
+<li>waiting for mail from another session (helpers, detached helpers, clients).
+</li>
+</ul>
+<p>The stopped session is stored. It can be resumed later, by the same process
+or another one, and the run continues where it stopped. On top of that, a
+long session can be <strong>compacted</strong> into an archive and continued, it can make
+a <strong>tail call</strong> into another agent, and it can be <strong>forked</strong> at any turn.
+See <a href="/agents-exe/docs-sessions.html">sessions</a> and the
+<a href="/agents-exe/docs-durable-workflows-howto.html">durable workflows how-to</a>.</p>
+<p>Since the server added <a href="/agents-exe/docs-session-sandboxes.html">session sandboxes</a>, a
+session can also carry a podman container. The container follows the
+session: it is snapshotted when the session goes idle, restored when it
+resumes, and branched when the session is forked. So a session’s state is
+both its words and its files (<a href="/agents-exe/session-sandboxes-design.html">the design</a>).</p>
+<h3 id="one-runner-many-interfaces">One runner, many interfaces</h3>
+<p>In a long-lived process, one component owns the live sessions: the <strong>session
+runner</strong>. For each session it keeps:</p>
+<ul>
+<li>a lock, so that every change to the session happens one at a time;
+</li>
+<li>at most one run: a background thread that steps the session until it
+stops;
+</li>
+<li>the session’s built agent, kept between runs, so that a background call
+started by one run is picked up by the next.
+</li>
+</ul>
+<p>Every write is a compare-and-store. If a second process writes the same
+session, the conflict is detected instead of one write silently replacing
+the other. Results of deferred calls arrive as mail on the session’s durable
+mailbox, the same channel as every other kind of mail.</p>
+<p>The terminal UI and the HTTP server are both clients of this runner, through
+one interface. The TUI can run its own runner in-process, or attach to a
+server’s runner over HTTP (<code>agents-exe tui --attach</code>). The chat page,
+<code>agents-exe spectate</code> and any program you write use the same HTTP API. So a
+session started in a browser can be continued in the terminal, and the
+other way round.</p>
+<p>The one-shot and MCP modes skip the runner and use the agent tree directly.
+They share everything below it (tools, sessions, LLM calls), so an agent
+behaves the same in every mode.</p>
+<h3 id="where-it-is-going-and-what-is-not-done">Where it is going, and what is not done</h3>
+<p>The structure above is what the code does today. Some parts are newer or
+narrower than others:</p>
+<ul>
+<li><strong>Session sandboxes</strong> have one backend (podman, rootless works), keep
+files but not processes across a snapshot, and live on one host. A
+server never restores a sandbox made on another host.
+</li>
+<li><strong>Tool isolation</strong> (<code>--isolate-tools</code>) is opt-in. It covers bash and MCP
+tools only, and needs a worker image you provide.
+</li>
+<li><strong>Helper calls with narrowing</strong> still run inside the parent’s tool call
+rather than as sessions of their own, unlike plain helper calls.
+</li>
+<li>The <strong>OS model</strong> layer (entities, components, resources), described in the
+<a href="/agents-exe/docs-architecture.html">architecture reference</a>, is internal structure:
+it tracks agents, toolboxes and conversations for the layers above. You do
+not need it to use agents-exe.
+</li>
+</ul>
+<p>The <a href="/agents-exe/specs.html">specs</a> say, for each larger feature, what of it has
+shipped.</p>
+<h3 id="read-next">Read next</h3>
+<ul>
+<li><a href="/agents-exe/article-serve.html"><strong>serve: a container and a config per session</strong></a>:
+the four ideas combined, behind HTTP.
+</li>
+<li><a href="/agents-exe/getting-started.html"><strong>Getting started</strong></a>: build it and run a first
+agent in each mode.
+</li>
+<li><a href="/agents-exe/docs-architecture.html"><strong>Architecture reference</strong></a>: the layers, the OS
+model, the modules.
+</li>
+<li><a href="/agents-exe/comparison.html"><strong>How agents-exe compares</strong></a> and
+<a href="/agents-exe/agent-harnesses.html"><strong>agents-exe among agent harnesses</strong></a>.
+</li>
+</ul>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/agents-exe/article-serve.html">serve: a container and a config per session</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

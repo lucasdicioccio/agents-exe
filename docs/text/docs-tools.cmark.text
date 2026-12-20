@@ -898,6 +898,7 @@ The `get-tool-call-status`, `list-running-tool-calls`, `cancel-tool-call` and `s
 <tr><td><code>process-info</code></td><td>Process ID, parent PID, process name</td></tr>
 <tr><td><code>uptime</code></td><td>System uptime</td></tr>
 <tr><td><code>attach-file</code></td><td>Attach a file to the conversation</td></tr>
+<tr><td><code>show-file</code></td><td>Present a file to the user (its own tool, <code>show_file</code>); see [Show-File](#show-file-capability)</td></tr>
 <tr><td><code>list-directory</code></td><td>List directory contents with metadata</td></tr>
 <tr><td><code>execute-command</code></td><td>Execute shell commands with optional filter approval</td></tr>
 <tr><td><code>get-tool-call-status</code></td><td>Status, progress and result of one of the agent's own tool calls</td></tr>
@@ -970,29 +971,86 @@ The `attach-file` capability allows the agent to attach files to the conversatio
 
 **Sandbox Behavior:** When `attach-file` is enabled, a file sandbox must be configured to specify which files can be attached. If no sandbox is configured, the capability will deny all file access.
 
+### Show-File Capability
+
+The `show-file` capability gives the agent a tool of its own, `system_<Name>_show_file(path, caption?)`, to present a file to the user in its turn: a plot, a CSV, a page it wrote, a generated config. The web UI of `agents-server` renders it in the agent's turn with the viewer of the sandbox file browser (images and SVG as images, CSV and TSV as a table, text and code as text, HTML in a sandboxed iframe) and a Download button. It is off unless listed. A toolbox with only `show-file` has no `system_info` tool.
+
+```json
+{
+  "tag": "SystemToolbox",
+  "contents": {
+    "Name": "ui",
+    "Description": "Show files to the user",
+    "Capabilities": ["show-file"],
+    "FileSandbox": {"fsbPredicate": {"tag": "DirectoryRecursive", "contents": "./out"}}
+  }
+}
+```
+
+In an agent template (tramaj):
+
+```
+$a.system-toolbox({name: "ui", capabilities: ["show-file"], sandbox: $a.sandbox({allow: [$a.dir("./out")]})})
+```
+
+**Where the file is read.** In a session with a session sandbox, inside the sandbox (a relative path from its `workdir`), as the bash tool sees it, capped by `agents-server --session-sandbox-file-max-mb` (20 MiB by default). Otherwise on the host, within the toolbox's `FileSandbox` (read permission; deny-all when none is configured), up to 20 MiB. A missing file, a refused path or a file over the cap is an error result.
+
+**What the model gets.** Not the bytes: the file is stored in the session for the user, and the model is told one line, e.g. `[shown to the user: plot.png (34 KB, image/png), caption: Weekly totals]`. With `"ShowFileToModel": true` (tramaj: `showFileToModel: true`) a raster image (PNG, JPEG, GIF, WebP) is also sent to the model as an image; an SVG, text or anything else never is.
+
+**In the session.** The tool result is a `mixed` response with one part of type `presented`: `{"type": "presented", "mimeType", "base64Data", "filename", "path", "size", "caption"?, "toModel"?}`.
+
 ### List-Directory Capability
 
-The `list-directory` capability lists directory contents with metadata:
+The `list-directory` capability lists directory contents, one compact line per entry, capped:
 
 ```json
 // Input:
 {
   "capability": "list-directory",
   "path": "./src",
-  "recursive": false,
-  "include_hidden": false
+  "recursive": true,
+  "include_hidden": false,
+  "name_patterns": ["*.hs"]
 }
 
 // Output:
 {
   "path": "./src",
-  "entries": [
-    {"name": "Main.hs", "type": "file", "size": 1234, "modified": "2024-01-15T10:30:00Z"},
-    {"name": "Utils", "type": "directory", "size": 0, "modified": "2024-01-14T08:00:00Z"}
-  ],
-  "total": 2
+  "recursive": true,
+  "entryCount": 2,
+  "shown": 2,
+  "truncated": false,
+  "listing": "./src/Main.hs\t2310\n./src/Utils/Text.hs\t845"
 }
 ```
+
+All parameters are optional. `path` defaults to `.` (the working directory). `name_patterns` is a list of glob patterns matched against each entry's file name, not its path (`["*.md"]`, `["*Test*"]`); a single string is taken as a one-pattern list. With `recursive: true` the listing still descends into directories whose names do not match, so `name_patterns` finds files by name in a whole tree. `recursive`, `include_hidden` and `details` also accept `"true"` and `"false"`. Entries are sorted by path.
+
+**Output.** `listing` has one line per entry: a directory is its path with a trailing `/`, a file its path, a tab and its size in bytes (a symlink or a special file: a tab and `symlink` / `other`). With `details: true` the result carries `entries` instead, one object per entry (`{"path", "type", "size", "modifiedTime", "permissions"}`), about four times larger.
+
+**Cap.** A listing returns at most `max_entries` entries (default 200, at most 1000; a numeric string is accepted), and at most 24 KB of rendered entries whatever `max_entries` says, so it stays under the 32 KB a tool result is cut to in an LLM request (`toolResultMaxBytes`). `entryCount` is the number of entries that matched, `shown` the number returned. When some were left out, `truncated` is `true` and `hint` says how to narrow the call, naming the subdirectories that hold the most entries, e.g. `Most entries are under: dist-newstyle/ (52341), src/ (812).` A recursive listing of a checkout used to return every entry of `dist-newstyle/` or `node_modules/` as a 170-byte object each.
+
+The developer toolbox's `list-directory` and `traverse-directory` take the same `max_entries` and `details` and return the same shape; `traverse-directory` is `list-directory` with `recursive: true` (it takes no `name_patterns`).
+
+**Symlinks.** A listing follows a symbolic link the way the system does (a relative target is relative to the link's own directory) and shows the entry, and with `recursive: true` what is under a linked directory, at the link's path, with the target's type and size. A link is listed as `symlink` and not followed when it is broken, or when it points to a directory the listing is already inside of (a link to `.`, `..` or the listed root), so a recursive listing never loops. Both toolboxes' `list-directory` behave the same way. **Ignored paths (developer toolbox).** A recursive developer-toolbox `list-directory`, a `traverse-directory` and a `search-files` on a directory leave out build and vendor trees by default, without walking them:
+
+- in a git work tree, what `.gitignore` ignores (with `.git/info/exclude` and the global excludes file), as `git ls-files --others --ignored --exclude-standard --directory` reports it, so an ignored directory is one path;
+
+- outside one, or where `git` is missing or refuses the directory, the directories named `dist-newstyle`, `.stack-work`, `node_modules`, `target`, `_build` and `__pycache__`.
+
+
+The commands run where the files are: on the host, or inside the session's instance. When something was left out, the result carries `ignored`:
+
+```json
+"ignored": {
+  "count": 2,
+  "by": ".gitignore",
+  "paths": ["dist-newstyle/", "agents-logfile"],
+  "note": "Not listed or searched, with everything under them: .gitignore ignores them. include_ignored=true includes them, or give one of them as 'path'."
+}
+```
+
+`paths` holds the first ten. `include_ignored: true` lists or searches them as before. Naming an ignored directory as `path` lists or searches it: the rules apply beneath the given path, never to it. A one-level listing, which shows `dist-newstyle/` as one line, and the system toolbox's `list-directory` are unchanged.
 
 ### Execute-Command Capability
 
@@ -1215,8 +1273,9 @@ Returns aggregate statistics about accessible sessions.
 <tr><td><code>SessionIntrospectionScope</code></td><td>string?</td><td>Scope of accessible sessions (default: "subtree")</td></tr>
 <tr><td><code>SessionIntrospectionMaxResults</code></td><td>number?</td><td>Max sessions to return (default: 50)</td></tr>
 <tr><td><code>SessionIntrospectionIncludeToolOutputs</code></td><td>boolean?</td><td>Include tool outputs in read operations (default: true)</td></tr>
-<tr><td><code>FileSandbox</code></td><td>object?</td><td>File sandbox for attach-file/list-directory capabilities (default: deny all); inline or <code>{"ref": name}</code></td></tr>
+<tr><td><code>FileSandbox</code></td><td>object?</td><td>File sandbox for attach-file/show-file/list-directory capabilities (default: deny all); inline or <code>{"ref": name}</code></td></tr>
 <tr><td><code>CommandFilter</code></td><td>string?</td><td>Optional command approval filter for execute-command</td></tr>
+<tr><td><code>ShowFileToModel</code></td><td>boolean?</td><td>For show-file: also send a presented raster image to the model (default: false, the model gets one line)</td></tr>
 </table>
 ```
 
@@ -1289,6 +1348,8 @@ The Developer Toolbox provides utilities for writing and validating agents and t
 <tr><td><code>write-file-range</code></td><td>Replaces line ranges with multi-turn session support</td></tr>
 <tr><td><code>patch-file</code></td><td>Applies a unified diff patch to a file with rich error context</td></tr>
 <tr><td><code>search-files</code></td><td>Finds the lines matching a pattern in a file or directory tree, with their line numbers (capped)</td></tr>
+<tr><td><code>list-directory</code></td><td>Lists a directory (optionally recursive, filtered by file-name globs), one compact line per entry sorted by path, capped at <code>max_entries</code> (default 200); <code>details: true</code> for full metadata. See List-Directory Capability</td></tr>
+<tr><td><code>traverse-directory</code></td><td>Lists a directory tree, capped like <code>list-directory</code>; prefer <code>list-directory</code> with <code>recursive</code> and <code>name_patterns</code>, or <code>search-files</code></td></tr>
 </table>
 ```
 
@@ -1320,7 +1381,7 @@ The Developer Toolbox provides utilities for writing and validating agents and t
 
 ### File Sandbox for Developer Tools
 
-The `read-file-range`, `write-file-range`, `patch-file` and `search-files` capabilities require a file sandbox to be configured. These capabilities operate on file content and need explicit permission to access the filesystem.
+The `read-file-range`, `write-file-range`, `patch-file`, `search-files`, `list-directory` and `traverse-directory` capabilities require a file sandbox to be configured. These capabilities read or change the filesystem and need explicit permission to access it: without a `FileSandbox`, they refuse every path (the default sandbox denies all), and the refusal says the toolbox has no file access configured. Before 0.2.0.0 a toolbox whose only file capabilities were `list-directory` / `traverse-directory` listed any directory on the host without one; such a toolbox now needs a `FileSandbox` (e.g. `{"fsbPredicate": {"tag": "DirectoryRecursive", "contents": "."}}`) to keep listing.
 
 **Example: Allow editing source files only:**
 
@@ -1475,19 +1536,21 @@ Finds the lines that match a pattern in one file, or in every file under a direc
   "regex": false,
   "ignore_case": false,
   "max_results": 50,
-  "name_patterns": ["*.hs"]
+  "name_patterns": ["*.hs"],
+  "include_ignored": false
 }
 ```
 
 ```html
 <table>
 <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
-<tr><td><code>path</code></td><td>string</td><td>Yes</td><td>File or directory to search</td></tr>
+<tr><td><code>path</code></td><td>string</td><td>No</td><td>File or directory to search (default: <code>.</code>, every file under the working directory)</td></tr>
 <tr><td><code>pattern</code></td><td>string</td><td>Yes</td><td>Text to look for, as a literal substring</td></tr>
 <tr><td><code>regex</code></td><td>bool</td><td>No</td><td>Treat <code>pattern</code> as a POSIX extended regex (default: false)</td></tr>
 <tr><td><code>ignore_case</code></td><td>bool</td><td>No</td><td>Match regardless of case (default: false)</td></tr>
 <tr><td><code>max_results</code></td><td>number</td><td>No</td><td>Matches returned at most (default: 50, clamped to 1..200)</td></tr>
-<tr><td><code>name_patterns</code></td><td>array</td><td>No</td><td>For a directory: glob patterns on file names</td></tr>
+<tr><td><code>name_patterns</code></td><td>array</td><td>No</td><td>For a directory: glob patterns matched against file names, not paths (<code>["*.hs"]</code>); a single string counts as one pattern</td></tr>
+<tr><td><code>include_ignored</code></td><td>bool</td><td>No</td><td>For a directory: also search what <code>.gitignore</code> ignores (outside a git work tree: <code>dist-newstyle</code>, <code>node_modules</code>, <code>target</code>, ...); default false</td></tr>
 </table>
 ```
 
@@ -1510,7 +1573,7 @@ Finds the lines that match a pattern in one file, or in every file under a direc
 
 Each match is one line: `N<TAB>text` for a file search (the same format as `read-file-range`), `path:N<TAB>text` for a directory search. Lines longer than 240 characters are cut. The matches are capped at `max_results` and 16 KB; past the cap `truncated` is true and `hint` says how to narrow the search. When nothing matches, `hint` says what was searched.
 
-The path and every file read are checked against the toolbox's file sandbox. A directory search skips hidden entries, binary files (a NUL byte in the first 8 KB), files over 16 MB and files the sandbox refuses (counted in `filesSkipped`), and reads at most 5000 files.
+The path and every file read are checked against the toolbox's file sandbox. A directory search skips hidden entries, binary files (a NUL byte in the first 8 KB), files over 16 MB and files the sandbox refuses (counted in `filesSkipped`), and reads at most 5000 files, in path order: past that, `truncated` is true and `hint` says how many files were not read and how to narrow the search. Unless `include_ignored` is true, it also leaves out what `.gitignore` ignores (outside a git work tree, the default build/vendor directories) and reports it in `ignored`: see "Ignored paths" under the List-Directory Capability.
 
 When `search-files` is enabled, the hint of a capped whole-file `read-file-range` also points to it.
 
@@ -2482,8 +2545,8 @@ data PortalError
 ```haskell
 import System.Agents.ToolPortal
 
--- Create portal from registered tools
-let portal = makeToolPortal tracer registrations
+-- Create portal from the registered tools, read at each call
+let portal = makeToolPortal tracer (readTVarIO registrations)
 
 -- Create context with portal
 let ctx = mkPortalContext
@@ -2516,8 +2579,25 @@ print(result.duration)
 
 - **Execution tracking**: Each portal call is timed and logged
 
-- **Minimal context**: Portal tools execute without their own portal
 
+### Which tools a script sees, and as whom
+
+A script's `tools.call` reaches the same tools as the model's own calls: the agent's tools and its session's tools (an `agents-server` session's declared tools, `io_message_parent` for a detached helper), still filtered by the toolbox's `AllowedTools`, and by tool isolation when the host has one.
+
+The called tool runs as a call of the calling session. It gets the session's ids and its hooks: its mailbox and mail router, spawn-session and the runner's sub-agent hook, watch/unwatch, cancel, its sandbox, its parameters and bindings. So the helper tools work from a script as they do from the model:
+
+```html
+<table>
+<tr><th>Tool</th><th>From a Lua script</th></tr>
+<tr><td><code>io_prompt_agent_&lt;slug&gt;</code> (<code>return</code>)</td><td>runs the helper and returns its answer</td></tr>
+<tr><td><code>io_prompt_agent_&lt;slug&gt;</code> with <code>"mode": "detached"</code></td><td>starts the helper as a detached helper <strong>of the calling session</strong>: its reports are that session's mail, and <code>maxDetachedHelpers</code> counts it</td></tr>
+<tr><td><code>io_helpers</code> (<code>list</code>, <code>send</code>, <code>status</code>, <code>stop</code>, <code>wait</code>)</td><td>works on the calling session's detached helpers</td></tr>
+<tr><td><code>io_message_parent</code></td><td>writes to the calling session's parent, when that session is a detached helper</td></tr>
+<tr><td><code>io_prompt_agent_&lt;slug&gt;</code> with <code>"mode": "tail"</code></td><td>refused: a tail call is the model's own</td></tr>
+</table>
+```
+
+`io_helpers {"op": "wait"}` (and the `wait` capability) blocks the script while it waits, and the script is stopped at its toolbox's `MaxExecutionTimeSeconds`. A wait that would not end at least a second before that is refused with an error that says how long the script may still wait, instead of the script being killed mid-wait: pass a smaller `timeout_seconds`, or leave long waits to the model.
 
 ### Portal Result
 

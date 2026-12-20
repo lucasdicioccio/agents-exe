@@ -1,0 +1,106 @@
+# How-tos
+
+One task per line, each linked to the section that does it. Most of these sections are part of a longer guide, which explains the why.
+
+## Get going
+
+- [Build agents-exe](/getting-started.html#build )
+
+- [Write a first agent](/getting-started.html#write-a-first-agent )
+
+- [Store an API key](/getting-started.html#store-an-api-key )
+
+- [Run it one-shot, in the TUI, as an MCP server, or behind HTTP](/getting-started.html#run-it )
+
+- [Write an agent as a template](/docs-agent-templates.html#a-first-template ), and [see the JSON it produces](/docs-agent-templates.html#seeing-the-result )
+
+
+## Give an agent tools
+
+- [Turn a program into a tool (`describe` and `run`)](/docs-binary-tool.html#tool-protocol-overview )
+
+- [Use the session's context from a tool](/docs-binary-tool.html#session-context-via-environment-variables )
+
+- [Add an MCP server's tools](/docs-mcp.html#mcp-server-configuration )
+
+- [Add the operations of an OpenAPI document](/docs-tools.html#openapi-tools )
+
+- [Fill a tool argument the model never sees (bindings)](/docs-parameters-and-bindings.html#bindings )
+
+- [Keep a value secret](/docs-parameters-and-bindings.html#secrets )
+
+- [Hand a helper a narrowed set of tools](/docs-parameters-and-bindings.html#narrowing-sub-agents-at-call-time )
+
+- [Run slow tools in the background](/docs-async-tool-calls.html#enabling-it ), with [retries, timeouts and approval hooks](/docs-async-tool-calls.html#wrappers )
+
+
+## Serve agents over HTTP
+
+- [Start the server](/docs-agents-server.html#running-the-server )
+
+- [Have a first conversation with curl](/docs-agents-server.html#a-first-conversation )
+
+- [Give a session parameter values](/docs-agents-server.html#parameters )
+
+- [Let a session supply a template's values](/docs-agents-server.html#agent-templates-values-a-session-supplies )
+
+- [Offer a session tools that your client runs](/docs-agents-server.html#tools-for-one-session )
+
+- [Declare tools that a worker answers](/docs-agents-server.html#declared-tools )
+
+- [Follow a session live](/docs-agents-server.html#following-a-session-live )
+
+- [Attach the TUI to a server](/docs-agents-server.html#attaching-the-tui )
+
+- [Turn on authentication](/docs-agents-server.html#authentication ), and [give a browser access to one session only](/docs-agents-server.html#session-tokens-and-sealed-sessions )
+
+- [Give each owner their own LLM keys](/docs-agents-server.html#api-keys-per-owner )
+
+- [Store agents over the API](/docs-agents-server.html#storing-agents )
+
+- [Run it as a systemd service](/docs-agents-server.html#running-as-a-service )
+
+
+## Run sessions in containers
+
+- [Write a first sandboxed agent](/docs-session-sandboxes.html#a-first-sandboxed-agent )
+
+- [Run it under the server, the TUI or `agents-exe run`](/docs-session-sandboxes.html#running-it )
+
+- [Choose how a helper uses its caller's sandbox](/docs-session-sandboxes.html#helpers-share-fork-fresh-none )
+
+- [Recover a stuck sandbox](/docs-session-sandboxes.html#recovering-a-stuck-sandbox )
+
+
+## Long-running and durable work
+
+- [Run the durable workflow demonstrator](/docs-durable-workflows-howto.html#running-the-demonstrator )
+
+- [Step, pause and resume a session from the command line](/docs-durable-workflows-howto.html#cli-commands-for-operators )
+
+- [Build your own durable agent](/docs-durable-workflows-howto.html#building-your-own-durable-agent )
+
+- [Compact a long session, or continue it into another agent](/docs-agents-server.html#tail-calls-and-compaction )
+
+- [Send mail to a running session](/docs-agents-server.html#mail )
+
+
+## Budgets
+
+- [Set up a fleet's budget once](/docs-budgets.html#setting-up-with-budget-init )
+
+- [Give an agent a budget](/docs-budgets.html#the-agent-budget )
+
+- [Check that the budget is wired](/docs-budgets.html#checking )
+
+
+## Develop agents
+
+- [The build, check and run loop](/docs-ITERATIVE-WORKFLOW.html )
+
+- [Attach files in the TUI](/docs-tui.html#file-attachments )
+
+- [Answer pending tool calls in the TUI](/docs-tui.html#pending-calls )
+
+
+

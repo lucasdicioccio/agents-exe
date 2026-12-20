@@ -1,0 +1,76 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Reference</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/reference.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="reference, commands, server, tools, sessions, configuration"><meta name="description" content="The guides and references, mirrored from the repository&#39;s documentation/ directory: commands, configuration, the server, sessions, sandboxes, tools, parameters, templates, budgets and the internals."><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Reference"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="The guides and references, mirrored from the repository&#39;s documentation/ directory: commands, configuration, the server, sessions, sandboxes, tools, parameters, templates, budgets and the internals."><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Reference"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/reference.html"><meta property="og:description" content="The guides and references, mirrored from the repository&#39;s documentation/ directory: commands, configuration, the server, sessions, sandboxes, tools, parameters, templates, budgets and the internals."><meta name="article:published_time" content="2026-12-20T12:00:00Z"><meta name="article:modified_time" content="2026-12-20T12:00:00Z"><meta name="ks:article_json" content="/agents-exe/json/reference.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/reference.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-20T12:00:00Z","datePublished":"2026-12-20T12:00:00Z","description":"The guides and references, mirrored from the repository's documentation/ directory: commands, configuration, the server, sessions, sandboxes, tools, parameters, templates, budgets and the internals.","headline":"Reference","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/reference.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="reference"><meta name="article:tag" content="commands"><meta name="article:tag" content="server"><meta name="article:tag" content="tools"><meta name="article:tag" content="sessions"><meta name="article:tag" content="configuration"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/agents-exe/docs.html">Documentation</a></li><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/agents-exe/article-architecture.html">How agents-exe is put together</a></li><li><a href="/agents-exe/article-serve.html">serve: a container and a config per session</a></li><li><a href="/agents-exe/comparison.html">How agents-exe compares</a></li><li><a href="/agents-exe/agent-harnesses.html">agents-exe among agent harnesses</a></li><li><a href="/agents-exe/demo.html">See it work: four agents on one screen</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/agents-exe/howtos.html">How-tos</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/agents-exe/reference.html" class="doc-nav-current" aria-current="page">Reference</a></li><li><a href="/agents-exe/commands.html">Command reference</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-advanced-configuration.html">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agents-server.html">agents-server: agents over HTTP</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-session-sandboxes.html">Session sandboxes</a></li><li><a href="/agents-exe/docs-tools.html">Tool System</a></li><li><a href="/agents-exe/docs-binary-tool.html">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-budgets.html">Budgets (buckette)</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/agents-exe/log.html">Log</a></li><li><a href="/agents-exe/session-sandboxes-design.html">A session that carries its machine</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-ai-assistant-guidelines.html">AI Assistant Guidelines - Agents Framework</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-MIGRATION-OS.html">OS Model Migration Guide</a></li><li><a href="/agents-exe/docs-CHANGELOG-OS-MIGRATION.html">Changelog: OS Model Migration</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/agents-exe/specs.html">Specs</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#reference">Reference</a></li><li class="doc-toc-level-3"><a href="#commands-and-configuration">Commands and configuration</a></li><li class="doc-toc-level-3"><a href="#running-agents">Running agents</a></li><li class="doc-toc-level-3"><a href="#agents-and-their-tools">Agents and their tools</a></li><li class="doc-toc-level-3"><a href="#internals">Internals</a></li></ul></nav><article><header class="heading"><h1>Reference</h1><p>On <span>Sun, 20 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 236 words, 0 code snippets, 24 links, 1images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><span class="topic-nav-boundary">|</span></span><a class="topic-link" href="/agents-exe/topics/reference.html"><span class="topic-name">reference</span><span class="topic-count">1/2</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/commands.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><h2 id="reference">Reference</h2>
+<p>These pages are generated from the <code>documentation/</code> directory of the
+<a href="https://github.com/lucasdicioccio/agents-exe/tree/main/documentation">agents-exe repository</a>,
+and the command reference from the README and from the binary’s own <code>--help</code>.
+The repository is the canonical source, and may be ahead of what is
+published here.</p>
+<p>The map shows how the documents relate to each other and to the modules
+they describe.</p>
+<p><img src="/agents-exe/gen/images/module-docs-graph.dot.png" alt="How the guides relate to each other and to the modules they describe" /></p>
+<h3 id="commands-and-configuration">Commands and configuration</h3>
+<ul>
+<li><a href="/agents-exe/commands.html"><strong>Command reference</strong></a>: the global options and every
+command, with the exact <code>--help</code> text of each.
+</li>
+<li><a href="/agents-exe/docs-cli-commands.html"><strong>CLI reference</strong></a>: the same commands in depth,
+with their options and examples.
+</li>
+<li><a href="/agents-exe/docs-advanced-configuration.html"><strong>Advanced configuration</strong></a>:
+<code>agents-exe.cfg.json</code>, agent directories, per-project settings.
+</li>
+</ul>
+<h3 id="running-agents">Running agents</h3>
+<ul>
+<li><a href="/agents-exe/docs-agents-server.html"><strong>agents-server</strong></a>: agents over HTTP (what
+<code>agents-exe serve</code> runs): durable sessions, parameters, offered tools,
+event streams, the chat page, MCP over HTTP, authentication, sandboxes.
+</li>
+<li><a href="/agents-exe/docs-tui.html"><strong>The TUI</strong></a>: the terminal UI, its tabs and keys.
+</li>
+<li><a href="/agents-exe/docs-sessions.html"><strong>Sessions</strong></a>: turns, storage, versions, media.
+</li>
+<li><a href="/agents-exe/docs-async-tool-calls.html"><strong>Asynchronous tool calls</strong></a>: background
+and deferred calls, wrappers, restarts.
+</li>
+<li><a href="/agents-exe/docs-session-sandboxes.html"><strong>Session sandboxes</strong></a>: a podman container
+per session, its snapshots, helpers, the operator’s options.
+</li>
+</ul>
+<h3 id="agents-and-their-tools">Agents and their tools</h3>
+<ul>
+<li><a href="/agents-exe/docs-tools.html"><strong>Tools</strong></a>: every kind of tool, and how each is
+registered.
+</li>
+<li><a href="/agents-exe/docs-binary-tool.html"><strong>Executable tools</strong></a>: the protocol a program
+follows to become a tool (v1 and v2).
+</li>
+<li><a href="/agents-exe/docs-parameters-and-bindings.html"><strong>Parameters, bindings and narrowing</strong></a>:
+values the model never sees, and narrowed helpers.
+</li>
+<li><a href="/agents-exe/docs-agent-templates.html"><strong>Agent templates</strong></a>: agent files written as
+<a href="https://github.com/lucasdicioccio/tramaj">tramaj</a> programs.
+</li>
+<li><a href="/agents-exe/docs-mcp.html"><strong>MCP</strong></a>: MCP servers as tools, and agents-exe as an MCP
+server.
+</li>
+<li><a href="/agents-exe/docs-budgets.html"><strong>Budgets</strong></a>: report and reserve what a fleet spends
+on <a href="https://buckette.co">buckette</a>; <a href="/agents-exe/budget-monitor.html">the dev fleet’s budget, live</a>.
+</li>
+<li><a href="/agents-exe/docs-file-loader.html"><strong>File loader</strong></a> and
+<a href="/agents-exe/docs-internal-tool-mapping.html"><strong>internal tool mapping</strong></a>.
+</li>
+</ul>
+<h3 id="internals">Internals</h3>
+<ul>
+<li><a href="/agents-exe/docs-architecture.html"><strong>Architecture</strong></a>: the layers, the OS model,
+the modules. <a href="/agents-exe/article-architecture.html">How agents-exe is put together</a>
+is the shorter version.
+</li>
+<li><a href="/agents-exe/docs-OS-API.html"><strong>OS model API</strong></a>: entities, components, resources
+and conversations.
+</li>
+<li><a href="/agents-exe/docs-export-import.html"><strong>Export and import</strong></a>: removed commands, and
+what to use instead.
+</li>
+</ul>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/agents-exe/commands.html">Command reference</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

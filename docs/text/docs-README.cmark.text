@@ -189,6 +189,8 @@ See [Durable Workflows How-To](/docs-durable-workflows-howto.html ) for a full w
 
 - [Session Management](/docs-sessions.html ) - Session lifecycle and persistence
 
+- [Session Sandboxes](/docs-session-sandboxes.html ) - A podman container per session, snapshotted when idle, restored on resume
+
 - [Budgets](/docs-budgets.html ) - Optional buckette budgets for a fleet of agents
 
 - [Agent Templates](/docs-agent-templates.html ) - Write an agent file as a tramaj program: shared sandboxes and toolboxes, values picked by the operator
@@ -205,7 +207,7 @@ See [Durable Workflows How-To](/docs-durable-workflows-howto.html ) for a full w
 
 - [CLI Reference](/docs-cli-commands.html ) - Command reference
 
-- [Export/Import](/docs-export-import.html ) - Tool sharing and distribution
+- [Export/Import](/docs-export-import.html ) - Removed; what to use instead
 
 - [File Loader](/docs-file-loader.html ) - File loading utilities
 

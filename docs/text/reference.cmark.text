@@ -1,0 +1,57 @@
+# Reference
+
+These pages are generated from the `documentation/` directory of the [agents-exe repository](https://github.com/lucasdicioccio/agents-exe/tree/main/documentation ), and the command reference from the README and from the binary's own `--help`. The repository is the canonical source, and may be ahead of what is published here.
+
+The map shows how the documents relate to each other and to the modules they describe.
+
+![How the guides relate to each other and to the modules they describe](/gen/images/module-docs-graph.dot.png )
+
+## Commands and configuration
+
+- [**Command reference**](/commands.html ): the global options and every command, with the exact `--help` text of each.
+
+- [**CLI reference**](/docs-cli-commands.html ): the same commands in depth, with their options and examples.
+
+- [**Advanced configuration**](/docs-advanced-configuration.html ): `agents-exe.cfg.json`, agent directories, per-project settings.
+
+
+## Running agents
+
+- [**agents-server**](/docs-agents-server.html ): agents over HTTP (what `agents-exe serve` runs): durable sessions, parameters, offered tools, event streams, the chat page, MCP over HTTP, authentication, sandboxes.
+
+- [**The TUI**](/docs-tui.html ): the terminal UI, its tabs and keys.
+
+- [**Sessions**](/docs-sessions.html ): turns, storage, versions, media.
+
+- [**Asynchronous tool calls**](/docs-async-tool-calls.html ): background and deferred calls, wrappers, restarts.
+
+- [**Session sandboxes**](/docs-session-sandboxes.html ): a podman container per session, its snapshots, helpers, the operator's options.
+
+
+## Agents and their tools
+
+- [**Tools**](/docs-tools.html ): every kind of tool, and how each is registered.
+
+- [**Executable tools**](/docs-binary-tool.html ): the protocol a program follows to become a tool (v1 and v2).
+
+- [**Parameters, bindings and narrowing**](/docs-parameters-and-bindings.html ): values the model never sees, and narrowed helpers.
+
+- [**Agent templates**](/docs-agent-templates.html ): agent files written as [tramaj](https://github.com/lucasdicioccio/tramaj ) programs.
+
+- [**MCP**](/docs-mcp.html ): MCP servers as tools, and agents-exe as an MCP server.
+
+- [**Budgets**](/docs-budgets.html ): report and reserve what a fleet spends on [buckette](https://buckette.co ); [the dev fleet's budget, live](/budget-monitor.html ).
+
+- [**File loader**](/docs-file-loader.html ) and [**internal tool mapping**](/docs-internal-tool-mapping.html ).
+
+
+## Internals
+
+- [**Architecture**](/docs-architecture.html ): the layers, the OS model, the modules. [How agents-exe is put together](/article-architecture.html ) is the shorter version.
+
+- [**OS model API**](/docs-OS-API.html ): entities, components, resources and conversations.
+
+- [**Export and import**](/docs-export-import.html ): removed commands, and what to use instead.
+
+
+

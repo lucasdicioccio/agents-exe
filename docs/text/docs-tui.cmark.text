@@ -1082,6 +1082,40 @@ data Core = Core
 </table>
 ```
 
+### Mailbox
+
+`Meta+M` (`open-mailbox`) opens the focused session's mailbox: the mail it has not read yet, oldest first, with its sender, kind, time and a preview. Use it when a message or an interrupt is refused with "too much unread mail" (the status line then names the key). The same view as the chat page's, over the same API (`agents-server.md`, "Pending mail: see, cancel, purge"), whether the runner is embedded or attached.
+
+```html
+<table>
+<tr><th>Key (mailbox open)</th><th>Action</th></tr>
+<tr><td><code>Up</code> / <code>Down</code> (<code>k</code> / <code>j</code>)</td><td>Select an envelope</td></tr>
+<tr><td><code>Del</code> / <code>d</code></td><td>Cancel the selected envelope: it is never delivered</td></tr>
+<tr><td><code>P</code> twice</td><td>Purge all pending mail</td></tr>
+<tr><td><code>R</code></td><td>Reload</td></tr>
+<tr><td><code>Esc</code> / <code>q</code></td><td>Close</td></tr>
+</table>
+```
+
+Control mail and finished tool calls are never dropped.
+
+### Sandbox recovery
+
+`Meta+R` (`recover-sandbox`) opens the recovery view of the focused session's sandbox, for a session stuck in `failed` or `ready` on it: the session's status, the sandbox's state and container, the last error, the last good snapshot, and what each choice keeps and loses. The same view as the chat page's recovery panel, over the same API (`session-sandboxes.md`, "Recovering a stuck sandbox"), embedded or attached.
+
+```html
+<table>
+<tr><th>Key (recovery open)</th><th>Action</th></tr>
+<tr><td><code>K</code> twice</td><td>Keep recent edits: commit the container as a snapshot, restart from it</td></tr>
+<tr><td><code>D</code> twice</td><td>Discard recent edits: restart from the last good snapshot (or the image)</td></tr>
+<tr><td><code>A</code></td><td>Toggle resuming the session after (on by default for a <code>failed</code> or <code>ready</code> session)</td></tr>
+<tr><td><code>R</code></td><td>Reload</td></tr>
+<tr><td><code>Esc</code> / <code>q</code></td><td>Close</td></tr>
+</table>
+```
+
+No snapshot is ever deleted by a recovery.
+
 ### File Attachments
 
 ```html

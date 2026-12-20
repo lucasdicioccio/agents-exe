@@ -2,8 +2,14 @@ agents-exe: a command-line LLM-agent tool. An agent is a JSON file (endpoint, mo
 
 Overview: https://lucasdicioccio.github.io/agents-exe/
 Getting started: https://lucasdicioccio.github.io/agents-exe/getting-started.html
+How agents-exe is put together (article; agents, tools and sessions as data, one session runner): https://lucasdicioccio.github.io/agents-exe/article-architecture.html
+serve: a container and a config per session (article; per-session agents from request parameters, template values and creator-offered tools, in a podman container): https://lucasdicioccio.github.io/agents-exe/article-serve.html
+How-tos (one task per line): https://lucasdicioccio.github.io/agents-exe/howtos.html
+Reference index: https://lucasdicioccio.github.io/agents-exe/reference.html
+Log (dated design articles): https://lucasdicioccio.github.io/agents-exe/log.html
 Demo (a recorded multi-agent run, reproducible): https://lucasdicioccio.github.io/agents-exe/demo.html
 Comparison with other agent frameworks (draft, from their documentation): https://lucasdicioccio.github.io/agents-exe/comparison.html
+agents-exe among agent harnesses (article; pi, OpenCode, Hermes, OpenClaw, building block by building block): https://lucasdicioccio.github.io/agents-exe/agent-harnesses.html
 Command reference: https://lucasdicioccio.github.io/agents-exe/commands.html
 Architecture: https://lucasdicioccio.github.io/agents-exe/docs-architecture.html
 Tools: https://lucasdicioccio.github.io/agents-exe/docs-tools.html
@@ -11,7 +17,9 @@ Parameters, bindings and narrowing: https://lucasdicioccio.github.io/agents-exe/
 agents-server (HTTP): https://lucasdicioccio.github.io/agents-exe/docs-agents-server.html
 Session sandboxes (a podman container per session): https://lucasdicioccio.github.io/agents-exe/docs-session-sandboxes.html
 Session sandboxes, the design (article): https://lucasdicioccio.github.io/agents-exe/session-sandboxes-design.html
-Docs index: https://lucasdicioccio.github.io/agents-exe/docs.html
+Budgets (report and reserve on buckette): https://lucasdicioccio.github.io/agents-exe/docs-budgets.html
+The dev fleet's budget, live (article; a public buckette monitor): https://lucasdicioccio.github.io/agents-exe/budget-monitor.html
+Documentation (the map of the site): https://lucasdicioccio.github.io/agents-exe/docs.html
 Specs index (design documents, each with a Status line): https://lucasdicioccio.github.io/agents-exe/specs.html
 
 Canonical sources, on GitHub:

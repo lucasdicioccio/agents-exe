@@ -68,7 +68,7 @@ The two frames below are unedited text captures of the `spectate` terminal (100 
 
 (The border is broken on the line that holds an emoji, a wide character the pane does not account for. It is left as captured.)
 
-    **Placeholder, not recorded yet:** an animated recording (asciinema or GIF) of this run, and a screenshot of the interactive TUI (`agents-exe tui`), would show this better than still text frames. Neither exists yet, and nothing on this page stands in for them.
+    **Placeholder, not recorded yet:** an animated recording (asciinema or GIF) of this run would show this better than still text frames. It does not exist yet, and nothing on this page stands in for it. Screenshots of the interactive TUI (`agents-exe tui`), taken by its end-to-end tests rather than from this run, are in [the TUI guide](/docs-tui.html ).
 
 
 ## The agents

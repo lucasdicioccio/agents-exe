@@ -2,7 +2,7 @@ _Generated from [`todos/session-sandbox.md`](https://github.com/lucasdicioccio/a
 
 # Spec: sessions that carry a sandbox (podman, later a VM) in lockstep
 
-Status: built by the core delivery (projectz feature 6a5feef2, https://github.com/lucasdicioccio/agents-exe/pull/670); proposal of 2026-12-09, from an owner request in the project chat (projectz feature fbea7ad2). The code references were checked against `main` at `06e9656`; functions are named rather than line numbers.
+Status: built by the core delivery (projectz feature 6a5feef2, https://github.com/lucasdicioccio/agents-exe/pull/670), with three additions since: recovering a stuck sandbox (&#35;684, §8), browsing a sandbox's files from the web UI (&#35;697, §10) and `capAdd` (&#35;700, §3); proposal of 2026-12-09, from an owner request in the project chat (projectz feature fbea7ad2). The code references were checked against `main` at `06e9656`; functions are named rather than line numbers.
 
 The owner answered the 14 open questions of the first version on 2026-12-09. §11 records the decisions. In those answers, ten recommendations were accepted as written and four were changed (bwrap inside the container, interfaces ready for several hosts, configurable retention and limits, MCP servers switchable between the host and the session), and the body below is written to the decisions, not to the first recommendations.
 
@@ -184,6 +184,7 @@ Two places, as for `runtime.sandbox`: the **agent file says what it needs**, the
 <tr><td><code>snapshot.kind</code></td><td><code>filesystem</code>. <code>memory</code> is future work (§6.2): until it is built, the value fails to load naming the key</td><td><code>filesystem</code></td></tr>
 <tr><td><code>snapshot.keep</code></td><td>snapshots kept per session, on top of those an archive or a fork points at</td><td>the operator's default (3)</td></tr>
 <tr><td><code>snapshot.maxAgeSeconds</code></td><td>age after which a snapshot nothing points at is dropped, the newest one excepted</td><td>the operator's default (none)</td></tr>
+<tr><td><code>capAdd</code></td><td>Linux capabilities added to the container (<code>podman create --cap-add</code>), each allowed by the operator with <code>--session-sandbox-allow-cap</code>; <code>ALL</code> is refused. <em>Built after the core delivery</em> (&amp;#35;700)</td><td>none</td></tr>
 </table>
 ```
 
@@ -469,9 +470,11 @@ Clients read the record from `GET /v1/sessions/:id/sandbox` (§10), without the 
 <tr><td><code>running</code></td><td>running</td><td>adopted; the idle timer is armed</td></tr>
 <tr><td><code>running</code> or <code>stopped</code></td><td>stopped</td><td>state <code>stopped</code> (the disk is intact; processes are not)</td></tr>
 <tr><td><code>running</code> or <code>stopped</code></td><td>unknown</td><td><code>lost</code>: the next run restores from the newest snapshot and tells the model (§6.3); with no snapshot, it starts from the image and says so</td></tr>
-<tr><td>nothing (no session)</td><td>an instance with this store's label</td><td>removed, and traced. Snapshots with no row are dropped the same way</td></tr>
+<tr><td>nothing (no session)</td><td>an instance with this store's label</td><td>removed, and traced. Snapshots with no row are dropped the same way, but only when they carry this store's label and their session has no record here: an image of a session that still has a record is kept (<code>kept</code> in the report)</td></tr>
 </table>
 ```
+
+**Recovering a stuck sandbox** (built after the core delivery). A session stuck in `failed` or `ready` on its sandbox is recovered by an operator (`GET`/`POST /v1/sessions/:id/sandbox/recover`, the chat page's panel, the TUI's `Meta+R`), with an explicit choice: `keep` commits the instance as a snapshot (`reason: recover`) then starts a new instance from it; `discard` removes the instance and starts from the newest snapshot of the record's chain the backend still has (`sbSnapshotExists`), else the image. The plan, read first, says what each keeps and loses. A recovery holds the manager's reconcile lock and the sandbox's lock, refuses while a run uses the sandbox, never drops a snapshot, and keeps its own snapshot and its parent out of retention; it emits `sandbox.recovered` and tells the model at its next run (§6.3). `documentation/session-sandboxes.md`, "Recovering a stuck sandbox", is the user's view.
 
 **Several servers on one Postgres.** A sandbox lives on one host, and that does not change here (decision 8). The record carries the host id; a server that takes over a run (`takeOverExpired`) asks `sandboxPlacement` (§4.1). `Here` runs. `Elsewhere` fails the run with `sandbox_elsewhere`, naming the host, and the session waits for it: this server cannot use the instance, and cannot restore it either, since the only snapshot store is local. Reconciliation at start touches only instances and snapshots whose host label is this server's, so two servers sharing a store never remove each other's. `Movable`, the answer that would let another host restore from a fetched snapshot, exists in the type and is never returned yet.
 
@@ -580,6 +583,8 @@ Decision 13: an MCP server can run **on the host** (one process per agent tree, 
 **Events**, on the session's feed and the owner-wide one, each with the sandbox host id (§4.1): `sandbox.started {session_id, backend, host, from}` (`image`, a snapshot id, or `stopped`), `sandbox.snapshotted {snapshot, kind, reason, size_bytes, seconds}`, `sandbox.stopped`, `sandbox.removed`, `sandbox.failed {step, detail}`. `session.created` and `session.updated` carry the record with the meta.
 
 **API**: `GET /v1/sessions/:id/sandbox` (the record with its host, its snapshots, disk use, the retention and limits in force, its per-session MCP servers and whether each is running), `POST /v1/sessions/:id/sandbox/snapshot` (`reason: manual`), `POST /v1/sessions/:id/sandbox/stop` (idle now). `POST /v1/sessions` and fork accept nothing new: the spec comes from the agent.
+
+_Built after the core delivery_ (&#35;697): `GET /v1/sessions/:id/sandbox/files?path=` lists a directory of the running instance and `GET /v1/sessions/:id/sandbox/file?path=[&download=1]` serves one file, both read with an exec inside (never from the host, never starting it: `409 sandbox_not_running`), a file past `--session-sandbox-file-max-mb` refused with `413`. The chat page's `files` button uses them.
 
 **For the model**: a System Toolbox capability `sandbox` with `status` and `snapshot {"label"}`, for an agent that wants a restore point before a risky step. Rolling back in place is not offered: forking is the undo, as for compaction.
 

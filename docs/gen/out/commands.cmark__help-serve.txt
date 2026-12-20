@@ -12,7 +12,8 @@ Usage: agents-exe serve [--db FILE|URL] [--bind HOST] [--port PORT]
                         [--session-sandbox-snapshot-max-age SECONDS] 
                         [--session-sandbox-max-running N] 
                         [--session-sandbox-disk-quota-mb N] 
-                        [--session-sandbox-host-id ID]
+                        [--session-sandbox-host-id ID] 
+                        [--session-sandbox-file-max-mb N]
 
   Run agents over HTTP (like agents-server), loading agents-exe.cfg.json like
   the TUI does
@@ -82,4 +83,8 @@ Available options:
   --session-sandbox-host-id ID
                            This machine's sandbox host id, stable across
                            restarts (default: the hostname)
+  --session-sandbox-file-max-mb N
+                           The largest file the web UI's sandbox file browser
+                           reads from a session sandbox; a larger one is refused
+                           (413) (default: 20)
   -h,--help                Show this help text

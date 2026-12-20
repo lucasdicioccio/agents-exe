@@ -1,0 +1,167 @@
+# agents-exe among agent harnesses
+
+Maarten Grootendorst's [**A Visual Guide to Agent Harnesses**](https://newsletter.maartengrootendorst.com/p/a-visual-guide-to-agent-harnesses ) (Exploring Language Models, November 2026) is a tour of what sits between a language model and the work it is asked to do. It starts from a small teaching harness and adds one idea at a time, taken from four open-source projects: compaction, persistent sessions, surgical edits, steering, a server, code mode, planning, subagents, memory, skills, chat gateways. Its figures are worth the visit; none are reproduced here.
+
+This page borrows the post's outline and puts agents-exe in it.
+
+**Read this first.** What this page says about agents-exe was checked against its code and its documentation, which each item links. What it says about the other five harnesses is the post's account of them (it pinned a version of each), paraphrased; none of them was installed or run for this page. There are no benchmarks. Corrections are welcome as [issues](https://github.com/lucasdicioccio/agents-exe/issues ).
+
+## The post's frame
+
+The post treats the model as a stateless text-in, text-out function and calls everything around it, which builds the prompt, runs tools, keeps the session and enforces the rules, the **harness**. The model and the harness together are the agent. It argues that the harness matters about as much as the model does.
+
+All the harnesses it covers run the same core loop, ReAct: the model reasons, calls a tool, and the result is added to what it sees next. They differ in what is built around that loop. The post splits that into two layers: a **coding layer** (read, edit and run code) shared by pi, OpenCode, Hermes and OpenClaw, and a **personal-assistant layer** (chat connectors, personal memory, scheduled wake-ups) that only Hermes and OpenClaw add.
+
+The five harnesses, in the post's words or close to them:
+
+- **TinyAgent**: the teaching harness of the authors' book, about 600 lines of Python around a local model.
+
+- **pi**: "a minimal, extensible agent harness"; a terminal program with four default tools (`read`, `write`, `edit`, `bash`) and no server.
+
+- **OpenCode**: a coding harness behind an HTTP server, sessions in SQLite.
+
+- **Hermes**: adds the personal-assistant layer: chat gateways, many tools and bundled skills, memory the agent writes itself.
+
+- **OpenClaw**: the largest, an always-on gateway to dozens of chat channels, with a periodic heartbeat.
+
+
+## Where agents-exe sits
+
+agents-exe runs the same loop: a session is a list of turns, each turn a completion of an OpenAI-style chat endpoint, then the tool calls it asked for, then the next completion ([architecture](/docs-architecture.html )). What sets it apart in this list is what a harness is made of:
+
+- **An agent is a JSON file**, not a program: endpoint, model, system prompt, toolboxes, helper agents. There are no default tools; an agent has the tools its file gives it.
+
+- **Tools are configured, not built in.** Any executable that answers `describe` and `run`, an MCP server, an OpenAPI document, a PostgREST endpoint, a SQLite database, a Lua sandbox, a skill directory, or a builtin toolbox ([tools](/docs-tools.html )).
+
+- **Helper agents are tools.** A root agent calls `io_prompt_agent_<slug>` the way it calls any tool, and helpers have helpers.
+
+- **One agent, several front ends**: a one-shot command, a terminal UI, a stdio MCP server, and `agents-server`, an HTTP server with a chat page.
+
+
+So it is closer to pi and OpenCode in scope (a harness for an agent at work, not an always-on assistant), with more of the multi-agent and server machinery than either, and without the personal-assistant layer.
+
+## Building block by building block
+
+The post's building blocks, in its order. For each: what the post says the harness it is taken from does, then agents-exe.
+
+### Compaction
+
+_In the post (pi):_ when the context fills up, older turns are summarized by the model and the most recent ones are kept as they are.
+
+_agents-exe:_ has it, with three triggers ([tail calls and compaction](/docs-agents-server.html#tail-calls-and-compaction )): the agent's `compaction` option sets a byte threshold and the runner summarizes before the next completion; the model can call a `compact` tool with its own summary when the System Toolbox gives it one; or the user asks for it (an HTTP call, a key in the TUI). The summarizer is the agent itself or one of its helpers. The difference from pi: only the last unanswered user message is kept verbatim, not a window of recent turns. The replaced turns are not lost: they go to an **archive** session, which can be read and forked.
+
+### Persistent sessions
+
+_In the post (pi):_ each turn is appended to a JSONL file with a parent link, so a conversation is a tree that can be rewound and branched, where TinyAgent forgets everything when it exits.
+
+_agents-exe:_ sessions are JSON files for the command line, and SQLite or PostgreSQL rows behind `agents-server` ([sessions](/docs-sessions.html ), [agents-server](/docs-agents-server.html )). Branching is a **fork**: a new session from any turn of an existing one, recording the session it came from (`forkedFromSessionId`), from the TUI's turn navigation or `POST /v1/sessions/:id/fork`. The tree is therefore one of sessions rather than one of entries in a file. A session can also stop on a tool call that waits for an outside answer and be resumed hours later ([durable workflows](/docs-durable-workflows-howto.html )).
+
+### Tools: surgical edits and big outputs
+
+_In the post (pi):_ an `edit` tool changes a few lines rather than rewriting a file, and a huge tool output is saved to disk with only its tail and the file's path put in the prompt.
+
+_agents-exe:_ the Developer Toolbox has `read-file-range`, `write-file-range` (line ranges, with multi-turn edit sessions that stage several edits before committing them), `patch-file` (a unified diff) and `search-files`, all confined to a file sandbox ([developer tools](/docs-tools.html )). For outputs, each tool result an LLM request carries is capped by `toolResultMaxBytes`, 32 KiB by default: a longer one is sent as its head and its tail around a line saying how much was left out ([one tool result's size](/docs-agents-server.html#tail-calls-and-compaction )). The difference from pi: the whole result stays in the session rather than in a side file, and the model is told to run a narrower command rather than given a path to search.
+
+### Steering
+
+_In the post (pi):_ a message can be pushed into a running agent, either to redirect its next call or queued until it would otherwise stop; tools that don't depend on each other run in parallel.
+
+_agents-exe:_ every session has a durable **mailbox** ([mail](/docs-agents-server.html#mail )). Mail with `normal` priority is folded into the current run when one is going, close to pi's steer, or into the next turn. `interrupt` priority goes further: it detaches the tool calls the run is waiting on (their results are reported later, not lost), can cancel the completion in flight, and asks the model again with the message folded in. The TUI has both ends: its draft is held and sent only once the run stops, like pi's follow-up, and `Ctrl+U` sends an interrupt past it ([TUI](/docs-tui.html )). Control mail pauses, resumes, stops a run or cancels given tool calls. Tool calls can run concurrently in the background (`maxConcurrency`, 4 by default), and the agent file says when the model is asked again: once every call is done, as soon as one is, or after a delay ([asynchronous tool calls](/docs-async-tool-calls.html )).
+
+### A server
+
+_In the post (OpenCode):_ an HTTP server in front of the agent, sessions in SQLite, so several clients share a session and a web client picks up where the terminal stopped.
+
+_agents-exe:_ `agents-server` (also `agents-exe serve`) is that, with SQLite or PostgreSQL ([agents-server](/docs-agents-server.html )). The TUI, the chat page, `agents-exe spectate` and any HTTP client are clients of the same sessions, which follow live through an event stream; the server also answers MCP over HTTP. Sessions survive a restart. Several servers can share one PostgreSQL database.
+
+### Code mode
+
+_In the post (OpenCode):_ the model writes one short script that chains several tool calls instead of one tool call per round trip (the CodeAct idea).
+
+_agents-exe:_ the closest match is the **Lua toolbox**: the model writes a Lua script that runs in a sandboxed interpreter with memory and time limits, and calls the agent's other tools through `tools.call`, restricted to an `AllowedTools` list ([Lua tools](/docs-tools.html )). A helper agent can be on that list, which gives an agent that calls itself from a loop.
+
+### Planning
+
+_In the post (OpenCode):_ a plan mode that is a permission switch on the same loop: edits are refused, except to the plan file, until the user goes back to build mode.
+
+_agents-exe:_ has no plan mode. What it has to cut an agent's reach is per-agent and per-call: a helper is given only the tools in its own file, a caller can **narrow** a helper for one call by binding some of its arguments ([parameters, bindings and narrowing](/docs-parameters-and-bindings.html )), and tools can sit in on-demand toolgroups that a session activates when it needs them. A read-only planner helper next to a writing one is the agents-exe way to get the same effect; it is not a toggle.
+
+### Subagents
+
+_In the post:_ OpenCode hands reads and searches to a read-only subagent that returns only a short summary; Hermes runs several subagents in parallel, one level deep, and merges their reports.
+
+_agents-exe:_ this is the part it is built around. A helper is a tool (`io_prompt_agent_<slug>`), and a helper can have helpers of its own, more than one level deep. A call has a **mode** ([detached helpers](/docs-agents-server.html#detached-helpers )): `return` (the classic subagent: the caller gets the answer), `detached` (the helper keeps running next to its caller, mails it reports and can be talked to over several rounds) or `tail` (the helper takes over the session in a fresh context). Helper calls run concurrently like other tool calls; the [demo](/demo.html ) has a root agent ask three helpers in one turn. Under the server each helper is a real session that can be opened, read and forked. With [session sandboxes](/docs-session-sandboxes.html ), a helper shares its caller's container, gets a copy of it, or a fresh one.
+
+### The personal-assistant layer
+
+_In the post (Hermes, OpenClaw):_ chat gateways (Slack, WhatsApp and many more), with private messages and group chats kept apart; dozens of tools and bundled skills; an approval step; pluggable sandboxes; a heartbeat that wakes the agent on a schedule.
+
+_agents-exe:_ mostly not, by choice of scope.
+
+- **Chat gateways:** none. The ways in are the command line, the TUI, MCP and HTTP; a bridge to a chat service would be a client of the HTTP API.
+
+- **Approval:** the `execute-command` capability takes a `CommandFilter`, a program that approves or refuses each command ([tools](/docs-tools.html )); a declared tool always defers, so a client can put a person in front of it.
+
+- **Sandboxes:** several, per tool or per session. Executable tools can run under bubblewrap or Landlock with the files and network they declare, or as another Unix user ([executable tools](/docs-binary-tool.html )), and a session can carry its own podman container, snapshotted when idle and branched with the conversation ([session sandboxes](/docs-session-sandboxes.html ), [the design](/session-sandboxes-design.html )).
+
+- **Heartbeat:** none. A paused session can be set to wake on mail (`resumeOnAnyMail`), so a cron job posting mail gets close, but there is no scheduler inside.
+
+
+### Memory
+
+_In the post (Hermes):_ beyond a project file such as `AGENTS.md`, the agent writes its own `MEMORY.md` (facts about the environment) and `USER.md` (the user's preferences).
+
+_agents-exe:_ no memory file the agent maintains for itself. What it has are pieces to build one: a SQLite toolbox, optionally **versioned** (every write makes a snapshot, scoped to the whole toolbox, a session, a turn or a call, and promoted to the base database on purpose), and session introspection capabilities that let an agent list, search and read past sessions ([tools](/docs-tools.html )). Project instructions go in the agent file's system prompt.
+
+### Skills
+
+_In the post (Hermes):_ bundled skills are announced by their header only, and the agent loads a skill's body when it needs it.
+
+_agents-exe:_ the same progressive disclosure, following the [agentskills.io](https://agentskills.io ) format: a skill directory with a `SKILL.md` and scripts; at first the agent sees only tools to list, describe and enable skills, and enabling one makes its script tools appear ([skills](/docs-tools.html )).
+
+### Learning skills
+
+_In the post (Hermes):_ after a long session, a review agent decides whether to write or update a skill from what was done.
+
+_agents-exe:_ nothing automatic. An agent with the Developer Toolbox can create tools and agent files (`create-tool`, `create-agent`, `validate-agent`), but no review pass runs at the end of a session.
+
+## Side by side
+
+The rows are the post's building blocks. A harness's cell is the post's account of it; "not in the post" means the post does not discuss it for that harness, not that it is missing.
+
+```html
+<table>
+<tr><th></th><th>pi</th><th>OpenCode</th><th>Hermes</th><th>OpenClaw</th><th>agents-exe</th></tr>
+<tr><td><strong>Front end</strong></td><td>terminal</td><td>HTTP server, several clients</td><td>chat gateways</td><td>always-on gateway, many channels</td><td>CLI, TUI, MCP server, HTTP server with chat page</td></tr>
+<tr><td><strong>Session store</strong></td><td>JSONL tree</td><td>SQLite</td><td>not in the post</td><td>not in the post</td><td>JSON files; SQLite or PostgreSQL behind the server</td></tr>
+<tr><td><strong>Compaction</strong></td><td>summary plus recent turns</td><td>not in the post</td><td>not in the post</td><td>not in the post</td><td>threshold, model or user; replaced turns archived</td></tr>
+<tr><td><strong>Edits</strong></td><td>surgical <code>edit</code></td><td>not in the post</td><td>not in the post</td><td>not in the post</td><td>line ranges, patches, staged edit sessions</td></tr>
+<tr><td><strong>Big outputs</strong></td><td>to disk, tail in prompt</td><td>not in the post</td><td>not in the post</td><td>not in the post</td><td>head and tail in the request, whole in the session</td></tr>
+<tr><td><strong>Code mode</strong></td><td>not in the post</td><td>scripts chaining tools</td><td>not in the post</td><td>not in the post</td><td>Lua with a tool portal</td></tr>
+<tr><td><strong>Planning</strong></td><td>not in the post</td><td>plan/build permission switch</td><td>not in the post</td><td>not in the post</td><td>none; narrowing and per-helper tools</td></tr>
+<tr><td><strong>Subagents</strong></td><td>not in the post</td><td>read-only, summary back</td><td>parallel, one level</td><td>not in the post</td><td>nested; return, detached or tail; concurrent</td></tr>
+<tr><td><strong>Memory</strong></td><td>project file</td><td>project file</td><td>agent-written files</td><td>a <code>MEMORY.md</code> for private messages</td><td>versioned SQLite toolbox, session search</td></tr>
+<tr><td><strong>Skills</strong></td><td>not in the post</td><td>not in the post</td><td>bundled, loaded on demand; learned</td><td>not in the post</td><td>skill directories, loaded on demand</td></tr>
+<tr><td><strong>Chat connectors</strong></td><td>no</td><td>no</td><td>yes</td><td>yes</td><td>no</td></tr>
+<tr><td><strong>Scheduled wake-ups</strong></td><td>no</td><td>no</td><td>yes</td><td>yes, a heartbeat</td><td>no</td></tr>
+</table>
+```
+
+TinyAgent is left out of the table: it is the post's baseline, with none of these blocks on purpose.
+
+## What the comparison says
+
+The post closes on the idea that the right harness depends on the job. In its two layers, agents-exe is a coding-layer harness that went further than the others into **many agents and many sessions**: helpers as tools with call modes, sessions as durable objects with mailboxes, forks and archives, a server that several clients and several servers share, and sandboxes that follow a session. It went less far into the **assistant** direction: no chat gateways, no heartbeat, no memory or skills the agent writes for itself.
+
+It also differs from all five in how it is used. They are programs with a fixed set of built-in tools that you extend; agents-exe starts with none and is assembled from files, which is more work for a first agent and makes the tool set exactly what the file says.
+
+For a comparison with agent _frameworks_ rather than harnesses (LangGraph, AutoGen, the OpenAI Agents SDK, the Claude Agent SDK, CrewAI), see [how agents-exe compares](/comparison.html ).
+
+## Sources
+
+- Maarten Grootendorst, [A Visual Guide to Agent Harnesses](https://newsletter.maartengrootendorst.com/p/a-visual-guide-to-agent-harnesses ), November 2026, read on 2026-12-14. Everything said here about TinyAgent, pi, OpenCode, Hermes and OpenClaw comes from it.
+
+- agents-exe: this site's [docs](/docs.html ), the [repository](https://github.com/lucasdicioccio/agents-exe ) at the time of writing, and the [demo](/demo.html ).
+
+
+

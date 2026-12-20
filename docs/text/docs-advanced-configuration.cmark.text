@@ -129,6 +129,8 @@ A reference can also say what a call to the helper may mean, with `"call-modes"`
 
 The System Toolbox capability `compact` lets the model do it itself. See [Tail calls and compaction](/docs-agents-server.html#tail-calls-and-compaction ).
 
+Compaction can't help when one tool result alone is too big for the model. The agent-level `toolResultMaxBytes` (default `32768`, `0` for no cap) caps the text of each tool result sent to the LLM: a longer one goes as its head and tail around a line saying what was left out. The session keeps the whole result; the cut is made when the request is built. See [One tool result's size](/docs-agents-server.html#one-tool-results-size-toolresultmaxbytes ).
+
 The `extraAgents` field in an agent's JSON configuration declares references to agents outside the `toolDirectory` hierarchy.
 
 **Field Structure:**

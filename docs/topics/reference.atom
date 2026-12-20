@@ -1,4 +1,79 @@
-<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">agents-exe</title><id>https://lucasdicioccio.github.io/agents-exe/atom.xml</id><updated>2026-12-10T17:12:31Z</updated><entry><id>https://lucasdicioccio.github.io/agents-exe/commands.html</id><title type="text">Command reference</title><updated>2026-12-10T17:12:31Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/README.md"&gt;&lt;code&gt;README.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
+<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title type="text">agents-exe</title><id>https://lucasdicioccio.github.io/agents-exe/atom.xml</id><updated>2026-12-20T12:00:00Z</updated><entry><id>https://lucasdicioccio.github.io/agents-exe/reference.html</id><title type="text">Reference</title><updated>2026-12-20T12:00:00Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;h2 id="reference"&gt;Reference&lt;/h2&gt;
+&lt;p&gt;These pages are generated from the &lt;code&gt;documentation/&lt;/code&gt; directory of the
+&lt;a href="https://github.com/lucasdicioccio/agents-exe/tree/main/documentation"&gt;agents-exe repository&lt;/a&gt;,
+and the command reference from the README and from the binary’s own &lt;code&gt;--help&lt;/code&gt;.
+The repository is the canonical source, and may be ahead of what is
+published here.&lt;/p&gt;
+&lt;p&gt;The map shows how the documents relate to each other and to the modules
+they describe.&lt;/p&gt;
+&lt;p&gt;&lt;img src="/agents-exe/gen/images/module-docs-graph.dot.png" alt="How the guides relate to each other and to the modules they describe" /&gt;&lt;/p&gt;
+&lt;h3 id="commands-and-configuration"&gt;Commands and configuration&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href="/agents-exe/commands.html"&gt;&lt;strong&gt;Command reference&lt;/strong&gt;&lt;/a&gt;: the global options and every
+command, with the exact &lt;code&gt;--help&lt;/code&gt; text of each.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-cli-commands.html"&gt;&lt;strong&gt;CLI reference&lt;/strong&gt;&lt;/a&gt;: the same commands in depth,
+with their options and examples.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-advanced-configuration.html"&gt;&lt;strong&gt;Advanced configuration&lt;/strong&gt;&lt;/a&gt;:
+&lt;code&gt;agents-exe.cfg.json&lt;/code&gt;, agent directories, per-project settings.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3 id="running-agents"&gt;Running agents&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-agents-server.html"&gt;&lt;strong&gt;agents-server&lt;/strong&gt;&lt;/a&gt;: agents over HTTP (what
+&lt;code&gt;agents-exe serve&lt;/code&gt; runs): durable sessions, parameters, offered tools,
+event streams, the chat page, MCP over HTTP, authentication, sandboxes.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-tui.html"&gt;&lt;strong&gt;The TUI&lt;/strong&gt;&lt;/a&gt;: the terminal UI, its tabs and keys.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-sessions.html"&gt;&lt;strong&gt;Sessions&lt;/strong&gt;&lt;/a&gt;: turns, storage, versions, media.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-async-tool-calls.html"&gt;&lt;strong&gt;Asynchronous tool calls&lt;/strong&gt;&lt;/a&gt;: background
+and deferred calls, wrappers, restarts.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-session-sandboxes.html"&gt;&lt;strong&gt;Session sandboxes&lt;/strong&gt;&lt;/a&gt;: a podman container
+per session, its snapshots, helpers, the operator’s options.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3 id="agents-and-their-tools"&gt;Agents and their tools&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-tools.html"&gt;&lt;strong&gt;Tools&lt;/strong&gt;&lt;/a&gt;: every kind of tool, and how each is
+registered.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-binary-tool.html"&gt;&lt;strong&gt;Executable tools&lt;/strong&gt;&lt;/a&gt;: the protocol a program
+follows to become a tool (v1 and v2).
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-parameters-and-bindings.html"&gt;&lt;strong&gt;Parameters, bindings and narrowing&lt;/strong&gt;&lt;/a&gt;:
+values the model never sees, and narrowed helpers.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-agent-templates.html"&gt;&lt;strong&gt;Agent templates&lt;/strong&gt;&lt;/a&gt;: agent files written as
+&lt;a href="https://github.com/lucasdicioccio/tramaj"&gt;tramaj&lt;/a&gt; programs.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-mcp.html"&gt;&lt;strong&gt;MCP&lt;/strong&gt;&lt;/a&gt;: MCP servers as tools, and agents-exe as an MCP
+server.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-budgets.html"&gt;&lt;strong&gt;Budgets&lt;/strong&gt;&lt;/a&gt;: report and reserve what a fleet spends
+on &lt;a href="https://buckette.co"&gt;buckette&lt;/a&gt;; &lt;a href="/agents-exe/budget-monitor.html"&gt;the dev fleet’s budget, live&lt;/a&gt;.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-file-loader.html"&gt;&lt;strong&gt;File loader&lt;/strong&gt;&lt;/a&gt; and
+&lt;a href="/agents-exe/docs-internal-tool-mapping.html"&gt;&lt;strong&gt;internal tool mapping&lt;/strong&gt;&lt;/a&gt;.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h3 id="internals"&gt;Internals&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-architecture.html"&gt;&lt;strong&gt;Architecture&lt;/strong&gt;&lt;/a&gt;: the layers, the OS model,
+the modules. &lt;a href="/agents-exe/article-architecture.html"&gt;How agents-exe is put together&lt;/a&gt;
+is the shorter version.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-OS-API.html"&gt;&lt;strong&gt;OS model API&lt;/strong&gt;&lt;/a&gt;: entities, components, resources
+and conversations.
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-export-import.html"&gt;&lt;strong&gt;Export and import&lt;/strong&gt;&lt;/a&gt;: removed commands, and
+what to use instead.
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;&lt;/div&gt;</content><link href="https://lucasdicioccio.github.io/agents-exe/reference.html" rel="alternate"/><summary type="text">The guides and references, mirrored from the repository's documentation/ directory: commands, configuration, the server, sessions, sandboxes, tools, parameters, templates, budgets and the internals.</summary></entry><entry><id>https://lucasdicioccio.github.io/agents-exe/commands.html</id><title type="text">Command reference</title><updated>2026-12-20T10:35:46Z</updated><author><name>Lucas DiCioccio</name></author><content type="html">&lt;div class="main-article"&gt;&lt;section class="main-section"&gt;&lt;p&gt;&lt;em&gt;Generated from &lt;a href="https://github.com/lucasdicioccio/agents-exe/blob/main/README.md"&gt;&lt;code&gt;README.md&lt;/code&gt;&lt;/a&gt;, the repository is the canonical source and may be ahead of this page.&lt;/em&gt;&lt;/p&gt;
 &lt;h2 id="command-reference"&gt;Command reference&lt;/h2&gt;
 &lt;p&gt;The exact help text of each command, as printed by the binary this site was
 produced with: &lt;a href="/agents-exe/gen/out/commands.cmark__help-agents-exe.txt"&gt;agents-exe –help&lt;/a&gt;, &lt;a href="/agents-exe/gen/out/commands.cmark__help-check.txt"&gt;check&lt;/a&gt;, &lt;a href="/agents-exe/gen/out/commands.cmark__help-config.txt"&gt;config&lt;/a&gt;, &lt;a href="/agents-exe/gen/out/commands.cmark__help-init.txt"&gt;init&lt;/a&gt;, &lt;a href="/agents-exe/gen/out/commands.cmark__help-run.txt"&gt;run&lt;/a&gt;, &lt;a href="/agents-exe/gen/out/commands.cmark__help-tui.txt"&gt;tui&lt;/a&gt;, &lt;a href="/agents-exe/gen/out/commands.cmark__help-serve.txt"&gt;serve&lt;/a&gt;, &lt;a href="/agents-exe/gen/out/commands.cmark__help-mcp-server.txt"&gt;mcp-server&lt;/a&gt;, &lt;a href="/agents-exe/gen/out/commands.cmark__help-session.txt"&gt;session&lt;/a&gt;, &lt;a href="/agents-exe/gen/out/commands.cmark__help-describe.txt"&gt;describe&lt;/a&gt;, &lt;a href="/agents-exe/gen/out/commands.cmark__help-new.txt"&gt;new&lt;/a&gt;.&lt;/p&gt;

@@ -11,7 +11,8 @@ Usage: agents-exe run [--session-file SESSIONFILE] [--alias NAME]
                       [--session-sandbox-snapshot-max-age SECONDS] 
                       [--session-sandbox-max-running N] 
                       [--session-sandbox-disk-quota-mb N] 
-                      [--session-sandbox-host-id ID]
+                      [--session-sandbox-host-id ID] 
+                      [--session-sandbox-file-max-mb N]
 
 Available options:
   --session-file SESSIONFILE
@@ -68,4 +69,8 @@ Available options:
   --session-sandbox-host-id ID
                            This machine's sandbox host id, stable across
                            restarts (default: the hostname)
+  --session-sandbox-file-max-mb N
+                           The largest file the web UI's sandbox file browser
+                           reads from a session sandbox; a larger one is refused
+                           (413) (default: 20)
   -h,--help                Show this help text
