@@ -789,8 +789,11 @@ finished in the background. This helper copies their final result from the
 OS entity back into the 'TrackedToolCall'.
 
 A running call whose entity no longer exists (e.g. after a process
-restart), or that cannot be looked up at all, is orphaned: it can never
-finish, so it is marked 'Failed' with an explanatory response.
+restart), or that cannot be looked up at all, has either ended before that
+process went away, and unread 'ToolCallFinished' mail holds its result (the
+mailbox is durable, and is written as soon as the call ends), or it is
+orphaned: it can never finish, so it is marked 'Failed' with an explanatory
+response.
 -}
 pollRunningCall ::
     ToolExecutionContext ->
@@ -808,17 +811,24 @@ pollRunningCall ctx tc
                             <*> ((>>= OSConv.tcChildSessionId) <$> getComponent @OSConv.ToolCallConfig world eid)
                 let tc0 = maybe tc (\sid -> tc{tcChildSessionId = Just sid}) mChildSessionId
                 case mState of
-                    Nothing -> pure orphaned
+                    Nothing -> mailedOrOrphaned
                     Just st -> updateFromState tc0 st
-            _ -> pure orphaned
+            _ -> mailedOrOrphaned
   where
+    mailedOrOrphaned = do
+        unread <- maybe (pure []) (\await -> atomically (await `orElse` pure [])) (Ctx.ctxAwaitMail ctx)
+        pure $ case [(st, result) | e <- unread, ToolCallFinished callId st result <- [e.envBody], callId == tc.tcId] of
+            ((st, result) : _) -> tc{tcState = st, tcResult = Just result}
+            [] -> orphaned
+
     orphaned =
         tc
             { tcState = Failed
             , tcResult =
                 Just $
-                    TextResponse
-                        "tool call orphaned: it was running in a process that no longer tracks it (e.g. after a restart), so its result is lost"
+                    TextResponse $
+                        "tool call orphaned: it was running in a process that no longer tracks it (e.g. after a restart), so its result is lost "
+                            <> lostCallMark tc.tcId
             }
 
     updateFromState tc' st =
@@ -857,7 +867,7 @@ A call is left alone (and so handled as before) when:
 * it has an entity in this world, or a thread in this process
   ('Engine.runsInThisProcess'): it was not lost;
 * unread 'ToolCallFinished' mail carries its result: it ended before the
-  restart, and that mail delivers the result;
+  restart, and 'pollRunningCall' takes the result from that mail;
 * there is no world or no engine, or its payload cannot be parsed.
 
 The budget is spent in the session the step returns. A process that dies
@@ -1178,7 +1188,7 @@ receiveMailForTurn agent shouldBlock sess =
             _ -> do
                 -- A finished call the stepper delivers itself is read past,
                 -- not rendered (see 'deliveredByStepper').
-                envelopes <- filterM (fmap not . deliveredByStepper agent) received
+                envelopes <- filterM (fmap not . deliveredByStepper agent sess0) received
                 let sess1 = sess0{mailCursor = maximum (map envSeq received)}
                 case envelopes of
                     [] | shouldBlock -> go mb sess1
@@ -1196,14 +1206,44 @@ the call's tool message or in the late-results notice ('lateResultsQuery'),
 both read from the call's OS entity. Rendering the mail too would send the
 result a second time, under an id the model was never shown.
 
-The mail is kept when this process has no entity for the call (a durable
-mailbox read after a restart): the stepper then reports the call as
-orphaned, and the mail is the only place its real result survives.
+After a restart the mail is still there (a durable mailbox), unread when no
+receive point came after the call, and this process has no entity for the
+call. The session tells what the model got: the result, as the tool message
+of a turn that was stored with it, or taken from this very mail by
+'pollRunningCall'; or, when the process died before the step was stored,
+nothing yet, and then the call is made again. Either way the mail has nothing
+to add. It is kept only when the session was told that the call is lost
+('lostCallMark'), or still waits for it: the mail is then the only place
+where the real result survives.
 -}
-deliveredByStepper :: Agent r -> Envelope -> IO Bool
-deliveredByStepper agent e = case (e.envBody, agent.ctxWorld) of
-    (ToolCallFinished tcid _ _, Just world) -> isJust <$> TCT.findToolCallEntityByToolCallId world tcid
+deliveredByStepper :: Agent r -> Session -> Envelope -> IO Bool
+deliveredByStepper agent sess e = case e.envBody of
+    ToolCallFinished tcid _ _ -> do
+        known <- case agent.ctxWorld of
+            Nothing -> pure False
+            Just world -> isJust <$> TCT.findToolCallEntityByToolCallId world tcid
+        pure (known || not (toldLost tcid || awaited tcid))
     _ -> pure False
+  where
+    toldLost :: ToolCallId -> Bool
+    toldLost tcid = any (any (lostCallMark tcid `Text.isInfixOf`) . responseTexts) (concatMap turnResponses sess.turns)
+
+    turnResponses :: Turn -> [UserToolResponse]
+    turnResponses = \case
+        UserTurn content _ -> map snd content.userToolResponses
+        PartialUserTurn partial _ -> [result | tc <- partial.pTrackedToolCalls, Just result <- [tc.tcResult]]
+        LlmTurn _ _ -> []
+
+    responseTexts :: UserToolResponse -> [Text.Text]
+    responseTexts = \case
+        TextResponse txt -> [txt]
+        MixedResponse parts -> [txt | TextPart txt <- parts]
+        _ -> []
+
+    -- The head turn's calls: those of earlier turns are polled, and so
+    -- resolved, by the step that receives the mail.
+    awaited :: ToolCallId -> Bool
+    awaited tcid = or [tc.tcId == tcid && tc.tcState == Running | PartialUserTurn partial _ <- take 1 sess.turns, tc <- partial.pTrackedToolCalls]
 
 {- | Apply unread 'ContinuationResult' mail to the session's deferred calls.
 

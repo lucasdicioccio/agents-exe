@@ -160,7 +160,8 @@ data SandboxBackend = SandboxBackend
     , sbProbe :: IO BackendSupport
     , sbCreate :: InstanceName -> SandboxSpec -> [(Text, Text)] -> Maybe SnapshotRef -> IO (Either SandboxError InstanceRef)
     {- ^ From the spec's image, or from a snapshot, with these extra labels.
-    Does not start it.
+    Does not start it. A snapshot is on this host or nowhere: a missing one
+    is an error, never looked for elsewhere.
     -}
     , sbStart :: InstanceRef -> IO (Either SandboxError ())
     , sbStop :: InstanceRef -> IO (Either SandboxError ())
@@ -177,7 +178,9 @@ data SandboxBackend = SandboxBackend
     reconciliation never drops it.
     -}
     , sbSnapshotExists :: SnapshotRef -> IO Bool
-    -- ^ Whether the backend still has this snapshot (a recovery's check, §8).
+    {- ^ Whether the backend still has this snapshot (checked before a
+    restore, and by a recovery, §8). 'False' only when it says it has not.
+    -}
     , sbExec :: InstanceRef -> ExecRequest -> Launch
     -- ^ The host command that runs this argv inside.
     }

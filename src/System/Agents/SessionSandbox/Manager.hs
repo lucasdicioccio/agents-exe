@@ -346,7 +346,9 @@ createSharedRecord mgr child parent =
 -------------------------------------------------------------------------------
 
 {- | Make the instance a session uses run (§5, a run starts; §8): create it
-from the image, start a stopped one, restore from the newest snapshot. On
+from the image, start a stopped one, restore from the newest snapshot (an
+error when the backend no longer has it: the files are gone, and starting from
+an older snapshot or the image is for an operator to choose, 'recoverSandbox'). On
 success, the instance; a failure is stored on the record and returned, and
 the next call tries again.
 -}
@@ -422,8 +424,10 @@ startLocked mgr b owner r = case (r.recState, r.recInstance) of
             then pure (Left (SandboxCapReached mgr.smConfig.scMaxRunning))
             else if not (null refused)
             then pure (Left (capsRefused refused))
-            else do
-                snap <- maybe (pure Nothing) (snapshotRow mgr) r.recSnapshot
+            else
+              restorePoint >>= \case
+               Left e -> pure (Left e)
+               Right snap -> do
                 -- Whatever instance the record named is replaced.
                 for_ r.recInstance $ \old -> b.sbRemove old
                 let name = instanceName owner
@@ -445,6 +449,26 @@ startLocked mgr b owner r = case (r.recState, r.recInstance) of
                                         (Nothing, Nothing) -> Nothing
                                 running inst from notice
     a <|> c = maybe c Just a
+
+    -- The snapshot to start from, 'Nothing' for the image. A snapshot the
+    -- record names and the backend no longer has is an error, found before
+    -- anything is removed or created: what to lose is the operator's choice.
+    restorePoint :: IO (Either SandboxError (Maybe SnapshotRow))
+    restorePoint = case r.recSnapshot of
+        Nothing -> pure (Right Nothing)
+        Just wanted -> do
+            row <- snapshotRow mgr wanted
+            there <- maybe (pure False) (\s -> b.sbSnapshotExists (SnapshotRef s.snapBackend s.snapHost s.snapRef)) row
+            if there
+                then pure (Right row)
+                else do
+                    plan <- planFor mgr b owner r
+                    pure . Left . SandboxFailed "restore" $
+                        "snapshot "
+                            <> wanted
+                            <> " is gone from this host (removed to free disk, for example), and with it the files it held. Snapshots exist only on the host that took them, so nothing was pulled. To go on, recover the sandbox with the choice \"discard\": it restarts from "
+                            <> plan.rpDiscard.ceStartsFrom
+                            <> "."
 
 restoreLine :: [Text] -> SnapshotRow -> Text
 restoreLine procs s =

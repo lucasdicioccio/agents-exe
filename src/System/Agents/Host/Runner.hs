@@ -3715,7 +3715,7 @@ recoverSession runner sid = withLive runner sid $ \live -> do
                 -- @todos/helper-call-modes.md@): fail closed.
                 noAgent <- (== Nothing) . fmap (const ()) <$> readTVarIO live.lsAgent
                 let narrowingLost = noAgent && maybe False (.hciSecretPart) meta.smHelperCall
-                    (failedSess, failedIds) = failRunningCalls (TextResponse (lostParamsMessage lost)) sess
+                    (failedSess, failedIds) = failRunningCalls (\callId -> TextResponse (lostParamsMessage lost <> " " <> lostCallMark callId)) sess
                     (stored, detail)
                         | narrowingLost = (sess, Just narrowingLostDetail)
                         | null lost || null failedIds = (sess, Nothing)

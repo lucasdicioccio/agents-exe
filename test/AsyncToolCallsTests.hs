@@ -123,7 +123,8 @@ tests =
             , testCase "cancel-tool-call kills a call owned by another agent's engine" cancelReachesForeignEngine
             , testCase "run stops on a turn that only waits on deferred calls" runStopsOnDeferredOnly
             , testCase "a synchronous step does not repeat a result read with get-tool-call-status" statusReadNotRepeatedSyncStep
-            , testCase "mail about a call this process has no entity for is still rendered" foreignToolCallMailRendered
+            , testCase "the real result of a call reported lost is still rendered when its mail comes" lostCallMailRendered
+            , testCase "mail about a call the session has the result of is read past in a new process" answeredCallMailReadPast
             , testCase "runAsyncKeepingAgent hands back the engine that owns the running calls" runAsyncHandsBackEngine
             , testCase "mail reaches a session that idles on a background call" mailEndsIdleWait
             , testCase "the mail of a finished call does not end a wait for all calls" finishedMailKeepsWaitingForAll
@@ -453,9 +454,13 @@ rerunSkipsAnsweredCall = do
                 , outBody = ToolCallFinished callId Completed (TextResponse "result-from-before")
                 }
     freshWorld <- mkWorld
-    _ <- stepOk (rerunAgent runs gate freshWorld){ctxMailbox = Just mb} detached
+    (a2, s2) <- stepOk (rerunAgent runs gate freshWorld){ctxMailbox = Just mb} detached
     threadDelay 50000
     readIORef runs >>= (@?= 1)
+    -- Its result is the call's tool message, and the mail is not rendered too.
+    [TextResponse "result-from-before"] @=? take 1 [r | UserTurn c _ <- s2.turns, (_, r) <- c.userToolResponses]
+    (_, s3) <- stepOk (askingUser "next" a2) s2
+    occurrencesInUserTurns "result-from-before" s3 @?= 1
 
 rerunDecoratorJson :: Assertion
 rerunDecoratorJson = do
@@ -913,34 +918,64 @@ statusReadNotRepeatedSyncStep = do
             hasBackgroundCalls s2 @?= False
         Left _ -> assertFailure "expected the session to continue"
 
-{- | Mail announcing a call that has no entity in this process (a durable
-mailbox read after a restart) is the only carrier of that result, so it is
-rendered like any other mail.
+{- | A call told lost (its agent was rebuilt while another engine still ran
+it) may end after all. Its mail is then the only carrier of the real result,
+so it is rendered like any other mail.
 -}
-foreignToolCallMailRendered :: Assertion
-foreignToolCallMailRendered = do
-    world <- mkWorld
+lostCallMailRendered :: Assertion
+lostCallMailRendered = do
+    gate <- newEmptyMVar
+    runs <- newIORef (0 :: Int)
+    (a1, detached) <- startedThenDetached runs gate
+    [callId] <- pure [tc.tcId | p <- partialTurns detached, tc <- p.pTrackedToolCalls]
     mb <- newInMemoryMailbox
-    script <- newIORef [[]]
-    completions <- newIORef []
-    let agent =
-            (mkAgent world YieldWhenAllDone (\_ _ -> pure $ TextResponse "unused"))
-                { complete = scriptedComplete script completions
-                , ctxMailbox = Just mb
-                , usrQuery = pure (Just (UserQuery "hello" []))
-                , step = askInputWhenIdle
-                }
-    _ <-
+    freshWorld <- mkWorld
+    let rebuilt = (mkAgent freshWorld YieldWhenAllDone (\_ _ -> pure $ TextResponse "unused")){ctxMailbox = Just mb}
+    (a2, s2) <- stepOk rebuilt detached
+    occurrencesInUserTurns "orphaned" s2 @?= 1
+    finishedMail mb callId "survivor-result"
+    (_, s3) <- stepOk (askingUser "hello" a2) s2
+    occurrencesInUserTurns "survivor-result" s3 @?= 1
+    processDies a1
+
+{- | A session stored with a call's result, read by a process that never ran
+the call: the call's mail is unread and says nothing new.
+-}
+answeredCallMailReadPast :: Assertion
+answeredCallMailReadPast = do
+    mb <- newInMemoryMailbox
+    world <- mkWorld
+    let agent w = (mkAgent w YieldWhenAllDone (\_ _ -> pure $ TextResponse "the-result")){ctxMailbox = Just mb}
+    (a1, s1) <- stepOk (agent world) (sessionWithCalls [mkCall "call_one" "one"])
+    occurrencesInUserTurns "the-result" s1 @?= 1
+    waitForMail mb
+    processDies a1
+    freshWorld <- mkWorld
+    (_, s2) <- stepOk (askingUser "next" (agent freshWorld)) s1
+    occurrencesInUserTurns "the-result" s2 @?= 1
+    assertBool "the mail is read past" (s2.mailCursor > s1.mailCursor)
+  where
+    waitForMail mb = void $ atomically (awaitMail mb 0 (const True))
+
+-- | The agent, its next step a user turn with this query.
+askingUser :: Text -> Agent r -> Agent r
+askingUser query agent =
+    agent
+        { usrQuery = pure (Just (UserQuery query []))
+        , step = \_ -> pure (AskUserPrompt (MissingUserPrompt True []))
+        }
+
+finishedMail :: Mailbox -> ToolCallId -> Text -> IO ()
+finishedMail mb callId result =
+    void $
         mb.mbSend
             Outgoing
                 { outId = Nothing
-                , outFrom = FromToolCall (ToolCallId nil)
+                , outFrom = FromToolCall callId
                 , outPriority = Normal
                 , outHops = 0
-                , outBody = ToolCallFinished (ToolCallId nil) Completed (TextResponse "survivor-result")
+                , outBody = ToolCallFinished callId Completed (TextResponse result)
                 }
-    (_, s1) <- stepOk agent (sessionWithCalls []){turns = []}
-    occurrencesInUserTurns "survivor-result" s1 @?= 1
 
 {- | 'runAsync' pauses with a call still running and used to drop the agent
 that holds its engine. The agent handed back owns the call: shutting its

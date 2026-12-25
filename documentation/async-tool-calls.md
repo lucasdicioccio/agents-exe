@@ -136,10 +136,12 @@ tool_call_id call_abc (run_tests) completed: result already read with get-tool-c
 A session with a mailbox (the TUI, one-shot runs, the server) also gets a
 `ToolCallFinished` mail for each finished call, which is what wakes a waiting
 session. That mail is not shown to the model: the result reaches it once, as
-the call's tool message or in the notice above. The one exception is mail
-about a call the current process does not know (a durable mailbox read after a
-restart), which is shown like any other mail, since the call itself is then
-reported as orphaned.
+the call's tool message or in the notice above. This holds across a restart:
+the mail of a call whose result the session already has is read past, and a call
+that ended just before the process died, too late for the session to be stored
+with its result, takes the result from its mail instead of being reported as
+orphaned. The one exception is a call already reported as lost whose result
+arrives after all: that mail is shown like any other.
 
 If the LLM ends its turn while calls are still running, the session does not
 stop: it waits for the results and sends them.

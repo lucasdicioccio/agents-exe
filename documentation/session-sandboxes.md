@@ -228,6 +228,17 @@ action, with an explicit choice about the files of the current container:
 choice is refused (`409 sandbox_recover_refused`); `discard` is always
 possible. When `keep`'s commit fails, the container is left as it was.
 
+**The snapshot is gone.** When the image a sandbox would be restored from no
+longer exists (`podman image prune -a` or `podman rmi` to free disk), the run
+fails with `sandbox_failed: restore: snapshot snap_… is gone from this host`.
+Nothing is pulled: snapshots exist only on the host that took them. Nothing is
+started from the image or from an older snapshot either, since the session's
+files would then change without anyone having chosen it. The message says where
+`discard` would restart from; choosing it is the way on. Under `agents-exe run`,
+which has no recovery command, remove the `sandbox` key from the session file:
+the next run starts from the image. An instance that still exists is not removed
+by such a failed restore.
+
 Before acting, `GET /v1/sessions/:id/sandbox/recover` (or the panel of the
 serve web UI and the TUI) shows the session's status, the sandbox's state,
 the container and whether podman still has it, the last error, the last
