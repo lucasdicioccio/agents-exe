@@ -679,6 +679,7 @@ test-suite agents-tests
                     , RunnerCoordinationTests
                     , HostClientTests
                     , HttpClientTests
+                    , ApiKeysTests
                     , HostLegacySessionTests
                     , SessionEditTests
                     , SessionDurableTests

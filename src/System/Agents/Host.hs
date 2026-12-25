@@ -55,9 +55,8 @@ module System.Agents.Host (
 import System.Agents.Budget.Agents (checkBudgetNeeds)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO, writeTVar)
-import Control.Exception (Exception, IOException, throwIO, try)
+import Control.Exception (Exception (displayException), IOException, throwIO, try)
 import Control.Monad (forM, forM_, zipWithM)
-import Data.Foldable (toList)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (partition)
 import Data.Maybe (fromMaybe, isJust, isNothing)
@@ -75,8 +74,8 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.Agents.AgentFactory (AgentDeps (..), Completion, SessionSink (..), defaultAgentDeps)
 import qualified System.Agents.AgentFactory as AgentFactory
 import System.Agents.AgentStore (AgentStore (..), HelperError (..), StoredAgent (..), ToolFiles, fileBasedFields, materializeToolFiles, mkSqliteAgentStore, referencedSlugs, resolveHelpers, storedPathErrors)
-import System.Agents.AgentTree (LoadAgentResult (..), OSAgentNode (..), OSAgentTree (..), Props (..), formatLoadingError, loadAgentTree, loadAgentTreeFromConfigs, readOpenApiKeysFile, releaseAgentNode, withAgentTree)
-import System.Agents.ApiKeys (LoadedApiKeys, readOpenApiKeysFileStrict)
+import System.Agents.AgentTree (LoadAgentResult (..), OSAgentNode (..), OSAgentTree (..), Props (..), formatLoadingErrors, loadAgentTree, loadAgentTreeFromConfigs, releaseAgentNode, withAgentTree)
+import System.Agents.ApiKeys (LoadedApiKeys (..), addApiKeys, readOpenApiKeysFileStrict)
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import System.Agents.FileLoader (TemplateLibraries, standardLibraries)
 import qualified System.Agents.FileLoader.Template as Template
@@ -222,6 +221,8 @@ data HostConfig = HostConfig
     model without authentication (no @Authorization@ header), which is what
     an unauthenticated endpoint (a llama.cpp or ollama server on the LAN)
     expects. A tool secret sourced from an API key then fails to resolve.
+    With a file, an agent naming a key id it does not hold fails to load; an
+    empty @apiKeyId@ is an agent without a key.
     -}
     , hcDatabasePath :: FilePath
     -- ^ SQLite database, for 'withHost'; 'withHostStores' ignores it.
@@ -342,6 +343,8 @@ data HostTrace
 data HostError
     = AgentLoadFailed FilePath String
     | DuplicateAgentSlug Text
+    | -- | The API keys file ('hcApiKeysFile') and what is wrong with it.
+      ApiKeysFailed FilePath String
     | -- | An owner's API keys file ('hcOwnerApiKeysFiles') and what is wrong with it.
       OwnerApiKeysFailed Text FilePath String
     | -- | 'hcToolIsolation' names something that cannot run tool calls.
@@ -350,7 +353,11 @@ data HostError
       SessionSandboxRefused Text
     deriving (Show)
 
-instance Exception HostError
+instance Exception HostError where
+    displayException = \case
+        AgentLoadFailed file err -> "cannot load the agent " <> file <> ": " <> err
+        ApiKeysFailed file err -> "cannot read the API keys file " <> file <> ": " <> err
+        err -> show err
 
 -- | Where a host keeps sessions, continuations, and stored agents.
 data HostStores = HostStores
@@ -394,7 +401,9 @@ withHostStores cfg stores tracer action = do
             [] -> stores.hsSessions
             dirs -> mkCompositeSessionStore (stores.hsSessions : map (fileSessionBackend . FileSessionStore) dirs)
         store = stores.hsContinuations
-    keys <- maybe (pure []) readOpenApiKeysFile cfg.hcApiKeysFile
+    keys <- case cfg.hcApiKeysFile of
+        Nothing -> pure NoApiKeysFile
+        Just file -> readOpenApiKeysFileStrict file >>= either (throwIO . ApiKeysFailed file) pure
     ownerKeys <- loadOwnerApiKeys cfg.hcOwnerApiKeysFiles
     isolation <- case traverse toolIsolationFromSpec cfg.hcToolIsolation of
         Left err -> throwIO $ ToolIsolationRefused err
@@ -423,16 +432,23 @@ withHostStores cfg stores tracer action = do
         -- These dependencies are fixed when the agents load, before any
         -- owner is known: they only serve a helper that could not be run
         -- as a session of its own (the runner builds those per owner).
-        -- With per-owner keys, such a call gets no key rather than the
-        -- shared ones.
+        -- With per-owner keys, such a call has no keys to use, rather than
+        -- the shared ones: it fails if the helper names one.
         subDeps =
             rootDeps
                 { adSessionSink = SinkBackend backend
-                , adApiKeys = if Map.null ownerKeys then keys else []
+                , adApiKeys = if Map.null ownerKeys then keys else ApiKeysFile []
                 }
+        -- What a loaded agent's key id is checked against: it is missing
+        -- only if no owner has it either (an owner whose own file lacks it
+        -- gets the error when its session calls the model). Nothing is
+        -- missing when 'hcCompletion' replaces the LLM.
+        knownKeys
+            | isJust cfg.hcCompletion = NoApiKeysFile
+            | otherwise = foldl addApiKeys keys (Map.elems ownerKeys)
         props file =
             Props
-                { apiKeys = keys
+                { apiKeys = knownKeys
                 , apiKeysFile = fromMaybe "" cfg.hcApiKeysFile
                 , rootAgentFile = file
                 , interactiveTracer = contramap HostTreeTrace tracer
@@ -447,7 +463,7 @@ withHostStores cfg stores tracer action = do
                 Just ta -> loadAll rest $ \(roots, templates) -> k (roots, ta : templates)
                 Nothing ->
                     withAgentTree (props file) $ \case
-                        Errors errs -> throwIO $ AgentLoadFailed file (show errs)
+                        Errors errs -> throwIO $ AgentLoadFailed file (Text.unpack (formatLoadingErrors errs))
                         Initialized tree -> do
                             refusals <- sandboxRefusals tree.osTreeRoot
                             case refusals of
@@ -484,7 +500,7 @@ withHostStores cfg stores tracer action = do
         loadTemplate file values = do
             let params = Map.union cfg.hcProcessParams (Map.map (\v -> ProcessValue v False) values)
             loadAgentTree (props file){processParams = params} >>= \case
-                Errors errs -> pure $ Left $ Text.intercalate "; " (map (`formatLoadingError` Map.empty) (toList errs))
+                Errors errs -> pure $ Left $ formatLoadingErrors errs
                 Initialized tree -> do
                     refusals <- sandboxRefusals tree.osTreeRoot
                     case refusals of
@@ -506,7 +522,7 @@ withHostStores cfg stores tracer action = do
                 loadAgentTreeFromConfigs (props file) root others
             case result of
                 Left err -> discard >> pure (Left $ Text.pack $ show (err :: IOException))
-                Right (Errors errs) -> discard >> pure (Left $ Text.intercalate "; " (map (`formatLoadingError` Map.empty) (toList errs)))
+                Right (Errors errs) -> discard >> pure (Left $ formatLoadingErrors errs)
                 Right (Initialized tree) -> do
                     atomically $ modifyTVar' tree.osTreeRoot.osNodeRelease (++ [discard])
                     refusals <- sandboxRefusals tree.osTreeRoot

@@ -33,7 +33,7 @@ import Test.Tasty.HUnit
 import AgentFactoryTests (mockCompletion, testNode)
 import RunnerTests (expectRight, gatedTool, message, testHost, waitUntil)
 import System.Agents.AgentFactory
-import System.Agents.AgentTree (OSAgentNode (..))
+import System.Agents.AgentTree (LoadedApiKeys (..), OSAgentNode (..))
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import System.Agents.Base (AgentId (..), HelperRef (..))
 import qualified System.Agents.Base as Base
@@ -150,7 +150,7 @@ toolSchemaTest :: Assertion
 toolSchemaTest = do
     reviewer <- testNode "{\"slug\": \"reviewer\"}"
     agentId <- AgentId <$> nextRandom
-    let tool ref = OneShotTool.turnAgentRuntimeIntoIOTool silent (defaultAgentDeps []) reviewer "lead" agentId ref
+    let tool ref = OneShotTool.turnAgentRuntimeIntoIOTool silent (defaultAgentDeps NoApiKeysFile) reviewer "lead" agentId ref
         keys :: ToolRegistration -> [Text]
         keys reg = map (.propertyKey) reg.declareTool.toolDescriptionParamProperties
         plain = tool (Base.plainHelperRef Nothing True)
@@ -890,7 +890,7 @@ agentFilesTest =
             reference = Aeson.object ["slug" Aeson..= ("reviewer" :: Text), "path" Aeson..= ("reviewer.json" :: Text), "call-modes" Aeson..= (["return", "detached"] :: [Text])]
         LBS8.writeFile (dir </> "lead.json") (Aeson.encode (agentJson "lead" ["extraAgents" Aeson..= [reference]]))
         LBS8.writeFile (dir </> "reviewer.json") (Aeson.encode (agentJson "reviewer" []))
-        writeFile (dir </> "keys.json") "{}"
+        writeFile (dir </> "keys.json") "{\"keys\": []}"
         let script node completion
                 | isReviewer node = answer "from the files"
                 | not (null completion.completeToolResponses) = answer "ok"

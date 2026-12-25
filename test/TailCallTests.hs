@@ -31,7 +31,7 @@ import System.Agents.AgentFactory
 import System.Agents.OneShot (FrameEnv (..), agentSetQuery, newRunFrame, newSpawnEnv, runRootSession)
 import System.IO.Temp (withSystemTempDirectory)
 import RunnerTests (expectRight, gatedTool, message, testHost, waitUntil)
-import System.Agents.AgentTree (OSAgentNode (..))
+import System.Agents.AgentTree (LoadedApiKeys (..), OSAgentNode (..))
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import System.Agents.Base (AgentId (..), HelperRef (..))
 import qualified System.Agents.Base as Base
@@ -777,7 +777,7 @@ runRoot :: OSAgentNode -> AgentDeps -> Text -> (SessionStore -> SessionId -> Eit
 runRoot root deps query check = withSystemTempDirectory "agents-run-tail" $ \dir -> do
     let store = mkSessionStore (dir <> "/") [dir <> "/"]
     convId <- Base.newConversationId
-    spawnEnv <- newSpawnEnv store silent []
+    spawnEnv <- newSpawnEnv store silent NoApiKeysFile
     frame <- newRunFrame root
     let build = buildAgent silent deps RootAgent convId
         env =
@@ -805,7 +805,7 @@ runTailCallTest = do
             | slugOf node == "writer" = answer ("written by run: " <> Text.takeEnd 8 (promptText completion))
             | null completion.completeToolResponses = calls [tailCall "write it"]
             | otherwise = answer "lead-after-call"
-        deps = (defaultAgentDeps []){adCompletion = Just script}
+        deps = (defaultAgentDeps NoApiKeysFile){adCompletion = Just script}
     agentId <- AgentId <$> nextRandom
     setTools lead [OneShotTool.turnAgentRuntimeIntoIOTool silent deps writer "lead" agentId tailRef]
     runRoot lead deps "ship it" $ \store sid result -> case result of
@@ -833,7 +833,7 @@ runCompactionTest = do
                 nth count >>= \n -> case n of
                     1 -> calls [call "call_slow" "io_slow" "{}"]
                     _ -> answer ("after: " <> promptText completion)
-        deps = (defaultAgentDeps []){adCompletion = Just script}
+        deps = (defaultAgentDeps NoApiKeysFile){adCompletion = Just script}
     opened <- newEmptyMVar
     putMVar opened ()
     setTools lead [gatedTool opened]
@@ -862,7 +862,7 @@ runInToolRefusedTest = do
             _
                 | null completion.completeToolResponses -> calls [call "call_reviewer" "io_prompt_agent_reviewer" "{\"what\": \"review\"}"]
                 | otherwise -> answer (Text.intercalate "|" (toolResults completion))
-        deps = (defaultAgentDeps []){adCompletion = Just script}
+        deps = (defaultAgentDeps NoApiKeysFile){adCompletion = Just script}
     agentId <- AgentId <$> nextRandom
     setTools reviewer [OneShotTool.turnAgentRuntimeIntoIOTool silent deps writer "reviewer" agentId tailRef]
     setTools lead [OneShotTool.turnAgentRuntimeIntoIOTool silent deps reviewer "lead" agentId (Base.plainHelperRef Nothing True)]

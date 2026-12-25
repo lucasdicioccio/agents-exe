@@ -4,7 +4,7 @@
     "slug": "demo-ollama-qwen3-4bthinking",
     "flavor": "OpenAIv1",
     "modelUrl": "http://localhost:11434/v1",
-    "apiKeyId": "ollama",
+    "apiKeyId": "",
     "modelName": "qwen3:4b-thinking-2507-q4_K_M",
     "announce": "A main agent, capable of reasoning.",
     "systemPrompt": [

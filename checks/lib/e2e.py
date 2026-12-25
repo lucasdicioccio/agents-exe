@@ -67,7 +67,7 @@ class Check:
         """Write an agent file; `extra` are more fields of the agent description."""
         contents = {
             "slug": slug,
-            "apiKeyId": "none",
+            "apiKeyId": "",
             "flavor": "OpenAIv1",
             "modelUrl": f"http://127.0.0.1:{self.port}/v1",
             "modelName": "fake-model",
@@ -86,7 +86,7 @@ class Check:
         keys = os.path.join(self.workdir, "keys.json")
         keymap = os.path.join(self.workdir, "keymap.json")
         with open(keys, "w") as f:
-            json.dump({}, f)
+            json.dump({"keys": []}, f)
         with open(keymap, "w") as f:
             json.dump({"input": {"send_trigger": "triple_newline", "show_send_indicator": True}}, f)
         cmd = f"{find_binary()} --agent-file {agent_path} --api-keys {keys} tui --keymap {keymap} --db {self.db_path}"

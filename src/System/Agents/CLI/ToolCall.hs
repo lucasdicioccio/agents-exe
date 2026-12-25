@@ -132,7 +132,7 @@ handleToolCall tracer opts apiKeysFile templateLibraries agentFiles = do
                 $ \result -> case result of
                     AgentTree.Errors errs -> do
                         Text.hPutStrLn stderr "Errors loading agent:"
-                        mapM_ (Text.hPutStrLn stderr . Text.pack . show) errs
+                        Text.hPutStrLn stderr (AgentTree.formatLoadingErrors errs)
                         error "Failed to load agent"
                     AgentTree.Initialized tree -> do
                         -- Create ToolCallAgent

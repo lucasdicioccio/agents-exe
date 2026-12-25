@@ -94,8 +94,8 @@ validateAgentStructure :: Agent -> ([Text], [Text])
 validateAgentStructure agent =
     let errors =
             concat
+                -- An empty apiKeyId is valid: the endpoint needs no key.
                 [ checkRequired "slug" (slug agent)
-                , checkRequired "apiKeyId" (apiKeyId agent)
                 , checkRequired "flavor" (flavor agent)
                 , checkRequired "modelUrl" (modelUrl agent)
                 , checkRequired "modelName" (modelName agent)

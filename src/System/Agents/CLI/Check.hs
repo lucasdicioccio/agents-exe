@@ -1,5 +1,7 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 {- | Module for the 'check' command handler.
 
@@ -12,9 +14,11 @@ reports each one as @ok@, @failed@, @unverified@ or @skipped@, with what the
 operator's @--sandbox@ resolved to for it; @--json@ prints that report as
 JSON. A capability (§1.5) is reported with every backend probed, in the
 order they are tried (after the operator's @--backend@), and its active
-backend; any other bash tool binary is a capability of its own. Exit codes
-with @--probe@: 1 when a configuration does not load, 2 when it loads but a
-tool, or a required capability, has no active backend, 0 otherwise.
+backend; any other bash tool binary is a capability of its own.
+
+Exit codes: 1 when an agent does not load (the others are still reported);
+with @--probe@, 2 when they load but a tool, or a required capability, has no
+active backend; 0 otherwise.
 
 This module uses OS-native structures for agent management.
 -}
@@ -27,6 +31,7 @@ module System.Agents.CLI.Check (
 ) where
 
 import Control.Concurrent.STM (readTVarIO)
+import Control.Exception (SomeAsyncException, SomeException (..), displayException, fromException, throwIO, try)
 import Control.Monad (forM, forM_, unless, when)
 import Data.Foldable (for_)
 import System.Agents.Budget.Agents (checkBudgetNeeds, probeAgents)
@@ -120,8 +125,11 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
     budgets <- newIORef []
     budgetSetting <- Budget.getBudgetSetting
     let quiet = opts.probe && opts.probeJson
+        loadError agentFile msg = do
+            modifyIORef' loadFailed (const True)
+            (if quiet then Text.hPutStrLn stderr else Text.putStrLn) (Text.pack agentFile <> ": error: " <> msg)
 
-    forM_ agentFiles $ \agentFile -> do
+    forM_ agentFiles $ \agentFile -> reportingFailure (loadError agentFile) $ do
         when opts.showConfig $ printEvaluatedConfig (FileLoader.TemplateEnv templateLibraries processParams) agentFile
         AgentTree.withAgentTree
             AgentTree.Props
@@ -135,16 +143,13 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
                 , AgentTree.templateLibraries = templateLibraries
                 }
             $ \result -> case result of
-                AgentTree.Errors errs -> do
-                    modifyIORef' loadFailed (const True)
-                    if quiet then mapM_ (Text.hPutStrLn stderr . Text.pack . show) errs else mapM_ print errs
+                AgentTree.Errors errs ->
+                    mapM_ (\e -> loadError agentFile (AgentTree.formatLoadingError e Map.empty)) errs
                 AgentTree.Initialized tree -> do
                     -- @todos/buckette-integration.md@ §8.1: a budget that
                     -- cannot work on this process is a load error.
                     budgetErrors <- checkBudgetNeeds (AgentTree.osTreeRoot tree)
-                    unless (null budgetErrors) $ do
-                        modifyIORef' loadFailed (const True)
-                        mapM_ (\e -> (if quiet then Text.hPutStrLn stderr else Text.putStrLn) ("budget: " <> e)) budgetErrors
+                    mapM_ (\e -> loadError agentFile ("budget: " <> e)) budgetErrors
                     -- Print agent check information
                     unless quiet $ printAgentCheckOS opts tree
                     when opts.probe $ do
@@ -200,6 +205,18 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
         if failed
             then exitWith (ExitFailure 1)
             else when missing $ exitWith (ExitFailure 2)
+
+    failed <- readIORef loadFailed
+    when failed $ exitWith (ExitFailure 1)
+  where
+    -- An exception while loading one file must not hide the other files.
+    reportingFailure :: (Text -> IO ()) -> IO () -> IO ()
+    reportingFailure report act =
+        try act >>= \case
+            Right () -> pure ()
+            Left e@(SomeException err)
+                | Just (async :: SomeAsyncException) <- fromException e -> throwIO async
+                | otherwise -> report (Text.pack (displayException err))
 
 -- | Probes every backend of a capability, in the order they are tried.
 probeCapabilityDescription :: Base.CapabilityDescription -> IO (Base.CapabilityDescription, ScriptCheck.CapabilityReport)

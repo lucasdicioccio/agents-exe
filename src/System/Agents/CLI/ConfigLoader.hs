@@ -392,10 +392,11 @@ either explicit @--agent-file@s or the files 'loadAgentsExeConfig' resolved
 (@todos/os-as-standalone-server.md@, Phase 1, item 2). The agent files
 passed in take priority over 'rcAgentFiles' when non-empty, mirroring
 @--agent-file@ overriding the config file everywhere else in agents-exe.
+Without a keys file, agents call their models without authentication.
 -}
-hostConfigFromResolved :: ResolvedConfig -> [FilePath] -> FilePath -> FilePath -> HostConfig
+hostConfigFromResolved :: ResolvedConfig -> [FilePath] -> Maybe FilePath -> FilePath -> HostConfig
 hostConfigFromResolved rc explicitAgentFiles apiKeysFile dbPath =
-    (defaultHostConfig agentFiles (Just apiKeysFile) dbPath)
+    (defaultHostConfig agentFiles apiKeysFile dbPath)
         { hcLegacySessionDirs = rc.rcSessionStore.sessionReadPrefixes
         , hcTemplateLibraries = rc.rcTemplateLibraries
         }

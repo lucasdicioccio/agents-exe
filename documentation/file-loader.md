@@ -336,8 +336,7 @@ validateAgent :: Agent -> Either ValidationError ()
 validateAgent agent = do
     when (T.null $ slug agent) $ 
         Left $ MissingField "slug"
-    when (T.null $ apiKeyId agent) $ 
-        Left $ MissingField "apiKeyId"
+    -- an empty apiKeyId is valid: the endpoint needs no key
     when (T.null $ modelUrl agent) $ 
         Left $ MissingField "modelUrl"
     -- ... more validation

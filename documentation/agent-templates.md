@@ -163,7 +163,7 @@ agent is built from, or from the operator's values. Write `?ctx.model` or
 @a=import("agents", {}).vals
 @models=[
   {name: "gpt-4o-mini", url: "https://api.openai.com/v1", key: "openai"},
-  {name: "qwen3:8b", url: "http://localhost:11434/v1", key: "local"}]
+  {name: "qwen3:8b", url: "http://localhost:11434/v1", key: ""}]
 !constraint("one-of", $ctx.model, map($models, (m) => $m.name))
 @model=fold(filter($models, (m) => eq($m.name, $ctx.model)), null, (acc, m) => $m)
 $a.agent({

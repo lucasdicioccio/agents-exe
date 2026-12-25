@@ -45,7 +45,6 @@ module System.Agents.AgentFactory (
 ) where
 
 import Control.Concurrent.STM (readTVarIO)
-import Data.List (find)
 import qualified Data.Aeson as Aeson
 import qualified Data.UUID as UUID
 import qualified Data.Map.Strict as Map
@@ -56,7 +55,8 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import Prod.Tracer (Tracer, contramap)
 
-import System.Agents.AgentTree (LoadedApiKeys, OSAgentNode (..))
+import System.Agents.AgentTree (OSAgentNode (..))
+import System.Agents.ApiKeys (LoadedApiKeys, lookupApiKey, missingApiKeyMessage)
 import System.Agents.Base (ConversationId)
 import qualified System.Agents.Base as Base
 import qualified System.Agents.Budget.Delegation as Delegation
@@ -400,15 +400,20 @@ only ('Base.DeclaredToolbox'), keyed by the name the LLM calls them by.
 forcedDeferrals :: [ToolRegistration.ToolRegistration] -> Set Text.Text
 forcedDeferrals regs = Set.fromList (Maybe.mapMaybe ToolRegistration.toolIsDeclared regs)
 
--- | The completion function for the agent's configured endpoint and API key.
+{- | The completion function for the agent's configured endpoint and API key.
+A key id that is not in the keys file fails the call, without a request.
+Loading the agent refuses it already ('MissingApiKey'); this covers an owner
+whose own keys file lacks it.
+-}
 openAICompletion :: Tracer IO Trace -> LoadedApiKeys -> Maybe (Text.Text -> IO ()) -> Base.Agent -> IO Completion
-openAICompletion tracer keys onTextDelta agentCfg = do
-    let mApiKey = snd <$> find ((== Base.apiKeyId agentCfg) . fst) keys
-    httpRuntime <- case mApiKey of
-        Just apiKey -> HttpClient.newRuntime (HttpClient.BearerToken $ Text.decodeUtf8 $ OpenAI.revealApiKey apiKey)
-        Nothing -> HttpClient.newRuntime HttpClient.NoToken
-    pure $
-        mkOpenAICompletion
+openAICompletion tracer keys onTextDelta agentCfg = case lookupApiKey keys (Base.apiKeyId agentCfg) of
+    Left keyId -> pure $ \_ -> ioError $ userError $ Text.unpack $ missingApiKeyMessage (Base.slug agentCfg) keyId
+    Right (Just apiKey) -> completionWith (HttpClient.BearerToken $ Text.decodeUtf8 $ OpenAI.revealApiKey apiKey)
+    Right Nothing -> completionWith HttpClient.NoToken
+  where
+    completionWith token = do
+        httpRuntime <- HttpClient.newRuntime token
+        pure $ mkOpenAICompletion
             OpenAICompletionConfig
                 { cfgTracer = contramap OpenAITrace tracer
                 , cfgRuntime = httpRuntime

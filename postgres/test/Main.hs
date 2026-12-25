@@ -317,7 +317,7 @@ detachedHelperTest baseUrl = withDatabase baseUrl $ \url -> withSystemTempDirect
             | otherwise = pure (LlmResponse Nothing Nothing Aeson.Null Nothing, [detachedCall])
     LByteString.writeFile (dir </> "lead.json") (Aeson.encode (agentFile "lead" ["extraAgents" .= [reference]]))
     LByteString.writeFile (dir </> "reviewer.json") (Aeson.encode (agentFile "reviewer" []))
-    writeFile (dir </> "keys.json") "{}"
+    writeFile (dir </> "keys.json") "{\"keys\": []}"
     let cfg = (defaultHostConfig [dir </> "lead.json"] (Just (dir </> "keys.json")) "unused.db"){hcCompletion = Just script}
     withPostgresStores url $ \stores ->
         withHostStores cfg stores silent $ \host ->
@@ -377,7 +377,7 @@ runnerTest baseUrl = withDatabase baseUrl $ \url -> withSystemTempDirectory "age
     let agentFile = dir </> "agent.json"
         keysFile = dir </> "keys.json"
     LByteString.writeFile agentFile $ Aeson.encode $ Aeson.object ["tag" .= ("OpenAIAgentDescription" :: Text), "contents" .= agentConfig]
-    writeFile keysFile "{}"
+    writeFile keysFile "{\"keys\": []}"
     let cfg = (defaultHostConfig [agentFile] (Just keysFile) "unused.db"){hcCompletion = Just (const (firstThen [remoteCall "call_1"]))}
     withPostgresStores url $ \stores ->
         withHostStores cfg stores silent $ \host ->
@@ -457,7 +457,7 @@ sandboxAgentFile dir = do
 withSandboxServer :: HostStores -> FakeSandbox -> Text -> (SessionRunner -> IO a) -> IO a
 withSandboxServer stores fs hostId k = withSystemTempDirectory "agents-pg-sandbox" $ \dir -> do
     agentFile <- sandboxAgentFile dir
-    writeFile (dir </> "keys.json") "{}"
+    writeFile (dir </> "keys.json") "{\"keys\": []}"
     let setup = SessionSandboxSetup (const fs.fsBackend) (Just hostId) defaultSandboxConfig
         cfg = (defaultHostConfig [agentFile] (Just (dir </> "keys.json")) "unused.db"){hcCompletion = Just (const answer), hcSessionSandbox = Just setup}
     withHostStores cfg stores silent $ \host -> withSessionRunner host k
@@ -626,7 +626,7 @@ withServerOn url config adjust completion k = withSystemTempDirectory "agents-pg
     let agentFile = dir </> "agent.json"
         keysFile = dir </> "keys.json"
     LByteString.writeFile agentFile $ Aeson.encode $ Aeson.object ["tag" .= ("OpenAIAgentDescription" :: Text), "contents" .= agentConfig]
-    writeFile keysFile "{}"
+    writeFile keysFile "{\"keys\": []}"
     let cfg = (defaultHostConfig [agentFile] (Just keysFile) "unused.db"){hcCompletion = Just (const completion)}
     withPostgresStores url $ \stores ->
         withHostStores cfg (adjust stores) silent $ \host ->

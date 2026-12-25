@@ -82,6 +82,7 @@ import System.Agents.AgentFactory (
 import System.Agents.AgentTree (
     LoadAgentResult (..),
     LoadedApiKeys,
+    formatLoadingErrors,
     OSAgentNode (..),
     OSAgentTree (..),
     Props (..),
@@ -138,7 +139,9 @@ mainPrintAgent :: Props -> IO ()
 mainPrintAgent props = do
     withAgentTree props $ \x -> do
         case x of
-            Errors errs -> traverse_ print errs
+            Errors errs -> do
+                Text.hPutStrLn stderr ("cannot load the agent " <> Text.pack props.rootAgentFile <> ": " <> formatLoadingErrors errs)
+                exitFailure
             Initialized _ -> pure ()
 
 -- | Configuration for one-shot execution with optional session persistence.
@@ -580,7 +583,9 @@ mainOneShotTextWithThinking tracer store mPath mSession thinkingOut mediaAttachs
     convId <- newConversationId
     withAgentTree props $ \x -> do
         case x of
-            Errors errs -> traverse_ print errs
+            Errors errs -> do
+                Text.hPutStrLn stderr ("cannot load the agent " <> Text.pack props.rootAgentFile <> ": " <> formatLoadingErrors errs)
+                exitFailure
             Initialized tree -> do
                 let config =
                         (fileStoringConfig store mSession mPath)
