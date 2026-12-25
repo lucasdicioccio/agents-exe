@@ -208,7 +208,7 @@ buildAgentForFile store apiKeysFile (agentFile : _) convId action = do
                 }
     AgentTree.withAgentTree props $ \case
         AgentTree.Errors errs -> do
-            Text.hPutStrLn stderr $ "Error loading agent tree: " <> Text.pack (show errs)
+            Text.hPutStrLn stderr $ "Error loading agent tree: " <> AgentTree.formatLoadingErrors errs
             exitFailure
         AgentTree.Initialized tree -> do
             agent <-

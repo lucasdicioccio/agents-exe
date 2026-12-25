@@ -28,6 +28,7 @@ import qualified Data.Vector as Vector
 import System.Agents.AgentFactory (defaultAgentDeps)
 import System.Agents.AgentTree (
     LoadAgentResult (..),
+    LoadedApiKeys (..),
     OSAgentNode (..),
     OSAgentTree (..),
     Props (..),
@@ -140,10 +141,10 @@ withRootTools :: Bool -> ([ToolRegistration] -> IO a) -> IO a
 withRootTools middleNarrowable action =
     withSystemTempDirectory "narrowing-tree" $ \dir -> do
         rootFile <- writeFixture dir middleNarrowable
-        let deps = defaultAgentDeps []
+        let deps = defaultAgentDeps NoApiKeysFile
             props =
                 Props
-                    { apiKeys = []
+                    { apiKeys = NoApiKeysFile
                     , apiKeysFile = "/nonexistent-api-keys-file.json"
                     , rootAgentFile = rootFile
                     , interactiveTracer = nullTracer

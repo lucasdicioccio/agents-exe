@@ -58,7 +58,19 @@ my-agent: A helpful file assistant (12 tools)
 
 **Exit codes:**
 - `0` - All agents loaded successfully
-- `1` - Configuration errors found
+- `1` - An agent does not load. The other agents are still checked and reported
+- `2` - With `--probe`: the agents load, but a tool, a required capability or a session sandbox has no working backend, or a budget probe failed
+
+An agent does not load when it, or one of its helpers, names an `apiKeyId`
+that the API keys file does not hold:
+
+```
+./custom-agent.json: error: agent 'my-agent' names the API key 'opnai', which is not in the API keys file: add it there, or set "apiKeyId": "" if the endpoint needs no key (in ./custom-agent.json)
+```
+
+`"apiKeyId": ""` is an agent without a key. Every command that loads agents
+(`run`, `tui`, `serve`, `mcp-server`, `session`, `tool-call`) refuses a missing
+key the same way.
 
 **Example:**
 ```bash
@@ -893,11 +905,12 @@ does not match. It shares agents-exe's global `--api-keys`,
 `--set`/`--set-json`/`--pin`/`--pin-json` and `--params-file`, so those are
 not repeated below.
 
-The API keys file is optional for `serve`: when `--api-keys` is not given and
+The API keys file is optional: when `--api-keys` is not given and
 the default `secret-keys` file does not exist, the server starts without keys
 and calls the LLM endpoints without authentication (for unauthenticated
 endpoints such as a LAN llama.cpp or ollama server). A file named with
-`--api-keys` must exist. See `agents-server.md`, "Unauthenticated LLM
+`--api-keys` must exist, and hold every key id the agents name (`"apiKeyId": ""`
+for an agent without a key). See `agents-server.md`, "Unauthenticated LLM
 endpoints".
 
 **Options:**

@@ -12,11 +12,11 @@
 @a=import("agents", {}).vals
 
 -- One row per model: its name, endpoint, flavor and the apiKeyId of the key
--- to use (from the operator's API keys file).
+-- to use (from the operator's API keys file; "" for an endpoint without a key).
 @models=[
   {name: "gpt-4o-mini", url: "https://api.openai.com/v1", flavor: "OpenAIv1", key: "openai"},
   {name: "gpt-4o", url: "https://api.openai.com/v1", flavor: "OpenAIv1", key: "openai"},
-  {name: "qwen3:8b", url: "http://localhost:11434/v1", flavor: "OpenAIv1", key: "local"},
+  {name: "qwen3:8b", url: "http://localhost:11434/v1", flavor: "OpenAIv1", key: ""},
   {name: "mistral-small", url: "https://api.mistral.ai/v1", flavor: "MistralV1", key: "mistral"}]
 
 !constraint("one-of", $ctx.model, map($models, (m) => $m.name))

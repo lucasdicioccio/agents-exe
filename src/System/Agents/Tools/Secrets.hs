@@ -399,8 +399,9 @@ resolveSecretSource apiKeysFile (ApiKeySource keyId) = do
             pure $ Left $ SourceReadError $ "Error reading API keys file: " <> Text.pack (show e)
         Right content -> do
             case Aeson.eitherDecode content of
-                Left err ->
-                    pure $ Left $ DecodeError $ "Failed to parse API keys file: " <> Text.pack err
+                Left _ ->
+                    -- The parser's message can quote the file, hence a key.
+                    pure $ Left $ DecodeError "Failed to parse API keys file"
                 Right (ApiKeys keys) ->
                     case filter (\k -> apiKeyId k == keyId) keys of
                         [] -> pure $ Left $ ApiKeyNotFound $ "API key not found: " <> keyId

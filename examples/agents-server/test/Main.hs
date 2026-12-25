@@ -2402,7 +2402,7 @@ withServerConfigTracedIn tracer dir auth extraConfig adjust adjustEnv k = do
         LByteString.writeFile agentFile $
             Aeson.encode $
                 Aeson.object ["tag" .= ("OpenAIAgentDescription" :: Text), "contents" .= merge baseConfig extra]
-        writeFile keysFile "{}"
+        writeFile keysFile "{\"keys\": [{\"id\": \"none\", \"value\": \"unused\"}]}"
     let cfg = adjust (defaultHostConfig [agentFile] (Just keysFile) (dir </> "agents.db"))
     manager <- Http.newManager Http.defaultManagerSettings{Http.managerResponseTimeout = Http.responseTimeoutMicro 30_000_000}
     withHost cfg tracer $ \host ->
@@ -2697,7 +2697,7 @@ socketHealthzTest = withSystemTempDirectory "agents-server-socket" $ \dir -> do
                         , "mcpServers" .= ([] :: [Text])
                         ]
                 ]
-    writeFile keysFile "{}"
+    writeFile keysFile "{\"keys\": [{\"id\": \"none\", \"value\": \"unused\"}]}"
     port <- getFreePort
     let opts =
             ServerOptions

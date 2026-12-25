@@ -96,6 +96,9 @@ tests =
         , testCase "validation accepts a declared reference" $ do
             agent <- decodeAgent (agentJson declaration (refToolbox "DeveloperToolbox" devFields))
             fst (validateAgentStructure agent) @?= []
+        , testCase "validation accepts an empty apiKeyId (an endpoint without a key)" $ do
+            agent <- decodeAgent (agentJson declaration (refToolbox "DeveloperToolbox" devFields))
+            fst (validateAgentStructure agent{apiKeyId = ""}) @?= []
         , testCase "a reference left unresolved denies everything" $ do
             let cfg = effectiveFileSandbox defaultDeveloperFileSandbox (Just (NamedFileSandbox "project"))
             cfg.fsbPredicate @?= AlwaysDeny

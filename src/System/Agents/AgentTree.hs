@@ -18,7 +18,7 @@ module System.Agents.AgentTree (
 
     -- * Props and configuration
     Props (..),
-    LoadedApiKeys,
+    LoadedApiKeys (..),
 
     -- * Agent tree types
     OSAgentTree (..),
@@ -43,10 +43,12 @@ module System.Agents.AgentTree (
     withAgentTree,
     LoadingError (..),
     formatLoadingError,
+    formatLoadingErrors,
 
     -- * Two-phase loading algorithm
     discoverAgentConfigs,
     validateReferences,
+    validateApiKeys,
     createAgents,
     wireToolReferences,
     buildAgentTree,
@@ -116,7 +118,9 @@ import qualified System.Agents.Tools.IO as IOTools
 import System.Agents.Tools.Params.Types (ParamName, ParamScope (..), ParameterDecl (..), Params, ProcessParams)
 import System.Agents.ToolSchema (ParamProperty (..), ParamType (..), ToolDescription (..), ToolName (..), toJsonSchemaPair)
 import System.Agents.ApiKeys (
-    LoadedApiKeys,
+    LoadedApiKeys (..),
+    lookupApiKey,
+    missingApiKeyMessage,
     readOpenApiKeysFile,
  )
 import System.Agents.Base (
@@ -394,6 +398,8 @@ data LoadingError
       -- parameter (argument, parameter name): exposing it back to the model
       -- would let it simply retype the secret in plain text.
       ExposedSecretParameter Text ParamName
+    | -- | An agent (slug, file) whose @apiKeyId@ is not in the API keys file.
+      MissingApiKey AgentSlug FilePath Text
     | OtherError String
     deriving (Show)
 
@@ -414,7 +420,13 @@ formatLoadingError (ConfigFileError path msg) _ =
 formatLoadingError (ToolLoaderError toolErr) _ = formatToolLoaderError toolErr
 formatLoadingError (ExposedSecretParameter arg pName) _ =
     "argument '" <> arg <> "' is bound with whenUnbound: \"expose\" to secret parameter '" <> pName <> "': a secret cannot be exposed back to the model"
+formatLoadingError (MissingApiKey agentSlug file keyId) _ =
+    missingApiKeyMessage agentSlug keyId <> " (in " <> Text.pack file <> ")"
 formatLoadingError (OtherError msg) _ = Text.pack msg
+
+-- | The errors of a tree that did not load, for the user.
+formatLoadingErrors :: NonEmpty.NonEmpty LoadingError -> Text
+formatLoadingErrors = Text.intercalate "; " . map (`formatLoadingError` Map.empty) . NonEmpty.toList
 
 -- | Format ToolLoader errors
 formatToolLoaderError :: ToolLoader.LoadingError -> Text
@@ -441,6 +453,9 @@ data LoadAgentResult
 
 data Props = Props
     { apiKeys :: LoadedApiKeys
+    {- ^ The keys the agents' @apiKeyId@ are checked against at load
+    ('MissingApiKey'), and the LLM keys of the one-shot and MCP front-ends.
+    -}
     , apiKeysFile :: FilePath
     -- ^ Path to API keys file (for resolving ApiKey secret sources)
     , rootAgentFile :: FilePath
@@ -649,6 +664,21 @@ validateReferences graph =
      in case NonEmpty.nonEmpty missingErrors of
             Just errs -> Left errs
             Nothing -> Right ()
+
+{- | Every agent of the graph, helpers included, has its API key: none is
+named, or the keys file has it ('lookupApiKey').
+-}
+validateApiKeys ::
+    LoadedApiKeys ->
+    AgentConfigGraph ->
+    Either (NonEmpty.NonEmpty LoadingError) ()
+validateApiKeys keys graph =
+    maybe (Right ()) Left $
+        NonEmpty.nonEmpty
+            [ MissingApiKey nodeSlug node.nodeFile keyId
+            | (nodeSlug, node) <- Map.toList graph.graphNodes
+            , Left keyId <- [lookupApiKey keys node.nodeConfig.apiKeyId]
+            ]
 
 -- | Check if any references from a node are missing
 checkMissingReferences ::
@@ -1382,7 +1412,7 @@ loadAgentTree props = do
                     ValidationStarted (Map.keysSet graph.graphNodes)
 
             -- Phase 1: Validate references
-            case validateReferences graph of
+            case validateReferences graph >> validateApiKeys props.apiKeys graph of
                 Left errs -> pure $ Errors errs
                 Right () -> do
                     runTracer props.interactiveTracer (ReferenceValidationTrace ValidationComplete)
@@ -1440,7 +1470,7 @@ loadAgentTreeFromConfigs props root helpers = do
         -- The root wins over a helper with its slug.
         nodes = Map.fromList [(AgentsBase.slug (snd a), toNode a) | a <- helpers ++ [root]]
         graph = AgentConfigGraph nodes (Map.map (.nodeExtraRefs) nodes) rootSlug
-    case validateReferences graph of
+    case validateReferences graph >> validateApiKeys props.apiKeys graph of
         Left errs -> pure $ Errors errs
         Right () -> do
             agentsResult <- createAgents props graph registry

@@ -291,7 +291,7 @@ defaultPresets =
                 { presetFlavor = "OpenAIv1"
                 , presetModelUrl = "http://localhost:11434/v1"
                 , presetModelName = "llama3.2"
-                , presetApiKeyId = "ollama-key"
+                , presetApiKeyId = "" -- a local Ollama needs no key
                 }
             )
         ,

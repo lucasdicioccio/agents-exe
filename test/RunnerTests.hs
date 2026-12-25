@@ -60,7 +60,7 @@ import Test.Tasty.HUnit
 import AgentFactoryTests (mockCompletion, testNode)
 import System.Agents.AgentStore (HelperError (..), StoredAgent (..))
 import System.Agents.AgentFactory
-import System.Agents.AgentTree (OSAgentNode (..))
+import System.Agents.AgentTree (LoadedApiKeys (..), OSAgentNode (..))
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import System.Agents.Base (AgentId (..))
 import qualified System.Agents.Base as Base
@@ -684,7 +684,7 @@ withHostTest =
             "{\"tag\": \"OpenAIAgentDescription\", \"contents\": {\"slug\": \"smoke\", \"apiKeyId\": \"none\", \"flavor\": \"OpenAIv1\", "
                 <> "\"modelUrl\": \"http://127.0.0.1:1\", \"modelName\": \"mock\", \"announce\": \"smoke test\", "
                 <> "\"systemPrompt\": [\"You are a test\"], \"builtinToolboxes\": [], \"mcpServers\": []}}"
-        writeFile keysFile "{}"
+        writeFile keysFile "{\"keys\": []}"
         let cfg = (defaultHostConfig [agentFile] (Just keysFile) dbFile){hcCompletion = Just (const mockCompletion)}
         withHost cfg silent $ \host -> do
             Map.keys host.hostAgents @?= ["smoke"]
@@ -728,7 +728,7 @@ storedAgentsTest =
             writeAgentFile slug = writeFile (agentFile slug) ("{\"tag\": \"OpenAIAgentDescription\", \"contents\": " <> config slug "" <> "}")
             decodeAgent txt = either (assertFailure . ("bad config: " <>)) pure (Aeson.eitherDecode (LBS8.pack txt))
             cfg files = (defaultHostConfig (map agentFile files) (Just keysFile) dbFile){hcCompletion = Just (const mockCompletion)}
-        writeFile keysFile "{}"
+        writeFile keysFile "{\"keys\": []}"
         writeAgentFile "smoke"
         helper <- decodeAgent (config "helper" "")
         withHost (cfg ["smoke"]) silent $ \host -> do
@@ -817,7 +817,7 @@ storedAgentToolsTest =
                 idle.smStatus @?= StatusIdle
                 responseTexts <$> currentSession runner meta.smSessionId
             helperRuns = lines <$> readFile marker
-        writeFile keysFile "{}"
+        writeFile keysFile "{\"keys\": []}"
         helper <- storedAgentJson "helper" ", \"bashToolboxes\": [{\"tag\": \"SingleTool\", \"contents\": {\"Path\": \"bin/shout.sh\"}}]"
         boss <- storedAgentJson "boss" ", \"toolDirectory\": \"tools\", \"extraAgents\": [{\"slug\": \"helper\"}]"
         let bossFiles = Map.fromList [("tools/greet.sh", storedTool "greet" "hello from a stored tool" Nothing)]
@@ -856,7 +856,7 @@ storedAgentHelperErrorsTest =
             put host slug extra files = do
                 agent <- storedAgentJson slug extra
                 fmap snd <$> putStoredAgentWithFiles host Nothing agent (Map.fromList files)
-        writeFile keysFile "{}"
+        writeFile keysFile "{\"keys\": []}"
         withHost cfg silent $ \host -> do
             put host "a" (refs ["nobody"]) [] >>= (@?= Left (AgentHelperError (UnknownHelper "a" "nobody")))
             put host "a" (refs ["a"]) [] >>= (@?= Left (AgentHelperError (HelperCycle ["a", "a"])))
@@ -1146,7 +1146,7 @@ fake-completion seam in @run@'s current design to drive one in a test).
 oneShotSpawnSessionTest :: Assertion
 oneShotSpawnSessionTest = withSystemTempDirectory "oneshot-spawn-session" $ \dir -> do
     let store = mkSimpleSessionStore dir
-    env <- newSpawnEnv store silent []
+    env <- newSpawnEnv store silent NoApiKeysFile
     let router = env.seRouter
         spawnedVar = env.seSpawned
     ownSid <- SessionId <$> nextRandom
@@ -1168,7 +1168,7 @@ oneShotSpawnSessionTest = withSystemTempDirectory "oneshot-spawn-session" $ \dir
 oneShotSpawnSessionUnknownSlugTest :: Assertion
 oneShotSpawnSessionUnknownSlugTest = withSystemTempDirectory "oneshot-spawn-session-unknown" $ \dir -> do
     let store = mkSimpleSessionStore dir
-    env <- newSpawnEnv store silent []
+    env <- newSpawnEnv store silent NoApiKeysFile
     ownSid <- SessionId <$> nextRandom
     callerNode <- testNode "{}"
     result <- oneShotSpawnSession env ownSid callerNode "no-such-helper" noNarrowing{snMode = CallDetached} "hi"
@@ -2230,7 +2230,7 @@ testHost nodes complete = do
     store <- mkSqliteContinuationStore conn
     mail <- mkSqliteMailStore conn
     watches <- mkSqliteWatchStore conn
-    let deps = (defaultAgentDeps []){adContinuationStore = Just store, adCompletion = Just complete}
+    let deps = (defaultAgentDeps NoApiKeysFile){adContinuationStore = Just store, adCompletion = Just complete}
     stored <- noStoredAgents
     pure
         Host

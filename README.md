@@ -407,7 +407,7 @@ The keys file format:
 }
 ```
 
-The `id` must match the `apiKeyId` field in the agent's JSON description.
+The `id` must match the `apiKeyId` field in the agent's JSON description. An agent naming an `id` that is not in the file does not load. For an endpoint that needs no key (a local Ollama or llama.cpp server), set `"apiKeyId": ""`.
 
 ### Environment Variables
 

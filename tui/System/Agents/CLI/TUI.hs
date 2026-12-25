@@ -33,12 +33,14 @@ module System.Agents.CLI.TUI (
     attachRunnerClient,
 ) where
 
+import Control.Exception (displayException, handle)
 import Control.Monad (when)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
+import System.Directory (doesFileExist)
 import System.Exit (exitFailure)
 import System.IO (stderr)
 
@@ -120,7 +122,9 @@ handleTUI tracer rc apiKeysFile opts agentFiles params = do
             client <- attachRunnerClient "tui" target opts.tuiToken opts.tuiTokenFile
             TUI.runTUIWithUserConfig tuiTracer TUI.AttachedRunner client userConfig rawParams
         Nothing -> do
-            let dbPath = maybe (ConfigLoader.defaultServerDatabasePath rc) id opts.tuiDatabasePath
+            keysExist <- doesFileExist apiKeysFile
+            let keysFile = if keysExist then Just apiKeysFile else Nothing
+                dbPath = maybe (ConfigLoader.defaultServerDatabasePath rc) id opts.tuiDatabasePath
                 -- 'ConfigLoader.hostConfigFromResolved' already sets
                 -- 'Host.hcLegacySessionDirs' from the config's session-store read
                 -- prefixes, so opening the host here is the same code path
@@ -128,9 +132,10 @@ handleTUI tracer rc apiKeysFile opts agentFiles params = do
                 -- SQLite is the primary backend, with the legacy file store (old
                 -- `conv.<uuid>.json` history) composited in as a read-only
                 -- fallback by 'Host.withHost' itself.
-                hostCfg = (ConfigLoader.hostConfigFromResolved rc agentFiles apiKeysFile dbPath){Host.hcSessionSandbox = Host.sessionSandboxSetup <$> opts.tuiSessionSandbox}
+                hostCfg = (ConfigLoader.hostConfigFromResolved rc agentFiles keysFile dbPath){Host.hcSessionSandbox = Host.sessionSandboxSetup <$> opts.tuiSessionSandbox}
                 hostTracer = Prod.contramap HostTrace tracer
-            Host.withHost hostCfg hostTracer $ \host ->
+            -- An agent that does not load (e.g. its API key is missing) refuses the start.
+            handle (\(e :: Host.HostError) -> die (Text.pack (displayException e))) $ Host.withHost hostCfg hostTracer $ \host ->
                 Runner.withSessionRunner host $ \runner -> do
                     _ <- Runner.recoverOnStartup runner
                     let client = Client.inProcessClient Nothing runner

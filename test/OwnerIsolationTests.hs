@@ -33,7 +33,7 @@ import Test.Tasty.HUnit
 import AgentFactoryTests (mockCompletion, testNode)
 import RunnerTests (expectRight, firstThen, message, responseTexts, testHost)
 import System.Agents.AgentFactory
-import System.Agents.AgentTree (OSAgentNode (..))
+import System.Agents.AgentTree (LoadedApiKeys (..), OSAgentNode (..))
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import System.Agents.Base (AgentId (..), ConversationId (..))
 import qualified System.Agents.Base as Base
@@ -103,10 +103,12 @@ ownerKeysNotMergedTest = do
         (host, _) <- keysHost port [("alice", [("another", "alice-key")])]
         withSessionRunner host $ \runner -> do
             meta <- expectRight =<< createSessionAs runner (Just "alice") "parent" (Just (message "delegate")) (Just UntilBlocked) Map.empty
-            _ <- expectRight =<< awaitRun runner meta.smSessionId 10
+            (final, _) <- expectRight =<< awaitRun runner meta.smSessionId 10
+            final.smStatus @?= StatusFailed
+            let detail = fromMaybe "" final.smStatusDetail
+            assertBool ("the agent and the key are named, got " <> show detail) ("'parent'" `Text.isInfixOf` detail && "'none'" `Text.isInfixOf` detail)
             calls <- readIORef seen
-            assertBool ("the shared key is never sent for alice, got " <> show calls) (all ((== "") . snd) calls)
-            assertBool "the LLM was called" (not (null calls))
+            calls @?= []
 
 ownerKeysStartupTest :: Assertion
 ownerKeysStartupTest = withSystemTempDirectory "owner-keys" $ \dir -> do
@@ -140,13 +142,13 @@ keysHost port owners = do
     parent0 <- node "parent" "parent-model"
     let parent = parent0{osNodeChildren = [child]}
     host0 <- testHost [parent] (const mockCompletion)
-    let loaded keys = [(i, OpenAI.ApiKey v) | (i, v) <- keys]
+    let loaded keys = ApiKeysFile [(i, OpenAI.ApiKey v) | (i, v) <- keys]
         deps = host0.hostDeps{adCompletion = Nothing, adApiKeys = loaded [("none", "shared-key")]}
         host =
             host0
                 { hostDeps = deps
-                , -- As 'withHostStores' does with per-owner keys: no key at all.
-                  hostSubAgentDeps = host0.hostSubAgentDeps{adCompletion = Nothing, adApiKeys = []}
+                , -- As 'withHostStores' does with per-owner keys: none of them.
+                  hostSubAgentDeps = host0.hostSubAgentDeps{adCompletion = Nothing, adApiKeys = ApiKeysFile []}
                 , hostOwnerApiKeys = Map.fromList [(owner, loaded keys) | (owner, keys) <- owners]
                 }
     agentId <- AgentId <$> nextRandom
@@ -250,7 +252,7 @@ portalRefusedTest = withBashFixture $ \fx -> do
     node <- testNode "{}"
     atomically $ writeTVar node.osNodeTools [fx.fxTool]
     convId <- ConversationId <$> nextRandom
-    let deps = (defaultAgentDeps []){adCompletion = Just (const mockCompletion), adToolIsolation = Just isolation}
+    let deps = (defaultAgentDeps NoApiKeysFile){adCompletion = Just (const mockCompletion), adToolIsolation = Just isolation}
     agent <- buildAgent silent deps RootAgent convId node
     result <- agent.toolPortal Nothing (Ctx.ToolCall "bash_touch" (Aeson.object []))
     result.resultTraceId @?= "isolation-refused"

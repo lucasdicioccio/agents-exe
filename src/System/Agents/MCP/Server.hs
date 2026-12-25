@@ -18,6 +18,7 @@ import Data.List as List
 import qualified Data.Maybe as Maybe
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.IO as Text
 import qualified Data.Text.Lazy as LText
 import Formatting ((%))
 import qualified Formatting as Format
@@ -25,6 +26,7 @@ import qualified Network.JSONRPC as Rpc
 import Prod.Tracer (Tracer, contramap)
 import UnliftIO (async, liftIO, stderr, stdout)
 
+import System.Exit (exitFailure)
 import qualified System.Agents.AgentTree as AgentTree
 import System.Agents.Base (
     announce,
@@ -115,8 +117,10 @@ multiAgentsServer' tracer config idx (props : xs) mtools = do
         -- Store the tree along with the API keys from props
         let tool = ExpertAgentAsPrompt (LText.toStrict toolname) tree (AgentTree.apiKeys props)
         multiAgentsServer' tracer config (succ idx) xs (tool : mtools)
-    go _ = do
-        print ("failed to initialize" :: Text)
+    go (AgentTree.Errors errs) = do
+        -- stdout is the protocol's
+        Text.hPutStrLn stderr ("failed to load the agent " <> Text.pack props.rootAgentFile <> ": " <> AgentTree.formatLoadingErrors errs)
+        exitFailure
 
 mainMcp :: Tracer IO Trace -> McpStack ()
 mainMcp tracer = do

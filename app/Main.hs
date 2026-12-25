@@ -13,7 +13,7 @@ module Main where
 
 import System.Agents.Budget.Options (BudgetCommand (..), parseBudgetCommand, parseBudgetFlags, runBudgetInit, runBudgetStatus, setupBudget, shutdownBudget)
 import System.Agents.Budget.Types (BucketteConfig, BudgetFlags)
-import Control.Exception (SomeException, displayException, finally, try)
+import Control.Exception (SomeException, displayException, finally, handle, try)
 import Control.Monad (unless, when)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
@@ -35,8 +35,9 @@ import qualified Prod.Tracer as Prod
 import System.Directory (createDirectoryIfMissing, doesFileExist, getHomeDirectory)
 import System.Exit (ExitCode (..), exitFailure, exitWith)
 import System.FilePath ((</>))
-import System.IO (BufferMode (..), hSetBuffering, stderr, stdout)
+import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, stderr, stdout)
 
+import System.Agents.ApiKeys (ApiKeysFileError (..))
 import System.Agents.Base (Agent (..), AgentDescription (..), ExtraAgentRef (..))
 import System.Agents.Tools.Params.Types (ProcessParams, ProcessValue (..))
 import qualified System.Agents.Tools.ScriptRuntime as ScriptRuntime
@@ -98,10 +99,6 @@ defaultApiKeysContent =
                    , Aeson.object
                         [ "id" .= ("mistral-key" :: Text)
                         , "value" .= ("<insert-your-mistral-api-key-here>" :: Text)
-                        ]
-                   , Aeson.object
-                        [ "id" .= ("ollama-key" :: Text)
-                        , "value" .= ("ollama" :: Text)
                         ]
                    , Aeson.object
                         [ "id" .= ("kimi-key" :: Text)
@@ -195,7 +192,7 @@ ollamaAgent :: Agent
 ollamaAgent =
     Agent
         { slug = "ollama-assistant"
-        , apiKeyId = "ollama-key"
+        , apiKeyId = "" -- a local Ollama needs no key
         , flavor = "OpenAIv1"
         , modelUrl = "http://localhost:11434/v1"
         , modelName = "llama3.2"
@@ -1554,8 +1551,10 @@ main = do
                     Left err -> do
                         Text.hPutStrLn stderr err
                         exitFailure
-                    Right agentFiles' ->
-                        runCommand pargs' baseTracer sessionStore agentFiles'
+                    Right agentFiles' -> do
+                        requireNamedKeysFile pargs'
+                        handle (\(e :: ApiKeysFileError) -> hPutStrLn stderr (displayException e) >> exitFailure) $
+                            runCommand pargs' baseTracer sessionStore agentFiles'
 
     readParamsFile :: FilePath -> IO ProcessParams
     readParamsFile path = do
@@ -1565,6 +1564,27 @@ main = do
                 Text.hPutStrLn stderr err
                 exitFailure
             Right params -> pure params
+
+{- | A keys file named with @--api-keys@ must exist for the commands that load
+agents: a wrong path must not turn into calls without authentication. The
+default one (@<config-dir>/secret-keys@) is optional.
+-}
+requireNamedKeysFile :: Prog -> IO ()
+requireNamedKeysFile pargs = when (loadsAgents && pargs.apiKeysFile /= ConfigLoader.secretKeysFileIn pargs.configDir) $ do
+    exists <- doesFileExist pargs.apiKeysFile
+    unless exists $ do
+        Text.hPutStrLn stderr $ "--api-keys " <> Text.pack pargs.apiKeysFile <> ": no such file"
+        exitFailure
+  where
+    loadsAgents = case pargs.mainCommand of
+        Check _ -> True
+        TerminalUI _ -> True
+        OneShot _ -> True
+        McpServer -> True
+        ToolCall _ -> True
+        SessionDurable _ -> True
+        Serve _ -> True
+        _ -> False
 
 -- | Run the selected command
 runCommand :: Prog -> Prod.Tracer IO Trace -> SessionStore.SessionStore -> [FilePath] -> IO ()

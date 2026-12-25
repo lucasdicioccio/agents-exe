@@ -121,6 +121,7 @@ import qualified OwnerIsolationTests
 import qualified System.Environment as Env
 import qualified HostClientTests
 import qualified HttpClientTests
+import qualified ApiKeysTests
 import qualified HostLegacySessionTests
 import qualified DurableWorkflowTests
 import qualified NarrowingTests
@@ -227,6 +228,7 @@ tests =
         , RunnerCoordinationTests.tests
         , HostClientTests.tests
         , HttpClientTests.tests
+        , ApiKeysTests.tests
         , HostLegacySessionTests.tests
         , MailboxTests.tests
         , ConfigLoaderTests.tests

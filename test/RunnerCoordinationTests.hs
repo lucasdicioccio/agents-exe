@@ -28,7 +28,7 @@ import AgentFactoryTests (mockCompletion, testNode)
 import RunnerTests (expectRight, message, waitUntil)
 import System.Agents.AgentFactory (AgentDeps (..), Completion, SessionSink (..), defaultAgentDeps)
 import qualified System.Agents.Base as Base
-import System.Agents.AgentTree (OSAgentNode (..))
+import System.Agents.AgentTree (LoadedApiKeys (..), OSAgentNode (..))
 import System.Agents.Host
 import System.Agents.Host.Coordination
 import System.Agents.Host.Runner
@@ -301,7 +301,7 @@ clusterCoordination cluster me =
 clusterHost :: Cluster -> Text -> Completion -> IO Host
 clusterHost cluster me complete = do
     let stores = cluster.clStores
-        deps = (defaultAgentDeps []){adContinuationStore = Just stores.hsContinuations, adCompletion = Just (const complete)}
+        deps = (defaultAgentDeps NoApiKeysFile){adContinuationStore = Just stores.hsContinuations, adCompletion = Just (const complete)}
     stored <- noStoredAgents
     pure
         Host

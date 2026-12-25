@@ -2,6 +2,20 @@
 
 ## 0.2.0.0 -- Unreleased
 
+### Breaking Changes
+
+#### An agent naming a missing API key does not load; `check` exits 1 when an agent does not load
+- **Breaking:** an `apiKeyId` that the API keys file does not hold is now an error. The agent (or the agent whose helper it is) does not load, and the message names the agent and the key id: `check` exits 1, `run`, `tui`, `serve` / `agents-server`, `mcp-server`, `session` and `tool-call` refuse to start on it. Such an agent used to call its model without authentication, silently
+- **What to write instead:** for an endpoint that needs no key, `"apiKeyId": ""`, also next to a keys file holding other keys. If the agents wrote a made-up name (`"none"`, `"ollama"`), replace it with `""` or add that id to the file. Without any keys file, nothing changes: every agent calls its model without authentication
+- **Breaking:** `agents-exe check` exits 1 when an agent does not load, also without `--probe` (it exited 0). It still checks and reports every other file. An error line now reads `FILE: error: MESSAGE`
+- `run` also exits 1, with the message on stderr, when its agent does not load (it printed the error and exited 0); so does `mcp-server`
+- An API keys file that does not parse is an error that names the file; it was read as holding no keys. An empty file holds no keys. The message does not quote the file
+- The default `secret-keys` file may be absent for every command, as for `serve`; a file named with `--api-keys` must exist
+- With `--owner-api-keys`, an owner whose file lacks the key id gets a failed session naming the agent and the key, without a request to the model; it used to call without a key
+- The developer toolbox's agent validation accepts `"apiKeyId": ""`. The `ollama` preset of `new agent`, the example Ollama agent and the examples use it
+- See documentation/cli-commands.md (check) and documentation/agents-server.md (Unauthenticated LLM endpoints)
+- Library: `ApiKeys.LoadedApiKeys` is a type (`NoApiKeysFile`, `ApiKeysFile`), was a list; `lookupApiKey`, `addApiKeys`, `missingApiKeyMessage`; `readOpenApiKeysFile` throws on a file that does not parse and returns `NoApiKeysFile` for an absent one; `AgentTree.MissingApiKey`, `validateApiKeys`, `formatLoadingErrors`; `Host.ApiKeysFailed`; `ConfigLoader.hostConfigFromResolved` takes a `Maybe FilePath` keys file
+
 ### New Features
 
 #### Lua scripts can use the helper tools: detached `prompt_agent`, `io_helpers`, `io_message_parent`

@@ -69,7 +69,7 @@ def main():
                     "tag": "OpenAIAgentDescription",
                     "contents": {
                         "slug": "fake-agent",
-                        "apiKeyId": "none",
+                        "apiKeyId": "",
                         "flavor": "OpenAIv1",
                         "modelUrl": f"http://127.0.0.1:{port}/v1",
                         "modelName": "fake-model",
@@ -82,7 +82,7 @@ def main():
                 f,
             )
         with open(keys_path, "w") as f:
-            json.dump({}, f)
+            json.dump({"keys": []}, f)
         # Triple-newline send trigger: driveable with plain Enter keypresses
         # over a raw pty (Ctrl+Enter/Meta+Enter, the default, is not
         # reliably distinguishable from plain Enter without a terminal that

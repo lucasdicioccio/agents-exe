@@ -113,7 +113,7 @@ def main():
                     "tag": "OpenAIAgentDescription",
                     "contents": {
                         "slug": "fake-agent",
-                        "apiKeyId": "none",
+                        "apiKeyId": "",
                         "flavor": "OpenAIv1",
                         "modelUrl": f"http://127.0.0.1:{llm_port}/v1",
                         "modelName": "fake-model",
@@ -126,7 +126,7 @@ def main():
                 f,
             )
         with open(keys_path, "w") as f:
-            json.dump({}, f)
+            json.dump({"keys": []}, f)
         with open(tokens_path, "w") as f:
             json.dump({"tokens": [{"owner": "e2e-owner", "token": TOKEN}]}, f)
         with open(token_file, "w") as f:

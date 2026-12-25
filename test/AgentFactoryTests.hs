@@ -26,7 +26,7 @@ import Test.Tasty
 import Test.Tasty.HUnit
 
 import System.Agents.AgentFactory
-import System.Agents.AgentTree (OSAgentNode (..))
+import System.Agents.AgentTree (LoadedApiKeys (..), OSAgentNode (..))
 import System.Agents.Base (AgentId (..), ConversationId (..))
 import qualified System.Agents.Base as Base
 import System.Agents.Session.Base
@@ -118,7 +118,7 @@ tests =
 
 -- | Dependencies with no storage and a mock LLM.
 mockDeps :: AgentDeps
-mockDeps = (defaultAgentDeps []){adCompletion = Just (const mockCompletion)}
+mockDeps = (defaultAgentDeps NoApiKeysFile){adCompletion = Just (const mockCompletion)}
 
 -- | An LLM that answers immediately without calling tools.
 mockCompletion :: Completion

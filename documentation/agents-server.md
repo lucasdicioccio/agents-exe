@@ -1553,9 +1553,20 @@ LAN, for instance. The server does not need an API keys file for them.
   not, logging a `server.no-api-keys` line. A file named with `--api-keys`
   must exist, as before.
 
-An agent whose `apiKeyId` is not found (no keys file, or a file without that
-id) calls its `modelUrl` without an `Authorization` header. With a keys file
-that holds the id, the key is sent as a bearer token, as before. A tool
+Without a keys file, every agent calls its `modelUrl` without an
+`Authorization` header, whatever its `apiKeyId`. With a keys file:
+
+* `"apiKeyId": ""` is an agent without a key: it calls its `modelUrl` without
+  an `Authorization` header, next to agents that use the file's keys.
+* An `apiKeyId` the file holds sends that key as a bearer token.
+* An `apiKeyId` the file does not hold is an error: the agent does not load,
+  and the server does not start. The message names the agent and the key id.
+  This covers helpers too. A stored agent is skipped at start and refused on
+  `PUT`; a template that waits for its parameters is refused when a session
+  supplies them.
+* A file that does not parse stops the server from starting.
+
+A tool
 secret sourced from an API key (`{"tag": "ApiKey", ...}`) does not resolve
 without a keys file, as for a key id missing from the file.
 
@@ -1581,7 +1592,9 @@ agents-server --agent-file ./weather.json --api-keys ./secrets/keys.json \
   names its key by `apiKeyId`; the id is looked up in the owner's file.
 * The owner's file replaces `--api-keys` for that owner, it is not merged
   with it. A key id it does not hold is not looked up in `--api-keys`: the
-  call goes out without a key, and the provider refuses it.
+  LLM call fails, without a request, and the session's error names the agent
+  and the key id. At startup, a key id is missing only when neither
+  `--api-keys` nor any owner's file holds it.
 * Owners without an entry, and sessions without an owner, use `--api-keys`,
   as before.
 * The files are read at startup. A file that is missing or does not parse,
@@ -1592,8 +1605,8 @@ agents-server --agent-file ./weather.json --api-keys ./secrets/keys.json \
   for every owner.
 * A sub-agent call that cannot run as a session of its own falls back to
   running inside the calling tool, which does not know the owner. With
-  `--owner-api-keys` in use, such a call is made without any key, rather
-  than with the shared ones.
+  `--owner-api-keys` in use, such a call does not get the shared keys: it
+  fails, unless the sub-agent's `apiKeyId` is `""`.
 
 ### Session tokens and sealed sessions
 
