@@ -20,6 +20,7 @@ module System.Agents.Session.Base (
     hasBackgroundCalls,
     backgroundCalls,
     failRunningCalls,
+    lostCallMark,
     rerunnableCalls,
     withoutReruns,
     rerunsLeft,

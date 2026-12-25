@@ -151,6 +151,12 @@ specTests =
                 beforeImage = takeWhile (/= "img") args
             assertBool (show args) (["--cap-add", "NET_RAW", "--cap-add", "SYS_PTRACE"] `isInfixOf` beforeImage)
             assertBool "no --cap-add without capAdd" ("--cap-add" `notElem` podmanCreateArgs cfg "n" (defaultSandboxSpec "img") [] Nothing)
+        , testCase "an instance made from a snapshot never pulls it; one made from the image may" $ do
+            let cfg = defaultPodmanConfig (SandboxHostId "h") "store"
+                snap = SnapshotRef "podman" (SandboxHostId "h") "localhost/agents-exe/s:snap_1"
+                args = podmanCreateArgs cfg "n" (defaultSandboxSpec "img") [] (Just snap)
+            assertBool (show args) ("--pull=never" `elem` takeWhile (/= "localhost/agents-exe/s:snap_1") args)
+            assertBool "the image may be pulled" (not (any ("--pull" `isPrefixOf`) (podmanCreateArgs cfg "n" (defaultSandboxSpec "img") [] Nothing)))
         , testCase "relative mounts resolve against the agent file" $
             (resolveMountPaths "/agents/a.json" (defaultSandboxSpec "x"){specMounts = [SandboxMount "./seed" "/seed" False]}).specMounts
                 @?= [SandboxMount "/agents/./seed" "/seed" False]
@@ -552,6 +558,17 @@ stuckAfterEdit fs mgr = do
     mgr.smStore.sstPut sid r{recState = SbFailed, recDetail = Just "sandbox_failed: start: boom"}
     pure (sid, inst.irName, s1)
 
+-- | A session whose idle sandbox was snapshotted and its instance removed.
+snapshotted :: SandboxManager -> IO (SessionId, SnapshotRow)
+snapshotted mgr = do
+    sid <- newSid
+    _ <- createRecord mgr sid (idleSpec IdleSnapshot){specImage = "img"} False
+    Right _ <- ensureRunning mgr sid
+    Right _ <- stopNow mgr sid (Just 1)
+    stateOf mgr sid >>= (@?= Just SbSnapshotted)
+    [s1] <- mgr.smStore.sstSnapshots
+    pure (sid, s1)
+
 recoveredEvents :: IORef [SandboxEvent] -> IO [Aeson.Object]
 recoveredEvents evs = do
     es <- readIORef evs
@@ -638,6 +655,38 @@ recoveryTests =
             assertBool "started" (isRight o.roStarted)
             rows <- mgr.smStore.sstSnapshots
             map (.snapId) rows @?= [s1.snapId, s2.snapId]
+        , testCase "resuming with the snapshot gone: no instance is asked for, the error says so and what to do, and discard goes on" $ withFiles $ \fs mgr0 _ -> do
+            creates <- newIORef (0 :: Int)
+            let b = fs.fsBackend
+                counting = b{sbCreate = \n spec labels from -> modifyIORef' creates (+ 1) >> b.sbCreate n spec labels from}
+                mgr = mgr0{smHosts = singleHost counting}
+            (sid, s1) <- snapshotted mgr
+            before <- readIORef creates
+            atomically $ writeTVar fs.fsSnapshots Map.empty
+            Left e <- ensureRunning mgr sid
+            let said = sandboxErrorText e
+            forM_ [s1.snapId, "is gone", "nothing was pulled", "discard", "the image img"] $ \w ->
+                assertBool (Text.unpack said) (w `Text.isInfixOf` said)
+            readIORef creates >>= (@?= before)
+            fmap (\r -> (r.recState, r.recDetail)) <$> recordOf mgr sid >>= (@?= Just (SbFailed, Just said))
+            -- the next try says the same, and the operator's choice restarts it
+            ensureRunning mgr sid >>= (@?= Left e)
+            Right o <- recoverSandbox mgr sid RecoverDiscard 1
+            o.roStartedFrom @?= "image"
+            assertBool "started" (isRight o.roStarted)
+        , testCase "resuming with the snapshot's row gone does not start from the image in silence" $ withFiles $ \_ mgr _ -> do
+            (sid, s1) <- snapshotted mgr
+            mgr.smStore.sstDeleteSnapshot s1.snapId
+            Left e <- ensureRunning mgr sid
+            assertBool (show e) ((s1.snapId <> " is gone") `Text.isInfixOf` sandboxErrorText e)
+        , testCase "an instance that still exists is not removed when its snapshot is gone" $ withFiles $ \fs mgr0 _ -> do
+            let b = fs.fsBackend
+                mgr = mgr0{smHosts = singleHost b{sbStart = \_ -> pure (Left (SandboxFailed "start" "boom"))}}
+            (sid, old, _) <- stuckAfterEdit fs mgr0
+            void (b.sbStop (InstanceRef "fake" (SandboxHostId "here") old))
+            atomically $ writeTVar fs.fsSnapshots Map.empty
+            Left _ <- ensureRunning mgr sid
+            Fake.fakeFileOf fs old "/work/after" >>= (@?= Just "an edit since s1")
         , testCase "no snapshot at all: discard starts from the image" $ withFiles $ \fs mgr _ -> do
             sid <- newSid
             _ <- createRecord mgr sid (defaultSandboxSpec "img") False
@@ -1249,6 +1298,25 @@ podmanTests =
             void (b.sbStop inst)
             rep <- reconcile mgr
             rep.rrStopped @?= [sid]
+        , testCase "a snapshot image removed behind the server's back: no pull, a clear error, and discard restarts" $ withPodman $ \mgr b -> do
+            (sid, s1) <- do
+                sid <- newSid
+                _ <- createRecord mgr sid (idleSpec IdleSnapshot){specImage = testImage} False
+                Right _ <- ensureRunning mgr sid
+                Right _ <- stopNow mgr sid (Just 1)
+                [row] <- mgr.smStore.sstSnapshots
+                pure (sid, row)
+            let ref = SnapshotRef s1.snapBackend s1.snapHost s1.snapRef
+            b.sbSnapshotExists ref >>= (@?= True)
+            Right () <- b.sbDropSnapshot ref
+            b.sbSnapshotExists ref >>= (@?= False)
+            Left e <- ensureRunning mgr sid
+            assertBool (show e) ((s1.snapId <> " is gone") `Text.isInfixOf` sandboxErrorText e)
+            -- the backend itself does not pull either
+            Left direct <- b.sbCreate "agents-never-created" (defaultSandboxSpec testImage) [] (Just ref)
+            assertBool (show direct) (not (any (`Text.isInfixOf` sandboxErrorText direct) ["https://", "pinging", "Trying to pull"]))
+            Right o <- recoverSandbox mgr sid RecoverDiscard 1
+            assertBool "started" (isRight o.roStarted)
         , testCase "recovery: keep commits the container and restarts with the edit; discard drops it; snapshots stay" $ withPodman $ \mgr b -> do
             sid <- newSid
             _ <- createRecord mgr sid (defaultSandboxSpec testImage) False

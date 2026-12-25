@@ -2011,7 +2011,9 @@ On `SIGTERM` or `SIGINT`, the server:
 
 On start, sessions left `running` by a crash are stored with the status their
 turns imply. Their interrupted step is lost, and background tool calls they
-were running are reported to the LLM as orphaned on the next run. Nothing is
+were running are reported to the LLM as orphaned on the next run, unless the
+call had ended and only its result was not stored yet: the LLM then gets that
+result. A result it already had is not sent again. Nothing is
 resumed automatically: `resume` them.
 
 A session whose running calls belong to tools marked `rerunOnRestart` is the

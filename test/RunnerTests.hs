@@ -70,7 +70,7 @@ import System.Agents.Host.Runner
 import System.Agents.OneShot (oneShotSpawnSession, newSpawnEnv, SpawnEnv (..))
 import System.Agents.Session.Async (ContinuationStore (..), mkSqliteContinuationStore)
 import System.Agents.Session.Base hiding (SessionProgress (..))
-import System.Agents.Session.Mailbox (Mailbox (..), MailboxInfo (..), MailRouter (..), newInMemoryMailbox, newMailRouter)
+import System.Agents.Session.Mailbox (Mailbox (..), MailboxInfo (..), MailRouter (..), newDurableMailbox, newInMemoryMailbox, newMailRouter)
 import System.Agents.Session.MailStore (mkSqliteMailStore)
 import System.Agents.Session.WatchStore (mkSqliteWatchStore)
 import System.Agents.SessionStore hiding (listSessions)
@@ -101,6 +101,8 @@ tests =
         , testCase "sessions left running are recovered, their calls orphaned" recoveryTest
         , testCase "recovery fails running calls that lost a secret parameter with params_required" recoveryParamsRequiredTest
         , testCase "recovery keeps persisted non-secret session parameters" recoveryKeepsPersistedParamsTest
+        , testCase "a tool result delivered before a restart is not sent again as mail after it" restartDeliversResultOnceTest
+        , testCase "a call that ended just before the process died: the next request holds its result once" restartAdoptsMailedResultTest
         , testCase "a background call marked rerunOnRestart is run again after a restart in the middle" restartRerunsCallTest
         , testCase "recovery resumes a session left running with a rerunOnRestart call" recoveryRerunsCallTest
         , testCase "a cancelled run's rerunOnRestart calls are not run again" cancelledRunNotRerunTest
@@ -391,6 +393,69 @@ recoveryKeepsPersistedParamsTest = do
         _ <- expectRight =<< awaitRun runner sid 5
         Just (_, after) <- getSession runner sid
         after.smParams @?= tenant
+
+{- | The engine announces every finished call as (durable) mail, which nothing
+reads until the next receive point: the next round of tool calls. After a
+restart that mail used to be sent to the model with that round, on top of the
+tool's result it already had.
+-}
+restartDeliversResultOnceTest :: Assertion
+restartDeliversResultOnceTest = do
+    gate <- newEmptyMVar
+    putMVar gate ()
+    node <- testNode backgroundAllRunSync
+    atomically $ writeTVar node.osNodeTools [gatedTool gate]
+    asked <- newIORef ([] :: [LlmCompletion])
+    host <- testHost [node] (\_ c -> modifyIORef' asked (c :) >> firstThen [slowCall] c)
+    sid <- withSessionRunner host $ \runner1 -> do
+        meta <- expectRight =<< createSession runner1 "test-agent" (message "go") (Just UntilBlocked)
+        waitUntil $ (== StatusIdle) . (.smStatus) . fst <$> (expectRight =<< awaitRun runner1 meta.smSessionId 5)
+        sess <- currentSession runner1 meta.smSessionId
+        slowResults (sessionTexts sess) @?= 1
+        pure meta.smSessionId
+    withSessionRunner host $ \runner2 -> do
+        _ <- recoverOnStartup runner2
+        _ <- expectRight =<< postMessage runner2 sid (message "and now?") (Just UntilBlocked) Map.empty
+        waitUntil $ (== 2) . length . answersOf <$> currentSession runner2 sid
+        sess <- currentSession runner2 sid
+        -- One result per round, and the request that ends the second round
+        -- holds that round's result alone.
+        slowResults (sessionTexts sess) @?= 2
+        (latest : _) <- readIORef asked
+        fmap (.queryText) latest.completeQuery @?= Nothing
+        map snd latest.completeToolResponses @?= [TextResponse "slow result"]
+  where
+    slowResults :: [Text] -> Int
+    slowResults = sum . map (Text.count "slow result")
+    answersOf :: Session -> [()]
+    answersOf sess = [() | LlmTurn c _ <- sess.turns, null c.llmToolCalls]
+
+{- | The process died after the call's result was recorded as mail and before
+the session was stored with it: the call is still 'Running' in the store. The
+result is taken from the mail, as the call's tool message.
+-}
+restartAdoptsMailedResultTest :: Assertion
+restartAdoptsMailedResultTest = do
+    node <- testNode "{}"
+    host <- testHost [node] (\_ c -> mockCompletion c)
+    sid <- newSessionId
+    sess <- sessionLeftRunning sid
+    now <- getCurrentTime
+    _ <- expectRight =<< host.hostBackend.sbCompareAndStore (freshSessionMeta sid now){smAgent = Just "test-agent", smStatus = StatusRunning} sess
+    [callId] <- pure [tc.tcId | PartialUserTurn p _ <- sess.turns, tc <- p.pTrackedToolCalls]
+    mb <- newDurableMailbox host.hostMail sid
+    sent <- mb.mbSend (Outgoing Nothing (FromToolCall callId) Normal 0 (ToolCallFinished callId Completed (TextResponse "real result")))
+    either (assertFailure . show) (const (pure ())) sent
+    withSessionRunner host $ \runner -> do
+        _ <- recoverOnStartup runner
+        _ <- expectRight =<< resume runner sid UntilBlocked Map.empty
+        waitUntil $ (== StatusIdle) . (.smStatus) . fst <$> (expectRight =<< awaitRun runner sid 5)
+        _ <- expectRight =<< postMessage runner sid (message "and now?") (Just UntilBlocked) Map.empty
+        waitUntil $ any (("and now?" `Text.isInfixOf`)) . sessionTexts <$> currentSession runner sid
+        waitUntil $ (== StatusIdle) . (.smStatus) . fst <$> (expectRight =<< awaitRun runner sid 5)
+        after <- currentSession runner sid
+        responseTexts after @?= ["real result"]
+        sum (map (Text.count "real result") (sessionTexts after)) @?= 1
 
 {- | A restart in the middle of a background call: the first runner stops
 while the call runs, and a second runner on the same store starts the call

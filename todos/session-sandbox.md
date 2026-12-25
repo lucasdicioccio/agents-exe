@@ -661,7 +661,7 @@ it does not stop someone else's instance.
 |---|---|---|
 | `running` | running | adopted; the idle timer is armed |
 | `running` or `stopped` | stopped | state `stopped` (the disk is intact; processes are not) |
-| `running` or `stopped` | unknown | `lost`: the next run restores from the newest snapshot and tells the model (§6.3); with no snapshot, it starts from the image and says so |
+| `running` or `stopped` | unknown | `lost`: the next run restores from the newest snapshot and tells the model (§6.3); with no snapshot, it starts from the image and says so. A snapshot the record names and the backend no longer has fails the run (nothing is pulled, nothing else is started): `discard` is the way on |
 | nothing (no session) | an instance with this store's label | removed, and traced. Snapshots with no row are dropped the same way, but only when they carry this store's label and their session has no record here: an image of a session that still has a record is kept (`kept` in the report) |
 
 **Recovering a stuck sandbox** (built after the core delivery). A session

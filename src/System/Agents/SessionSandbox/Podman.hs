@@ -44,7 +44,7 @@ module System.Agents.SessionSandbox.Podman (
 
 import Control.Exception (IOException, try)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import System.Exit (ExitCode (..))
@@ -113,6 +113,9 @@ podmanCreateArgs cfg name spec extraLabels fromSnapshot =
         , if lookup labelBwrap extraLabels == Just "1" then bwrapCreateOptions else []
         , -- the agent's capAdd, already checked against --session-sandbox-allow-cap
           concat [["--cap-add", Text.unpack c] | c <- spec.specCapAdd]
+        , -- a snapshot is an image of this host only: with none, podman would
+          -- ask a registry at "localhost" for it
+          ["--pull=never" | isJust fromSnapshot]
         , [maybe (Text.unpack spec.specImage) (Text.unpack . (.snName)) fromSnapshot]
         , ["sh", "-c", "mkdir -p " <> shellQuote spec.specWorkdir <> " && exec sleep infinity"]
         ]
@@ -239,7 +242,14 @@ podmanBackend cfg =
             pure $ case r of
                 Left _ -> []
                 Right out -> [SnapshotRef "podman" cfg.pcHost (Text.strip l) | l <- Text.lines (Text.pack out), "localhost/agents-exe/" `Text.isPrefixOf` Text.strip l]
-        , sbSnapshotExists = \ref -> either (const False) (const True) <$> podman "snapshot-exists" ["image", "exists", Text.unpack ref.snName]
+        , sbSnapshotExists = \ref -> do
+            -- exit 1 says there is no such image; any other failure says
+            -- nothing of the image, which is then not taken for gone
+            r <- try (readProcessWithExitCode cfg.pcExecutable ["image", "exists", Text.unpack ref.snName] "")
+            pure $ case r of
+                Right (ExitFailure 1, _, _) -> False
+                Right _ -> True
+                Left (_ :: IOException) -> True
         , sbExec = \ref req -> supervisedExec cfg.pcExecutable ref.irName req
         }
   where

@@ -30,6 +30,7 @@ module System.Agents.Session.Types (
     hasBackgroundCalls,
     backgroundCalls,
     failRunningCalls,
+    lostCallMark,
     rerunnableCalls,
     withoutReruns,
     rerunsLeft,
@@ -345,20 +346,28 @@ withoutReruns sess = sess{turns = map turn sess.turns}
         | otherwise = disp
 
 {- | Mark every 'Running' call, in every partial turn, 'Failed' with the
-given response: for a process that can tell up front that such calls can
+response given for its id: for a process that can tell up front that such calls can
 never be picked up again (e.g. a restart lost a parameter they needed).
 Also returns the ids of the calls it changed; none means the session came
 back unchanged.
 -}
-failRunningCalls :: UserToolResponse -> Session -> (Session, [ToolCallId])
+failRunningCalls :: (ToolCallId -> UserToolResponse) -> Session -> (Session, [ToolCallId])
 failRunningCalls response sess = (sess{turns = map failTurn sess.turns}, failedIds)
   where
     failedIds = [tc.tcId | PartialUserTurn partial _ <- sess.turns, tc <- partial.pTrackedToolCalls, tc.tcState == Running]
     failTurn (PartialUserTurn partial p) = PartialUserTurn partial{pTrackedToolCalls = map failCall partial.pTrackedToolCalls} p
     failTurn t = t
     failCall tc
-        | tc.tcState == Running = tc{tcState = Failed, tcResult = Just response}
+        | tc.tcState == Running = tc{tcState = Failed, tcResult = Just (response tc.tcId)}
         | otherwise = tc
+
+{- | What a response saying that a call's result is lost ends with. It names
+the call, so that the real result, should it arrive after all as
+'ToolCallFinished' mail, is told from one the session already has (see
+'System.Agents.Session.Step.deliveredByStepper').
+-}
+lostCallMark :: ToolCallId -> Text
+lostCallMark (ToolCallId u) = "(lost call " <> UUID.toText u <> ")"
 
 {- | A new asynchronous session whose only turn asks the LLM the given query.
 
