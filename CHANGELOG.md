@@ -27,6 +27,11 @@
 - See documentation/agents-server.md (A key each person types)
 - Library: `System.Agents.TypedKey`; `Base.Agent` gains `apiKeyParam`; `AgentDeps` gains `adTypedKey`; `AgentDescriptor` gains `adLlmKey` (`LlmKeyRequest`); `Runner.sessionLlmKey`; `HttpClient.newRuntimeForTokens`; `AgentTree.InvalidKeyParam`
 
+#### `serve --no-tcp`: listen on the Unix socket only
+- `agents-exe serve` and `agents-server` take `--no-tcp`: with `--socket PATH`, the server listens on that socket and opens no TCP port, so another local program cannot reach an unauthenticated server through loopback. It refuses to start without `--socket`. Without the option nothing changes: `--socket` is still in addition to `--bind`/`--port`
+- With it, `server.started` logs `bind` and `port` as `null`, `/openapi.json` names no server address, and the chat page is served whatever `--bind` says. The origin check applies as over TCP: behind a reverse proxy, name the public origin with `--cors-origin`. See documentation/agents-server.md (On a Unix socket only)
+- Library: `ServerOptions` gains `soNoTcp`, `ServerFlags` gains `sfNoTcp`
+
 #### Lua scripts can use the helper tools: detached `prompt_agent`, `io_helpers`, `io_message_parent`
 - A tool a Lua script calls with `tools.call` now runs as a call of the calling session: it gets the session's mailbox and mail router, spawn-session and the runner's sub-agent hook, watch/unwatch, cancel, sandbox, parameters and bindings. From a script, `io_prompt_agent_<slug>` with `"mode": "detached"` starts a helper of the calling session (its reports are that session's mail, `maxDetachedHelpers` counts it), `io_helpers` (`list`, `send`, `status`, `stop`, `wait`) works on that session's helpers, and a detached helper's script can call `io_message_parent`. They used to answer "detached helper sessions are not available in this context", "helper sessions are not available in this context" and `PortalToolNotFound "io_message_parent"`. A tail call from a script is still refused
 - The portal sees the tools the model's calls see: the agent's tools and its session's tools (declared tools of an `agents-server` session, `io_message_parent` of a detached helper), still filtered by the toolbox's `AllowedTools` and by tool isolation

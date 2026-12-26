@@ -83,10 +83,16 @@ data ServerOptions = ServerOptions
     -}
     , soSocket :: Maybe FilePath
     {- ^ @--socket@: also listen on this Unix domain socket, in addition to
-    @--bind@\/@--port@. A stale file at this path is removed at start; the
-    socket is created with mode 0600. Requests over it carry no @Origin@
-    and need no bearer token beyond what @--auth-tokens@ imposes elsewhere:
-    the socket itself, and who can reach it, is the trust boundary.
+    @--bind@\/@--port@ (or instead of them, with 'soNoTcp'). A stale file at
+    this path is removed at start; the socket is created with mode 0600.
+    Requests over it need no bearer token beyond what @--auth-tokens@ imposes
+    elsewhere: the socket itself, and who can reach it, is the trust
+    boundary. A request carrying an @Origin@ (a browser's, forwarded by a
+    reverse proxy) gets the same origin check as over TCP.
+    -}
+    , soNoTcp :: Bool
+    {- ^ @--no-tcp@: listen on 'soSocket' only; 'soBind' and 'soPort' are not
+    used. Refused at startup without a socket.
     -}
     , soOwnerApiKeys :: [(Text, FilePath)]
     {- ^ @--owner-api-keys OWNER=FILE@, repeatable: the owner's sessions call
@@ -166,6 +172,7 @@ data ServerFlags = ServerFlags
     , sfNoUI :: Bool
     , sfCorsOrigins :: [Text]
     , sfSocket :: Maybe FilePath
+    , sfNoTcp :: Bool
     , sfOwnerApiKeys :: [(Text, FilePath)]
     , sfIsolateTools :: Maybe IsolationSpec
     , sfSessionSandbox :: Maybe SessionSandboxFlags
@@ -210,7 +217,8 @@ serverFlags defaultDb =
             )
         <*> switch (long "no-ui" <> help "Do not serve the chat page at /")
         <*> many (Text.pack <$> strOption (long "cors-origin" <> metavar "ORIGIN" <> help "Allow this origin to call the server cross-origin (e.g. http://localhost:5173); repeat for several, or pass \"*\" for any (needs no --auth-tokens)"))
-        <*> optional (strOption (long "socket" <> metavar "PATH" <> help "Also listen on this Unix domain socket (in addition to --bind/--port); a stale file there is removed at start, the socket is created 0600. The socket is the local trust boundary: requests over it carry no Origin and need no bearer token beyond --auth-tokens"))
+        <*> optional (strOption (long "socket" <> metavar "PATH" <> help "Also listen on this Unix domain socket (in addition to --bind/--port, or alone with --no-tcp); a stale file there is removed at start, the socket is created 0600. The socket is the local trust boundary: requests over it need no bearer token beyond --auth-tokens"))
+        <*> switch (long "no-tcp" <> help "Listen on the --socket only: no TCP port is opened, --bind and --port are not used (needs --socket)")
         <*> many (option (eitherReader parseOwnerApiKeys) (long "owner-api-keys" <> metavar "OWNER=FILE" <> help "This owner's sessions call the LLM with the keys in FILE (same format as --api-keys) instead of the shared ones; repeat for several owners (needs --auth-tokens)"))
         <*> optional (option (eitherReader parseIsolateTools) (long "isolate-tools" <> metavar "docker:IMAGE|process:PATH" <> help "Run bash and MCP tool calls outside the server: each call is handed, as a JSON envelope on stdin, to `docker run --rm -i IMAGE` or to the worker executable at PATH. Off by default"))
         <*> sessionSandboxFlags
@@ -245,6 +253,7 @@ serverOptionsFromFlags agentFiles apiKeysFile flags params =
         , soNoUI = flags.sfNoUI
         , soCorsOrigins = flags.sfCorsOrigins
         , soSocket = flags.sfSocket
+        , soNoTcp = flags.sfNoTcp
         , soOwnerApiKeys = flags.sfOwnerApiKeys
         , soIsolateTools = flags.sfIsolateTools
         , soSessionSandbox = flags.sfSessionSandbox
@@ -302,6 +311,9 @@ that goes on after 'runServer' (a test suite) still stops on a signal.
 -}
 runServer :: ServerOptions -> Logger -> IO ()
 runServer opts logger = do
+    when (opts.soNoTcp && null opts.soSocket) $
+        throwIO $
+            userError "--no-tcp needs --socket: without a TCP port and a Unix socket, there is nothing to listen on"
     auth <- traverse loadAuthTokens opts.soAuthTokens
     when (not (null opts.soAdminOwners) && null auth) $
         throwIO $
@@ -332,20 +344,21 @@ runServer opts logger = do
         withSessionRunner host $ \runner -> do
             _ <- recoverOnStartup runner
             env0 <- newServerEnv host runner auth
-            let ui = not opts.soNoUI && uiEnabled (Text.pack opts.soBind) (isJust auth)
+            -- The socket alone is as local as a loopback bind, whatever --bind says.
+            let ui = not opts.soNoUI && (opts.soNoTcp || uiEnabled (Text.pack opts.soBind) (isJust auth))
                 env =
                     env0
                         { envAdmins = opts.soAdminOwners
                         , envUI = ui
-                        , envDocument = Aeson.toJSON (apiDocument (Just (baseUrl opts)))
+                        , envDocument = Aeson.toJSON (apiDocument (baseUrl opts))
                         , envCorsOrigins = opts.soCorsOrigins
                         }
             mUnixSock <- traverse openUnixSocket opts.soSocket
             restoreSignals <- newIORef (pure ())
             let started =
                     logLine logger "server.started" $
-                        [ "bind" .= opts.soBind
-                        , "port" .= opts.soPort
+                        [ "bind" .= unlessNoTcp opts.soBind
+                        , "port" .= unlessNoTcp opts.soPort
                         , "socket" .= opts.soSocket
                         , "agents" .= Map.keys host.hostAgents
                         , "template_agents" .= Map.keys host.hostTemplateAgents
@@ -358,27 +371,30 @@ runServer opts logger = do
                             <> [ "warning" .= ("no authentication: anyone who can reach this address can run the agents" :: String)
                                | Nothing <- [auth]
                                ]
-                -- Only the TCP listener installs the OS signal handlers (once);
-                -- 'onSignals' also closes the Unix socket, so both listeners
-                -- stop accepting new connections on the same SIGTERM/SIGINT.
-                settings =
-                    setHost (fromString opts.soBind)
-                        . setPort opts.soPort
-                        . setBeforeMainLoop started
-                        . setGracefulShutdownTimeout (Just opts.soShutdownGrace)
-                        . setInstallShutdownHandler (onSignals restoreSignals env mUnixSock)
-                        $ defaultSettings
-                runTcp = runSettings settings (requestLogger logger (application env))
-                runUnix sock =
-                    let unixSettings = setGracefulShutdownTimeout (Just opts.soShutdownGrace) defaultSettings
-                     in runSettingsSocket unixSettings sock (requestLogger logger (application env))
-                        `finally` closeUnixSocket sock opts.soSocket
+                app = requestLogger logger (application env)
+                listener = setGracefulShutdownTimeout (Just opts.soShutdownGrace) defaultSettings
+                -- One listener reports the start and installs the OS signal
+                -- handlers (once): the TCP one, or the Unix socket's with
+                -- --no-tcp. 'onSignals' closes that listener's own socket and
+                -- the other one it is given, so all of them stop accepting new
+                -- connections on the same SIGTERM/SIGINT.
+                mainListener otherSock =
+                    setBeforeMainLoop started
+                        . setInstallShutdownHandler (onSignals restoreSignals env otherSock)
+                        $ listener
+                runTcp = runSettings (setHost (fromString opts.soBind) (setPort opts.soPort (mainListener mUnixSock))) app
+                runUnix settings sock = runSettingsSocket settings sock app `finally` closeUnixSocket sock opts.soSocket
             (`finally` join (atomicModifyIORef' restoreSignals (\restore -> (pure (), restore)))) $ case mUnixSock of
                 Nothing -> runTcp
-                Just sock -> concurrently_ runTcp (runUnix sock)
+                Just sock
+                    | opts.soNoTcp -> runUnix (mainListener Nothing) sock
+                    | otherwise -> concurrently_ runTcp (runUnix listener sock)
             logLine logger "server.stopping" []
     logLine logger "server.stopped" []
   where
+    unlessNoTcp :: a -> Maybe a
+    unlessNoTcp a = if opts.soNoTcp then Nothing else Just a
+
     onSignals :: IORef (IO ()) -> ServerEnv -> Maybe Socket.Socket -> IO () -> IO ()
     onSignals restoreSignals env mUnixSock closeSocket = do
         let stop = do
@@ -419,10 +435,14 @@ closeUnixSocket sock mpath = do
 
 {- | The URL the OpenAPI document names as this server's own. A wildcard
 bind is reported as localhost, which is where a reader of the document on
-this machine would reach it.
+this machine would reach it. With @--no-tcp@ there is none to name: the
+document then has no @servers@, which OpenAPI reads as the URL it was
+fetched from.
 -}
-baseUrl :: ServerOptions -> Text
-baseUrl opts = "http://" <> host <> ":" <> Text.pack (show opts.soPort)
+baseUrl :: ServerOptions -> Maybe Text
+baseUrl opts
+    | opts.soNoTcp = Nothing
+    | otherwise = Just ("http://" <> host <> ":" <> Text.pack (show opts.soPort))
   where
     host
         | opts.soBind `elem` ["0.0.0.0", "::", "*"] = "127.0.0.1"

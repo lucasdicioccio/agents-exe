@@ -933,7 +933,8 @@ endpoints".
 | `--admin-owners OWNER,…` | (none) | Owners allowed to store and delete agents over the API (needs `--auth-tokens`) |
 | `--no-ui` | off | Do not serve the chat page at `/` |
 | `--cors-origin ORIGIN` | (none) | Allow this origin to call the server cross-origin; repeatable, or `*` for any (needs no `--auth-tokens`) |
-| `--socket PATH` | (none) | Also listen on this Unix domain socket, in addition to `--bind`/`--port`; created `0600`, a stale file removed at start, closed and unlinked on shutdown. The socket is the local trust boundary: no `Origin`, no bearer token beyond `--auth-tokens`. |
+| `--socket PATH` | (none) | Also listen on this Unix domain socket, in addition to `--bind`/`--port` (or alone, with `--no-tcp`); created `0600`, a stale file removed at start, closed and unlinked on shutdown. The socket is the local trust boundary: no bearer token beyond `--auth-tokens`. |
+| `--no-tcp` | off | Listen on `--socket` only: no TCP port is opened, `--bind`/`--port` are not used. Refused at startup without `--socket` |
 | `--owner-api-keys OWNER=FILE` | (none) | This owner's sessions call the LLM with the keys in `FILE` instead of the shared ones; repeatable (needs `--auth-tokens`) |
 | `--isolate-tools docker:IMAGE\|process:PATH` | (none) | Run bash and MCP tool calls outside the server, in a worker you provide |
 | `--session-sandbox podman` and `--session-sandbox-*` | off | A podman container per session for agents that declare `sessionSandbox`; see [Session sandboxes](#session-sandboxes) below |
@@ -951,8 +952,11 @@ agents-exe serve --agent-file ./weather.json --api-keys ./keys.json --port 8080
 # From a directory with an agents-exe.cfg.json
 agents-exe serve --port 8080
 
-# One agent from a multi-agent config, over a local socket only auth-tokens gate
+# One agent from a multi-agent config, also over a local socket only auth-tokens gate
 agents-exe serve --agent architect --socket /run/agents-exe/agents.sock --auth-tokens ./tokens.json
+
+# On a local socket only, with no TCP port
+agents-exe serve --socket /run/agents-exe/agents.sock --no-tcp
 ```
 
 ### Session sandboxes
