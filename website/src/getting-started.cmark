@@ -57,13 +57,16 @@ cabal run durable-workflow-demo
 ## Write a first agent
 
 ```sh
-agents-exe init
+agents-exe init --agent-file agent.json
 ```
 
-writes a starter `agent.json` and an empty `tools` directory next to it,
-then, if the API-key file does not exist yet, creates it with a placeholder
-key and opens it in your editor. The agent it writes looks like this (system
-prompt shortened):
+writes a starter `agent.json` and an empty `tools` directory next to it.
+Name the file: without `--agent-file`, `init` takes the first agent of your
+configuration, which on a new installation is an example that already exists,
+and writes nothing here. The first `agents-exe` command you run also creates
+`~/.config/agents-exe`, with an API-key file holding placeholders and a few
+example agents. The agent `init` writes looks like this (system prompt
+shortened):
 
 ```json
 {
@@ -116,7 +119,10 @@ Agents authenticate against their LLM endpoint with a key looked up by id in
 }
 ```
 
-The `id` must match the agent's `apiKeyId`.
+The `id` must match the agent's `apiKeyId`: an agent that names a key the
+file does not hold does not load. For an endpoint that needs no key, such as a
+local Ollama, set `"apiKeyId": ""`. Behind `serve`, an agent can also
+[ask each person for their own key](/docs-agents-server.html#a-key-each-person-types).
 
 ## Run it
 
@@ -128,9 +134,11 @@ agents-exe mcp-server --agent-file agent.json                # a stdio MCP serve
 agents-exe serve --agent-file agent.json                     # sessions over HTTP, with a chat page
 ```
 
-`--agent-file` can be given several times, and is auto-discovered from
-`agent.json` when omitted; a project can also list its agents in
-`agents-exe.cfg.json` (see [advanced configuration](/docs-advanced-configuration.html)).
+`--agent-file` can be given several times. When it is omitted, the agents are
+those listed in `agents-exe.cfg.json`, looked up in the current directory and
+its parents (see [advanced configuration](/docs-advanced-configuration.html)),
+or without one the example agents in `~/.config/agents-exe/default`. An
+`agent.json` in the current directory is not picked up by itself.
 
 ## Where next
 

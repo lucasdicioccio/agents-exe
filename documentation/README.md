@@ -34,16 +34,19 @@ Create an `agent.json` file:
 
 ```json
 {
-  "slug": "my-agent",
-  "apiKeyId": "openai",
-  "flavor": "openai",
-  "modelUrl": "https://api.openai.com/v1",
-  "modelName": "gpt-4",
-  "announce": "A helpful assistant",
-  "systemPrompt": ["You are a helpful assistant."],
-  "toolDirectory": "tools",
-  "mcpServers": [],
-  "extraAgents": []
+  "tag": "OpenAIAgentDescription",
+  "contents": {
+    "slug": "my-agent",
+    "apiKeyId": "openai",
+    "flavor": "OpenAIv1",
+    "modelUrl": "https://api.openai.com/v1",
+    "modelName": "gpt-4",
+    "announce": "A helpful assistant",
+    "systemPrompt": ["You are a helpful assistant."],
+    "toolDirectory": "tools",
+    "mcpServers": [],
+    "extraAgents": []
+  }
 }
 ```
 
@@ -71,10 +74,15 @@ Store API keys in `~/.config/agents-exe/secret-keys`:
 
 ```json
 {
-  "openai": "sk-...",
-  "openrouter": "sk-..."
+  "keys": [
+    {"id": "openai", "value": "sk-..."},
+    {"id": "openrouter", "value": "sk-..."}
+  ]
 }
 ```
+
+An agent whose `apiKeyId` is not in the file does not load. For an endpoint
+that needs no key, set `"apiKeyId": ""`.
 
 ### Project Configuration
 
@@ -111,7 +119,6 @@ agents/
 │       ├── MCP/             # Model Context Protocol
 │       ├── TUI/             # Terminal UI
 │       ├── CLI/             # Command implementations
-│       ├── ExportImport/    # Tool sharing
 │       └── FileLoader/      # File loading utilities
 ├── documentation/                    # Documentation
 └── test/                    # Test suite
