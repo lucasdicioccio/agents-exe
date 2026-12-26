@@ -18,6 +18,15 @@
 
 ### New Features
 
+#### Lua toolbox: functions with several arguments read the right ones, and a tool description that matches
+- **Fixed:** the Lua module functions that take several arguments read the wrong ones. `fs.write(path, content)` wrote a file named after the content, `fs.patch` searched for the wrong text, `text.split`, `text.find`, `text.gsub`, `text.startswith`, `text.endswith` and `text.sub` gave wrong results, `http.post(url, body)` sent the URL as the body, `http.request` always answered `Invalid URL`
+- **Fixed:** `http.get(url, {headers = ...})` ended the whole process, `agents-server` included. So did a `text` function given bytes that are not UTF-8. Headers now reach the server, and such bytes become U+FFFD
+- `text.split`, `text.find`, `text.gsub` and `fs.patch` refuse an empty separator or search text with `nil` (`false`) and a message; `fs.patch` refuses a file that is not UTF-8
+- **Changed:** the header names of an `http` response are plain lowercase, `r.headers["content-type"]`; they had quotes inside the name
+- Floats in a script's result and in the arguments of `tools.call` have their shortest digits (`0.1`, was some 55 digits)
+- The description the model reads gives each function's arguments and results, the real shape of a script's result (a JSON array of what it returns), what is in `result_txt`, and an example that calls a tool of `AllowedTools`. It used to describe a `{"values", "executionTime"}` object and call a tool that does not exist. A `not-allowed` answer lists the tools that can be called
+- See documentation/tools.md (Lua Tools)
+
 #### Serve: an agent can ask each person for their own LLM key
 - An agent file's new `apiKeyParam` names a `secret`, `session`-scope parameter whose value is the key the agent calls its model with (with `"apiKeyId": ""`). The web UI shows a password box naming the endpoint; the API and MCP take the key among `params`. Agents without it are unchanged
 - The key is kept in the server's memory only: never in the database, a file, a log, a trace, an event or an answer, and tools, bindings and helpers' `with` cannot read it. It is blanked when the model's server quotes it back

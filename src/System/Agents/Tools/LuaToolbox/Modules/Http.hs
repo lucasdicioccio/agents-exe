@@ -32,9 +32,8 @@ import Control.Exception (SomeException, try)
 import Control.Monad.IO.Class (liftIO)
 import Data.Bits (shiftR, (.&.))
 import Data.ByteString (ByteString)
-import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
-import Data.CaseInsensitive (mk)
+import Data.CaseInsensitive (foldedCase, mk)
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -58,6 +57,7 @@ import qualified Network.Socket as NS
 import Network.URI (URI (..), parseURI, uriAuthority, uriRegName)
 import Prod.Tracer (Tracer (..), runTracer)
 import System.Agents.Base (LuaHttpMode (..))
+import System.Agents.Tools.LuaToolbox.Utils (argBytes, argText, decodeLenient)
 
 stackIdxToInt :: Lua.StackIndex -> Int
 stackIdxToInt (Lua.StackIndex n) = fromIntegral n
@@ -249,18 +249,16 @@ luaGet tracer config manager = do
             liftIO $ runTracer tracer (HttpGetTrace "" 400 (Just "Usage: http.get(url, [options])") Nothing)
             pure 2
         else do
-            urlBs <- Lua.tostring' (Lua.nthTop 1)
+            url <- argText (Lua.nthBottom 1)
             mOptions <-
                 if nargs >= 2
                     then do
-                        ltype <- Lua.ltype (Lua.nthTop 2)
+                        ltype <- Lua.ltype (Lua.nthBottom 2)
                         if ltype == Lua.TypeTable
-                            then parseOptions (Lua.nthTop 2)
+                            then parseOptions (Lua.nthBottom 2)
                             else pure (Just defaultOptions)
                     else pure (Just defaultOptions)
             Lua.pop (getStackInt top)
-
-            let url = Text.pack $ Text.unpack $ Text.decodeUtf8 urlBs
 
             -- Validate host
             checked <- liftIO $ checkUrl config url
@@ -274,17 +272,7 @@ luaGet tracer config manager = do
                     let opts = fromMaybe defaultOptions mOptions
                     performRequest tracer config manager "GET" url opts (RequestBodyLBS LBS.empty)
 
-{- | HTTP POST request with host validation.
-
-Arguments on the stack (from bottom to top):
-  nargs == 2: [url, body]
-  nargs >= 3: [url, body, options, ...]
-
-When accessing from the top using nthTop:
-  - url is always at nthTop nargs (bottom of arguments)
-  - body is always at nthTop (nargs - 1)
-  - options (if present) is at nthTop 1
--}
+-- | HTTP POST request with host validation: @http.post(url, body, [options])@.
 luaPost :: Tracer IO HttpTrace -> HttpConfig -> Manager -> Lua.LuaE Lua.Exception Lua.NumResults
 luaPost tracer config manager = do
     top <- Lua.gettop
@@ -297,22 +285,17 @@ luaPost tracer config manager = do
             liftIO $ runTracer tracer (HttpPostTrace "" 400 (Just "Usage: http.post(url, body, [options])") Nothing)
             pure 2
         else do
-            -- url is at the bottom of the arguments, which is nthTop nargs
-            urlBs <- Lua.tostring' (Lua.nthTop (fromIntegral nargs))
-            -- body is second from bottom, which is nthTop (nargs - 1)
-            bodyBs <- Lua.tostring' (Lua.nthTop (fromIntegral (nargs - 1)))
+            url <- argText (Lua.nthBottom 1)
+            bodyBs <- argBytes (Lua.nthBottom 2)
             mOptions <-
                 if nargs >= 3
                     then do
-                        -- options is at the top, which is nthTop 1
-                        ltype <- Lua.ltype (Lua.nthTop 1)
+                        ltype <- Lua.ltype (Lua.nthBottom 3)
                         if ltype == Lua.TypeTable
-                            then parseOptions (Lua.nthTop 1)
+                            then parseOptions (Lua.nthBottom 3)
                             else pure (Just defaultOptions)
                     else pure (Just defaultOptions)
             Lua.pop (getStackInt top)
-
-            let url = Text.pack $ Text.unpack $ Text.decodeUtf8 urlBs
 
             -- Validate host
             checked <- liftIO $ checkUrl config url
@@ -330,44 +313,34 @@ luaPost tracer config manager = do
 luaRequest :: Tracer IO HttpTrace -> HttpConfig -> Manager -> Lua.LuaE Lua.Exception Lua.NumResults
 luaRequest tracer config manager = do
     top <- Lua.gettop
-    let nargs = getStackInt top
-    if nargs < 1
+    isTable <- (== Lua.TypeTable) <$> Lua.ltype (Lua.nthBottom 1)
+    if not isTable
         then do
             Lua.pop (getStackInt top)
             Lua.pushnil
-            Lua.pushstring "Usage: http.request(options)"
-            liftIO $ runTracer tracer (HttpRequestTrace "" "" 400 (Just "Usage: http.request(options)") Nothing)
+            Lua.pushstring "Usage: http.request({method = 'GET', url = '...', headers = {...}, body = '...'})"
+            liftIO $ runTracer tracer (HttpRequestTrace "" "" 400 (Just "Usage: http.request({method = 'GET', url = '...', headers = {...}, body = '...'})") Nothing)
             pure 2
         else do
-            let optsIdx = Lua.nthTop 1
+            let optsIdx = Lua.nthBottom 1
+                stringField name = do
+                    Lua.pushstring name
+                    _ <- Lua.gettable optsIdx
+                    ltype <- Lua.ltype (Lua.nthTop 1)
+                    val <-
+                        if ltype == Lua.TypeString
+                            then Just <$> argBytes (Lua.nthTop 1)
+                            else pure Nothing
+                    Lua.pop 1
+                    pure val
 
-            Lua.pushstring "method"
-            _ <- Lua.gettable optsIdx
-            mMethodBs <- Lua.tostring' (Lua.nthTop 1)
-            Lua.pop 1
-
-            Lua.pushstring "url"
-            _ <- Lua.gettable optsIdx
-            urlBs <- Lua.tostring' (Lua.nthTop 1)
-            Lua.pop 1
-
-            Lua.pushstring "body"
-            _ <- Lua.gettable optsIdx
-            ltype <- Lua.ltype (Lua.nthTop 1)
-            mBodyBs <-
-                if ltype == Lua.TypeString
-                    then do
-                        bs <- Lua.tostring' (Lua.nthTop 1)
-                        pure (Just bs)
-                    else pure Nothing
-            Lua.pop 1
+            reqMethod <- maybe "GET" decodeLenient <$> stringField "method"
+            url <- maybe "" decodeLenient <$> stringField "url"
+            mBodyBs <- stringField "body"
 
             mOptions <- parseOptions optsIdx
 
             Lua.pop (getStackInt top)
-
-            let url = Text.pack $ Text.unpack $ Text.decodeUtf8 urlBs
-            let reqMethod = if BS.null mMethodBs then "GET" else Text.decodeUtf8 mMethodBs
 
             -- Validate host
             checked <- liftIO $ checkUrl config url
@@ -458,8 +431,8 @@ parseHeadersTable _idx = do
                 -- - The table is at nthTop 3 (below key and value)
                 -- - The key is at nthTop 2
                 -- - The value is at nthTop 1 (top of stack)
-                keyBs <- Lua.tostring' (Lua.nthTop 2)
-                valBs <- Lua.tostring' (Lua.nthTop 1)
+                keyBs <- argBytes (Lua.nthTop 2)
+                valBs <- argBytes (Lua.nthTop 1)
                 Lua.pop 1 -- pop value, keep key for next iteration
                 go ((keyBs, valBs) : acc)
 
@@ -539,7 +512,7 @@ pushResponse response = do
     Lua.newtable
     mapM_
         ( \(name, val) -> do
-            Lua.pushstring (Text.encodeUtf8 $ Text.toLower $ Text.pack $ show name)
+            Lua.pushstring (foldedCase name)
             Lua.pushstring val
             Lua.settable (Lua.nthTop 3)
         )

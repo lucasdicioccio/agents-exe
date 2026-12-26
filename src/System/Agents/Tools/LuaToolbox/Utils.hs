@@ -4,6 +4,9 @@
 {-# LANGUAGE TypeApplications #-}
 
 module System.Agents.Tools.LuaToolbox.Utils (
+    argBytes,
+    argText,
+    decodeLenient,
     luaToJsonValue,
     toName,
 ) where
@@ -11,14 +14,40 @@ module System.Agents.Tools.LuaToolbox.Utils (
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Aeson.Key
 import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.ByteString as BS
+import qualified Data.Scientific as Scientific
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
+import qualified Data.Text.Encoding.Error as Text
 import qualified Data.Vector as Vector
 import qualified HsLua as Lua
 
 -- | Convert Text to Lua Name
 toName :: Text.Text -> Lua.Name
 toName = Lua.Name . Text.encodeUtf8
+
+-------------------------------------------------------------------------------
+-- Reading arguments
+-------------------------------------------------------------------------------
+
+{- | The value at an index as bytes, leaving the stack as it was.
+
+'Lua.tostring'' pushes the string it returns, so an index counted from the
+top ('Lua.nthTop') names another value right after it. A function that reads
+several arguments must use this instead.
+-}
+argBytes :: Lua.StackIndex -> Lua.LuaE Lua.Exception BS.ByteString
+argBytes idx = Lua.tostring' idx <* Lua.pop 1
+
+{- | Like 'argBytes', as text. Bytes that are not UTF-8 become U+FFFD: an
+exception thrown under a Lua call would end the process.
+-}
+argText :: Lua.StackIndex -> Lua.LuaE Lua.Exception Text.Text
+argText idx = decodeLenient <$> argBytes idx
+
+-- | Decode UTF-8, with U+FFFD for the bytes that are not.
+decodeLenient :: BS.ByteString -> Text.Text
+decodeLenient = Text.decodeUtf8With Text.lenientDecode
 
 -------------------------------------------------------------------------------
 -- Lua to JSON Conversion
@@ -54,11 +83,11 @@ luaToJsonValue = do
                     let intVal = round n :: Integer
                     if fromIntegral intVal == n
                         then pure $ Aeson.Number (fromIntegral intVal)
-                        else pure $ Aeson.Number (fromRational (toRational n))
+                        else pure $ Aeson.Number (Scientific.fromFloatDigits (realToFrac n :: Double))
         Lua.TypeString -> do
             s <- Lua.tostring' (Lua.nthTop 1)
             Lua.pop 2 -- tostring' actually pushes the converted string
-            pure $ Aeson.String (Text.decodeUtf8 s)
+            pure $ Aeson.String (decodeLenient s)
         Lua.TypeTable -> do
             convertTable
         _ -> do
@@ -71,7 +100,7 @@ luaToJsonValue = do
             _ <- Lua.pcall 1 1 Nothing
             s <- Lua.tostring' (Lua.nthTop 1)
             Lua.pop 1
-            pure $ Aeson.String (Text.decodeUtf8 s)
+            pure $ Aeson.String (decodeLenient s)
 
 -- | Convert a Lua table to JSON (object or array)
 convertTable :: Lua.Lua Aeson.Value
@@ -183,4 +212,4 @@ collectObjectPairs = do
                 -- Stack: table, key, value
                 val <- luaToJsonValue -- This pops the value
                 -- Stack: table, key
-                go ((Aeson.Key.fromText (Text.decodeUtf8 key), val) : acc)
+                go ((Aeson.Key.fromText (decodeLenient key), val) : acc)

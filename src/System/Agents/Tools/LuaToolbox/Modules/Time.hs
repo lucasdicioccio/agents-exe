@@ -17,6 +17,8 @@ import Data.Time.Clock.POSIX (posixSecondsToUTCTime, utcTimeToPOSIXSeconds)
 import qualified HsLua as Lua
 import Prod.Tracer (Tracer (..), runTracer)
 
+import System.Agents.Tools.LuaToolbox.Utils (argText)
+
 stackIdxToInt :: Lua.StackIndex -> Int
 stackIdxToInt (Lua.StackIndex n) = fromIntegral n
 
@@ -101,7 +103,7 @@ luaFormat tracer = do
             pure 2
         else do
             mTimestamp <- Lua.tonumber (Lua.nthTop 2)
-            fmtBs <- Lua.tostring' (Lua.nthTop 1)
+            fmtText <- argText (Lua.nthTop 1)
             Lua.pop topInt
             case mTimestamp of
                 Nothing -> do
@@ -111,10 +113,10 @@ luaFormat tracer = do
                 Just timestamp -> do
                     let timestampDouble = realToFrac timestamp :: Double
                     let utcTime = posixSecondsToUTCTime $ realToFrac timestampDouble
-                    let fmt = Text.unpack $ Text.decodeUtf8 fmtBs
+                    let fmt = Text.unpack $ fmtText
                     let formatted = formatTime defaultTimeLocale fmt utcTime
                     let result = Text.pack formatted
-                    liftIO $ runTracer tracer (TimeFormatTrace timestampDouble (Text.decodeUtf8 fmtBs) result)
+                    liftIO $ runTracer tracer (TimeFormatTrace timestampDouble fmtText result)
                     Lua.pushstring (Text.encodeUtf8 result)
                     pure 1
 

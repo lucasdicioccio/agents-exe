@@ -64,9 +64,9 @@ luaEncode tracer = do
 -- | Decode a JSON string to a Lua value.
 luaDecode :: Tracer IO JsonTrace -> Lua.LuaE Lua.Exception Lua.NumResults
 luaDecode tracer = do
-    str <- Lua.tostring' (Lua.nthTop 1)
+    str <- Utils.argBytes (Lua.nthTop 1)
     Lua.pop 1
-    let textStr = Text.decodeUtf8 str
+    let textStr = Utils.decodeLenient str
     case Aeson.eitherDecodeStrict' str of
         Left err -> do
             Lua.liftIO $ runTracer tracer (JsonDecodeTrace textStr (Left (Text.pack err)))

@@ -656,6 +656,7 @@ test-suite agents-tests
                     , SqliteRestoreFromTests
                     , LuaToolboxHttpTests
                     , LuaToolboxHttpDenylistTests
+                    , LuaToolboxArgumentTests
                     , MailboxTests
                     , McpImplementationTests
                     , ModelCatalogTests

@@ -25,9 +25,9 @@ Lua API:
 >
 > if result.status == "ok" then
 >     local json = require("json")
->     local data = json.decode(result.result_txt)
->     print(data.stdout)
+>     return json.decode(result.result_txt).data
 > end
+> return {error = result.result_txt}
 >
 > -- List available tools
 > local availableTools = tools.list()
@@ -37,7 +37,8 @@ Lua API:
 
 The result table from tools.call has the following structure:
 * status: "ok" | "error" | "not-found" | "not-allowed"
-* result_txt: JSON string with result data (empty string on error)
+* result_txt: JSON string holding the result (its @data@ is the tool's output,
+  its @error@ a failure), or a plain message when the tool was not called
 * duration: execution time in seconds (number, optional)
 * trace_id: trace identifier string (optional)
 
@@ -54,13 +55,14 @@ import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Aeson.Text as AesonText
 import Data.Text (Text)
+import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Text.Lazy as LazyText
 import qualified HsLua as Lua
 import Prod.Tracer (Tracer (..), runTracer)
 
 import System.Agents.Tools.Context (ToolCall (..), ToolExecutionContext, ToolPortal, ToolResult (..))
-import System.Agents.Tools.LuaToolbox.Utils (luaToJsonValue)
+import System.Agents.Tools.LuaToolbox.Utils (argText, luaToJsonValue)
 
 stackIdxToInt :: Lua.StackIndex -> Int
 stackIdxToInt (Lua.StackIndex n) = fromIntegral n
@@ -178,19 +180,16 @@ luaCall tracer config parentCtx portal = do
             pure 1
         else do
             -- Get tool name from first argument
-            toolNameBytes <- Lua.tostring' (Lua.nthTop 2)
-            Lua.pop 1
+            toolName <- argText (Lua.nthBottom 1)
             -- Get payload table from second argument
-            payloadValue <- luaTableToAeson (Lua.nthTop 1)
+            payloadValue <- luaTableToAeson (Lua.nthBottom 2)
             Lua.pop topInt
-
-            let toolName = Text.decodeUtf8 toolNameBytes
 
             -- Check whitelist (empty list = no tools allowed)
             if not (isToolAllowed config toolName)
                 then do
                     liftIO $ runTracer tracer (ToolsBlockedTrace toolName (toolsAllowedTools config))
-                    pushErrorResult "not-allowed" ("Tool '" <> toolName <> "' not in allowed whitelist") Nothing Nothing
+                    pushErrorResult "not-allowed" (notAllowedMessage config toolName) Nothing Nothing
                     pure 1
                 else do
                     -- Execute the tool call through portal with parent context
@@ -199,6 +198,13 @@ luaCall tracer config parentCtx portal = do
                     liftIO $ runTracer tracer (ToolsResultTrace toolName (resultStatus result) (resultData result))
                     pushToolResult result
                     pure 1
+
+-- | Why a tool cannot be called, with the names that can.
+notAllowedMessage :: ToolsConfig -> Text -> Text
+notAllowedMessage config toolName =
+    "Tool '" <> toolName <> "' not in allowed whitelist" <> case toolsAllowedTools config of
+        [] -> " (no tool is allowed)"
+        names -> "; tools you can call: " <> Text.intercalate ", " names
 
 {- | Check if a tool is in the allowed whitelist.
 Empty whitelist means NO tools are allowed (secure default).

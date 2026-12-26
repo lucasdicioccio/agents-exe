@@ -23,6 +23,7 @@ module System.Agents.Tools.LuaToolbox.Modules.Fs (
 ) where
 
 import Control.Exception (IOException, try)
+import Control.Monad (when)
 import Control.Monad.IO.Class (liftIO)
 import qualified Data.ByteString as BS
 import Data.Text (Text)
@@ -37,6 +38,7 @@ import System.Agents.FileSandbox (
     AccessResult (..),
     FileSandbox (..),
  )
+import System.Agents.Tools.LuaToolbox.Utils (argBytes, argText)
 import System.Agents.Tools.ToolFs (FsError, ToolFs (..), fsDirExists, fsErrorText, fsFileExists, fsReadOrThrow, fsValidateAccess, fsValidateRead, fsValidateWrite)
 
 stackIdxToInt :: Lua.StackIndex -> Int
@@ -137,10 +139,9 @@ createSandbox config =
 luaRead :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
 luaRead tracer fs config = do
     -- Get path from top of stack
-    pathBytes <- Lua.tostring' (Lua.nthTop 1)
+    path <- Text.unpack <$> argText (Lua.nthTop 1)
     Lua.pop 1
 
-    let path = Text.unpack $ Text.decodeUtf8 pathBytes
     let sandbox = createSandbox config
 
     -- Validate using unified sandbox
@@ -179,12 +180,10 @@ luaWrite tracer fs config = do
             liftIO $ runTracer tracer (FsWriteTrace "" False (Just "Usage: fs.write(path, content)"))
             pure 2
         else do
-            let pathIdx = topInt - 1
-            pathBytes <- Lua.tostring' (Lua.nthTop (fromIntegral pathIdx))
-            content <- Lua.tostring' (Lua.nthTop 1)
+            path <- Text.unpack <$> argText (Lua.nthBottom 1)
+            content <- argBytes (Lua.nthBottom 2)
             Lua.pop topInt
 
-            let path = Text.unpack $ Text.decodeUtf8 pathBytes
             let sandbox = createSandbox config
 
             -- Validate using unified sandbox
@@ -222,10 +221,9 @@ luaWrite tracer fs config = do
 luaExists :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
 luaExists tracer fs config = do
     -- Get path from top of stack
-    pathBytes <- Lua.tostring' (Lua.nthTop 1)
+    path <- Text.unpack <$> argText (Lua.nthTop 1)
     Lua.pop 1
 
-    let path = Text.unpack $ Text.decodeUtf8 pathBytes
     let sandbox = createSandbox config
 
     -- Validate using unified sandbox
@@ -247,10 +245,9 @@ luaExists tracer fs config = do
 luaList :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
 luaList tracer fs config = do
     -- Get path from top of stack
-    pathBytes <- Lua.tostring' (Lua.nthTop 1)
+    path <- Text.unpack <$> argText (Lua.nthTop 1)
     Lua.pop 1
 
-    let path = Text.unpack $ Text.decodeUtf8 pathBytes
     let sandbox = createSandbox config
 
     -- Validate using unified sandbox
@@ -287,10 +284,9 @@ luaList tracer fs config = do
 luaMkdir :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
 luaMkdir tracer fs config = do
     -- Get path from top of stack
-    pathBytes <- Lua.tostring' (Lua.nthTop 1)
+    path <- Text.unpack <$> argText (Lua.nthTop 1)
     Lua.pop 1
 
-    let path = Text.unpack $ Text.decodeUtf8 pathBytes
     let sandbox = createSandbox config
 
     -- Validate using unified sandbox
@@ -319,10 +315,9 @@ luaMkdir tracer fs config = do
 luaIsDir :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
 luaIsDir tracer fs config = do
     -- Get path from top of stack
-    pathBytes <- Lua.tostring' (Lua.nthTop 1)
+    path <- Text.unpack <$> argText (Lua.nthTop 1)
     Lua.pop 1
 
-    let path = Text.unpack $ Text.decodeUtf8 pathBytes
     let sandbox = createSandbox config
 
     -- Validate using unified sandbox
@@ -342,10 +337,9 @@ luaIsDir tracer fs config = do
 luaIsFile :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
 luaIsFile tracer fs config = do
     -- Get path from top of stack
-    pathBytes <- Lua.tostring' (Lua.nthTop 1)
+    path <- Text.unpack <$> argText (Lua.nthTop 1)
     Lua.pop 1
 
-    let path = Text.unpack $ Text.decodeUtf8 pathBytes
     let sandbox = createSandbox config
 
     -- Validate using unified sandbox
@@ -384,14 +378,10 @@ luaPatch tracer fs config = do
             liftIO $ runTracer tracer (FsPatchTrace "" "" "" False 0 (Just "Usage: fs.patch(path, search, replace)"))
             pure 3
         else do
-            pathBytes <- Lua.tostring' (Lua.nthTop 3)
-            searchBytes <- Lua.tostring' (Lua.nthTop 2)
-            replaceBytes <- Lua.tostring' (Lua.nthTop 1)
-            Lua.pop 3
-
-            let path = Text.unpack $ Text.decodeUtf8 pathBytes
-            let search = Text.decodeUtf8 searchBytes
-            let replace = Text.decodeUtf8 replaceBytes
+            path <- Text.unpack <$> argText (Lua.nthBottom 1)
+            search <- argText (Lua.nthBottom 2)
+            replace <- argText (Lua.nthBottom 3)
+            Lua.pop topInt
 
             let sandbox = createSandbox config
             accessResult <- liftIO $ fsValidateWrite fs sandbox path
@@ -405,7 +395,11 @@ luaPatch tracer fs config = do
                     pure 3
                 AccessGranted -> do
                     result <- liftIO $ try $ do
-                        content <- Text.decodeUtf8 <$> fsReadOrThrow fs path
+                        when (Text.null search) $
+                            ioError (userError "the text to search for must not be empty")
+                        content <-
+                            fsReadOrThrow fs path
+                                >>= either (const (ioError (userError ("not a UTF-8 text file: " <> path)))) pure . Text.decodeUtf8'
                         let newContent = Text.replace search replace content
                         let count = Text.count search content
                         if count > 0
