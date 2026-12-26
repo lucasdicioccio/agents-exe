@@ -6,6 +6,8 @@
 
 # agents-exe
 
+agents-exe's development is sponsored by [Koli SAS](https://www.getkoli.co/ ) and [Buckette](https://www.buckette.co/ ) (see [Sponsors](/sponsors.html )).
+
 A handy LLM-agent tool, with a variety of calling and configuration modes so that the LLM adapts to your workflow rather than the opposite. An agent is a JSON file: an LLM endpoint and model, a system prompt, a directory of command-line tools, MCP servers, and helper agents it can prompt in turn. The same agent runs as a one-shot command, in a terminal UI, as an MCP server, or behind an HTTP server that keeps sessions across restarts.
 
 Two things set it apart. Its **architecture**: agents, tools and sessions are all data, and one session runner serves every interface. And **`serve`**, which builds each session's agent from the operator's file plus what the session's creator brings (parameter values, template values, tools the creator runs itself), and can run each session in a container of its own.
