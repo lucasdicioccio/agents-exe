@@ -814,10 +814,13 @@ A summary that fails or comes back empty cancels the compaction: the run goes
 on in the frame it had, a `compaction.skipped` event says why, and the
 threshold is tried again once the session has grown by a tenth.
 
-The measure is `sessionTotalBytes`: the bytes each turn recorded (system
-prompt, tools, query, tool results, answer). It grows faster than the
-context itself, since every user turn counts the system prompt and the tools
-again, so set the threshold with that in mind.
+The measure is `sessionTotalBytes`, an estimate of what the next request
+holds: the system prompt and the tool catalogue, once, plus every message,
+tool result and answer of the session. Messages count whether they were posted
+over HTTP, sent as mail or typed in the TUI, by the UTF-8 bytes of their text;
+their attachments do not count. The system prompt and plain-text tool results
+are counted at four bytes per character, so with ASCII text they weigh more
+than they do in the request.
 
 ### One tool result's size: `toolResultMaxBytes`
 

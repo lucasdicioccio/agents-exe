@@ -36,7 +36,7 @@ import System.Agents.Session.Async.Engine (
 import qualified System.Agents.Session.Async.Engine as Engine
 import System.Agents.Session.Base
 import System.Agents.Session.Compat (parseToolCallFromLlmToolCall)
-import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), PresentedFile (..), presentedImageForModel, presentedModelText)
+import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), presentedImageForModel, presentedModelText)
 import qualified System.Agents.Tools.Bindings as Bindings
 import System.Agents.Tools.Cache (CachedResult (..), ToolCache (..))
 import qualified System.Agents.Tools.Cache as Cache
@@ -1858,27 +1858,9 @@ calculateLlmTurnByteUsage llmRsp llmTools =
         mTokenUsage = llmRsp.responseTokenUsage
      in calculateStepByteUsage inputBytes outputBytes reasoningBytes toolBytes mTokenUsage
 
--- | Calculate bytes for user query.
-userQueryBytes :: Maybe UserQuery -> Int
-userQueryBytes Nothing = 0
-userQueryBytes (Just (UserQuery txt _)) = Text.length txt * 4
-
 -- | Calculate bytes for a tool call.
 toolCallBytes :: LlmToolCall -> Int
 toolCallBytes (LlmToolCall val) = fromIntegral (LByteString.length (Aeson.encode val))
-
--- | Calculate bytes for a user tool response.
-userToolResponseBytes :: UserToolResponse -> Int
-userToolResponseBytes (TextResponse txt) = Text.length txt * 4 -- UTF-8 max bytes per char
-userToolResponseBytes (JsonResponse val) = fromIntegral $ LByteString.length $ Aeson.encode val
-userToolResponseBytes (MediaResponse media) = Text.length media.mediaBase64Data -- Already base64 = ASCII
-userToolResponseBytes (MixedResponse parts) = sum (map contentPartBytes parts)
-
--- | Calculate bytes for a content part.
-contentPartBytes :: ContentPart -> Int
-contentPartBytes (TextPart txt) = Text.length txt * 4
-contentPartBytes (MediaPart media) = Text.length media.mediaBase64Data
-contentPartBytes (PresentedPart p) = Text.length p.presentedMedia.mediaBase64Data
 
 -- | Check whether any tracked call is in the 'Ready' state.
 hasReady :: [TrackedToolCall] -> Bool

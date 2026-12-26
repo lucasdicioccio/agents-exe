@@ -12,7 +12,7 @@ module TailCallTests (tests) where
 import Control.Concurrent.Async (async, cancel, wait)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar)
 import Control.Concurrent.STM (atomically, writeTVar)
-import Control.Monad (forever)
+import Control.Monad (forM_, forever, void)
 import qualified Data.Aeson as Aeson
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import qualified Data.Map.Strict as Map
@@ -61,6 +61,7 @@ tests =
             , testCase "the archive id is stable, and differs per request and per session" archiveIdTest
             , testCase "the compaction threshold, and the floor a failure leaves" thresholdTest
             , testCase "the session's bytes count the prompt and tool catalogue once, not once per tool round" sessionBytesTest
+            , testCase "the session's bytes count a posted message, once, whether or not its turn recorded them" postedBytesTest
             , testCase "ContinueAs control mail and continuedFrom round-trip as JSON" jsonTest
             , testCase "a lost tail call's result becomes an error" tailCallLostTest
             , testCase "the last unanswered user message is found, and rendered in the summary request" unansweredTest
@@ -77,6 +78,7 @@ tests =
             , testCase "compaction by the model's compact capability" compactByModelTest
             , testCase "compaction by the threshold, summarised by the agent itself, keeps the last user message" compactByThresholdTest
             , testCase "compaction by the threshold, summarised by a helper" compactByHelperTest
+            , testCase "posted messages reach the threshold by their own size, with short answers" compactByPostedMessagesTest
             , testCase "a failing summariser leaves the run untouched" compactFailureTest
             , testCase "compaction and continue-with-agent on a client's request" continueByClientTest
             ]
@@ -195,6 +197,33 @@ sessionBytesTest = do
         latest = UserTurn (UserTurnContent smaller [] Nothing [] []) (Just (calculateUserTurnByteUsage smaller [] Nothing []))
         grown = (after 1000 3){turns = latest : (after 1000 3).turns}
     sessionTotalBytes grown @?= sessionTotalBytes (after 1000 3) - overhead + promptAndToolsBytes smaller []
+
+{- | Feature c6a4e262: a message posted to a session makes a user turn with no
+byte record, and mail folded into a pending turn leaves that turn's record as
+it was. Both are in the next request, so both are counted, once.
+-}
+postedBytesTest :: Assertion
+postedBytesTest = do
+    let sPrompt = SystemPrompt "You help."
+        sTools = [SystemTool (V0 (Aeson.object ["name" Aeson..= ("tool" :: Text)]))]
+        overhead = promptAndToolsBytes sPrompt sTools
+        query txt = Just (UserQuery txt [])
+        content txt = UserTurnContent sPrompt sTools (query txt) [] []
+        recordOf txt = Just (calculateUserTurnByteUsage sPrompt sTools (query txt) [])
+        posted txt = UserTurn (content txt) Nothing
+        recorded txt = UserTurn (content txt) (recordOf txt)
+        llmResp = LlmResponse (Just "ok") Nothing Aeson.Null Nothing
+        llmTurn = LlmTurn (LlmTurnContent llmResp []) (Just (calculateLlmTurnByteUsage llmResp []))
+        ok = 4 -- "ok" with its quotes, as an answer is counted
+        total turns = sessionTotalBytes (Session turns (sidN 1) Nothing (TurnId UUID.nil) (Just 2) Nothing 0 Nothing)
+        long = Text.replicate 5000 "m"
+    total [posted long] @?= overhead + 5000
+    total [posted long, llmTurn, posted long] @?= overhead + 5000 + ok + 5000
+    total [recorded long, llmTurn, recorded long] @?= total [posted long, llmTurn, posted long]
+    -- The bytes sent, not the characters.
+    total [posted (Text.replicate 1000 "\233")] @?= overhead + 2000
+    -- A turn recorded before a message was folded into it.
+    total [UserTurn (content ("first\n\n" <> long)) (recordOf "first")] @?= overhead + 5007
 
 jsonTest :: Assertion
 jsonTest = do
@@ -675,6 +704,40 @@ compactByThresholdTest = do
         [archive] <- archivesOf runner sid
         (archiveSess, _) <- loaded runner archive.smSessionId
         length archiveSess.turns @?= 3
+
+{- | Feature c6a4e262: 4000-byte messages with short answers against a 20000
+byte trigger. The fifth message brings the request over it, not an earlier one
+(a message counted twice would) nor none at all (messages not counted).
+-}
+compactByPostedMessagesTest :: Assertion
+compactByPostedMessagesTest = do
+    lead <- testNode "{\"slug\": \"lead\", \"compaction\": {\"trigger\": {\"contextBytes\": 20000}}}"
+    summaries <- newIORef (0 :: Int)
+    host <- testHost [lead] $ \_ completion ->
+        if isSummaryRequest completion
+            then modifyIORef' summaries (+ 1) >> answer "SUM"
+            else answer "ok"
+    let long n = Text.take 4000 ("message " <> Text.pack (show (n :: Int)) <> " " <> Text.replicate 4000 "m")
+    withSessionRunner host $ \runner -> do
+        meta <- expectRight =<< createSession runner "lead" (message (long 1)) (Just UntilBlocked)
+        let sid = meta.smSessionId
+            answered n = waitUntil $ idleWith runner sid ((== n) . length . answers)
+            post n = void . expectRight =<< postMessage runner sid (message (long n)) (Just UntilBlocked) mempty
+        answered 1
+        forM_ [2 .. 4] $ \n -> post n >> answered n
+        (before, _) <- loaded runner sid
+        readIORef summaries >>= (@?= 0)
+        before.continuedFrom @?= Nothing
+        post 5
+        waitUntil $ idleWith runner sid (isJust . (.continuedFrom))
+        readIORef summaries >>= (@?= 1)
+        (after, _) <- loaded runner sid
+        [first] <- pure (userTexts after)
+        assertBool "the last message is kept" (long 5 `Text.isSuffixOf` first)
+        -- The new frame is small again: the next message does not compact.
+        post 6
+        answered 2
+        readIORef summaries >>= (@?= 1)
 
 compactByHelperTest :: Assertion
 compactByHelperTest = do
