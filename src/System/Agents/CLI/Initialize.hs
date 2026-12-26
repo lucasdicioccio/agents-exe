@@ -8,6 +8,7 @@ directory structure for a new agent project.
 -}
 module System.Agents.CLI.Initialize (
     handleInitialize,
+    missingAgentFileMessage,
 ) where
 
 import Control.Exception (catch)
@@ -15,6 +16,19 @@ import Control.Monad (forM_)
 
 import System.Agents.Base (Agent (..))
 import qualified System.Agents.CLI.InitProject as InitProject
+
+{- | What @init@ says when it refuses: neither @--agent-file@ nor an
+@agents-exe.cfg.json@ names an agent file to write.
+-}
+missingAgentFileMessage :: String
+missingAgentFileMessage =
+    unlines
+        [ "init: no agent file to write, name one with --agent-file. For example:"
+        , ""
+        , "  agents-exe init --agent-file agent.json"
+        , ""
+        , "Nothing was written."
+        ]
 
 -- | Handle the initialize command: create agent configuration files
 handleInitialize ::

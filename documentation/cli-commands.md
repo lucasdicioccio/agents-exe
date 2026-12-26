@@ -1062,6 +1062,11 @@ agents-exe init [--agent-file FILE]
 agents-exe init --agent-file ./my-agent.json
 ```
 
+**When it refuses:** without `--agent-file`, `init` writes the first agent file
+that `agents-exe.cfg.json` names (one that exists is left as it is). When there
+is no `agents-exe.cfg.json`, or it names no agent, `init` prints the command to
+run on stderr, writes nothing and exits 1.
+
 ### new
 
 Create scaffolding for new agents or tools.
