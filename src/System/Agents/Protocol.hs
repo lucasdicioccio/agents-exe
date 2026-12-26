@@ -51,6 +51,7 @@ module System.Agents.Protocol (
     AgentDescriptor (..),
     ToolDescriptor (..),
     AgentParameter (..),
+    LlmKeyRequest (..),
 
     -- * Commands and replies (Phase 3a)
     Command (..),
@@ -536,8 +537,8 @@ runnerErrorMessage = \case
     Conflict _ -> "the session was modified by another writer; retry"
     UnknownParams names -> "unknown parameter(s): " <> Text.intercalate ", " names
     ForbiddenParams names -> "process-scope or pinned parameter(s) cannot be set here: " <> Text.intercalate ", " names
-    InvalidParams names -> "secret parameter(s) must be given as strings: " <> Text.intercalate ", " names
-    MissingRequiredParams names -> "required parameter(s) not bound: " <> Text.intercalate ", " names
+    InvalidParams names -> "secret parameter(s) must be given as strings (an LLM key: 8 to 4096 visible ASCII characters, no quotes): " <> Text.intercalate ", " names
+    MissingRequiredParams names -> "required parameter(s) not bound: " <> Text.intercalate ", " names <> " (a secret one is kept in the server's memory only: after a restart, a long idle time or a fork, send it again in \"params\")"
     TemplateParamsRequired names -> "the agent's template needs a value for: " <> Text.intercalate ", " names <> " (template_params)"
     UnknownTemplateParams names -> "the agent's template does not ask for: " <> Text.intercalate ", " names
     TemplateFailed why -> "the agent's template did not load with these values: " <> why
@@ -882,6 +883,8 @@ data AgentDescriptor = AgentDescriptor
     (@template_params@ on @POST \/v1\/sessions@). Empty for any other agent.
     Such an agent lists no tools or helpers: it is only loaded per session.
     -}
+    , adLlmKey :: Maybe LlmKeyRequest
+    -- ^ The LLM key a person has to type for a session, when the agent asks for one.
     }
     deriving (Show, Eq)
 
@@ -901,6 +904,7 @@ instance Aeson.ToJSON AgentDescriptor where
                 <> ["updated_by" .= t | Just t <- [a.adUpdatedBy]]
                 <> ["config" .= c | Just c <- [a.adConfig]]
                 <> ["template_parameters" .= a.adTemplateParams | not (null a.adTemplateParams)]
+                <> ["llm_key" .= k | Just k <- [a.adLlmKey]]
 
 instance Aeson.FromJSON AgentDescriptor where
     parseJSON = Aeson.withObject "AgentDescriptor" $ \o ->
@@ -917,6 +921,22 @@ instance Aeson.FromJSON AgentDescriptor where
             <*> o .:? "updated_by"
             <*> o .:? "config"
             <*> (fromMaybe [] <$> o .:? "template_parameters")
+            <*> o .:? "llm_key"
+
+{- | What an agent with an @apiKeyParam@ asks for: the parameter to send the
+key as, in @params@, and the endpoint it is used with. Never the key.
+-}
+data LlmKeyRequest = LlmKeyRequest
+    { lkParam :: ParamName
+    , lkEndpoint :: Text
+    }
+    deriving (Show, Eq)
+
+instance Aeson.ToJSON LlmKeyRequest where
+    toJSON k = Aeson.object ["param" .= k.lkParam, "endpoint" .= k.lkEndpoint]
+
+instance Aeson.FromJSON LlmKeyRequest where
+    parseJSON = Aeson.withObject "LlmKeyRequest" $ \o -> LlmKeyRequest <$> o .: "param" <*> o .: "endpoint"
 
 -------------------------------------------------------------------------------
 -- Commands and replies (Phase 3a)

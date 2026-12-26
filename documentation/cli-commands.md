@@ -72,6 +72,12 @@ that the API keys file does not hold:
 (`run`, `tui`, `serve`, `mcp-server`, `session`, `tool-call`) refuses a missing
 key the same way.
 
+An agent with an `apiKeyParam` asks the person for the key instead, on `serve`
+only ([agents-server.md](agents-server.md#a-key-each-person-types)). It does not
+load when the parameter is not a required `secret` one of scope `session`
+without a default, when `apiKeyId` is not `""`, or when anything else in the
+agent reads the parameter.
+
 **Example:**
 ```bash
 # Check default agents

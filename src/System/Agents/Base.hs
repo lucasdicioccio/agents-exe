@@ -2509,6 +2509,13 @@ data Agent
     'defaultToolResultMaxBytes'. @0@: no cap. See
     'effectiveToolResultMaxBytes'.
     -}
+    , apiKeyParam :: Maybe Text
+    {- ^ The LLM key is the one the person starting the session types: the
+    name of a declared parameter (@secret@, @session@ scope, no default),
+    instead of a key of the API keys file ('apiKeyId' is then @""@). Kept in
+    the server's memory only and read by nothing but the call to the model
+    ("System.Agents.TypedKey"). Works on @agents-server@ / @serve@ only.
+    -}
     }
     deriving (Show, Eq, Generic)
 

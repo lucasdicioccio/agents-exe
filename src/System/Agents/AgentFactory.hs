@@ -1,6 +1,7 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 {- | The single place where a loaded agent node becomes a runnable 'Agent'.
 
@@ -45,14 +46,18 @@ module System.Agents.AgentFactory (
 ) where
 
 import Control.Concurrent.STM (readTVarIO)
+import Control.Exception (SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
 import qualified Data.Aeson as Aeson
+import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.UUID as UUID
 import qualified Data.Map.Strict as Map
 import qualified Data.Maybe as Maybe
+import Data.Foldable (for_)
 import Data.Set (Set)
 import qualified Data.Set as Set
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
+import qualified Network.HTTP.Client as NetHttpClient
 import Prod.Tracer (Tracer, contramap)
 
 import System.Agents.AgentTree (OSAgentNode (..))
@@ -83,6 +88,7 @@ import System.Agents.Tools.ExecuteToolCall (executeLlmToolCall)
 import System.Agents.Tools.Isolated (ToolIsolation, isolatePortal, isolateToolCalls)
 import System.Agents.Tools.Params.Types (ParamValue (..), Params)
 import System.Agents.Tools.ScriptProcess (ProcessBackground (..))
+import System.Agents.TypedKey (KeySlot (..), TypedKeySource (..), agentKeySlot, redactCutKey, redactKey, redactKeyBytes, redactKeyValue, redactingDeltas, typedKeyMissingMessage, typedKeyRefusedMessage)
 
 -------------------------------------------------------------------------------
 -- Traces
@@ -150,6 +156,11 @@ data AgentDeps = AgentDeps
     {- ^ The owner of the session these agents run for (@agents-server@): its
     @--owner-budget@ bucket and class (@todos/buckette-integration.md@ §2.3).
     -}
+    , adTypedKey :: Maybe TypedKeySource
+    {- ^ Where an agent with an @apiKeyParam@ finds the key a person typed
+    for its session (@agents-server@). 'Nothing', everywhere else, fails its
+    calls to the model: such an agent never falls back on another key.
+    -}
     }
 
 -- | Dependencies that store nothing.
@@ -166,6 +177,7 @@ defaultAgentDeps keys =
         , adLiveParams = pure mempty
         , adSessionTools = []
         , adBudgetOwner = Nothing
+        , adTypedKey = Nothing
         }
 
 -- | Dependencies that store sessions as files, as the CLI and TUI do.
@@ -215,7 +227,9 @@ buildAgent tracer deps role convId node = do
     exposeBindings <- readTVarIO node.osNodeExposeBindings
     completeF <- case deps.adCompletion of
         Just mkCompletion -> pure (mkCompletion node)
-        Nothing -> openAICompletion tracer deps.adApiKeys deps.adOnTextDelta agentCfg
+        Nothing -> case agentKeySlot agentCfg of
+            Just slot -> typedKeyCompletion tracer deps.adTypedKey slot deps.adOnTextDelta agentCfg
+            Nothing -> openAICompletion tracer deps.adApiKeys deps.adOnTextDelta agentCfg
     budgetedF <- withAgentBudget deps.adBudgetOwner agentCfg resolvedParams convId completeF
     toolBudget <- agentToolBudget deps.adBudgetOwner agentCfg resolvedParams
     let (callStack, parent) = case role of
@@ -413,13 +427,69 @@ openAICompletion tracer keys onTextDelta agentCfg = case lookupApiKey keys (Base
   where
     completionWith token = do
         httpRuntime <- HttpClient.newRuntime token
-        pure $ mkOpenAICompletion
-            OpenAICompletionConfig
-                { cfgTracer = contramap OpenAITrace tracer
-                , cfgRuntime = httpRuntime
-                , cfgBaseUrl = OpenAI.ApiBaseUrl $ Base.modelUrl agentCfg
-                , cfgModelName = Base.modelName agentCfg
-                , cfgModelFlavor = Maybe.fromMaybe OpenAI.OpenAIv1 $ OpenAI.parseFlavor $ Base.flavor agentCfg
-                , cfgOnTextDelta = onTextDelta
-                , cfgToolResultMaxBytes = Base.effectiveToolResultMaxBytes agentCfg
-                }
+        pure $ mkOpenAICompletion (completionConfig (contramap OpenAITrace tracer) httpRuntime onTextDelta agentCfg)
+
+completionConfig :: Tracer IO OpenAI.Trace -> HttpClient.Runtime -> Maybe (Text.Text -> IO ()) -> Base.Agent -> OpenAICompletionConfig
+completionConfig tracer runtime onTextDelta agentCfg =
+    OpenAICompletionConfig
+        { cfgTracer = tracer
+        , cfgRuntime = runtime
+        , cfgBaseUrl = OpenAI.ApiBaseUrl $ Base.modelUrl agentCfg
+        , cfgModelName = Base.modelName agentCfg
+        , cfgModelFlavor = Maybe.fromMaybe OpenAI.OpenAIv1 $ OpenAI.parseFlavor $ Base.flavor agentCfg
+        , cfgOnTextDelta = onTextDelta
+        , cfgToolResultMaxBytes = Base.effectiveToolResultMaxBytes agentCfg
+        }
+
+{- | 'openAICompletion' for an agent with an @apiKeyParam@: the key is looked
+up at each call, and the call fails, without a request, when there is none.
+
+Nothing that comes back may carry the key: a server can echo it (providers
+quote a wrong key in their error message), and an answer is stored, sent to
+browsers and read back by the model. So it is blanked in the answer, its
+streamed pieces, the traces and the error. A refusal (401, 403) is reported
+without the server's words, which may quote a part of the key.
+-}
+typedKeyCompletion :: Tracer IO Trace -> Maybe TypedKeySource -> KeySlot -> Maybe (Text.Text -> IO ()) -> Base.Agent -> IO Completion
+typedKeyCompletion tracer mSource slot onTextDelta agentCfg = do
+    runtimeFor <- HttpClient.newRuntimeForTokens
+    pure $ \completion ->
+        maybe (pure Nothing) (.tksLookup) mSource >>= \case
+            Nothing -> failWith $ typedKeyMissingMessage (Base.slug agentCfg) slot.ksParam
+            Just key -> do
+                deltas <- traverse (redactingDeltas key) onTextDelta
+                let runtime = runtimeFor (HttpClient.BearerToken (Text.decodeUtf8 (OpenAI.revealApiKey key)))
+                    config = completionConfig (contramap (OpenAITrace . withoutKey key) tracer) runtime (fst <$> deltas) agentCfg
+                try (mkOpenAICompletion config completion) >>= \case
+                    Right (rsp, calls) -> do
+                        for_ deltas snd
+                        pure (cleanResponse key rsp, [LlmToolCall (redactKeyValue key v) | LlmToolCall v <- calls])
+                    Left (e :: SomeException)
+                        | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
+                        | "HTTP error: 401" `Text.isInfixOf` shown -> do
+                            for_ mSource $ \source -> source.tksRefused key
+                            failWith $ typedKeyRefusedMessage slot.ksParam 401
+                        | "HTTP error: 403" `Text.isInfixOf` shown -> failWith $ typedKeyRefusedMessage slot.ksParam 403
+                        | otherwise -> failWith (redactCutKey key shown)
+                      where
+                        shown = Text.pack (displayException e)
+  where
+    failWith :: Text.Text -> IO a
+    failWith = ioError . userError . Text.unpack
+
+    cleanResponse key rsp =
+        rsp
+            { responseText = redactKey key <$> rsp.responseText
+            , responseThinking = redactKey key <$> rsp.responseThinking
+            , rawResponse = redactKeyValue key rsp.rawResponse
+            }
+
+    withoutKey key = \case
+        OpenAI.CallChatCompletion payload bytes estimated -> OpenAI.CallChatCompletion (redactKeyValue key payload) bytes estimated
+        OpenAI.GotChatCompletion body bytes usage -> OpenAI.GotChatCompletion (redactKeyValue key body) bytes usage
+        OpenAI.HttpClientTrace (HttpClient.RunRequest req rsp) ->
+            OpenAI.HttpClientTrace $
+                HttpClient.RunRequest
+                    req{NetHttpClient.requestHeaders = [h | h <- NetHttpClient.requestHeaders req, fst h /= "Authorization"]}
+                    (LByteString.fromStrict . redactKeyBytes key . LByteString.toStrict <$> rsp)
+        t@OpenAI.OverloadedBackoff{} -> t
