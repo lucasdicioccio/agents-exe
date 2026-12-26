@@ -24,6 +24,10 @@
 void hslua_registerhsfunmetatable(lua_State *L);
 int hslua_callhsfun(lua_State *L);
 
+/* From lua_timelimit.c. */
+int agents_timelimit_stopped(lua_State *L);
+int agents_timelimit_error(lua_State *L);
+
 typedef struct {
   lua_Alloc orig;
   void *orig_ud;
@@ -71,18 +75,26 @@ static agents_memlimit *agents_memlimit_get(lua_State *L)
 /*
 ** Replacement for the `__call` metamethod of Haskell function wrappers:
 ** runs the Haskell function with the hard limit suspended, then checks the
-** limit on the way back.
+** limit on the way back. Also where a script past its time limit stops.
 */
 static int agents_memlimit_callhsfun(lua_State *L)
 {
   agents_memlimit *m = agents_memlimit_get(L);
-  if (m == NULL) {
-    return hslua_callhsfun(L);
-  }
 
-  m->hs_depth++;
+  /* A stopped script (lua_timelimit.c) does not get to start a call, nor to
+   * go on after one. */
+  if (agents_timelimit_stopped(L)) {
+    return agents_timelimit_error(L);
+  }
+  if (m != NULL) m->hs_depth++;
   int nres = hslua_callhsfun(L);
-  m->hs_depth--;
+  if (m != NULL) m->hs_depth--;
+  if (agents_timelimit_stopped(L)) {
+    return agents_timelimit_error(L);
+  }
+  if (m == NULL) {
+    return nres;
+  }
 
   if (m->enforce && m->hs_depth == 0 && m->used > m->limit) {
     lua_gc(L, LUA_GCCOLLECT, 0);
@@ -92,6 +104,21 @@ static int agents_memlimit_callhsfun(lua_State *L)
     }
   }
   return nres;
+}
+
+/* Routes the calls of Haskell functions through the wrapper above. */
+void agents_wrap_hsfunctions(lua_State *L)
+{
+  if (luaL_getmetatable(L, HSLUA_HSFUN_NAME) != LUA_TTABLE) {
+    /* Not a state made by hslua's newstate: create the metatable. The
+     * registration only balances the stack when it creates the table. */
+    lua_pop(L, 1);
+    hslua_registerhsfunmetatable(L);
+    luaL_getmetatable(L, HSLUA_HSFUN_NAME);
+  }
+  lua_pushcfunction(L, &agents_memlimit_callhsfun);
+  lua_setfield(L, -2, "__call");
+  lua_pop(L, 1);
 }
 
 /*
@@ -111,17 +138,7 @@ int agents_memlimit_install(lua_State *L, size_t limit_bytes)
     return 0;
   }
 
-  /* Route Haskell function calls through the depth-tracking wrapper. */
-  if (luaL_getmetatable(L, HSLUA_HSFUN_NAME) != LUA_TTABLE) {
-    /* Not a state made by hslua's newstate: create the metatable. The
-     * registration only balances the stack when it creates the table. */
-    lua_pop(L, 1);
-    hslua_registerhsfunmetatable(L);
-    luaL_getmetatable(L, HSLUA_HSFUN_NAME);
-  }
-  lua_pushcfunction(L, &agents_memlimit_callhsfun);
-  lua_setfield(L, -2, "__call");
-  lua_pop(L, 1);
+  agents_wrap_hsfunctions(L);
 
   m->orig = lua_getallocf(L, &m->orig_ud);
   m->limit = limit_bytes;

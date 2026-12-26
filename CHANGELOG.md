@@ -24,6 +24,18 @@
 
 ### New Features
 
+#### Lua toolbox: a script is stopped at its time limit, whatever it does
+- **Fixed:** `while true do end` never ended: in `agents-server` it held its session and a core for good. `time.sleep`, `http`, `fs` and `tools.call` gave the timeout error only once they returned. A script is now stopped at `MaxExecutionTimeSeconds`, in `pcall`, `xpcall`, coroutines and long pattern searches too, and a tool it called is cancelled. The error comes at most 2 seconds after the limit
+- Cancelling a Lua tool call stops the script; it used to run on to its end
+- Stopping a script tool called from a Lua script, or by `agents-exe tool-call`, also ends the processes it started, as for a tool the model calls: it runs in its own process group
+- `timeout`, the tool's optional parameter, lowers the limit for one call; it did nothing. It cannot raise the limit
+- **Fixed:** an exception in a module function is an error in the script, which `pcall` can catch. One the function did not expect ended the whole process. Returning or encoding a table that contains itself is an error too
+- **Breaking:** scripts no longer have `io.read`, `io.lines`, `io.input`, `io.output`, `io.stdin`, `package.loadlib`, `package.searchpath`, `package.searchers`' loaders, `debug` but for `traceback` and `getinfo`, and `__gc` metamethods. They could block or run past the limit, and several reached files outside the `FileSandbox`; use the `fs` module
+- The error reads `Lua script exceeded the time limit of N s` (was `TimeoutError N`)
+- A loop of plain Lua instructions runs about twice slower
+- See documentation/tools.md (Time limit)
+- Library: `LuaToolbox.executeScriptWithin` takes a limit for the call; `LuaToolbox.Stop`; `registerStandardModules` and the `register*Module` functions that wait take a `Stop`; `applyTimeout` is gone
+
 #### Lua toolbox: functions with several arguments read the right ones, and a tool description that matches
 - **Fixed:** the Lua module functions that take several arguments read the wrong ones. `fs.write(path, content)` wrote a file named after the content, `fs.patch` searched for the wrong text, `text.split`, `text.find`, `text.gsub`, `text.startswith`, `text.endswith` and `text.sub` gave wrong results, `http.post(url, body)` sent the URL as the body, `http.request` always answered `Invalid URL`
 - **Fixed:** `http.get(url, {headers = ...})` ended the whole process, `agents-server` included. So did a `text` function given bytes that are not UTF-8. Headers now reach the server, and such bytes become U+FFFD

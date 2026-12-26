@@ -8,6 +8,7 @@ module System.Agents.Tools.LuaToolbox.Modules.Time (
 ) where
 
 import Control.Concurrent (threadDelay)
+import Control.Exception (evaluate)
 import Control.Monad.IO.Class (liftIO)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -17,7 +18,8 @@ import Data.Time.Clock.POSIX (posixSecondsToUTCTime, utcTimeToPOSIXSeconds)
 import qualified HsLua as Lua
 import Prod.Tracer (Tracer (..), runTracer)
 
-import System.Agents.Tools.LuaToolbox.Utils (argText)
+import System.Agents.Tools.LuaToolbox.Stop (Stop, bounded)
+import System.Agents.Tools.LuaToolbox.Utils (argText, pushModuleFunction)
 
 stackIdxToInt :: Lua.StackIndex -> Int
 stackIdxToInt (Lua.StackIndex n) = fromIntegral n
@@ -42,24 +44,24 @@ data TimeTrace
     deriving (Show, Eq)
 
 -- | Register the time module in the Lua state.
-registerTimeModule :: Tracer IO TimeTrace -> Lua.State -> IO ()
-registerTimeModule tracer lstate = Lua.runWith lstate $ do
+registerTimeModule :: Tracer IO TimeTrace -> Stop -> Lua.State -> IO ()
+registerTimeModule tracer stop lstate = Lua.runWith lstate $ do
     Lua.newtable
 
     Lua.pushName "now"
-    Lua.pushHaskellFunction (luaNow tracer)
+    pushModuleFunction (luaNow tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "sleep"
-    Lua.pushHaskellFunction (luaSleep tracer)
+    pushModuleFunction (luaSleep tracer stop)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "format"
-    Lua.pushHaskellFunction (luaFormat tracer)
+    pushModuleFunction (luaFormat tracer stop)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "diff"
-    Lua.pushHaskellFunction (luaDiff tracer)
+    pushModuleFunction (luaDiff tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.setglobal (Lua.Name "time")
@@ -73,9 +75,9 @@ luaNow tracer = do
     Lua.pushnumber (realToFrac seconds)
     pure 1
 
--- | Sleep for specified seconds.
-luaSleep :: Tracer IO TimeTrace -> Lua.LuaE Lua.Exception Lua.NumResults
-luaSleep tracer = do
+-- | Sleep for specified seconds, at most until the script is stopped.
+luaSleep :: Tracer IO TimeTrace -> Stop -> Lua.LuaE Lua.Exception Lua.NumResults
+luaSleep tracer stop = do
     mSeconds <- Lua.tonumber (Lua.nthTop 1)
     Lua.pop 1
     case mSeconds of
@@ -86,13 +88,21 @@ luaSleep tracer = do
         Just seconds -> do
             let secondsDouble = realToFrac seconds :: Double
             liftIO $ runTracer tracer (TimeSleepTrace secondsDouble)
-            liftIO $ threadDelay (round $ secondsDouble * 1000000)
+            liftIO $ bounded stop $ threadDelay (sleepMicros secondsDouble)
             Lua.pushboolean True
             pure 1
 
+{- | Microseconds to sleep. Nothing for a negative number or a NaN; a century
+at most, so that it fits.
+-}
+sleepMicros :: Double -> Int
+sleepMicros seconds
+    | seconds > 0 = round (min 3e9 seconds * 1000000)
+    | otherwise = 0
+
 -- | Format timestamp.
-luaFormat :: Tracer IO TimeTrace -> Lua.LuaE Lua.Exception Lua.NumResults
-luaFormat tracer = do
+luaFormat :: Tracer IO TimeTrace -> Stop -> Lua.LuaE Lua.Exception Lua.NumResults
+luaFormat tracer stop = do
     top <- Lua.gettop
     let topInt = getStackInt top
     if topInt < 2
@@ -115,7 +125,8 @@ luaFormat tracer = do
                     let utcTime = posixSecondsToUTCTime $ realToFrac timestampDouble
                     let fmt = Text.unpack $ fmtText
                     let formatted = formatTime defaultTimeLocale fmt utcTime
-                    let result = Text.pack formatted
+                    -- a format can ask for a field of any width
+                    result <- liftIO $ bounded stop $ evaluate (Text.pack formatted)
                     liftIO $ runTracer tracer (TimeFormatTrace timestampDouble fmtText result)
                     Lua.pushstring (Text.encodeUtf8 result)
                     pure 1

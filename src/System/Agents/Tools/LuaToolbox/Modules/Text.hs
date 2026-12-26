@@ -13,7 +13,7 @@ import qualified Data.Text.Encoding as Text
 import qualified HsLua as Lua
 import Prod.Tracer (Tracer (..), runTracer)
 
-import System.Agents.Tools.LuaToolbox.Utils (argText)
+import System.Agents.Tools.LuaToolbox.Utils (argText, pushModuleFunction)
 
 stackIdxToInt :: Lua.StackIndex -> Int
 stackIdxToInt (Lua.StackIndex n) = fromIntegral n
@@ -55,43 +55,43 @@ registerTextModule tracer lstate = Lua.runWith lstate $ do
     Lua.newtable
 
     Lua.pushName "split"
-    Lua.pushHaskellFunction (luaSplit tracer)
+    pushModuleFunction (luaSplit tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "find"
-    Lua.pushHaskellFunction (luaFind tracer)
+    pushModuleFunction (luaFind tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "gsub"
-    Lua.pushHaskellFunction (luaGsub tracer)
+    pushModuleFunction (luaGsub tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "trim"
-    Lua.pushHaskellFunction (luaTrim tracer)
+    pushModuleFunction (luaTrim tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "startswith"
-    Lua.pushHaskellFunction (luaStartswith tracer)
+    pushModuleFunction (luaStartswith tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "endswith"
-    Lua.pushHaskellFunction (luaEndswith tracer)
+    pushModuleFunction (luaEndswith tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "lower"
-    Lua.pushHaskellFunction (luaLower tracer)
+    pushModuleFunction (luaLower tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "upper"
-    Lua.pushHaskellFunction (luaUpper tracer)
+    pushModuleFunction (luaUpper tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "len"
-    Lua.pushHaskellFunction (luaLen tracer)
+    pushModuleFunction (luaLen tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "sub"
-    Lua.pushHaskellFunction (luaSub tracer)
+    pushModuleFunction (luaSub tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.setglobal (Lua.Name "text")

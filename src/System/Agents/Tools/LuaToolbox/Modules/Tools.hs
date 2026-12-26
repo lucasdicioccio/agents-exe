@@ -62,7 +62,8 @@ import qualified HsLua as Lua
 import Prod.Tracer (Tracer (..), runTracer)
 
 import System.Agents.Tools.Context (ToolCall (..), ToolExecutionContext, ToolPortal, ToolResult (..))
-import System.Agents.Tools.LuaToolbox.Utils (argText, luaToJsonValue)
+import System.Agents.Tools.LuaToolbox.Stop (Stop, bounded)
+import System.Agents.Tools.LuaToolbox.Utils (argText, luaToJsonValue, pushModuleFunction)
 
 stackIdxToInt :: Lua.StackIndex -> Int
 stackIdxToInt (Lua.StackIndex n) = fromIntegral n
@@ -109,21 +110,22 @@ enabling OS integration fields (World, EventQueue) to propagate for TUI visibili
 -}
 registerToolsModule ::
     Tracer IO ToolsTrace ->
+    Stop ->
     Lua.State ->
     ToolsConfig ->
     -- | Parent execution context for OS field propagation
     ToolExecutionContext ->
     ToolPortal ->
     IO ()
-registerToolsModule tracer lstate config parentCtx portal = Lua.runWith lstate $ do
+registerToolsModule tracer stop lstate config parentCtx portal = Lua.runWith lstate $ do
     Lua.newtable
 
     Lua.pushName "call"
-    Lua.pushHaskellFunction (luaCall tracer config parentCtx portal)
+    pushModuleFunction (luaCall tracer stop config parentCtx portal)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "list"
-    Lua.pushHaskellFunction (luaList config)
+    pushModuleFunction (luaList config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.setglobal (Lua.Name "tools")
@@ -161,15 +163,18 @@ Usage: tools.call(toolName, payload) -> result table
 
 The parent context is passed to the portal, enabling OS integration fields
 (World, EventQueue) to propagate to nested tool calls for TUI visibility.
+
+The call is cancelled when the script is stopped, like a call the model made.
 -}
 luaCall ::
     Tracer IO ToolsTrace ->
+    Stop ->
     ToolsConfig ->
     -- | Parent execution context for OS field propagation
     ToolExecutionContext ->
     ToolPortal ->
     Lua.LuaE Lua.Exception Lua.NumResults
-luaCall tracer config parentCtx portal = do
+luaCall tracer stop config parentCtx portal = do
     top <- Lua.gettop
     let topInt = getStackInt top
 
@@ -194,7 +199,7 @@ luaCall tracer config parentCtx portal = do
                 else do
                     -- Execute the tool call through portal with parent context
                     liftIO $ runTracer tracer (ToolsCallTrace toolName payloadValue)
-                    result <- liftIO $ callToolThroughPortal portal parentCtx toolName payloadValue
+                    result <- liftIO $ bounded stop $ callToolThroughPortal portal parentCtx toolName payloadValue
                     liftIO $ runTracer tracer (ToolsResultTrace toolName (resultStatus result) (resultData result))
                     pushToolResult result
                     pure 1
