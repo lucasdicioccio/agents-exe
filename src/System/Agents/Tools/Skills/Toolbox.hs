@@ -45,7 +45,6 @@ module System.Agents.Tools.Skills.Toolbox (
 
 import Control.Exception (try)
 import qualified Data.Aeson as Aeson
-import qualified Data.Aeson.Types as Aeson
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -265,7 +264,7 @@ runScriptTool script _tracer _ctx args = do
                          in return $ BlobToolSuccess () errorOutput Nothing
 
 -------------------------------------------------------------------------------
--- Argument Parsing (reuses translateArguments from ScriptTypes)
+-- Argument Parsing (reuses collectArguments from ScriptTypes)
 -------------------------------------------------------------------------------
 
 flattenArguments :: [(ScriptArg, Maybe Text)] -> [Text]
@@ -297,7 +296,7 @@ flattenInput = Text.unlines . mconcat . fmap flatten1
 -- | Parse arguments from JSON value using script argument metadata.
 parseArgsForScript :: ST.ScriptDescription -> Aeson.Value -> Either String ([Text], Text)
 parseArgsForScript script val = do
-    args <- Aeson.parseEither (ST.translateArguments script.scriptInfo) val
+    args <- ST.collectArguments script.scriptInfo val
     pure (flattenArguments args, flattenInput args)
 
 -------------------------------------------------------------------------------

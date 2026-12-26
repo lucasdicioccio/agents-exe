@@ -28,6 +28,7 @@ module System.Agents.Tools.Bash (
     selectSubcommand,
     InvalidScriptError (..),
     RunScriptError (..),
+    runScriptErrorText,
     parseArgsForValue,
     parseEnvForValue,
     runValue,
@@ -68,7 +69,6 @@ import Data.Time.Clock (NominalDiffTime, UTCTime, diffUTCTime, getCurrentTime)
 import System.IO (Handle, hClose)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
-import qualified Data.Aeson.Types as Aeson
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Either (partitionEithers)
@@ -106,6 +106,7 @@ import System.Agents.Tools.ScriptTypes (
     ScriptEmptyResultBehavior (..),
     ScriptInfo (..),
     argEnvVarName,
+    collectArguments,
     expandScriptCommands,
     scriptProcessOf,
     scriptRuntimeOf,
@@ -507,6 +508,16 @@ data RunScriptError
       ScriptBackendError Text Text RunScriptError
     deriving (Show)
 
+{- | The error as the caller of the tool (a model, a Lua script) reads it.
+Refused arguments read as a sentence; the other errors are shown as they are.
+-}
+runScriptErrorText :: RunScriptError -> Text
+runScriptErrorText err = case err of
+    SerializeArgumentErrors _ _ problem -> "invalid arguments: " <> Text.pack problem
+    ScriptBackendError capability backend inner@(SerializeArgumentErrors _ _ _) ->
+        mconcat [capability, " (backend ", backend, "): ", runScriptErrorText inner]
+    _ -> Text.pack (Prelude.show err)
+
 -- | Flattens arguments associated with textual values into an array suitable to run as executable.
 flattenArguments :: [(ScriptArg, Maybe Text)] -> [Text]
 flattenArguments = mconcat . fmap flatten1
@@ -551,13 +562,13 @@ flattenEnv = mconcat . fmap flatten1
 -- | Tries parsing command line arguments from an opaque JSON object.
 parseArgsForValue :: ScriptDescription -> Aeson.Value -> Either String ([Text], Text)
 parseArgsForValue script val = do
-    args <- Aeson.parseEither (translateArguments script.scriptInfo) val
+    args <- collectArguments script.scriptInfo val
     pure (flattenArguments args, flattenInput args)
 
 -- | Tries parsing environment-mode arguments from an opaque JSON object.
 parseEnvForValue :: ScriptDescription -> Aeson.Value -> Either String [(String, String)]
 parseEnvForValue script val = do
-    args <- Aeson.parseEither (translateArguments script.scriptInfo) val
+    args <- collectArguments script.scriptInfo val
     pure (flattenEnv args)
 
 -------------------------------------------------------------------------------

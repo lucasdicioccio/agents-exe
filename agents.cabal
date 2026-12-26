@@ -633,6 +633,7 @@ test-suite agents-tests
                     , AgentFactoryTests
                     , OwnerIsolationTests
                     , BashSubcommandsTests
+                    , ScriptArgumentTests
                     , BashToolsV2Tests
                     , BashToolsServiceTests
                     , BashToolsRuntimeTests

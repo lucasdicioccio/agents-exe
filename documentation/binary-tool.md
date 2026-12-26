@@ -61,8 +61,8 @@ Each argument in the `args` array has the following fields:
 |-------|------|----------|-------------|
 | `name` | String | Yes | Argument name (used in JSON input) |
 | `description` | String | Yes | Description for the LLM |
-| `type` | String | Yes | Semantic type (e.g., "string", "number") |
-| `backing_type` | String | Yes | Implementation type (e.g., "string") |
+| `type` | String | Yes | Semantic type (e.g., "string", "number"); in the schema the model gets for a skill's script |
+| `backing_type` | String | Yes | Implementation type (e.g., "string"); in the schema the model gets for a bash tool |
 | `arity` | String | Yes | "single" or "optional" |
 | `mode` | String | Yes | How to pass the argument (see below) |
 
@@ -75,7 +75,34 @@ The `mode` field determines how arguments are passed to the script:
 | `positional` | Added as consecutive arguments | `script run value` |
 | `dashdashspace` | Added as `--name value` (two args) | `script run --name value` |
 | `dashdashequal` | Added as `--name=value` (one arg) | `script run --name=value` |
+| `env` | Set as an environment variable: the name in upper case, `-` turned into `_` (bash tools only) | `NAME=value script run` |
 | `stdin` | Concatenated to stdin with blank separators | `echo "value" \| script run` |
+
+### Argument Values
+
+A script receives text. In every mode, for bash tools and for the scripts of
+skills, and whatever `type` and `backing_type` say:
+
+| JSON value in the call | The script gets |
+|------------------------|-----------------|
+| `"a b"`, `"3.0"` | the string as it is: `a b`, `3.0` |
+| `3`, `3.0`, `1e3` | `3`, `3`, `1000` |
+| `1.5`, `0.00001` | `1.5`, `0.00001` |
+| `true`, `false` | `true`, `false` |
+| `null` | nothing, as when the argument is absent |
+| an array or an object | the call is refused, the script does not run |
+
+So an argument may be declared `number`, `integer` or `boolean`; the value is
+not checked against that type, which is the script's job. A number beyond the
+range of a double (exponent past 400) keeps its exponent, such as `1.0e500`. The
+refusal names the argument:
+
+```
+invalid arguments: argument 'weight_kg': expected a string, a number or a boolean (declared type: number), but got an array
+```
+
+To take a list or an object, declare a `string` and say in its description
+that it holds JSON text.
 
 ## Subcommands
 
@@ -578,8 +605,8 @@ name (`read-jina`); relative paths are resolved from the working directory.
   (repeatable) moves the named backend first. A name no backend has is
   ignored, so a stale override never hides a working backend.
 * **Results name their backend.** A text result starts with a
-  `[backend read-curl]` line; an error is a `ScriptBackendError` naming the
-  capability and the backend. A failed call is not retried on the next
+  `[backend read-curl]` line; an error names the capability and the
+  backend. A failed call is not retried on the next
   backend: the model sees the failure. A binary (media) result is left as
   it is.
 

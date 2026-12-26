@@ -30,15 +30,21 @@ module System.Agents.Tools.ScriptTypes (
     ScriptDescription (..),
 
     -- * Argument Translation
+    collectArguments,
     translateArguments,
+    scriptArgumentText,
     argEnvVarName,
 ) where
 
-import Data.Aeson (FromJSON, ToJSON, (.!=), (.:?), (.=))
+import Data.Aeson (FromJSON, ToJSON, (.!=), (.=))
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as Key
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Aeson.Types as Aeson
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.List as List
+import Data.Scientific (Scientific)
+import qualified Data.Scientific as Scientific
 import Data.Text (Text)
 import qualified Data.Text as Text
 import GHC.Generics (Generic)
@@ -508,21 +514,69 @@ expandScriptCommands desc
 -- Argument Translation
 -------------------------------------------------------------------------------
 
-{- | Translates arguments by collecting script arguments with their associated values.
+{- | Pairs each declared argument with its value in a call, as the text the
+script receives ('scriptArgumentText'). An absent or @null@ argument is
+'Nothing'. The error is meant for the caller of the tool: it names the
+argument and what it takes.
 
-This function only uses the 'argName' field of ScriptArg, making it usable
-with any ScriptArg regardless of where it was defined (Bash tools or Skills).
+This function only uses the 'argName' and 'argTypeString' fields of ScriptArg,
+making it usable with any ScriptArg regardless of where it was defined (Bash
+tools or Skills).
 -}
-translateArguments :: ScriptInfo -> Aeson.Value -> Aeson.Parser [(ScriptArg, Maybe Text)]
-translateArguments script = Aeson.withObject "Args" $ \v -> do
-    vals <- traverse (parseArg v) script.scriptArgs
-    pure $ List.zip script.scriptArgs vals
+collectArguments :: ScriptInfo -> Aeson.Value -> Either String [(ScriptArg, Maybe Text)]
+collectArguments script val = case val of
+    Aeson.Object o -> traverse (collect o) script.scriptArgs
+    _ -> Left ("the arguments must be a JSON object, but got " <> jsonKind val)
   where
-    parseArg :: Aeson.Object -> ScriptArg -> Aeson.Parser (Maybe Text)
-    parseArg v arg = v .:? (textToKey $ arg.argName)
+    collect :: Aeson.Object -> ScriptArg -> Either String (ScriptArg, Maybe Text)
+    collect o arg = case KeyMap.lookup (Key.fromText arg.argName) o of
+        Nothing -> Right (arg, Nothing)
+        Just Aeson.Null -> Right (arg, Nothing)
+        Just v -> case scriptArgumentText v of
+            Just txt -> Right (arg, Just txt)
+            Nothing ->
+                Left $
+                    mconcat
+                        [ "argument '"
+                        , Text.unpack arg.argName
+                        , "': expected a string, a number or a boolean (declared type: "
+                        , Text.unpack arg.argTypeString
+                        , "), but got "
+                        , jsonKind v
+                        ]
 
-    textToKey :: Text -> Aeson.Key
-    textToKey = read . Prelude.show
+    jsonKind :: Aeson.Value -> String
+    jsonKind v = case v of
+        Aeson.Object _ -> "an object"
+        Aeson.Array _ -> "an array"
+        Aeson.String _ -> "a string"
+        Aeson.Number _ -> "a number"
+        Aeson.Bool _ -> "a boolean"
+        Aeson.Null -> "null"
+
+-- | 'collectArguments' as an aeson parser.
+translateArguments :: ScriptInfo -> Aeson.Value -> Aeson.Parser [(ScriptArg, Maybe Text)]
+translateArguments script = either fail pure . collectArguments script
+
+{- | The text a script receives for a JSON value: a string as it is, a number
+in plain decimal notation (@3@, also when written @3.0@; @1.5@), a boolean as
+@true@ or @false@. 'Nothing' for what has no such text (arrays, objects, null).
+-}
+scriptArgumentText :: Aeson.Value -> Maybe Text
+scriptArgumentText v = case v of
+    Aeson.String txt -> Just txt
+    Aeson.Bool b -> Just (if b then "true" else "false")
+    Aeson.Number n -> Just (Text.pack (numberText n))
+    _ -> Nothing
+  where
+    -- A short JSON number can stand for gigabytes of digits (1e1000000000):
+    -- beyond the range of a double, the exponent is kept.
+    numberText :: Scientific -> String
+    numberText n
+        | Scientific.coefficient n == 0 = "0"
+        | abs (Scientific.base10Exponent n) > 400 = Scientific.formatScientific Scientific.Exponent Nothing n
+        | Scientific.isInteger n = Scientific.formatScientific Scientific.Fixed (Just 0) n
+        | otherwise = Scientific.formatScientific Scientific.Fixed Nothing n
 
 {- | Environment variable name for an 'Env'-mode argument: the argument name,
 upper-cased, with @-@ turned into @_@.
