@@ -1,0 +1,48 @@
+=base:build-info.json
+{"layout":"documentation"
+,"publicationStatus":"Public"
+,"group":"Start here"
+,"order":20
+}
+
+=base:preamble.json
+{"author": "Lucas DiCioccio"
+,"date": "2026-12-26T12:00:00Z"
+,"title": "Sponsors"
+}
+
+=base:topic.json
+{"topics":["docs"]
+,"keywords":["sponsors", "koli", "buckette"]
+}
+
+=base:social.json
+{"twitter": "lucasdicioccio"
+,"linkedin": "lucasdicioccio"
+,"github": "lucasdicioccio"
+,"mastodon": "https://fosstodon.org/@lucasdicioccio"
+}
+
+=base:summary.cmark
+The companies that sponsor agents-exe.
+
+=base:main-content.cmark
+
+# Sponsors
+
+agents-exe's development is sponsored by:
+
+- [**Koli SAS**](https://www.getkoli.co/)
+- [**Buckette**](https://www.buckette.co/)
+
+=base:main-css.tramaj-json
+{ "format": "css"
+, "contents":
+  [ ""
+  , "@import \"`$ctx.pathPrefix`/css/dev.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/colors.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/article.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/navigation.css\";"
+  , "@import \"`$ctx.pathPrefix`/css/documentation.css\";"
+  ]
+}

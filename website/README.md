@@ -10,7 +10,7 @@ Kitchen-Sink assembles them into a static site.
   pages (`index.cmark`, `getting-started.cmark`, the hubs `docs.cmark`,
   `howtos.cmark`, `reference.cmark` and `log.cmark`, the articles
   `article-*.cmark`, `comparison.cmark`, `agent-harnesses.cmark`,
-  `demo.cmark`, `budget-monitor.cmark`, `about.cmark`, the log article `session-sandboxes-design.cmark`,
+  `demo.cmark`, `budget-monitor.cmark`, `about.cmark`, `sponsors.cmark`, the log article `session-sandboxes-design.cmark`,
   `llms.txt`), the layout pages (`topics`, `hashtags`, `glossary`) and the
   CSS/JS they reference.
 - `scripts/` — `sync-repo-docs.sh` regenerates the mirrored pages
@@ -18,7 +18,9 @@ Kitchen-Sink assembles them into a static site.
   `todos/`, `commands.cmark` from the README's command reference);
   `mirror.py` and `md_tables_to_html.py` are what it runs. Those outputs are
   gitignored: the repository's markdown is the source of truth, the site is
-  a view of it.
+  a view of it. `publish.sh` then runs `add_sponsors_link.py`, which puts the
+  Sponsors link in every produced page's top navigation (the dev server does
+  not show it).
 - `www/` — the dev server's output directory (gitignored). The published
   site is produced into the repository's `docs/`, which GitHub Pages serves
   from `main` (`scripts/publish.sh`).

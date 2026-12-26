@@ -18,6 +18,10 @@
 
 # agents-exe
 
+agents-exe's development is sponsored by
+[Koli SAS](https://www.getkoli.co/) and [Buckette](https://www.buckette.co/)
+(see [Sponsors](/sponsors.html)).
+
 A handy LLM-agent tool, with a variety of calling and configuration modes so
 that the LLM adapts to your workflow rather than the opposite. An agent is a
 JSON file: an LLM endpoint and model, a system prompt, a directory of
