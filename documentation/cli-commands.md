@@ -1052,9 +1052,7 @@ Initialize a new agent configuration.
 agents-exe init [--agent-file FILE]
 ```
 
-Without `--agent-file`, `init` takes the first agent of the configuration (the
-example agents in `~/.config/agents-exe/default`, on a new installation), and an
-agent file that exists is left as it is: name the file to write a new one.
+An agent file that exists is left as it is: name a new file to write a new one.
 
 **Creates:**
 - the agent file - Agent configuration
