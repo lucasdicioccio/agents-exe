@@ -113,7 +113,7 @@ import System.Agents.SessionSandbox.Manager (SandboxManager (..))
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
 import System.Agents.SessionSandbox.RunFile (writeSessionWithSandbox)
 import System.Agents.SessionSandbox.Spec (SandboxMount (..), SandboxSpec (..), StartPolicy (..))
-import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxStore (..))
+import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..))
 import System.Agents.Tools.ScriptRuntime (getToolRuntimeConfig)
 import Control.Monad (void)
 import System.Exit (ExitCode (..), exitFailure, exitWith)
@@ -242,7 +242,7 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
     -- however the run ends; a refusal that stopped it is rethrown after.
     let settleBudget why = getBudgetEnv >>= maybe (pure Nothing) (\env -> Budget.endRun env (budgetSessionKey convId) why)
     result <-
-        ( runRootSession frameEnv agentWithQuery session0 `finally` for_ config.runSandbox (\mgr -> runSandboxAfter mgr sid latest config.extraSavePath)
+        ( maybe id Sandbox.watchDisk config.runSandbox (runRootSession frameEnv agentWithQuery session0) `finally` for_ config.runSandbox (\mgr -> runSandboxAfter mgr sid latest config.extraSavePath)
         )
             `catch` (\(e :: BudgetRefused) -> settleBudget "refused" >> throwIO e)
             `onException` settleBudget "failed"
@@ -304,12 +304,16 @@ stops it), and the records written into the file for the next @run
 instance and snapshots are removed.
 -}
 runSandboxAfter :: SandboxManager -> SessionId -> IORef Session -> Maybe FilePath -> IO ()
-runSandboxAfter mgr sid latest = \case
-    Just path -> do
+runSandboxAfter mgr sid latest mPath = do
+    -- a sandbox stopped meanwhile (--session-sandbox-disk-mb) says why
+    ended <- Sandbox.recordOf mgr sid
+    for_ ended $ \r -> when (r.recState == SbFailed) $ for_ r.recDetail (Text.hPutStrLn stderr)
+    case mPath of
+      Just path -> do
         sess <- readIORef latest
         _ <- Sandbox.stopNow mgr sid (Just (length sess.turns))
         writeSessionWithSandbox mgr.smStore path sess
-    Nothing -> do
+      Nothing -> do
         recs <- mgr.smStore.sstList
         void (Sandbox.deleteSandboxes mgr False (map fst recs))
 

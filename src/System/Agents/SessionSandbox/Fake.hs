@@ -20,6 +20,7 @@ module System.Agents.SessionSandbox.Fake (
 import Control.Concurrent.STM
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
+import qualified Data.Text as Text
 
 import System.Agents.SessionSandbox.Backend
 import System.Agents.SessionSandbox.Podman (labelHost, labelSession, labelStore)
@@ -91,6 +92,14 @@ fakeSandbox host store = do
                 , sbDropSnapshot = \r -> atomically $ Right () <$ modifyTVar' snaps (Map.delete r.snName)
                 , sbListSnapshots = map (SnapshotRef "fake" host) . Map.keys <$> readTVarIO snaps
                 , sbSnapshotExists = \r -> Map.member r.snName <$> readTVarIO snaps
+                , sbDiskUsed = \r _ -> do
+                    m <- readTVarIO insts
+                    pure $ case Map.lookup r.irName m of
+                        Nothing -> Left (SandboxFailed "disk" "no such instance")
+                        Just i -> Right (sum (map (fromIntegral . Text.length) (Map.elems i.fbFiles)))
+                , sbImageLayers = \n -> do
+                    m <- readTVarIO snaps
+                    pure (Just (ImageLayer "image" 100 : [ImageLayer n (fromIntegral (Map.size fs)) | Just fs <- [Map.lookup n m]]))
                 , sbExec = \_ _ -> Launch "true" [] [] Nothing
                 }
     pure (FakeSandbox b insts snaps failCreate)

@@ -67,7 +67,8 @@ The flags given to the server set the limits around that. `--pin NAME=VALUE`
 fixes a parameter so that no session can override it. `--session-sandbox
 podman` turns sandboxes on, `--session-sandbox-images` lists the images an
 agent may name, `--session-sandbox-allow-cap` lists the Linux capabilities it
-may ask for. `--owner-api-keys` gives each owner (each bearer token) its own
+may ask for, `--session-sandbox-allow-mount` the host directories, and
+`--session-sandbox-disk-mb` bounds what a session writes. `--owner-api-keys` gives each owner (each bearer token) its own
 LLM keys.
 
 ## The request's half

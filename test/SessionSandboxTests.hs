@@ -279,6 +279,8 @@ fakeBackend host = do
                 , sbDropSnapshot = \r -> atomically $ Right () <$ modifyTVar' snaps (Set.delete r.snName)
                 , sbListSnapshots = map (SnapshotRef "fake" h) . Set.toList <$> readTVarIO snaps
                 , sbSnapshotExists = \r -> Set.member r.snName <$> readTVarIO snaps
+                , sbDiskUsed = \_ _ -> pure (Right 0)
+                , sbImageLayers = \n -> pure (Just [ImageLayer n 1000])
                 , sbExec = \r req -> Launch "fake-exec" (Text.unpack r.irName : req.erArgv) [] req.erWorkdir
                 }
     pure (FakeBackend b insts snaps failCreate failSnap)

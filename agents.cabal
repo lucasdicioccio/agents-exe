@@ -115,6 +115,7 @@ library agents-lib
                     , System.Agents.SessionSandbox.Fake
                     , System.Agents.SessionSandbox.Files
                     , System.Agents.SessionSandbox.Hook
+                    , System.Agents.SessionSandbox.Limits
                     , System.Agents.SessionSandbox.Manager
                     , System.Agents.SessionSandbox.Mcp
                     , System.Agents.SessionSandbox.Podman
@@ -673,6 +674,7 @@ test-suite agents-tests
                     , RunnerTests
                     , HelperCallModesTests
                     , SessionSandboxTests
+                    , SessionSandboxLimitsTests
                     , SessionSandboxRunnerTests
                     , TailCallTests
                     , ShowFileTests

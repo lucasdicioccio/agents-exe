@@ -50,6 +50,7 @@ import System.Agents.Host
 import System.Agents.Host.Runner (recoverOnStartup, withSessionRunner)
 import System.Agents.Postgres (isPostgresUrl, withPostgresStores)
 import System.Agents.Session.Types (IsolationSpec (..))
+import System.Agents.SessionSandbox.Limits (parseAllowedMount)
 import System.Agents.SessionSandbox.Spec (normalizeCapability)
 import System.Agents.Tools.Params.Types (ProcessParams, ProcessValue (..))
 import System.Agents.Tools.ScriptRuntime (ToolRuntimeConfig)
@@ -184,9 +185,16 @@ sessionSandboxFlags =
         <*> optional (Text.pack <$> strOption (long "session-sandbox-host-id" <> metavar "ID" <> help "This machine's sandbox host id, stable across restarts (default: the hostname)"))
         <*> option auto (long "session-sandbox-file-max-mb" <> metavar "N" <> value 20 <> showDefault <> help "The largest file the web UI's sandbox file browser reads from a session sandbox; a larger one is refused (413)")
         <*> many (option (eitherReader parseCap) (long "session-sandbox-allow-cap" <> metavar "CAP" <> help "A Linux capability an agent's sessionSandbox.capAdd may add to its container (e.g. NET_RAW, for ping); repeat for several (default: none). An agent asking for one not allowed fails to load"))
+        <*> switch (long "session-sandbox-no-host-mounts" <> help "Refuse every host directory in a session sandbox: an agent's sessionSandbox.mounts, and the directories of its bash tools (keep those outside with runs: host, or allow them with --session-sandbox-allow-mount). Default: any is allowed")
+        <*> many (option (eitherReader parseAllowedMount) (long "session-sandbox-allow-mount" <> metavar "DIR[:rw]" <> help "Refuse every host directory in a session sandbox but DIR and those below it, read-only; with :rw, also read-write, and then DIR itself only; repeat for several"))
+        <*> switch (long "session-sandbox-no-host-network" <> help "Refuse sessionSandbox.net: host. Default: allowed")
+        <*> optional (option (eitherReader parseMb) (long "session-sandbox-disk-mb" <> metavar "N" <> help "What one session may write in its container. Measured every 5 seconds: a session over it is stopped and says so (default: no limit)"))
   where
-    build backend images idle keep maxAge maxRunning quota hostId fileMax caps =
-        (\b -> SessionSandboxFlags b images idle keep maxAge maxRunning quota hostId fileMax caps) <$> backend
+    build backend images idle keep maxAge maxRunning quota hostId fileMax caps noMounts mounts noNet diskMb =
+        (\b -> SessionSandboxFlags b images idle keep maxAge maxRunning quota hostId fileMax caps noMounts mounts noNet diskMb) <$> backend
+    parseMb raw = case reads raw of
+        [(n, "")] | n > (0 :: Int) -> Right n
+        _ -> Left "expected a positive number of MB"
     parseCap = normalizeCapability . Text.pack
     parseBackend raw = case raw of
         "podman" -> Right ("podman" :: Text)
