@@ -119,6 +119,8 @@ module System.Agents.Session.Base (
     promptAndToolsBytes,
     systemPromptBytes,
     toolsBytes,
+    userQueryBytes,
+    userToolResponseBytes,
 
     -- * Content types
     SystemPrompt (..),

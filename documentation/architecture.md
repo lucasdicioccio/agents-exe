@@ -317,6 +317,7 @@ newtype StepId = StepId UUID
 data Agent = Agent
     { slug :: Text                    -- Unique identifier
     , apiKeyId :: Text                -- Reference to API key
+    , apiKeyParam :: Maybe Text       -- Or the session parameter a person types the key in
     , flavor :: Text                  -- LLM provider (openai, etc.)
     , modelUrl :: Text                -- API endpoint
     , modelName :: Text               -- Model identifier

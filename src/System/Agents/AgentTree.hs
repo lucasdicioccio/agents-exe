@@ -116,6 +116,7 @@ import System.Agents.Tools.Bindings.Types (AgentAddress (..), BindingValue, Scop
 import System.Agents.Tools.Context (ToolExecutionContext (..))
 import qualified System.Agents.Tools.IO as IOTools
 import System.Agents.Tools.Params.Types (ParamName, ParamScope (..), ParameterDecl (..), Params, ProcessParams)
+import System.Agents.TypedKey (keyParamErrors)
 import System.Agents.ToolSchema (ParamProperty (..), ParamType (..), ToolDescription (..), ToolName (..), toJsonSchemaPair)
 import System.Agents.ApiKeys (
     LoadedApiKeys (..),
@@ -400,6 +401,8 @@ data LoadingError
       ExposedSecretParameter Text ParamName
     | -- | An agent (slug, file) whose @apiKeyId@ is not in the API keys file.
       MissingApiKey AgentSlug FilePath Text
+    | -- | An agent (slug, file) whose @apiKeyParam@ is refused, and why.
+      InvalidKeyParam AgentSlug FilePath Text
     | OtherError String
     deriving (Show)
 
@@ -422,6 +425,8 @@ formatLoadingError (ExposedSecretParameter arg pName) _ =
     "argument '" <> arg <> "' is bound with whenUnbound: \"expose\" to secret parameter '" <> pName <> "': a secret cannot be exposed back to the model"
 formatLoadingError (MissingApiKey agentSlug file keyId) _ =
     missingApiKeyMessage agentSlug keyId <> " (in " <> Text.pack file <> ")"
+formatLoadingError (InvalidKeyParam agentSlug file why) _ =
+    "agent '" <> agentSlug <> "': " <> why <> " (in " <> Text.pack file <> ")"
 formatLoadingError (OtherError msg) _ = Text.pack msg
 
 -- | The errors of a tree that did not load, for the user.
@@ -678,6 +683,19 @@ validateApiKeys keys graph =
             [ MissingApiKey nodeSlug node.nodeFile keyId
             | (nodeSlug, node) <- Map.toList graph.graphNodes
             , Left keyId <- [lookupApiKey keys node.nodeConfig.apiKeyId]
+            ]
+
+-- | Every @apiKeyParam@ of the graph names a parameter only a person fills ('keyParamErrors').
+validateKeyParams ::
+    ProcessParams ->
+    AgentConfigGraph ->
+    Either (NonEmpty.NonEmpty LoadingError) ()
+validateKeyParams params graph =
+    maybe (Right ()) Left $
+        NonEmpty.nonEmpty
+            [ InvalidKeyParam nodeSlug node.nodeFile why
+            | (nodeSlug, node) <- Map.toList graph.graphNodes
+            , why <- keyParamErrors params node.nodeConfig
             ]
 
 -- | Check if any references from a node are missing
@@ -977,12 +995,15 @@ checkWith parentNode childNode (Just withMap) = do
     let childSlug = slug (osNodeConfig childNode)
         decls = Maybe.fromMaybe [] (AgentsBase.parameters (osNodeConfig childNode))
         declNames = Set.fromList (map paramName decls)
-        unknown = [n | n <- Map.keys withMap, not (Set.member n declNames)]
+        -- The person's key is no value a caller may pass ('apiKeyParam').
+        isKey n = (osNodeConfig childNode).apiKeyParam == Just n
+        unknown = [n | n <- Map.keys withMap, not (Set.member n declNames) || isKey n]
         uncovered =
             [ paramName d
             | d <- decls
             , paramScope d == ScopeSession
             , paramRequired d
+            , not (isKey (paramName d))
             , not (Map.member (paramName d) withMap)
             , not (Map.member (paramName d) resolved)
             ]
@@ -1412,7 +1433,7 @@ loadAgentTree props = do
                     ValidationStarted (Map.keysSet graph.graphNodes)
 
             -- Phase 1: Validate references
-            case validateReferences graph >> validateApiKeys props.apiKeys graph of
+            case validateReferences graph >> validateApiKeys props.apiKeys graph >> validateKeyParams props.processParams graph of
                 Left errs -> pure $ Errors errs
                 Right () -> do
                     runTracer props.interactiveTracer (ReferenceValidationTrace ValidationComplete)
@@ -1470,7 +1491,7 @@ loadAgentTreeFromConfigs props root helpers = do
         -- The root wins over a helper with its slug.
         nodes = Map.fromList [(AgentsBase.slug (snd a), toNode a) | a <- helpers ++ [root]]
         graph = AgentConfigGraph nodes (Map.map (.nodeExtraRefs) nodes) rootSlug
-    case validateReferences graph >> validateApiKeys props.apiKeys graph of
+    case validateReferences graph >> validateApiKeys props.apiKeys graph >> validateKeyParams props.processParams graph of
         Left errs -> pure $ Errors errs
         Right () -> do
             agentsResult <- createAgents props graph registry

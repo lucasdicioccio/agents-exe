@@ -254,6 +254,7 @@ library agents-lib
                     , System.Agents.MCP.Server.Runtime
                     , System.Agents.TUI.ToolCallActivity
                     , System.Agents.ToolPortal
+                    , System.Agents.TypedKey
                     , System.Agents.ToolRegistration
                     , System.Agents.ToolSchema
                     , System.Agents.TraceUtils
@@ -591,6 +592,7 @@ test-suite agents-server-tests
     main-is:          Main.hs
     other-modules:    MarkdownTests
                       TemplateFormTests
+                      TypedKeyServerTests
     ghc-options:      -threaded
     build-depends:    base >=4.20,
                       agents-lib,
@@ -682,6 +684,7 @@ test-suite agents-tests
                     , HostClientTests
                     , HttpClientTests
                     , ApiKeysTests
+                    , TypedKeyTests
                     , HostLegacySessionTests
                     , SessionEditTests
                     , SessionDurableTests

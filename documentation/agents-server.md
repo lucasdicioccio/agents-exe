@@ -814,10 +814,13 @@ A summary that fails or comes back empty cancels the compaction: the run goes
 on in the frame it had, a `compaction.skipped` event says why, and the
 threshold is tried again once the session has grown by a tenth.
 
-The measure is `sessionTotalBytes`: the bytes each turn recorded (system
-prompt, tools, query, tool results, answer). It grows faster than the
-context itself, since every user turn counts the system prompt and the tools
-again, so set the threshold with that in mind.
+The measure is `sessionTotalBytes`, an estimate of what the next request
+holds: the system prompt and the tool catalogue, once, plus every message,
+tool result and answer of the session. Messages count whether they were posted
+over HTTP, sent as mail or typed in the TUI, by the UTF-8 bytes of their text;
+their attachments do not count. The system prompt and plain-text tool results
+are counted at four bytes per character, so with ASCII text they weigh more
+than they do in the request.
 
 ### One tool result's size: `toolResultMaxBytes`
 
@@ -1007,8 +1010,11 @@ A request whose `params` do not check out is refused before anything runs:
 |---|---|
 | `422 unknown_params` | A name the agent does not declare. |
 | `403 forbidden_params` | A `process`-scope parameter, or one pinned with `--pin`/`--pin-json` at server start: only the operator may set it. |
-| `422 invalid_params` | A `secret` parameter's value was not given as a string. |
+| `422 invalid_params` | A `secret` parameter's value was not given as a string, or the value of an `apiKeyParam` cannot be a key. |
 | `422 params_required` | A required parameter has no value once this request's `params` are applied — process value or default, session value, and message value combined. On a message or resume to an existing session (whose values lapsed, e.g. after a restart) the status is `409` instead: supply them with `PUT /v1/sessions/:id/params` or in the request's `params`. |
+
+A parameter that an agent names in `apiKeyParam` is the key its model is
+called with: see [A key each person types](#a-key-each-person-types).
 
 `--set NAME=VALUE`, `--set-json NAME=JSON`, `--pin NAME=VALUE`, and
 `--pin-json NAME=JSON` on `agents-server` itself set process-scope values
@@ -1539,7 +1545,8 @@ Several tokens may share an owner. The file is read at startup.
   other endpoint does, and the request log records no query strings.
 
 All owners share the agents of the server, and its API keys unless they
-have their own (next section).
+have their own (see [API keys per owner](#api-keys-per-owner)) or the agent
+asks each person for one ([A key each person types](#a-key-each-person-types)).
 
 ### Unauthenticated LLM endpoints
 
@@ -1607,6 +1614,85 @@ agents-server --agent-file ./weather.json --api-keys ./secrets/keys.json \
   running inside the calling tool, which does not know the owner. With
   `--owner-api-keys` in use, such a call does not get the shared keys: it
   fails, unless the sub-agent's `apiKeyId` is `""`.
+
+### A key each person types
+
+An agent can call its model with a key that the person starting the session
+types, instead of one of the operator's. The agent file names a secret,
+session-scope parameter in `apiKeyParam`, and no key of the keys file:
+
+```json
+{"tag": "OpenAIAgentDescription", "contents": {
+  "slug": "writer",
+  "apiKeyId": "", "apiKeyParam": "llm_key",
+  "flavor": "OpenAIv1", "modelUrl": "https://api.example.com/v1", "modelName": "a-model",
+  "announce": "writes with your own key", "systemPrompt": ["You help."], "mcpServers": [],
+  "parameters": [{"name": "llm_key", "description": "Your API key", "secret": true, "scope": "session"}]
+}}
+```
+
+In the web UI, a new chat with this agent shows a password box naming the
+endpoint the key goes to. Over HTTP, the key is one of the request's
+`params`:
+
+```console
+curl -sS localhost:8080/v1/sessions \
+    -d '{"agent": "writer", "prompt": "hello", "params": {"llm_key": "'"$MY_KEY"'"}}'
+```
+
+**Where the key is.** In the server's memory, next to the session, and in
+the `Authorization` header of the calls to that agent's `modelUrl`. It is
+never written to the database, a file, a log or an event, and no endpoint
+answers it. It is not one of the values tools can read: a binding, a toolbox
+secret, a helper's `with` or a budget naming the parameter is refused when
+the agent loads. If the model's server quotes the key in an answer or an
+error, whole or with its end masked, it is replaced by `<redacted>`; the text of a `401` or `403` is left
+out altogether, since providers quote parts of a wrong key.
+
+**When it is forgotten.** At a restart, when the session has been idle for
+`--live-session-ttl` (15 minutes by default), when the model's server refuses
+it with a `401`, when the session is deleted, and on
+`PUT /v1/sessions/:id/params` with a `null` value. A fork starts without it,
+and so does another server on the same database. The session then asks again:
+the web UI shows the box, a request that would start a run answers
+`409 params_required` (`422` when creating a session), and no call is made
+without a key. Give it with `PUT /v1/sessions/:id/params`, or in the `params`
+of the next message or `resume`.
+
+`GET /v1/agents/:slug` has `"llm_key": {"param": "llm_key", "endpoint": "https://api.example.com/v1"}`,
+and `GET /v1/sessions/:id` the same with `"set"`: whether the server has a
+key now.
+
+**Who uses it.** The session it was typed for, its own compaction included.
+A helper that session calls uses it only when the helper has the same
+`apiKeyParam` and the same `modelUrl`; any other helper with an
+`apiKeyParam` fails its calls, saying so. A tail call or a continue to an
+agent with another `modelUrl` needs a key of its own.
+
+**The endpoint is the operator's choice.** A key typed for one `modelUrl` is
+never sent to another, and redirects are not followed. An agent stored over
+the API (`PUT /v1/agents/:slug`) cannot have an `apiKeyParam`, since whoever
+stores it would choose where people's keys go. In a
+[template](agent-templates.md) a session fills in, `modelUrl` may depend only
+on parameters closed with `one-of`.
+
+**What a key may be.** 8 to 4096 visible ASCII characters, without quotes or
+backslashes; spaces around it are dropped. Anything else answers
+`422 invalid_params`, without quoting it.
+
+What this does not cover:
+
+* Serve the web UI over TLS (a reverse proxy): the key crosses the network
+  once, in the request body. A proxy must not log request bodies.
+* A bash tool runs as the server's user, unless [sandboxed](#sandboxing-bash-tools),
+  and a process of the same user can read the server's memory on some
+  systems. Sandbox the tools of an agent that asks for keys.
+* A key pasted into the message instead of the box is ordinary conversation:
+  stored, and sent to the model.
+* Whoever may post to a session (its owner, a session token's holder) has its
+  runs paid by the session's key, without seeing it.
+* `run`, `tui`, `mcp-server` and the other commands have no way to type a
+  key: such an agent loads, and its calls to the model fail, saying so.
 
 ### Session tokens and sealed sessions
 

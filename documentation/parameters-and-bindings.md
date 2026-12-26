@@ -236,6 +236,12 @@ An MCP server gets a secret through its `env` map (`{"tag": "Param", "contents":
 see [mcp.md](mcp.md). The server starts once per tree, so only process-scope
 parameters can be used there.
 
+With `"apiKeyParam": "NAME"`, the agent calls its model with the value of a
+secret, session-scope parameter: a key the person types, on `serve` /
+`agents-server` only. Nothing else in the agent may read that parameter, and
+its value is kept apart from the others, so no tool can. See
+[agents-server.md](agents-server.md#a-key-each-person-types).
+
 ## Passing parameters to sub-agents (`with`)
 
 Parameter *values* never travel to a sub-agent implicitly — a name like

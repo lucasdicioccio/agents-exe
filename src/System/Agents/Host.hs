@@ -62,6 +62,7 @@ import Data.List (partition)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, getCurrentTime)
@@ -492,24 +493,47 @@ withHostStores cfg stores tracer action = do
                                         , taFile = file
                                         , taAgent = probe.tprAgent
                                         , taParams = probe.tprParams
-                                        , taLoad = loadTemplate file
+                                        , taLoad = loadTemplate file txt [p.tpName | p <- probe.tprParams, p.tpClosed]
                                         , taInstances = instances
                                         , taLock = lock
                                         }
         -- The template's tree with a session's values, passed as process
         -- parameters (what --set-json would do), under the operator's.
-        loadTemplate file values = do
+        loadTemplate file txt closed values = do
             let params = Map.union cfg.hcProcessParams (Map.map (\v -> ProcessValue v False) values)
             loadAgentTree (props file){processParams = params} >>= \case
                 Errors errs -> pure $ Left $ formatLoadingErrors errs
                 Initialized tree -> do
-                    refusals <- sandboxRefusals tree.osTreeRoot
+                    sandboxErrs <- sandboxRefusals tree.osTreeRoot
+                    let refusals = sandboxErrs <> keyEndpointErrors txt (Map.restrictKeys values (Set.fromList closed)) tree.osTreeRoot
                     case refusals of
                         [] -> pure (Right tree.osTreeRoot)
                         errs -> releaseAgentNode tree.osTreeRoot >> pure (Left (Text.intercalate "; " errs))
+        -- An agent that asks a person for their LLM key ('Base.apiKeyParam')
+        -- may not take the endpoint that key goes to from text typed for a
+        -- session: only from the operator's values and from a closed list
+        -- (@one-of@). So the endpoint has to be the one the template gives
+        -- without the open values, for the root and every such helper.
+        keyEndpointErrors txt closedValues root =
+            [ "agent '" <> Base.slug n.osNodeConfig <> "' asks for an LLM key (apiKeyParam), so its modelUrl may only depend on the operator's values or on a parameter with a one-of list"
+            | n <- allNodes root
+            , isJust (Base.apiKeyParam n.osNodeConfig)
+            , Just (Base.modelUrl n.osNodeConfig) /= operatorEndpoint
+            ]
+          where
+            env = Template.TemplateEnv cfg.hcTemplateLibraries (Map.union cfg.hcProcessParams (Map.map (\v -> ProcessValue v False) closedValues))
+            operatorEndpoint = case Template.probeTemplate env txt of
+                Right (Just probe) -> Just (Base.modelUrl probe.tprAgent)
+                Right Nothing -> either (const Nothing) (\(_, Base.AgentDescription a) -> Just (Base.modelUrl a)) (Template.evalAgentTemplate env txt)
+                Left _ -> Nothing
         -- Each load of a stored agent gets a directory of its own under
         -- 'filesRoot', holding the tool files of the agent and its helpers;
         -- it goes away with the node ('releaseAgentNode').
+        -- A stored agent's endpoint is whatever was sent to the API, so it
+        -- may not ask people for their LLM key ('Base.apiKeyParam').
+        loadStored _ _ sa helpers
+            | (keyed : _) <- [a.saConfig | a <- sa : helpers, isJust (Base.apiKeyParam a.saConfig)] =
+                pure $ Left $ "agent '" <> Base.slug keyed <> "': apiKeyParam is only for agents loaded from files, whose endpoint the operator chose"
         loadStored filesRoot counter sa helpers = do
             n <- atomicModifyIORef' counter (\i -> (i + 1, i)) :: IO Int
             let dir = filesRoot </> show n

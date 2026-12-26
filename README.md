@@ -393,6 +393,7 @@ for the full picture.
 
 Agents need an API key to authenticate against the LLM endpoint.
 By default `agents-exe` locates keys in `~/.config/agents-exe/secret-keys` but you can override with `--api-keys`.
+With `agents-exe serve`, an agent can instead ask each person for their own key, kept in memory only: see [A key each person types](documentation/agents-server.md#a-key-each-person-types).
 
 The keys file format:
 

@@ -114,6 +114,8 @@ module System.Agents.Session.Types (
     promptAndToolsBytes,
     systemPromptBytes,
     toolsBytes,
+    userQueryBytes,
+    userToolResponseBytes,
 
     -- * Content types
     SystemPrompt (..),
@@ -157,11 +159,12 @@ import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Aeson.Types ((.!=))
 import qualified Data.Aeson.Types as Aeson.Types
+import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Data.Time (UTCTime)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
@@ -170,7 +173,7 @@ import GHC.Generics (Generic)
 
 import System.Agents.Budget.Types (ResourceDecl, ToolOnRefused)
 import System.Agents.LLMs.OpenAI (TokenUsage (..))
-import System.Agents.Media.Types (ContentPart, MediaAttachment (..))
+import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), PresentedFile (..))
 import System.Agents.OS.Core.Types (EntityId (..))
 import System.Agents.ToolSchema
 -------------------------------------------------------------------------------
@@ -1731,39 +1734,27 @@ calculateStepByteUsage input output reasoning tool mTokenUsage =
 
 {- | The bytes of a session's context: what the next request carries.
 
-Every user turn records its system prompt and tool catalogue in its own
-'stepInputBytes' ('System.Agents.Session.Step.calculateUserTurnByteUsage'),
-but a request sends them once, not once per earlier turn. So they are
-counted here once, from the newest user turn, and taken out of every other
-user turn's total. Summing the step totals as they are counts them again on
-every tool round, which made a 400 KB compaction trigger fire every few
-rounds with a large tool catalogue, long before the request neared it.
+The system prompt and the tool catalogue are counted once, from the newest
+user turn: every user turn holds them, but a request sends them once.
 
-The sessions stored before this change read the same way: the per-turn
-records are unchanged, only their sum is.
+User turns are measured by what they hold, not by the 'StepByteUsage' stored
+with them: a turn made from a posted message has none, and mail folded into a
+pending turn ('System.Agents.Session.Step.amendHeadTurnWithMail') leaves the
+stored one as it was. LLM turns always have theirs, and never change.
 -}
 sessionTotalBytes :: Session -> Int
 sessionTotalBytes session =
-    sum [stepTotalBytes usage - fromMaybe 0 overhead | (usage, overhead) <- measured]
-        + case [o | (_, Just o) <- measured] of
-            (newest : _) -> newest
-            [] -> 0
+    sum (map turnBytes session.turns) + fromMaybe 0 (listToMaybe (mapMaybe turnOverhead session.turns))
   where
-    -- Newest first, as the turns are: each measured turn and, for a user
-    -- turn, the prompt and tool catalogue it counted (never more than its
-    -- input bytes).
-    measured :: [(StepByteUsage, Maybe Int)]
-    measured =
-        [ (usage, min usage.stepInputBytes <$> turnOverhead turn)
-        | turn <- session.turns
-        , Just usage <- [turnByteUsage turn]
-        ]
+    -- A turn without its system prompt and tool catalogue.
+    turnBytes :: Turn -> Int
+    turnBytes (UserTurn c _) =
+        userQueryBytes c.userQuery + sum (map (userToolResponseBytes . snd) c.userToolResponses)
+    turnBytes (PartialUserTurn c _) =
+        userQueryBytes c.pUserQuery + sum (map userToolResponseBytes (mapMaybe tcResult c.pTrackedToolCalls))
+    turnBytes (LlmTurn _ usage) = maybe 0 stepTotalBytes usage
 
-    turnByteUsage :: Turn -> Maybe StepByteUsage
-    turnByteUsage (UserTurn _ usage) = usage
-    turnByteUsage (LlmTurn _ usage) = usage
-    turnByteUsage (PartialUserTurn _ usage) = usage
-
+    -- Newest first, as the turns are.
     turnOverhead :: Turn -> Maybe Int
     turnOverhead (UserTurn c _) = Just (promptAndToolsBytes c.userPrompt c.userTools)
     turnOverhead (PartialUserTurn c _) = Just (promptAndToolsBytes c.pUserPrompt c.pUserTools)
@@ -1795,6 +1786,23 @@ toolDefBytes (SystemTool (V1 def)) =
 propertyBytes :: ParamProperty -> Int
 propertyBytes _ = 50 -- Rough estimate per property
 
+-- | The UTF-8 bytes of a user query's text. Its attachments are not counted.
+userQueryBytes :: Maybe UserQuery -> Int
+userQueryBytes Nothing = 0
+userQueryBytes (Just (UserQuery txt _)) = ByteString.length (Text.encodeUtf8 txt)
+
+-- | Calculate bytes for a user tool response.
+userToolResponseBytes :: UserToolResponse -> Int
+userToolResponseBytes (TextResponse txt) = Text.length txt * 4 -- UTF-8 max bytes per char
+userToolResponseBytes (JsonResponse val) = fromIntegral $ LByteString.length $ Aeson.encode val
+userToolResponseBytes (MediaResponse media) = Text.length media.mediaBase64Data -- Already base64 = ASCII
+userToolResponseBytes (MixedResponse parts) = sum (map contentPartBytes parts)
+
+-- | Calculate bytes for a content part.
+contentPartBytes :: ContentPart -> Int
+contentPartBytes (TextPart txt) = Text.length txt * 4
+contentPartBytes (MediaPart media) = Text.length media.mediaBase64Data
+contentPartBytes (PresentedPart p) = Text.length p.presentedMedia.mediaBase64Data
 
 -------------------------------------------------------------------------------
 -- Core content types

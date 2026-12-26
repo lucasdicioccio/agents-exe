@@ -148,6 +148,7 @@ fileAgentDescriptor =
             , adUpdatedBy = Nothing
             , adConfig = Nothing
             , adTemplateParams = [TemplateParam "model" (Just "which model") (Just (Aeson.String "qwen")) [Aeson.String "qwen", Aeson.String "gpt-4o"] True]
+            , adLlmKey = Just (LlmKeyRequest "llm_key" "https://llm.example/v1")
             }
 
 -- | Like 'fileAgentDescriptor', for a database-stored agent (with the
@@ -162,6 +163,7 @@ databaseAgentDescriptor = do
             , adUpdatedAt = Just now
             , adUpdatedBy = Just "alice"
             , adConfig = Just (Aeson.object ["slug" Aeson..= Aeson.String "helper"])
+            , adLlmKey = Nothing
             }
 
 
