@@ -8,7 +8,7 @@ session's run does past a limit, on the runner.
 -}
 module RunLimitsTests (tests) where
 
-import Control.Exception (try)
+import Control.Exception (finally, try)
 import Control.Concurrent.STM (atomically, writeTVar)
 import Control.Monad (replicateM_)
 import qualified Data.Aeson as Aeson
@@ -24,9 +24,11 @@ import Test.Tasty
 import Test.Tasty.HUnit
 
 import AgentFactoryTests (testNode)
+import BudgetTests (Fixture (..), baseCfg, fixture, holdsOf)
 import RunnerTests (expectRight, message, testHost)
 import System.Agents.AgentTree (OSAgentNode (..))
-import System.Agents.Budget.Run (BudgetRefused (..), Refusal (..), refusalMessage)
+import System.Agents.Budget.Memory (MemCall (..), calls)
+import System.Agents.Budget.Run (BudgetRefused (..), BudgetSetting (..), Refusal (..), flushReporter, refusalMessage, setBudgetSetting)
 import System.Agents.Budget.RunLimits
 import System.Agents.Budget.Types (RefusalAction (..), RunLimits (..))
 import qualified System.Agents.Base as Base
@@ -323,6 +325,25 @@ runnerTests =
                         a.llmResponse.responseText @?= Just "answer"
                         [("Not run" `Text.isInfixOf` t) | (_, TextResponse t) <- u.userToolResponses] @?= [False, False, True]
                     _ -> assertFailure "expected an answer after the tool results"
+        , testCase "next to a budget: both count, and the budget's hold is settled" $ do
+            fx <- fixture 10000 baseCfg False
+            node <- testNode "{\"runLimits\": {\"completions\": 1, \"onLimit\": \"degrade\"}, \"budget\": {\"mode\": \"reserve\", \"report\": {\"turns\": \"tokens\"}, \"run\": {\"hold\": {\"tokens\": 1000}}}}"
+            (seen, model) <- insisting node ["fetch"]
+            host <- testHost [node] (const model)
+            setBudgetSetting (BudgetOn fx.fxEnv)
+            flip finally (setBudgetSetting BudgetOff) $
+                withSessionRunner host $ \runner -> do
+                    meta <- expectRight =<< createSession runner "test-agent" (message "go") (Just UntilBlocked)
+                    (_, _, calls1) <- settled runner meta.smSessionId
+                    answerAll runner calls1
+                    (status, detail, _) <- settled runner meta.smSessionId
+                    status @?= StatusPaused
+                    assertBool (show detail) (maybe False ("budget_run_limit" `Text.isPrefixOf`) detail)
+                    readIORef seen >>= (@?= [True, False])
+                    flushReporter fx.fxEnv 5
+                    holdsOf fx >>= (@?= 0)
+                    made <- calls fx.fxMem
+                    sum [sum (Map.elems a) | CallCommit _ _ a _ <- made] @?= 2
         , testCase "every message has a run of its own; an agent without limits is as before" $ do
             limited <- testNode "{\"runLimits\": {\"completions\": 1}}"
             plain <- testNode "{}"
