@@ -39,7 +39,8 @@ cabal run agents-server -- \
 <tr><td><code>--stream-tokens</code></td><td>off</td><td>Stream LLM answers: the events stream gets <code>text.delta</code> events as the text arrives. See [Streaming answers](#streaming-answers).</td></tr>
 <tr><td><code>--no-ui</code></td><td>off</td><td>Do not serve the chat page at <code>/</code>. See [Finding your way around](#finding-your-way-around).</td></tr>
 <tr><td><code>--cors-origin ORIGIN</code></td><td>(none)</td><td>Allow this origin to call the server cross-origin (a browser page on another host or port). Repeatable, or <code>*</code> for any origin — refused at startup together with <code>--auth-tokens</code>. See [Authentication](#authentication).</td></tr>
-<tr><td><code>--socket PATH</code></td><td>(none)</td><td>Also listen on this Unix domain socket, in addition to <code>--bind</code>/<code>--port</code>. A stale file at the path is removed at start; the socket is created with mode <code>0600</code>. Requests over it carry no <code>Origin</code> header and need no bearer token beyond what <code>--auth-tokens</code> imposes elsewhere: the socket, and who can reach it on the filesystem, is the trust boundary. Closed and unlinked on shutdown.</td></tr>
+<tr><td><code>--socket PATH</code></td><td>(none)</td><td>Also listen on this Unix domain socket, in addition to <code>--bind</code>/<code>--port</code> (or alone, with <code>--no-tcp</code>). A stale file at the path is removed at start; the socket is created with mode <code>0600</code>. Requests over it need no bearer token beyond what <code>--auth-tokens</code> imposes elsewhere: the socket, and who can reach it on the filesystem, is the trust boundary. A request that carries an <code>Origin</code> gets the same [origin check](#authentication) as over TCP. Closed and unlinked on shutdown.</td></tr>
+<tr><td><code>--no-tcp</code></td><td>off</td><td>Listen on <code>--socket</code> only: no TCP port is opened, and <code>--bind</code>/<code>--port</code> are not used. Refused at startup without <code>--socket</code>. See [On a Unix socket only](#on-a-unix-socket-only).</td></tr>
 <tr><td><code>--owner-api-keys OWNER=FILE</code></td><td>(none)</td><td>This owner's sessions call the LLM with the keys in <code>FILE</code> instead of the ones in <code>--api-keys</code>. Repeatable. Needs <code>--auth-tokens</code>. See [API keys per owner](#api-keys-per-owner).</td></tr>
 <tr><td><code>--isolate-tools docker:IMAGE\|process:PATH</code></td><td>(none)</td><td>Run bash and MCP tool calls outside the server process. See [Isolating tool calls](#isolating-tool-calls).</td></tr>
 <tr><td><code>--sandbox bwrap\|landlock\|auto</code></td><td>(none)</td><td>How bash tools declaring <code>runtime.sandbox</code> are confined. Without it such a tool fails its agent's load. See [Sandboxing bash tools](#sandboxing-bash-tools).</td></tr>
@@ -57,7 +58,7 @@ Sub-agents (`prompt_agent_<slug>` calls) run as real sessions of their own: the 
 
 ### Configuration
 
-`agents-server` itself only ever takes agent files from `--agent-file`: it has no config file of its own. `agents-exe serve` is the same code (see [Embedding the runner in your own program](#embedding-the-runner-in-your-own-program )) behind agents-exe's own config loading: it reads `agents-exe.cfg.json` and resolves agent files the way the TUI and every other `agents-exe` command do (`agentsFiles`, `agentsDirectories`, the `~/.config/agents-exe/default` fallback, `--agent-file`, `--agent SLUG` to pick one agent by name), and shares agents-exe's global `--api-keys`, `--set`/`--pin`/`--set-json`/ `--pin-json` and `--params-file`. Its own flags are the rest of this table (`--db`, `--bind`, `--port`, `--live-session-ttl`, `--shutdown-grace`, `--auth-tokens`, `--stream-tokens`, `--admin-owners`, `--no-ui`, `--cors-origin`, `--socket`, `--owner-api-keys`, `--isolate-tools`); `--db` defaults next to the resolved sessions directory instead of `./agents-server.db`. The bash-tool runtime options (`--sandbox`, `--envdir-root`, `--run-as-mechanism`, `--backend`) are agents-exe global options there, given before `serve` (`agents-exe --sandbox bwrap serve …`):
+`agents-server` itself only ever takes agent files from `--agent-file`: it has no config file of its own. `agents-exe serve` is the same code (see [Embedding the runner in your own program](#embedding-the-runner-in-your-own-program )) behind agents-exe's own config loading: it reads `agents-exe.cfg.json` and resolves agent files the way the TUI and every other `agents-exe` command do (`agentsFiles`, `agentsDirectories`, the `~/.config/agents-exe/default` fallback, `--agent-file`, `--agent SLUG` to pick one agent by name), and shares agents-exe's global `--api-keys`, `--set`/`--pin`/`--set-json`/ `--pin-json` and `--params-file`. Its own flags are the rest of this table (`--db`, `--bind`, `--port`, `--live-session-ttl`, `--shutdown-grace`, `--auth-tokens`, `--stream-tokens`, `--admin-owners`, `--no-ui`, `--cors-origin`, `--socket`, `--no-tcp`, `--owner-api-keys`, `--isolate-tools`); `--db` defaults next to the resolved sessions directory instead of `./agents-server.db`. The bash-tool runtime options (`--sandbox`, `--envdir-root`, `--run-as-mechanism`, `--backend`) are agents-exe global options there, given before `serve` (`agents-exe --sandbox bwrap serve …`):
 
 ```bash
 agents-exe --agent-file ./weather.json serve --port 8080
@@ -74,7 +75,7 @@ The server describes itself, so a client that knows only its URL can start using
 ```html
 <table>
 <tr><th>Path</th><th>What it is</th></tr>
-<tr><td><code>GET /</code></td><td>A small chat page, for a person at this machine. Served on a loopback bind, or when <code>--auth-tokens</code> is on; <code>--no-ui</code> turns it off.</td></tr>
+<tr><td><code>GET /</code></td><td>A small chat page, for a person at this machine. Served on a loopback bind, with <code>--no-tcp</code>, or when <code>--auth-tokens</code> is on; <code>--no-ui</code> turns it off.</td></tr>
 <tr><td><code>GET /openapi.json</code></td><td>The whole API as an OpenAPI 3 document, generated from the routes.</td></tr>
 <tr><td><code>GET /healthz</code></td><td>Liveness and counters.</td></tr>
 <tr><td><code>GET /favicon.ico</code>, <code>GET /favicon.png</code></td><td>The project's icon (a PNG, embedded in the binary), so browser tabs show it.</td></tr>
@@ -567,7 +568,7 @@ Compaction replaces the conversation by a summary of it. Three triggers:
 
 A summary that fails or comes back empty cancels the compaction: the run goes on in the frame it had, a `compaction.skipped` event says why, and the threshold is tried again once the session has grown by a tenth.
 
-The measure is `sessionTotalBytes`: the bytes each turn recorded (system prompt, tools, query, tool results, answer). It grows faster than the context itself, since every user turn counts the system prompt and the tools again, so set the threshold with that in mind.
+The measure is `sessionTotalBytes`, an estimate of what the next request holds: the system prompt and the tool catalogue, once, plus every message, tool result and answer of the session. Messages count whether they were posted over HTTP, sent as mail or typed in the TUI, by the UTF-8 bytes of their text; their attachments do not count. The system prompt and plain-text tool results are counted at four bytes per character, so with ASCII text they weigh more than they do in the request.
 
 ### One tool result's size: `toolResultMaxBytes`
 
@@ -679,10 +680,12 @@ A request whose `params` do not check out is refused before anything runs:
 <tr><th>Error</th><th>Meaning</th></tr>
 <tr><td><code>422 unknown_params</code></td><td>A name the agent does not declare.</td></tr>
 <tr><td><code>403 forbidden_params</code></td><td>A <code>process</code>-scope parameter, or one pinned with <code>--pin</code>/<code>--pin-json</code> at server start: only the operator may set it.</td></tr>
-<tr><td><code>422 invalid_params</code></td><td>A <code>secret</code> parameter's value was not given as a string.</td></tr>
+<tr><td><code>422 invalid_params</code></td><td>A <code>secret</code> parameter's value was not given as a string, or the value of an <code>apiKeyParam</code> cannot be a key.</td></tr>
 <tr><td><code>422 params_required</code></td><td>A required parameter has no value once this request's <code>params</code> are applied — process value or default, session value, and message value combined. On a message or resume to an existing session (whose values lapsed, e.g. after a restart) the status is <code>409</code> instead: supply them with <code>PUT /v1/sessions/:id/params</code> or in the request's <code>params</code>.</td></tr>
 </table>
 ```
+
+A parameter that an agent names in `apiKeyParam` is the key its model is called with: see [A key each person types](#a-key-each-person-types ).
 
 `--set NAME=VALUE`, `--set-json NAME=JSON`, `--pin NAME=VALUE`, and `--pin-json NAME=JSON` on `agents-server` itself set process-scope values every session shares, the same flags and meaning as `agents-exe` (except `--params-file`, which only `agents-exe` has).
 
@@ -1022,7 +1025,7 @@ With `--auth-tokens tokens.json`, every endpoint except `/healthz` needs an `Aut
 - `GET /v1/sessions/:id/events` also accepts the token as an `access_token` query parameter, because a browser's `EventSource` cannot set headers. No other endpoint does, and the request log records no query strings.
 
 
-All owners share the agents of the server, and its API keys unless they have their own (next section).
+All owners share the agents of the server, and its API keys unless they have their own (see [API keys per owner](#api-keys-per-owner )) or the agent asks each person for one ([A key each person types](#a-key-each-person-types )).
 
 ### Unauthenticated LLM endpoints
 
@@ -1033,7 +1036,18 @@ Some LLM endpoints need no key: a llama.cpp, vLLM or ollama server on the LAN, f
 - `agents-exe serve` without `--api-keys` uses `~/.config/agents-exe/secret-keys` (or `secret-keys` in the configured config directory) when it exists, and starts with no keys when it does not, logging a `server.no-api-keys` line. A file named with `--api-keys` must exist, as before.
 
 
-An agent whose `apiKeyId` is not found (no keys file, or a file without that id) calls its `modelUrl` without an `Authorization` header. With a keys file that holds the id, the key is sent as a bearer token, as before. A tool secret sourced from an API key (`{"tag": "ApiKey", ...}`) does not resolve without a keys file, as for a key id missing from the file.
+Without a keys file, every agent calls its `modelUrl` without an `Authorization` header, whatever its `apiKeyId`. With a keys file:
+
+- `"apiKeyId": ""` is an agent without a key: it calls its `modelUrl` without an `Authorization` header, next to agents that use the file's keys.
+
+- An `apiKeyId` the file holds sends that key as a bearer token.
+
+- An `apiKeyId` the file does not hold is an error: the agent does not load, and the server does not start. The message names the agent and the key id. This covers helpers too. A stored agent is skipped at start and refused on `PUT`; a template that waits for its parameters is refused when a session supplies them.
+
+- A file that does not parse stops the server from starting.
+
+
+A tool secret sourced from an API key (`{"tag": "ApiKey", ...}`) does not resolve without a keys file, as for a key id missing from the file.
 
 ```bash
 agents-server --agent-file ./qwen-lan.json --port 8080
@@ -1052,7 +1066,7 @@ agents-server --agent-file ./weather.json --api-keys ./secrets/keys.json \
 
 - The agents of that owner's sessions are built with that file: root sessions, and the sub-sessions their sub-agents run in. An agent still names its key by `apiKeyId`; the id is looked up in the owner's file.
 
-- The owner's file replaces `--api-keys` for that owner, it is not merged with it. A key id it does not hold is not looked up in `--api-keys`: the call goes out without a key, and the provider refuses it.
+- The owner's file replaces `--api-keys` for that owner, it is not merged with it. A key id it does not hold is not looked up in `--api-keys`: the LLM call fails, without a request, and the session's error names the agent and the key id. At startup, a key id is missing only when neither `--api-keys` nor any owner's file holds it.
 
 - Owners without an entry, and sessions without an owner, use `--api-keys`, as before.
 
@@ -1060,7 +1074,53 @@ agents-server --agent-file ./weather.json --api-keys ./secrets/keys.json \
 
 - This covers the LLM calls only. A tool parameter whose value comes from the keys file is still resolved from `--api-keys` when the agent loads, for every owner.
 
-- A sub-agent call that cannot run as a session of its own falls back to running inside the calling tool, which does not know the owner. With `--owner-api-keys` in use, such a call is made without any key, rather than with the shared ones.
+- A sub-agent call that cannot run as a session of its own falls back to running inside the calling tool, which does not know the owner. With `--owner-api-keys` in use, such a call does not get the shared keys: it fails, unless the sub-agent's `apiKeyId` is `""`.
+
+
+### A key each person types
+
+An agent can call its model with a key that the person starting the session types, instead of one of the operator's. The agent file names a secret, session-scope parameter in `apiKeyParam`, and no key of the keys file:
+
+```json
+{"tag": "OpenAIAgentDescription", "contents": {
+  "slug": "writer",
+  "apiKeyId": "", "apiKeyParam": "llm_key",
+  "flavor": "OpenAIv1", "modelUrl": "https://api.example.com/v1", "modelName": "a-model",
+  "announce": "writes with your own key", "systemPrompt": ["You help."], "mcpServers": [],
+  "parameters": [{"name": "llm_key", "description": "Your API key", "secret": true, "scope": "session"}]
+}}
+```
+
+In the web UI, a new chat with this agent shows a password box naming the endpoint the key goes to. Over HTTP, the key is one of the request's `params`:
+
+```console
+curl -sS localhost:8080/v1/sessions \
+    -d '{"agent": "writer", "prompt": "hello", "params": {"llm_key": "'"$MY_KEY"'"}}'
+```
+
+**Where the key is.** In the server's memory, next to the session, and in the `Authorization` header of the calls to that agent's `modelUrl`. It is never written to the database, a file, a log or an event, and no endpoint answers it. It is not one of the values tools can read: a binding, a toolbox secret, a helper's `with` or a budget naming the parameter is refused when the agent loads. If the model's server quotes the key in an answer or an error, whole or with its end masked, it is replaced by `<redacted>`; the text of a `401` or `403` is left out altogether, since providers quote parts of a wrong key.
+
+**When it is forgotten.** At a restart, when the session has been idle for `--live-session-ttl` (15 minutes by default), when the model's server refuses it with a `401`, when the session is deleted, and on `PUT /v1/sessions/:id/params` with a `null` value. A fork starts without it, and so does another server on the same database. The session then asks again: the web UI shows the box, a request that would start a run answers `409 params_required` (`422` when creating a session), and no call is made without a key. Give it with `PUT /v1/sessions/:id/params`, or in the `params` of the next message or `resume`.
+
+`GET /v1/agents/:slug` has `"llm_key": {"param": "llm_key", "endpoint": "https://api.example.com/v1"}`, and `GET /v1/sessions/:id` the same with `"set"`: whether the server has a key now.
+
+**Who uses it.** The session it was typed for, its own compaction included. A helper that session calls uses it only when the helper has the same `apiKeyParam` and the same `modelUrl`; any other helper with an `apiKeyParam` fails its calls, saying so. A tail call or a continue to an agent with another `modelUrl` needs a key of its own.
+
+**The endpoint is the operator's choice.** A key typed for one `modelUrl` is never sent to another, and redirects are not followed. An agent stored over the API (`PUT /v1/agents/:slug`) cannot have an `apiKeyParam`, since whoever stores it would choose where people's keys go. In a [template](/docs-agent-templates.html ) a session fills in, `modelUrl` may depend only on parameters closed with `one-of`.
+
+**What a key may be.** 8 to 4096 visible ASCII characters, without quotes or backslashes; spaces around it are dropped. Anything else answers `422 invalid_params`, without quoting it.
+
+What this does not cover:
+
+- Serve the web UI over TLS (a reverse proxy): the key crosses the network once, in the request body. A proxy must not log request bodies.
+
+- A bash tool runs as the server's user, unless [sandboxed](#sandboxing-bash-tools ), and a process of the same user can read the server's memory on some systems. Sandbox the tools of an agent that asks for keys.
+
+- A key pasted into the message instead of the box is ordinary conversation: stored, and sent to the model.
+
+- Whoever may post to a session (its owner, a session token's holder) has its runs paid by the session's key, without seeing it.
+
+- `run`, `tui`, `mcp-server` and the other commands have no way to type a key: such an agent loads, and its calls to the model fail, saying so.
 
 
 ### Session tokens and sealed sessions
@@ -1224,17 +1284,23 @@ agents-server --agent-file ./workbench.json --session-sandbox podman \
 <tr><td><code>--session-sandbox podman</code></td><td>enables the backend; without it an agent with <code>sessionSandbox</code> fails to load</td><td>off</td></tr>
 <tr><td><code>--session-sandbox-images PATTERN</code></td><td>glob an image must match (repeatable)</td><td>any</td></tr>
 <tr><td><code>--session-sandbox-allow-cap CAP</code></td><td>a Linux capability an agent's <code>capAdd</code> may name (repeatable); an agent naming one not allowed fails to load, and an instance is never created with one</td><td>none</td></tr>
+<tr><td><code>--session-sandbox-no-host-mounts</code></td><td>refuses every host directory in a container</td><td>any is allowed</td></tr>
+<tr><td><code>--session-sandbox-allow-mount DIR[:rw]</code></td><td>refuses every host directory but <code>DIR</code> and those below, read-only; with <code>:rw</code>, <code>DIR</code> itself also read-write (repeatable)</td><td>any is allowed</td></tr>
+<tr><td><code>--session-sandbox-no-host-network</code></td><td>refuses <code>net: host</code></td><td>allowed</td></tr>
+<tr><td><code>--session-sandbox-disk-mb N</code></td><td>what one session may write in its container; it is measured, and stopped beyond</td><td>no limit</td></tr>
 <tr><td><code>--session-sandbox-idle-seconds N</code></td><td><code>idle.afterSeconds</code> for agents that do not say</td><td>300</td></tr>
 <tr><td><code>--session-sandbox-keep N</code></td><td><code>snapshot.keep</code> for agents that do not say</td><td>3</td></tr>
 <tr><td><code>--session-sandbox-snapshot-max-age S</code></td><td><code>snapshot.maxAgeSeconds</code> for agents that do not say</td><td>no limit</td></tr>
 <tr><td><code>--session-sandbox-max-running N</code></td><td>instances running at once on this host; a start beyond is refused</td><td>8</td></tr>
-<tr><td><code>--session-sandbox-disk-quota-mb N</code></td><td>disk used by all snapshots; a snapshot beyond fails and leaves the instance</td><td>reported, not limited</td></tr>
+<tr><td><code>--session-sandbox-disk-quota-mb N</code></td><td>disk all snapshots add to the images their sessions started from; a snapshot beyond fails and leaves the instance</td><td>reported, not limited</td></tr>
 <tr><td><code>--session-sandbox-file-max-mb N</code></td><td>the largest file <code>GET .../sandbox/file</code> (the web UI's file browser) reads from a sandbox; a larger one is <code>413</code></td><td>20</td></tr>
 <tr><td><code>--session-sandbox-host-id ID</code></td><td>this machine's sandbox host id, stable across restarts</td><td>the hostname</td></tr>
 </table>
 ```
 
-`--session-sandbox` and `--isolate-tools` are refused together. Retention: a snapshot a session, an archive or a fork points at is never dropped; beyond that, a session keeps its `keep` newest and drops those older than the age limit. Each restore and snapshot adds a layer to the image chain; a snapshot whose image would reach 100 layers is committed with `podman commit --squash`, into one layer (a chain of 300 commits worked on rootless overlay with podman 5.7, so this bounds the cost of a deep chain rather than avoiding a hard limit). `GET /healthz` and the runner's stats report, under `sandboxes`, the instances running on this host, the snapshots and the bytes they use, and the limits in force (`max_running`, `disk_quota_mb`, and the defaults `keep`, `snapshot_max_age_seconds`, `idle_seconds`).
+What the mount, network and disk options refuse, and what they cannot, is in [session-sandboxes.md](/docs-session-sandboxes.html#operator-limits-host-directories-host-network-disk ).
+
+`--session-sandbox` and `--isolate-tools` are refused together. Retention: a snapshot a session, an archive or a fork points at is never dropped; beyond that, a session keeps its `keep` newest and drops those older than the age limit. Each restore and snapshot adds a layer to the image chain; a snapshot whose image would reach 100 layers is committed with `podman commit --squash`, into one layer (a chain of 300 commits worked on rootless overlay with podman 5.7, so this bounds the cost of a deep chain rather than avoiding a hard limit). `GET /healthz` and the runner's stats report, under `sandboxes`, the instances running on this host, the snapshots and the bytes they use, and the limits in force (`max_running`, `disk_mb`, `disk_quota_mb` with the `disk_quota_used_bytes` it counts, and the defaults `keep`, `snapshot_max_age_seconds`, `idle_seconds`).
 
 **Processes.** A cancelled tool call (a timeout, a stop, a cancelled run) stops the process inside the instance and its children: `podman exec` does not forward a signal to the process it started, so each exec runs under a small host shell that, when signalled, kills the exec's process group inside. The image needs `/bin/sh`. `service` processes die when their instance stops or is snapshotted: their handles become final with `stopped: sandbox stopped` (or `sandbox snapshotted`), `processes list` says so, and the next restore line names them (`2 service processes stopped (bash_dev_server p_3f2a, ...)`).
 
@@ -1284,7 +1350,7 @@ On `SIGTERM` or `SIGINT`, the server:
 - .1 closes the database.
 
 
-On start, sessions left `running` by a crash are stored with the status their turns imply. Their interrupted step is lost, and background tool calls they were running are reported to the LLM as orphaned on the next run. Nothing is resumed automatically: `resume` them.
+On start, sessions left `running` by a crash are stored with the status their turns imply. Their interrupted step is lost, and background tool calls they were running are reported to the LLM as orphaned on the next run, unless the call had ended and only its result was not stored yet: the LLM then gets that result. A result it already had is not sent again. Nothing is resumed automatically: `resume` them.
 
 A session whose running calls belong to tools marked `rerunOnRestart` is the exception: the server starts a run on it at startup, which starts those calls again, and logs `sessions.resumed_for_reruns`. So that this also holds for an ordinary restart, a graceful shutdown does not cancel the run of such a session: it stops it and leaves the session stored as `running`, as a crash would. See [async-tool-calls.md](/docs-async-tool-calls.html ) (Across a restart).
 
@@ -1302,7 +1368,7 @@ Ready-made units live in `bundling/systemd/`:
 
 - `agents-server.service`: the system-wide unit below, for `agents-server`. `sudo install -Dm644 bundling/systemd/agents-server.service /etc/systemd/system/agents-server.service`, edit the paths, then `systemctl daemon-reload` and `enable --now`.
 
-- `agents-server.user.service`: a per-user unit that also listens on `$XDG_RUNTIME_DIR/agents-server.sock` (`--socket`). `install -Dm644 bundling/systemd/agents-server.user.service ~/.config/systemd/user/agents-server.service`, put `agent.json` and `keys.json` in `~/.config/agents-server/`, and the binary at `~/.local/bin/agents-server`, then `systemctl --user daemon-reload` and `systemctl --user enable --now agents-server`. The server creates and owns its socket (it does not use systemd socket activation), so this is a plain service, not a `.socket` unit.
+- `agents-server.user.service`: a per-user unit that also listens on `$XDG_RUNTIME_DIR/agents-server.sock` (`--socket`). `install -Dm644 bundling/systemd/agents-server.user.service ~/.config/systemd/user/agents-server.service`, put `agent.json` and `keys.json` in `~/.config/agents-server/`, and the binary at `~/.local/bin/agents-server`, then `systemctl --user daemon-reload` and `systemctl --user enable --now agents-server`. The server creates and owns its socket (it does not use systemd socket activation), so this is a plain service, not a `.socket` unit. To listen on the socket only, replace its `--bind` and `--port` with `--no-tcp`.
 
 
 Create a user and directories for its state, put the agent files, API keys and token file somewhere readable, and write a unit. This one uses `agents-exe serve`, so agents-exe.cfg.json in `WorkingDirectory` can carry the agent files instead of repeating `--agent-file`; `agents-server` works the same way with `ExecStart=/usr/local/bin/agents-server` and the agent files always on the command line:
@@ -1340,7 +1406,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now agents-server
 ```
 
-- `--bind 127.0.0.1` keeps the service off the network; put a reverse proxy (for TLS, or to publish it beyond this machine) in front of it, or add `--cors-origin` if a browser page on another origin on this machine needs to reach it directly (see [Authentication](#authentication )).
+- `--bind 127.0.0.1` keeps the service off the network; put a reverse proxy (for TLS, or to publish it beyond this machine) in front of it, or add `--cors-origin` if a browser page on another origin on this machine needs to reach it directly (see [Authentication](#authentication )). Any program on this machine still reaches a loopback port; `--socket PATH --no-tcp` opens none (see [On a Unix socket only](#on-a-unix-socket-only )).
 
 - `--auth-tokens` is strongly recommended for anything not strictly loopback-only: see the warning at the top of this document.
 
@@ -1349,6 +1415,24 @@ sudo systemctl enable --now agents-server
 - On `sudo systemctl stop agents-server` (or a redeploy), `systemd` sends `SIGTERM`: the server stops accepting new connections, ends event streams, answers waiting requests with their current state, and gives other open requests up to `--shutdown-grace` seconds before it cancels active runs (storing their sessions) and exits. Set `TimeoutStopSec` in the unit at least a few seconds above `--shutdown-grace`, or `systemd` may `SIGKILL` the process before the grace period elapses.
 
 - `Restart=on-failure` restarts the service if it exits non-zero (for example, a database it cannot open); it does not restart on a clean `systemctl stop`. `recoverOnStartup` then picks up sessions a crash left `running`, as described above.
+
+
+### On a Unix socket only
+
+Without `--auth-tokens`, any local program that reaches the loopback port can run the agents. `--no-tcp` leaves the Unix socket as the only way in, so file permissions decide who gets there:
+
+```bash
+agents-exe serve --socket /run/agents/agents.sock --no-tcp
+curl --unix-socket /run/agents/agents.sock http://localhost/healthz
+```
+
+- The server refuses to start with `--no-tcp` and no `--socket`. `--bind` and `--port` are not used, and `server.started` logs both as `null`.
+
+- The socket is created `0600`: only the server's own user (and root) can connect. A reverse proxy running as another user needs a relay in between, such as `systemd-socket-proxyd`.
+
+- A proxy forwards the browser's `Origin`. Without `--auth-tokens`, name the public origin with `--cors-origin https://agents.example`, or its requests get `403 forbidden_origin`.
+
+- `/openapi.json` names no server address. A client reads that as the address it fetched the document from.
 
 
 -----------------------------
@@ -1360,7 +1444,7 @@ The server writes one JSON object per line on stderr, with `ts`, `kind`, and, wh
 ```html
 <table>
 <tr><th><code>kind</code></th><th>Fields</th></tr>
-<tr><td><code>server.started</code></td><td><code>bind</code>, <code>port</code>, <code>agents</code>, <code>admin_owners</code>, <code>database</code>, <code>authentication</code> (<code>bearer</code> or <code>none</code>), <code>ui</code>, and <code>warning</code> when authentication is off</td></tr>
+<tr><td><code>server.started</code></td><td><code>bind</code> and <code>port</code> (<code>null</code> with <code>--no-tcp</code>), <code>socket</code>, <code>agents</code>, <code>admin_owners</code>, <code>database</code>, <code>authentication</code> (<code>bearer</code> or <code>none</code>), <code>ui</code>, and <code>warning</code> when authentication is off</td></tr>
 <tr><td><code>http.request</code></td><td><code>method</code>, <code>path</code>, <code>status</code>, <code>ms</code> (when the response starts)</td></tr>
 <tr><td><code>session.failed</code></td><td><code>session_id</code>, <code>reason</code>, <code>category</code> (see below)</td></tr>
 <tr><td><code>run.started</code>, <code>session.updated</code>, <code>calls.deferred</code>, <code>run.stopped</code>, <code>tool.started</code>, <code>tool.completed</code>, <code>tool.progressed</code>, <code>subcall.started</code>, <code>subcall.completed</code>, <code>subcall.failed</code>, <code>session.created</code>, <code>session.deleted</code>, <code>hook.failed</code></td><td><code>session_id</code></td></tr>

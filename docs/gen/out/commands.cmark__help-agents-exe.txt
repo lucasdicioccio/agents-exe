@@ -15,13 +15,15 @@ Usage: agents-exe [--api-keys AGENTS-KEY] [--log-file LOGFILE]
 
 Available options:
   --api-keys AGENTS-KEY    path to json-file containing API keys
-                           (default: "/home/lucas/.config/agents-exe/secret-keys")
+                           (default: "~/.config/agents-exe/secret-keys")
   --log-file LOGFILE       raw log file (default: "agents-logfile")
   --log-http LOGHTTP       http log sink
   --log-json-file JSONFILE local JSON file log sink
-  --agent-file AGENTFILE   root agent(s) description files defaults to
-                           'agent.json' multi-support vary from command to
-                           command
+  --agent-file AGENTFILE   root agent(s) description files defaults to the
+                           agents of agents-exe.cfg.json, or without one to
+                           those in ~/.config/agents-exe/default ('init' does
+                           not use the latter) multi-support vary from command
+                           to command
   -a,--agent SLUG          Select agent by slug instead of file path
   --set NAME=VALUE         Set a parameter value; repeatable
   --pin NAME=VALUE         Set a parameter value that cannot be overridden;
@@ -78,7 +80,10 @@ Available commands:
   describe                 
   describe-tool            Validate and describe a tool script without agent
                            context
-  init                     
+  init                     Write a new agent file, and its tools directory:
+                           agents-exe init --agent-file agent.json. Without
+                           --agent-file, takes the first agent file of
+                           agents-exe.cfg.json, and refuses when there is none
   mcp-server               
   session-print            Print a session file in markdown format
   session-edit             Edit a session file (reads JSON from STDIN, writes

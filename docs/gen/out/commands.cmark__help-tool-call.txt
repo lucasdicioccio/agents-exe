@@ -1,0 +1,8 @@
+Usage: agents-exe tool-call TOOLNAME [-l|--log-file LOGFILE]
+
+  Call a tool from the first loaded agent with JSON payload from stdin
+
+Available options:
+  TOOLNAME                 Name of the tool to call
+  -l,--log-file LOGFILE    Optional log file for tracing tool execution
+  -h,--help                Show this help text

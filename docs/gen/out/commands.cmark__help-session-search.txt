@@ -1,0 +1,23 @@
+Usage: agents-exe session-search QUERY [--db-path PATH] [--sessions-db PATH] 
+                                 [--after DATE | --before DATE] [--tool TOOL] 
+                                 [--agent AGENT] [--include-tool-outputs] 
+                                 [--json] [--preview N] [--limit N] [--auto]
+
+  Search session files with fuzzy matching
+
+Available options:
+  QUERY                    Search query text
+  --db-path PATH           Path to search index database
+  --sessions-db PATH       SQLite sessions database to include (default:
+                           agents-server.db next to the sessions directory, when
+                           it exists)
+  --after DATE             Filter sessions after date (YYYY-MM-DD)
+  --before DATE            Filter sessions before date (YYYY-MM-DD)
+  --tool TOOL              Filter by tool name (can be specified multiple times)
+  --agent AGENT            Filter by agent slug
+  --include-tool-outputs   Include tool outputs in search
+  --json                   Output results as JSON
+  --preview N              Show N lines of context (default: 0)
+  --limit N                Limit to N results
+  --auto                   Auto-update index if stale before searching
+  -h,--help                Show this help text

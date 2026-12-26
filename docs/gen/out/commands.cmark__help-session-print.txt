@@ -1,0 +1,31 @@
+Usage: agents-exe session-print SESSIONFILE [--show-tool-call-results MODE] 
+                                [--show-tool-call-arguments MODE] [--n-turns N] 
+                                [--repeat-system-prompt] [--repeat-tools] 
+                                [--antichronological] [--no-funny-stamp] 
+                                [--with-archives]
+
+  Print a session file in markdown format
+
+Available options:
+  SESSIONFILE              Path to the session JSON file to print
+  --show-tool-call-results MODE
+                           How to display tool call results: hidden, shown, or
+                           elided (default: hidden) (default: hidden)
+  --show-tool-call-arguments MODE
+                           How to display tool call arguments: hidden, shown, or
+                           elided (default: hidden) (default: hidden)
+  --n-turns N              Limit output to the first N turns (no limit if not
+                           specified)
+  --repeat-system-prompt   Repeat the system prompt at each turn (default:
+                           False, always shown in first turn)
+  --repeat-tools           Repeat the available tools at each turn (default:
+                           False, always shown in first turn)
+  --antichronological      Display session steps in antichronological order
+                           (newest first). Default is chronological (oldest
+                           first).
+  --no-funny-stamp         Skip the ASCII art logo stamp in the header (default:
+                           show logo)
+  --with-archives          Also print the session's archives, oldest first: the
+                           turns its tail calls and compactions replaced (looked
+                           for next to SESSIONFILE)
+  -h,--help                Show this help text

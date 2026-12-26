@@ -1,4 +1,8 @@
 Usage: agents-exe init 
 
+  Write a new agent file, and its tools directory: agents-exe init --agent-file
+  agent.json. Without --agent-file, takes the first agent file of
+  agents-exe.cfg.json, and refuses when there is none
+
 Available options:
   -h,--help                Show this help text

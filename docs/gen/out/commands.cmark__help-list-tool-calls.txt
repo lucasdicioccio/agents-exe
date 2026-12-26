@@ -1,0 +1,10 @@
+Usage: agents-exe list-tool-calls SESSIONFILE [-f|--format FORMAT]
+
+  List all tool calls from a session file
+
+Available options:
+  SESSIONFILE              Path to the session JSON file to extract tool calls
+                           from
+  -f,--format FORMAT       Output format: human, json, or brief (default: human)
+                           (default: human)
+  -h,--help                Show this help text

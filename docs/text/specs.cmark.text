@@ -2,9 +2,9 @@
 
 The `todos/` directory holds the design documents behind the larger features (durable workflows, asynchronous tool calls, the session mailbox, partial application of tool arguments, the standalone server) and their progress notes. Most start with a **Status** line saying what of it has shipped, which is reproduced here. These pages are generated from the [agents-exe repository](https://github.com/lucasdicioccio/agents-exe/blob/main/../tree/main/todos ): the repository is the canonical source, and may be ahead of what is published here.
 
-- [**Asynchronous / Interruptible Tool Calls**](/specs-async-tool-calls.html ), _Status:_ implemented (`7850f2e`), all phases; see
-
 - [**Async Tool Calls Implementation Progress**](/specs-async-tool-calls-progress.html ), _Status:_ all phases done (`7850f2e`). Tracing for async calls, left out at
+
+- [**Asynchronous / Interruptible Tool Calls**](/specs-async-tool-calls.html ), _Status:_ implemented (`7850f2e`), all phases; see
 
 - [**Spec: bash tools with subcommands**](/specs-bash-tools-subcommands.html ), _Status:_ implemented, 2026-11-22 (projectz feature `d2726aa5`). Extends the v1
 

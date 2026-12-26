@@ -199,7 +199,8 @@ Two places, as for `runtime.sandbox`: the **agent file says what it needs**, the
 <tr><td><code>--session-sandbox-keep N</code></td><td><code>snapshot.keep</code> for agents that do not say</td><td>3</td></tr>
 <tr><td><code>--session-sandbox-snapshot-max-age SECONDS</code></td><td><code>snapshot.maxAgeSeconds</code> for agents that do not say</td><td>none: no time limit</td></tr>
 <tr><td><code>--session-sandbox-max-running N</code></td><td>instances running at once on this host; a start beyond it is refused (§8)</td><td>8</td></tr>
-<tr><td><code>--session-sandbox-disk-quota-mb N</code></td><td>disk used by all snapshots on this host; a snapshot beyond it fails as in §8</td><td>none: disk use is reported, not limited</td></tr>
+<tr><td><code>--session-sandbox-disk-quota-mb N</code></td><td>disk all snapshots on this host add to their images; a snapshot beyond it fails as in §8</td><td>none: disk use is reported, not limited</td></tr>
+<tr><td><code>--session-sandbox-no-host-mounts</code>, <code>--session-sandbox-allow-mount DIR[:rw]</code>, <code>--session-sandbox-no-host-network</code>, <code>--session-sandbox-disk-mb N</code></td><td>what a container may have of the host, and write. <em>Built after the core delivery</em></td><td>none: nothing refused or limited</td></tr>
 <tr><td><code>--session-sandbox-host-id ID</code></td><td>this machine's sandbox host id (§4.1)</td><td>the hostname</td></tr>
 </table>
 ```
@@ -469,7 +470,7 @@ Clients read the record from `GET /v1/sessions/:id/sandbox` (§10), without the 
 <tr><th>the record says</th><th>the backend says</th><th>then</th></tr>
 <tr><td><code>running</code></td><td>running</td><td>adopted; the idle timer is armed</td></tr>
 <tr><td><code>running</code> or <code>stopped</code></td><td>stopped</td><td>state <code>stopped</code> (the disk is intact; processes are not)</td></tr>
-<tr><td><code>running</code> or <code>stopped</code></td><td>unknown</td><td><code>lost</code>: the next run restores from the newest snapshot and tells the model (§6.3); with no snapshot, it starts from the image and says so</td></tr>
+<tr><td><code>running</code> or <code>stopped</code></td><td>unknown</td><td><code>lost</code>: the next run restores from the newest snapshot and tells the model (§6.3); with no snapshot, it starts from the image and says so. A snapshot the record names and the backend no longer has fails the run (nothing is pulled, nothing else is started): <code>discard</code> is the way on</td></tr>
 <tr><td>nothing (no session)</td><td>an instance with this store's label</td><td>removed, and traced. Snapshots with no row are dropped the same way, but only when they carry this store's label and their session has no record here: an image of a session that still has a record is kept (<code>kept</code> in the report)</td></tr>
 </table>
 ```

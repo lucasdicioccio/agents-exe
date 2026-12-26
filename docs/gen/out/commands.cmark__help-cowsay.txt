@@ -1,0 +1,8 @@
+Usage: agents-exe cowsay [MESSAGE] [-W|--width WIDTH]
+
+  Display a message with the agents-exe mascot
+
+Available options:
+  MESSAGE                  Message to display (reads from stdin if not provided)
+  -W,--width WIDTH         Maximum width of the speech bubble (default: 40)
+  -h,--help                Show this help text

@@ -1,0 +1,7 @@
+Usage: agents-exe paths [--json]
+
+  Show important configuration paths
+
+Available options:
+  --json                   Output in JSON format
+  -h,--help                Show this help text

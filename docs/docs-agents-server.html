@@ -1,4 +1,4 @@
-<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - agents-server: agents over HTTP</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/docs-agents-server.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="`agents-server` runs agents as a long-lived HTTP service. Sessions live in a SQLite database rather than in files, so a web application can start conversations, follow them live, complete deferred tool calls from its own workers, and pick s"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - agents-server: agents over HTTP"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="`agents-server` runs agents as a long-lived HTTP service. Sessions live in a SQLite database rather than in files, so a web application can start conversations, follow them live, complete deferred tool calls from its own workers, and pick s"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - agents-server: agents over HTTP"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/docs-agents-server.html"><meta property="og:description" content="`agents-server` runs agents as a long-lived HTTP service. Sessions live in a SQLite database rather than in files, so a web application can start conversations, follow them live, complete deferred tool calls from its own workers, and pick s"><meta name="article:published_time" content="2026-12-20T10:35:46Z"><meta name="article:modified_time" content="2026-12-20T10:35:46Z"><meta name="ks:article_json" content="/agents-exe/json/docs-agents-server.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/docs-agents-server.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-20T10:35:46Z","datePublished":"2026-12-20T10:35:46Z","description":"`agents-server` runs agents as a long-lived HTTP service. Sessions live in a SQLite database rather than in files, so a web application can start conversations, follow them live, complete deferred tool calls from its own workers, and pick s","headline":"agents-server: agents over HTTP","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/docs-agents-server.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/agents-exe/docs.html">Documentation</a></li><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/agents-exe/article-architecture.html">How agents-exe is put together</a></li><li><a href="/agents-exe/article-serve.html">serve: a container and a config per session</a></li><li><a href="/agents-exe/comparison.html">How agents-exe compares</a></li><li><a href="/agents-exe/agent-harnesses.html">agents-exe among agent harnesses</a></li><li><a href="/agents-exe/demo.html">See it work: four agents on one screen</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/agents-exe/howtos.html">How-tos</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/agents-exe/reference.html">Reference</a></li><li><a href="/agents-exe/commands.html">Command reference</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-advanced-configuration.html">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agents-server.html" class="doc-nav-current" aria-current="page">agents-server: agents over HTTP</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-session-sandboxes.html">Session sandboxes</a></li><li><a href="/agents-exe/docs-tools.html">Tool System</a></li><li><a href="/agents-exe/docs-binary-tool.html">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-budgets.html">Budgets (buckette)</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/agents-exe/log.html">Log</a></li><li><a href="/agents-exe/session-sandboxes-design.html">A session that carries its machine</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-ai-assistant-guidelines.html">AI Assistant Guidelines - Agents Framework</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-MIGRATION-OS.html">OS Model Migration Guide</a></li><li><a href="/agents-exe/docs-CHANGELOG-OS-MIGRATION.html">Changelog: OS Model Migration</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/agents-exe/specs.html">Specs</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#agents-server-agents-over-http">agents-server: agents over HTTP</a></li><li class="doc-toc-level-3"><a href="#running-the-server">Running the server</a></li><li class="doc-toc-level-3"><a href="#a-first-conversation">A first conversation</a></li><li class="doc-toc-level-3"><a href="#sessions-and-runs">Sessions and runs</a></li><li class="doc-toc-level-3"><a href="#detached-helpers">Detached helpers</a></li><li class="doc-toc-level-3"><a href="#tail-calls-and-compaction">Tail calls and compaction</a></li><li class="doc-toc-level-3"><a href="#mail">Mail</a></li><li class="doc-toc-level-3"><a href="#parameters">Parameters</a></li><li class="doc-toc-level-3"><a href="#following-a-session-live">Following a session live</a></li><li class="doc-toc-level-3"><a href="#api-reference">API reference</a></li><li class="doc-toc-level-3"><a href="#storing-agents">Storing agents</a></li><li class="doc-toc-level-3"><a href="#authentication">Authentication</a></li><li class="doc-toc-level-3"><a href="#isolating-tool-calls">Isolating tool calls</a></li><li class="doc-toc-level-3"><a href="#sandboxing-bash-tools">Sandboxing bash tools</a></li><li class="doc-toc-level-3"><a href="#session-sandboxes">Session sandboxes</a></li><li class="doc-toc-level-3"><a href="#mcp-over-http">MCP over HTTP</a></li><li class="doc-toc-level-3"><a href="#restarts-and-shutdown">Restarts and shutdown</a></li><li class="doc-toc-level-3"><a href="#running-as-a-service">Running as a service</a></li><li class="doc-toc-level-3"><a href="#logs">Logs</a></li><li class="doc-toc-level-3"><a href="#embedding-the-runner-in-your-own-program">Embedding the runner in your own program</a></li><li class="doc-toc-level-3"><a href="#not-yet-supported">Not yet supported</a></li></ul></nav><article><header class="heading"><h1>agents-server: agents over HTTP</h1><p>On <span>Sun, 20 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 12357 words, 46 code snippets, 34 links, 1images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/docs-AI-CONTEXT.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">22/31</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/docs-ai-assistant-guidelines.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/agents-server.md"><code>documentation/agents-server.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - agents-server: agents over HTTP</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/docs-agents-server.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="`agents-server` runs agents as a long-lived HTTP service. Sessions live in a SQLite database rather than in files, so a web application can start conversations, follow them live, complete deferred tool calls from its own workers, and pick s"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - agents-server: agents over HTTP"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="`agents-server` runs agents as a long-lived HTTP service. Sessions live in a SQLite database rather than in files, so a web application can start conversations, follow them live, complete deferred tool calls from its own workers, and pick s"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - agents-server: agents over HTTP"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/docs-agents-server.html"><meta property="og:description" content="`agents-server` runs agents as a long-lived HTTP service. Sessions live in a SQLite database rather than in files, so a web application can start conversations, follow them live, complete deferred tool calls from its own workers, and pick s"><meta name="article:published_time" content="2026-12-26T17:27:25Z"><meta name="article:modified_time" content="2026-12-26T17:27:25Z"><meta name="ks:article_json" content="/agents-exe/json/docs-agents-server.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/docs-agents-server.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-26T17:27:25Z","datePublished":"2026-12-26T17:27:25Z","description":"`agents-server` runs agents as a long-lived HTTP service. Sessions live in a SQLite database rather than in files, so a web application can start conversations, follow them live, complete deferred tool calls from its own workers, and pick s","headline":"agents-server: agents over HTTP","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/docs-agents-server.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/agents-exe/docs.html">Documentation</a></li><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/agents-exe/article-architecture.html">How agents-exe is put together</a></li><li><a href="/agents-exe/article-serve.html">serve: a container and a config per session</a></li><li><a href="/agents-exe/comparison.html">How agents-exe compares</a></li><li><a href="/agents-exe/agent-harnesses.html">agents-exe among agent harnesses</a></li><li><a href="/agents-exe/demo.html">See it work: four agents on one screen</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/agents-exe/howtos.html">How-tos</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/agents-exe/reference.html">Reference</a></li><li><a href="/agents-exe/commands.html">Command reference</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-advanced-configuration.html">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agents-server.html" class="doc-nav-current" aria-current="page">agents-server: agents over HTTP</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-session-sandboxes.html">Session sandboxes</a></li><li><a href="/agents-exe/docs-tools.html">Tool System</a></li><li><a href="/agents-exe/docs-binary-tool.html">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-budgets.html">Budgets (buckette)</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/agents-exe/log.html">Log</a></li><li><a href="/agents-exe/session-sandboxes-design.html">A session that carries its machine</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-ai-assistant-guidelines.html">AI Assistant Guidelines - Agents Framework</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-MIGRATION-OS.html">OS Model Migration Guide</a></li><li><a href="/agents-exe/docs-CHANGELOG-OS-MIGRATION.html">Changelog: OS Model Migration</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/agents-exe/specs.html">Specs</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#agents-server-agents-over-http">agents-server: agents over HTTP</a></li><li class="doc-toc-level-3"><a href="#running-the-server">Running the server</a></li><li class="doc-toc-level-3"><a href="#a-first-conversation">A first conversation</a></li><li class="doc-toc-level-3"><a href="#sessions-and-runs">Sessions and runs</a></li><li class="doc-toc-level-3"><a href="#detached-helpers">Detached helpers</a></li><li class="doc-toc-level-3"><a href="#tail-calls-and-compaction">Tail calls and compaction</a></li><li class="doc-toc-level-3"><a href="#mail">Mail</a></li><li class="doc-toc-level-3"><a href="#parameters">Parameters</a></li><li class="doc-toc-level-3"><a href="#following-a-session-live">Following a session live</a></li><li class="doc-toc-level-3"><a href="#api-reference">API reference</a></li><li class="doc-toc-level-3"><a href="#storing-agents">Storing agents</a></li><li class="doc-toc-level-3"><a href="#authentication">Authentication</a></li><li class="doc-toc-level-3"><a href="#isolating-tool-calls">Isolating tool calls</a></li><li class="doc-toc-level-3"><a href="#sandboxing-bash-tools">Sandboxing bash tools</a></li><li class="doc-toc-level-3"><a href="#session-sandboxes">Session sandboxes</a></li><li class="doc-toc-level-3"><a href="#mcp-over-http">MCP over HTTP</a></li><li class="doc-toc-level-3"><a href="#restarts-and-shutdown">Restarts and shutdown</a></li><li class="doc-toc-level-3"><a href="#running-as-a-service">Running as a service</a></li><li class="doc-toc-level-3"><a href="#logs">Logs</a></li><li class="doc-toc-level-3"><a href="#embedding-the-runner-in-your-own-program">Embedding the runner in your own program</a></li><li class="doc-toc-level-3"><a href="#not-yet-supported">Not yet supported</a></li></ul></nav><article><header class="heading"><h1>agents-server: agents over HTTP</h1><p>On <span>Sat, 26 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 13278 words, 49 code snippets, 41 links, 1images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/docs-AI-CONTEXT.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">22/31</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/docs-ai-assistant-guidelines.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/agents-server.md"><code>documentation/agents-server.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
 <h2 id="agents-server-agents-over-http">agents-server: agents over HTTP</h2>
 <p><img src="/agents-exe/gen/images/server-overview.dot.png" alt="The standalone server: clients reach one session runner through the HTTP API." /></p>
 <p><code>agents-server</code> runs agents as a long-lived HTTP service. Sessions live in a
@@ -36,7 +36,8 @@ it.</p>
 <tr><td><code>--stream-tokens</code></td><td>off</td><td>Stream LLM answers: the events stream gets <code>text.delta</code> events as the text arrives. See [Streaming answers](#streaming-answers).</td></tr>
 <tr><td><code>--no-ui</code></td><td>off</td><td>Do not serve the chat page at <code>/</code>. See [Finding your way around](#finding-your-way-around).</td></tr>
 <tr><td><code>--cors-origin ORIGIN</code></td><td>(none)</td><td>Allow this origin to call the server cross-origin (a browser page on another host or port). Repeatable, or <code>*</code> for any origin — refused at startup together with <code>--auth-tokens</code>. See [Authentication](#authentication).</td></tr>
-<tr><td><code>--socket PATH</code></td><td>(none)</td><td>Also listen on this Unix domain socket, in addition to <code>--bind</code>/<code>--port</code>. A stale file at the path is removed at start; the socket is created with mode <code>0600</code>. Requests over it carry no <code>Origin</code> header and need no bearer token beyond what <code>--auth-tokens</code> imposes elsewhere: the socket, and who can reach it on the filesystem, is the trust boundary. Closed and unlinked on shutdown.</td></tr>
+<tr><td><code>--socket PATH</code></td><td>(none)</td><td>Also listen on this Unix domain socket, in addition to <code>--bind</code>/<code>--port</code> (or alone, with <code>--no-tcp</code>). A stale file at the path is removed at start; the socket is created with mode <code>0600</code>. Requests over it need no bearer token beyond what <code>--auth-tokens</code> imposes elsewhere: the socket, and who can reach it on the filesystem, is the trust boundary. A request that carries an <code>Origin</code> gets the same [origin check](#authentication) as over TCP. Closed and unlinked on shutdown.</td></tr>
+<tr><td><code>--no-tcp</code></td><td>off</td><td>Listen on <code>--socket</code> only: no TCP port is opened, and <code>--bind</code>/<code>--port</code> are not used. Refused at startup without <code>--socket</code>. See [On a Unix socket only](#on-a-unix-socket-only).</td></tr>
 <tr><td><code>--owner-api-keys OWNER=FILE</code></td><td>(none)</td><td>This owner's sessions call the LLM with the keys in <code>FILE</code> instead of the ones in <code>--api-keys</code>. Repeatable. Needs <code>--auth-tokens</code>. See [API keys per owner](#api-keys-per-owner).</td></tr>
 <tr><td><code>--isolate-tools docker:IMAGE\|process:PATH</code></td><td>(none)</td><td>Run bash and MCP tool calls outside the server process. See [Isolating tool calls](#isolating-tool-calls).</td></tr>
 <tr><td><code>--sandbox bwrap\|landlock\|auto</code></td><td>(none)</td><td>How bash tools declaring <code>runtime.sandbox</code> are confined. Without it such a tool fails its agent's load. See [Sandboxing bash tools](#sandboxing-bash-tools).</td></tr>
@@ -76,7 +77,7 @@ shares agents-exe’s global <code>--api-keys</code>, <code>--set</code>/<code>-
 <code>--pin-json</code> and <code>--params-file</code>. Its own flags are the rest of this table
 (<code>--db</code>, <code>--bind</code>, <code>--port</code>, <code>--live-session-ttl</code>, <code>--shutdown-grace</code>,
 <code>--auth-tokens</code>, <code>--stream-tokens</code>, <code>--admin-owners</code>, <code>--no-ui</code>,
-<code>--cors-origin</code>, <code>--socket</code>, <code>--owner-api-keys</code>, <code>--isolate-tools</code>); <code>--db</code>
+<code>--cors-origin</code>, <code>--socket</code>, <code>--no-tcp</code>, <code>--owner-api-keys</code>, <code>--isolate-tools</code>); <code>--db</code>
 defaults next to the resolved sessions
 directory instead of <code>./agents-server.db</code>. The bash-tool runtime options
 (<code>--sandbox</code>, <code>--envdir-root</code>, <code>--run-as-mechanism</code>, <code>--backend</code>) are
@@ -90,7 +91,7 @@ agents-exe global options there, given before <code>serve</code>
 using it:</p>
 <table>
 <tr><th>Path</th><th>What it is</th></tr>
-<tr><td><code>GET /</code></td><td>A small chat page, for a person at this machine. Served on a loopback bind, or when <code>--auth-tokens</code> is on; <code>--no-ui</code> turns it off.</td></tr>
+<tr><td><code>GET /</code></td><td>A small chat page, for a person at this machine. Served on a loopback bind, with <code>--no-tcp</code>, or when <code>--auth-tokens</code> is on; <code>--no-ui</code> turns it off.</td></tr>
 <tr><td><code>GET /openapi.json</code></td><td>The whole API as an OpenAPI 3 document, generated from the routes.</td></tr>
 <tr><td><code>GET /healthz</code></td><td>Liveness and counters.</td></tr>
 <tr><td><code>GET /favicon.ico</code>, <code>GET /favicon.png</code></td><td>The project's icon (a PNG, embedded in the binary), so browser tabs show it.</td></tr>
@@ -709,10 +710,13 @@ TUI’s compact key: the same as 2, on demand, with or without a
 <p>A summary that fails or comes back empty cancels the compaction: the run goes
 on in the frame it had, a <code>compaction.skipped</code> event says why, and the
 threshold is tried again once the session has grown by a tenth.</p>
-<p>The measure is <code>sessionTotalBytes</code>: the bytes each turn recorded (system
-prompt, tools, query, tool results, answer). It grows faster than the
-context itself, since every user turn counts the system prompt and the tools
-again, so set the threshold with that in mind.</p>
+<p>The measure is <code>sessionTotalBytes</code>, an estimate of what the next request
+holds: the system prompt and the tool catalogue, once, plus every message,
+tool result and answer of the session. Messages count whether they were posted
+over HTTP, sent as mail or typed in the TUI, by the UTF-8 bytes of their text;
+their attachments do not count. The system prompt and plain-text tool results
+are counted at four bytes per character, so with ASCII text they weigh more
+than they do in the request.</p>
 <h4 id="one-tool-results-size-toolresultmaxbytes">One tool result’s size: <code>toolResultMaxBytes</code></h4>
 <p>Compaction runs before a completion, on the session as a whole; it can’t help
 when a single tool result is bigger than what the model has room for. An
@@ -867,9 +871,11 @@ declarations generically — one entry per parameter, with <code>bound</code> an
 <tr><th>Error</th><th>Meaning</th></tr>
 <tr><td><code>422 unknown_params</code></td><td>A name the agent does not declare.</td></tr>
 <tr><td><code>403 forbidden_params</code></td><td>A <code>process</code>-scope parameter, or one pinned with <code>--pin</code>/<code>--pin-json</code> at server start: only the operator may set it.</td></tr>
-<tr><td><code>422 invalid_params</code></td><td>A <code>secret</code> parameter's value was not given as a string.</td></tr>
+<tr><td><code>422 invalid_params</code></td><td>A <code>secret</code> parameter's value was not given as a string, or the value of an <code>apiKeyParam</code> cannot be a key.</td></tr>
 <tr><td><code>422 params_required</code></td><td>A required parameter has no value once this request's <code>params</code> are applied — process value or default, session value, and message value combined. On a message or resume to an existing session (whose values lapsed, e.g. after a restart) the status is <code>409</code> instead: supply them with <code>PUT /v1/sessions/:id/params</code> or in the request's <code>params</code>.</td></tr>
 </table>
+<p>A parameter that an agent names in <code>apiKeyParam</code> is the key its model is
+called with: see <a href="#a-key-each-person-types">A key each person types</a>.</p>
 <p><code>--set NAME=VALUE</code>, <code>--set-json NAME=JSON</code>, <code>--pin NAME=VALUE</code>, and
 <code>--pin-json NAME=JSON</code> on <code>agents-server</code> itself set process-scope values
 every session shares, the same flags and meaning as <code>agents-exe</code> (except
@@ -1339,7 +1345,8 @@ other endpoint does, and the request log records no query strings.
 </li>
 </ul>
 <p>All owners share the agents of the server, and its API keys unless they
-have their own (next section).</p>
+have their own (see <a href="#api-keys-per-owner">API keys per owner</a>) or the agent
+asks each person for one (<a href="#a-key-each-person-types">A key each person types</a>).</p>
 <h4 id="unauthenticated-llm-endpoints">Unauthenticated LLM endpoints</h4>
 <p>Some LLM endpoints need no key: a llama.cpp, vLLM or ollama server on the
 LAN, for instance. The server does not need an API keys file for them.</p>
@@ -1353,9 +1360,24 @@ not, logging a <code>server.no-api-keys</code> line. A file named with <code>--a
 must exist, as before.
 </li>
 </ul>
-<p>An agent whose <code>apiKeyId</code> is not found (no keys file, or a file without that
-id) calls its <code>modelUrl</code> without an <code>Authorization</code> header. With a keys file
-that holds the id, the key is sent as a bearer token, as before. A tool
+<p>Without a keys file, every agent calls its <code>modelUrl</code> without an
+<code>Authorization</code> header, whatever its <code>apiKeyId</code>. With a keys file:</p>
+<ul>
+<li><code>&quot;apiKeyId&quot;: &quot;&quot;</code> is an agent without a key: it calls its <code>modelUrl</code> without
+an <code>Authorization</code> header, next to agents that use the file’s keys.
+</li>
+<li>An <code>apiKeyId</code> the file holds sends that key as a bearer token.
+</li>
+<li>An <code>apiKeyId</code> the file does not hold is an error: the agent does not load,
+and the server does not start. The message names the agent and the key id.
+This covers helpers too. A stored agent is skipped at start and refused on
+<code>PUT</code>; a template that waits for its parameters is refused when a session
+supplies them.
+</li>
+<li>A file that does not parse stops the server from starting.
+</li>
+</ul>
+<p>A tool
 secret sourced from an API key (<code>{&quot;tag&quot;: &quot;ApiKey&quot;, ...}</code>) does not resolve
 without a keys file, as for a key id missing from the file.</p>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="ex">agents-server</span> <span class="at">--agent-file</span> ./qwen-lan.json <span class="at">--port</span> 8080</span></code></pre></div></div><h4 id="api-keys-per-owner">API keys per owner</h4>
@@ -1372,7 +1394,9 @@ names its key by <code>apiKeyId</code>; the id is looked up in the owner’s fil
 </li>
 <li>The owner’s file replaces <code>--api-keys</code> for that owner, it is not merged
 with it. A key id it does not hold is not looked up in <code>--api-keys</code>: the
-call goes out without a key, and the provider refuses it.
+LLM call fails, without a request, and the session’s error names the agent
+and the key id. At startup, a key id is missing only when neither
+<code>--api-keys</code> nor any owner’s file holds it.
 </li>
 <li>Owners without an entry, and sessions without an owner, use <code>--api-keys</code>,
 as before.
@@ -1387,8 +1411,77 @@ for every owner.
 </li>
 <li>A sub-agent call that cannot run as a session of its own falls back to
 running inside the calling tool, which does not know the owner. With
-<code>--owner-api-keys</code> in use, such a call is made without any key, rather
-than with the shared ones.
+<code>--owner-api-keys</code> in use, such a call does not get the shared keys: it
+fails, unless the sub-agent’s <code>apiKeyId</code> is <code>&quot;&quot;</code>.
+</li>
+</ul>
+<h4 id="a-key-each-person-types">A key each person types</h4>
+<p>An agent can call its model with a key that the person starting the session
+types, instead of one of the operator’s. The agent file names a secret,
+session-scope parameter in <code>apiKeyParam</code>, and no key of the keys file:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;OpenAIAgentDescription&quot;</span><span class="fu">,</span> <span class="dt">&quot;contents&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;slug&quot;</span><span class="fu">:</span> <span class="st">&quot;writer&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;apiKeyId&quot;</span><span class="fu">:</span> <span class="st">&quot;&quot;</span><span class="fu">,</span> <span class="dt">&quot;apiKeyParam&quot;</span><span class="fu">:</span> <span class="st">&quot;llm_key&quot;</span><span class="fu">,</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;flavor&quot;</span><span class="fu">:</span> <span class="st">&quot;OpenAIv1&quot;</span><span class="fu">,</span> <span class="dt">&quot;modelUrl&quot;</span><span class="fu">:</span> <span class="st">&quot;https://api.example.com/v1&quot;</span><span class="fu">,</span> <span class="dt">&quot;modelName&quot;</span><span class="fu">:</span> <span class="st">&quot;a-model&quot;</span><span class="fu">,</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;announce&quot;</span><span class="fu">:</span> <span class="st">&quot;writes with your own key&quot;</span><span class="fu">,</span> <span class="dt">&quot;systemPrompt&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;You help.&quot;</span><span class="ot">]</span><span class="fu">,</span> <span class="dt">&quot;mcpServers&quot;</span><span class="fu">:</span> <span class="ot">[]</span><span class="fu">,</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;parameters&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="fu">{</span><span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;llm_key&quot;</span><span class="fu">,</span> <span class="dt">&quot;description&quot;</span><span class="fu">:</span> <span class="st">&quot;Your API key&quot;</span><span class="fu">,</span> <span class="dt">&quot;secret&quot;</span><span class="fu">:</span> <span class="kw">true</span><span class="fu">,</span> <span class="dt">&quot;scope&quot;</span><span class="fu">:</span> <span class="st">&quot;session&quot;</span><span class="fu">}</span><span class="ot">]</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a><span class="fu">}}</span></span></code></pre></div></div><p>In the web UI, a new chat with this agent shows a password box naming the
+endpoint the key goes to. Over HTTP, the key is one of the request’s
+<code>params</code>:</p>
+<pre><code class="language-console">curl -sS localhost:8080/v1/sessions \
+    -d '{&quot;agent&quot;: &quot;writer&quot;, &quot;prompt&quot;: &quot;hello&quot;, &quot;params&quot;: {&quot;llm_key&quot;: &quot;'&quot;$MY_KEY&quot;'&quot;}}'
+</code></pre>
+<p><strong>Where the key is.</strong> In the server’s memory, next to the session, and in
+the <code>Authorization</code> header of the calls to that agent’s <code>modelUrl</code>. It is
+never written to the database, a file, a log or an event, and no endpoint
+answers it. It is not one of the values tools can read: a binding, a toolbox
+secret, a helper’s <code>with</code> or a budget naming the parameter is refused when
+the agent loads. If the model’s server quotes the key in an answer or an
+error, whole or with its end masked, it is replaced by <code>&lt;redacted&gt;</code>; the text of a <code>401</code> or <code>403</code> is left
+out altogether, since providers quote parts of a wrong key.</p>
+<p><strong>When it is forgotten.</strong> At a restart, when the session has been idle for
+<code>--live-session-ttl</code> (15 minutes by default), when the model’s server refuses
+it with a <code>401</code>, when the session is deleted, and on
+<code>PUT /v1/sessions/:id/params</code> with a <code>null</code> value. A fork starts without it,
+and so does another server on the same database. The session then asks again:
+the web UI shows the box, a request that would start a run answers
+<code>409 params_required</code> (<code>422</code> when creating a session), and no call is made
+without a key. Give it with <code>PUT /v1/sessions/:id/params</code>, or in the <code>params</code>
+of the next message or <code>resume</code>.</p>
+<p><code>GET /v1/agents/:slug</code> has <code>&quot;llm_key&quot;: {&quot;param&quot;: &quot;llm_key&quot;, &quot;endpoint&quot;: &quot;https://api.example.com/v1&quot;}</code>,
+and <code>GET /v1/sessions/:id</code> the same with <code>&quot;set&quot;</code>: whether the server has a
+key now.</p>
+<p><strong>Who uses it.</strong> The session it was typed for, its own compaction included.
+A helper that session calls uses it only when the helper has the same
+<code>apiKeyParam</code> and the same <code>modelUrl</code>; any other helper with an
+<code>apiKeyParam</code> fails its calls, saying so. A tail call or a continue to an
+agent with another <code>modelUrl</code> needs a key of its own.</p>
+<p><strong>The endpoint is the operator’s choice.</strong> A key typed for one <code>modelUrl</code> is
+never sent to another, and redirects are not followed. An agent stored over
+the API (<code>PUT /v1/agents/:slug</code>) cannot have an <code>apiKeyParam</code>, since whoever
+stores it would choose where people’s keys go. In a
+<a href="/agents-exe/docs-agent-templates.html">template</a> a session fills in, <code>modelUrl</code> may depend only
+on parameters closed with <code>one-of</code>.</p>
+<p><strong>What a key may be.</strong> 8 to 4096 visible ASCII characters, without quotes or
+backslashes; spaces around it are dropped. Anything else answers
+<code>422 invalid_params</code>, without quoting it.</p>
+<p>What this does not cover:</p>
+<ul>
+<li>Serve the web UI over TLS (a reverse proxy): the key crosses the network
+once, in the request body. A proxy must not log request bodies.
+</li>
+<li>A bash tool runs as the server’s user, unless <a href="#sandboxing-bash-tools">sandboxed</a>,
+and a process of the same user can read the server’s memory on some
+systems. Sandbox the tools of an agent that asks for keys.
+</li>
+<li>A key pasted into the message instead of the box is ordinary conversation:
+stored, and sent to the model.
+</li>
+<li>Whoever may post to a session (its owner, a session token’s holder) has its
+runs paid by the session’s key, without seeing it.
+</li>
+<li><code>run</code>, <code>tui</code>, <code>mcp-server</code> and the other commands have no way to type a
+key: such an agent loads, and its calls to the model fail, saying so.
 </li>
 </ul>
 <h4 id="session-tokens-and-sealed-sessions">Session tokens and sealed sessions</h4>
@@ -1632,14 +1725,20 @@ point before a risky step; forking the session is the undo.</p>
 <tr><td><code>--session-sandbox podman</code></td><td>enables the backend; without it an agent with <code>sessionSandbox</code> fails to load</td><td>off</td></tr>
 <tr><td><code>--session-sandbox-images PATTERN</code></td><td>glob an image must match (repeatable)</td><td>any</td></tr>
 <tr><td><code>--session-sandbox-allow-cap CAP</code></td><td>a Linux capability an agent's <code>capAdd</code> may name (repeatable); an agent naming one not allowed fails to load, and an instance is never created with one</td><td>none</td></tr>
+<tr><td><code>--session-sandbox-no-host-mounts</code></td><td>refuses every host directory in a container</td><td>any is allowed</td></tr>
+<tr><td><code>--session-sandbox-allow-mount DIR[:rw]</code></td><td>refuses every host directory but <code>DIR</code> and those below, read-only; with <code>:rw</code>, <code>DIR</code> itself also read-write (repeatable)</td><td>any is allowed</td></tr>
+<tr><td><code>--session-sandbox-no-host-network</code></td><td>refuses <code>net: host</code></td><td>allowed</td></tr>
+<tr><td><code>--session-sandbox-disk-mb N</code></td><td>what one session may write in its container; it is measured, and stopped beyond</td><td>no limit</td></tr>
 <tr><td><code>--session-sandbox-idle-seconds N</code></td><td><code>idle.afterSeconds</code> for agents that do not say</td><td>300</td></tr>
 <tr><td><code>--session-sandbox-keep N</code></td><td><code>snapshot.keep</code> for agents that do not say</td><td>3</td></tr>
 <tr><td><code>--session-sandbox-snapshot-max-age S</code></td><td><code>snapshot.maxAgeSeconds</code> for agents that do not say</td><td>no limit</td></tr>
 <tr><td><code>--session-sandbox-max-running N</code></td><td>instances running at once on this host; a start beyond is refused</td><td>8</td></tr>
-<tr><td><code>--session-sandbox-disk-quota-mb N</code></td><td>disk used by all snapshots; a snapshot beyond fails and leaves the instance</td><td>reported, not limited</td></tr>
+<tr><td><code>--session-sandbox-disk-quota-mb N</code></td><td>disk all snapshots add to the images their sessions started from; a snapshot beyond fails and leaves the instance</td><td>reported, not limited</td></tr>
 <tr><td><code>--session-sandbox-file-max-mb N</code></td><td>the largest file <code>GET .../sandbox/file</code> (the web UI's file browser) reads from a sandbox; a larger one is <code>413</code></td><td>20</td></tr>
 <tr><td><code>--session-sandbox-host-id ID</code></td><td>this machine's sandbox host id, stable across restarts</td><td>the hostname</td></tr>
 </table>
+<p>What the mount, network and disk options refuse, and what they cannot, is in
+<a href="/agents-exe/docs-session-sandboxes.html#operator-limits-host-directories-host-network-disk">session-sandboxes.md</a>.</p>
 <p><code>--session-sandbox</code> and <code>--isolate-tools</code> are refused together. Retention:
 a snapshot a session, an archive or a fork points at is never dropped;
 beyond that, a session keeps its <code>keep</code> newest and drops those older than
@@ -1649,7 +1748,8 @@ rootless overlay with podman 5.7, so this bounds the cost of a deep chain
 rather than avoiding a hard limit). <code>GET /healthz</code> and the runner’s stats
 report, under <code>sandboxes</code>, the instances running on this host, the
 snapshots and the bytes they use, and the limits in force (<code>max_running</code>,
-<code>disk_quota_mb</code>, and the defaults <code>keep</code>, <code>snapshot_max_age_seconds</code>,
+<code>disk_mb</code>, <code>disk_quota_mb</code> with the <code>disk_quota_used_bytes</code> it counts, and the
+defaults <code>keep</code>, <code>snapshot_max_age_seconds</code>,
 <code>idle_seconds</code>).</p>
 <p><strong>Processes.</strong> A cancelled tool call (a timeout, a stop, a cancelled run)
 stops the process inside the instance and its children: <code>podman exec</code>
@@ -1761,7 +1861,9 @@ answers <code>405</code>. MCP sessions (<code>Mcp-Session-Id</code>) are not use
 </ol>
 <p>On start, sessions left <code>running</code> by a crash are stored with the status their
 turns imply. Their interrupted step is lost, and background tool calls they
-were running are reported to the LLM as orphaned on the next run. Nothing is
+were running are reported to the LLM as orphaned on the next run, unless the
+call had ended and only its result was not stored yet: the LLM then gets that
+result. A result it already had is not sent again. Nothing is
 resumed automatically: <code>resume</code> them.</p>
 <p>A session whose running calls belong to tools marked <code>rerunOnRestart</code> is the
 exception: the server starts a run on it at startup, which starts those calls
@@ -1806,7 +1908,8 @@ put <code>agent.json</code> and <code>keys.json</code> in <code>~/.config/agents
 binary at <code>~/.local/bin/agents-server</code>, then <code>systemctl --user daemon-reload</code>
 and <code>systemctl --user enable --now agents-server</code>. The server creates and
 owns its socket (it does not use systemd socket activation), so this is a
-plain service, not a <code>.socket</code> unit.
+plain service, not a <code>.socket</code> unit. To listen on the socket only, replace
+its <code>--bind</code> and <code>--port</code> with <code>--no-tcp</code>.
 </li>
 </ul>
 <p>Create a user and directories for its state, put the agent files, API keys
@@ -1846,7 +1949,9 @@ WantedBy=multi-user.target
 <li><code>--bind 127.0.0.1</code> keeps the service off the network; put a reverse proxy
 (for TLS, or to publish it beyond this machine) in front of it, or add
 <code>--cors-origin</code> if a browser page on another origin on this machine needs
-to reach it directly (see <a href="#authentication">Authentication</a>).
+to reach it directly (see <a href="#authentication">Authentication</a>). Any program
+on this machine still reaches a loopback port; <code>--socket PATH --no-tcp</code>
+opens none (see <a href="#on-a-unix-socket-only">On a Unix socket only</a>).
 </li>
 <li><code>--auth-tokens</code> is strongly recommended for anything not strictly
 loopback-only: see the warning at the top of this document.
@@ -1870,13 +1975,34 @@ example, a database it cannot open); it does not restart on a clean
 <code>running</code>, as described above.
 </li>
 </ul>
+<h4 id="on-a-unix-socket-only">On a Unix socket only</h4>
+<p>Without <code>--auth-tokens</code>, any local program that reaches the loopback port can
+run the agents. <code>--no-tcp</code> leaves the Unix socket as the only way in, so file
+permissions decide who gets there:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="ex">agents-exe</span> serve <span class="at">--socket</span> /run/agents/agents.sock <span class="at">--no-tcp</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="ex">curl</span> <span class="at">--unix-socket</span> /run/agents/agents.sock http://localhost/healthz</span></code></pre></div></div><ul>
+<li>The server refuses to start with <code>--no-tcp</code> and no <code>--socket</code>. <code>--bind</code> and
+<code>--port</code> are not used, and <code>server.started</code> logs both as <code>null</code>.
+</li>
+<li>The socket is created <code>0600</code>: only the server’s own user (and root) can
+connect. A reverse proxy running as another user needs a relay in between,
+such as <code>systemd-socket-proxyd</code>.
+</li>
+<li>A proxy forwards the browser’s <code>Origin</code>. Without <code>--auth-tokens</code>, name the
+public origin with <code>--cors-origin https://agents.example</code>, or its requests
+get <code>403 forbidden_origin</code>.
+</li>
+<li><code>/openapi.json</code> names no server address. A client reads that as the address
+it fetched the document from.
+</li>
+</ul>
 <hr />
 <h3 id="logs">Logs</h3>
 <p>The server writes one JSON object per line on stderr, with <code>ts</code>, <code>kind</code>,
 and, when known, <code>session_id</code>:</p>
 <table>
 <tr><th><code>kind</code></th><th>Fields</th></tr>
-<tr><td><code>server.started</code></td><td><code>bind</code>, <code>port</code>, <code>agents</code>, <code>admin_owners</code>, <code>database</code>, <code>authentication</code> (<code>bearer</code> or <code>none</code>), <code>ui</code>, and <code>warning</code> when authentication is off</td></tr>
+<tr><td><code>server.started</code></td><td><code>bind</code> and <code>port</code> (<code>null</code> with <code>--no-tcp</code>), <code>socket</code>, <code>agents</code>, <code>admin_owners</code>, <code>database</code>, <code>authentication</code> (<code>bearer</code> or <code>none</code>), <code>ui</code>, and <code>warning</code> when authentication is off</td></tr>
 <tr><td><code>http.request</code></td><td><code>method</code>, <code>path</code>, <code>status</code>, <code>ms</code> (when the response starts)</td></tr>
 <tr><td><code>session.failed</code></td><td><code>session_id</code>, <code>reason</code>, <code>category</code> (see below)</td></tr>
 <tr><td><code>run.started</code>, <code>session.updated</code>, <code>calls.deferred</code>, <code>run.stopped</code>, <code>tool.started</code>, <code>tool.completed</code>, <code>tool.progressed</code>, <code>subcall.started</code>, <code>subcall.completed</code>, <code>subcall.failed</code>, <code>session.created</code>, <code>session.deleted</code>, <code>hook.failed</code></td><td><code>session_id</code></td></tr>
