@@ -1,0 +1,10 @@
+Usage: agents-exe describe-tool TOOLPATH [-f|--format FORMAT] [--check-only]
+
+  Validate and describe a tool script without agent context
+
+Available options:
+  TOOLPATH                 Path to the tool script to describe
+  -f,--format FORMAT       Output format: json or pretty (default: json)
+                           (default: json)
+  --check-only             Only check validity, don't output full description
+  -h,--help                Show this help text

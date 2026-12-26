@@ -2118,7 +2118,7 @@ The Lua toolbox provides a sandboxed execution environment:
 
 - **Memory limits**: a script whose Lua heap grows past `MaxMemoryMB` fails with a memory-limit error (`0` disables the limit)
 
-- **Timeout enforcement**: Scripts that exceed `MaxExecutionTimeSeconds` are terminated
+- **Timeout enforcement**: a script that exceeds `MaxExecutionTimeSeconds` fails with a timeout error. The error comes when the module function the script is in returns, and a loop that calls no module function is not interrupted
 
 - **Path sandboxing**: Filesystem access restricted to `FileSandbox` configuration
 
@@ -2139,12 +2139,22 @@ All modules are pre-registered as **global variables** - no `require()` needed. 
 <table>
 <tr><th>Module</th><th>Functions</th><th>Description</th></tr>
 <tr><td><code>json</code></td><td><code>json.encode</code>, <code>json.decode</code></td><td>JSON manipulation</td></tr>
-<tr><td><code>http</code></td><td><code>http.get</code>, <code>http.post</code>, <code>http.request</code></td><td>HTTP requests (host-restricted)</td></tr>
+<tr><td><code>http</code></td><td><code>http.get(url, {headers = {...}})</code>, <code>http.post(url, body, {headers = {...}})</code>, <code>http.request({method = ..., url = ..., headers = {...}, body = ...})</code></td><td>HTTP requests (host-restricted). They return <code>{status, headers, body}</code>, with the header names in lowercase</td></tr>
 <tr><td><code>time</code></td><td><code>time.now</code>, <code>time.sleep</code>, <code>time.format</code>, <code>time.diff</code></td><td>Time utilities</td></tr>
-<tr><td><code>fs</code></td><td><code>fs.read</code>, <code>fs.write</code>, <code>fs.list</code>, <code>fs.exists</code></td><td>File system (sandboxed)</td></tr>
-<tr><td><code>text</code></td><td><code>text.split</code>, <code>text.trim</code>, <code>text.upper</code>, <code>text.lower</code>, <code>text.find</code>, <code>text.gsub</code>, <code>text.startswith</code>, <code>text.endswith</code>, <code>text.len</code>, <code>text.sub</code></td><td>String utilities</td></tr>
-<tr><td><code>tools</code></td><td><code>tools.call</code>, <code>tools.list</code></td><td>Tool portal integration</td></tr>
+<tr><td><code>fs</code></td><td><code>fs.read(path)</code>, <code>fs.write(path, content)</code>, <code>fs.patch(path, old, new)</code>, <code>fs.list(dir)</code>, <code>fs.exists</code>, <code>fs.isdir</code>, <code>fs.isfile</code>, <code>fs.mkdir</code></td><td>File system (sandboxed)</td></tr>
+<tr><td><code>text</code></td><td><code>text.split</code>, <code>text.trim</code>, <code>text.upper</code>, <code>text.lower</code>, <code>text.find</code>, <code>text.gsub</code>, <code>text.startswith</code>, <code>text.endswith</code>, <code>text.len</code>, <code>text.sub</code></td><td>String utilities, on plain text (not Lua patterns)</td></tr>
+<tr><td><code>tools</code></td><td><code>tools.call(name, arguments)</code>, <code>tools.list()</code></td><td>Tool portal integration</td></tr>
 </table>
+```
+
+A function that fails returns `nil` (`false` for `fs.write`, `fs.mkdir` and `fs.patch`), then an error message: `local content, err = fs.read(path)`. `text.split`, `text.find` and `text.gsub` refuse an empty separator or search text that way. Bytes that are not UTF-8 are replaced by U+FFFD in the `text` module and in a script's result; `fs.read`, `fs.write` and the `http` bodies keep them, and `fs.patch` refuses a file that is not UTF-8.
+
+`tools.call` returns `{status, result_txt, duration, trace_id}`. `status` is `ok`, `error`, `not-found` or `not-allowed`. With `ok`, `result_txt` is a JSON string whose `data` is the tool's output (a string for script tools, `{columns, rows, rowCount}` for SQLite):
+
+```lua
+local result = tools.call("sqlite_db_query", {sql = "SELECT 1"})
+if result.status ~= "ok" then return {error = result.result_txt} end
+return json.decode(result.result_txt).data.rows
 ```
 
 ### fs Module and Sandbox
@@ -2190,11 +2200,11 @@ local reasoning_result = tools.call("io_prompt_agent_local_lrmlua", {
 
 -- Process the result
 if reasoning_result.status == "ok" then
-    local analysis = json.decode(reasoning_result.result_txt)
+    local analysis = json.decode(reasoning_result.result_txt).data
     
     -- Query the shared working memory
     local db_result = tools.call("sqlite_shared_working_memory_query", {
-        sql = "INSERT INTO analysis_results (content) VALUES ('" .. analysis.summary .. "')"
+        sql = "INSERT INTO analysis_results (content) VALUES ('" .. analysis:gsub("'", "''") .. "')"
     })
     
     -- Write results (validated against fileSandbox)
@@ -2208,7 +2218,7 @@ if reasoning_result.status == "ok" then
 else
     return {
         success = false,
-        error = reasoning_result.error
+        error = reasoning_result.result_txt
     }
 end
 ```
@@ -2225,6 +2235,8 @@ The Lua toolbox exposes a single tool named `lua_{name}_execute`:
 ```
 
 Note: Modules (`json`, `text`, `time`, `fs`, `http`, `tools`) are available as pre-loaded global variables.
+
+The result is a JSON array of what the script returns: `return {status='ok'}` gives `[{"status": "ok"}]`. Return one value, a table for several results: `return a, b` comes back last first, as `[b, a]`. What a script prints is not part of the result. `timeout` has no effect for now: `MaxExecutionTimeSeconds` applies.
 
 ### Error Handling
 
@@ -2566,9 +2578,9 @@ local result = tools.call("read_file", {
     filepath = "/path/to/file"
 })
 
--- Access result
-print(result.data)
-print(result.duration)
+-- result.result_txt is a JSON string, result.duration is in seconds
+if result.status ~= "ok" then return {error = result.result_txt} end
+return json.decode(result.result_txt).data
 ```
 
 ### Security

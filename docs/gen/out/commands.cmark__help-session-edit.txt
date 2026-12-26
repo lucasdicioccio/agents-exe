@@ -1,0 +1,20 @@
+Usage: agents-exe session-edit [--take [-n|--count N] | --take-tail 
+                                 [-n|--count N] |
+                                 --drop [-n|--count N] | --drop-tail 
+                                 [-n|--count N] |
+                                 --censor-tool-calls | --censor-thinking]
+
+  Edit a session file (reads JSON from STDIN, writes JSON to STDOUT)
+
+Available options:
+  --take                   Take first N turns (use --count N)
+  -n,--count N             Number of turns (default: 1)
+  --take-tail              Take last N turns (use --count N)
+  -n,--count N             Number of turns (default: 1)
+  --drop                   Drop first N turns (use --count N)
+  -n,--count N             Number of turns (default: 1)
+  --drop-tail              Drop last N turns (use --count N)
+  -n,--count N             Number of turns (default: 1)
+  --censor-tool-calls      Remove all tool calls from the session
+  --censor-thinking        Remove all thinking content from the session
+  -h,--help                Show this help text

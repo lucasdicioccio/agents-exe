@@ -22,7 +22,7 @@ The agent file is where the operator decides what an agent may do. It declares i
 - a **session sandbox**: the image, the working directory, the network, the resources, and when to snapshot.
 
 
-The flags given to the server set the limits around that. `--pin NAME=VALUE` fixes a parameter so that no session can override it. `--session-sandbox podman` turns sandboxes on, `--session-sandbox-images` lists the images an agent may name, `--session-sandbox-allow-cap` lists the Linux capabilities it may ask for. `--owner-api-keys` gives each owner (each bearer token) its own LLM keys.
+The flags given to the server set the limits around that. `--pin NAME=VALUE` fixes a parameter so that no session can override it. `--session-sandbox podman` turns sandboxes on, `--session-sandbox-images` lists the images an agent may name, `--session-sandbox-allow-cap` lists the Linux capabilities it may ask for, `--session-sandbox-allow-mount` the host directories, and `--session-sandbox-disk-mb` bounds what a session writes. `--owner-api-keys` gives each owner (each bearer token) its own LLM keys.
 
 ## The request's half
 
@@ -46,6 +46,8 @@ curl -sS localhost:8080/v1/sessions \
 **Tools of its own** (`tools`): see the next section.
 
 On top of these, the bearer token decides the **owner** of the session, and so which LLM keys its agent calls the model with. With `"seal": true` no one but the owner can change the session's parameters afterwards. With `"session_token": true` the server returns a token for that one session, which a backend can hand to a browser so that it talks to the session directly, without being able to reach anything else.
+
+An agent can also ask for the key itself: its file names a secret parameter in `apiKeyParam`, and whoever starts the session gives their own LLM key. The server keeps that key in memory only, and hands it neither to the tools nor to a fork of the session ([a key each person types](/docs-agents-server.html#a-key-each-person-types )).
 
 ## Tools offered by whoever creates the session
 
@@ -136,7 +138,7 @@ The client does not have to host the agent, and the operator does not have to wr
 
 - Offered tools are fixed at creation. A client that wants a different set forks the session or creates a new one.
 
-- Authentication is off unless `--auth-tokens` is given. The server binds to `127.0.0.1` by default.
+- Authentication is off unless `--auth-tokens` is given. The server binds to `127.0.0.1` by default, which any local program can reach; `--socket PATH --no-tcp` leaves a Unix socket as the only way in.
 
 
 ## Read next

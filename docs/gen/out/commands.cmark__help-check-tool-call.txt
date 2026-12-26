@@ -1,0 +1,9 @@
+Usage: agents-exe check-tool-call (-t|--tool TOOLPATH) [--command SUBCOMMAND]
+
+  Validate a tool call payload against a tool schema (reads JSON from stdin)
+
+Available options:
+  -t,--tool TOOLPATH       Path to the tool script to validate against
+  --command SUBCOMMAND     Subcommand to validate against, for a tool whose
+                           describe lists commands
+  -h,--help                Show this help text

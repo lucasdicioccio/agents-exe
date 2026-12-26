@@ -2,7 +2,7 @@ _Generated from [`README.md`](https://github.com/lucasdicioccio/agents-exe/blob/
 
 # Command reference
 
-The exact help text of each command, as printed by the binary this site was produced with: [agents-exe --help](/gen/out/commands.cmark__help-agents-exe.txt ), [check](/gen/out/commands.cmark__help-check.txt ), [config](/gen/out/commands.cmark__help-config.txt ), [init](/gen/out/commands.cmark__help-init.txt ), [run](/gen/out/commands.cmark__help-run.txt ), [tui](/gen/out/commands.cmark__help-tui.txt ), [serve](/gen/out/commands.cmark__help-serve.txt ), [mcp-server](/gen/out/commands.cmark__help-mcp-server.txt ), [session](/gen/out/commands.cmark__help-session.txt ), [describe](/gen/out/commands.cmark__help-describe.txt ), [new](/gen/out/commands.cmark__help-new.txt ).
+The exact help text of each command, as printed by the binary this site was produced with: [agents-exe --help](/gen/out/commands.cmark__help-agents-exe.txt ), [check](/gen/out/commands.cmark__help-check.txt ), [init](/gen/out/commands.cmark__help-init.txt ), [config](/gen/out/commands.cmark__help-config.txt ), [new](/gen/out/commands.cmark__help-new.txt ), [paths](/gen/out/commands.cmark__help-paths.txt ), [run](/gen/out/commands.cmark__help-run.txt ), [tui](/gen/out/commands.cmark__help-tui.txt ), [serve](/gen/out/commands.cmark__help-serve.txt ), [spectate](/gen/out/commands.cmark__help-spectate.txt ), [mcp-server](/gen/out/commands.cmark__help-mcp-server.txt ), [session](/gen/out/commands.cmark__help-session.txt ), [session-print](/gen/out/commands.cmark__help-session-print.txt ), [session-edit](/gen/out/commands.cmark__help-session-edit.txt ), [session-index](/gen/out/commands.cmark__help-session-index.txt ), [session-search](/gen/out/commands.cmark__help-session-search.txt ), [budget](/gen/out/commands.cmark__help-budget.txt ), [describe](/gen/out/commands.cmark__help-describe.txt ), [describe-tool](/gen/out/commands.cmark__help-describe-tool.txt ), [tool-call](/gen/out/commands.cmark__help-tool-call.txt ), [check-tool-call](/gen/out/commands.cmark__help-check-tool-call.txt ), [list-tool-calls](/gen/out/commands.cmark__help-list-tool-calls.txt ), [replay-tool-call](/gen/out/commands.cmark__help-replay-tool-call.txt ), [echo-prompt](/gen/out/commands.cmark__help-echo-prompt.txt ), [spec](/gen/out/commands.cmark__help-spec.txt ), [cowsay](/gen/out/commands.cmark__help-cowsay.txt ).
 
 ## Command Reference
 
@@ -18,7 +18,7 @@ These options apply to all commands:
 <tr><td><code>--log-http URL</code></td><td>(none)</td><td>HTTP endpoint for JSON log sink</td></tr>
 <tr><td><code>--log-json-file FILE</code></td><td>(none)</td><td>Local JSON file log sink</td></tr>
 <tr><td><code>--session-json-file-prefix PREFIX</code></td><td>(none)</td><td>Prefix for session JSON files</td></tr>
-<tr><td><code>--agent-file AGENTFILE</code></td><td>(auto-discovered)</td><td>Root agent description file(s). Can be specified multiple times. Defaults to <code>agent.json</code></td></tr>
+<tr><td><code>--agent-file AGENTFILE</code></td><td>(auto-discovered)</td><td>Root agent description file(s). Can be specified multiple times. Defaults to the agents of <code>agents-exe.cfg.json</code>, or without one to those in <code>~/.config/agents-exe/default</code></td></tr>
 </table>
 ```
 
@@ -38,9 +38,10 @@ agents-exe check --agent-file custom-agent.json
 Initializes a new agent project with a sample `agent.json` and tools directory structure.
 
 ```console
-agents-exe init
 agents-exe init --agent-file my-agent.json
 ```
+
+Without `--agent-file`, `init` writes the first agent file that `agents-exe.cfg.json` names, and leaves it as it is if it exists. With no `agents-exe.cfg.json`, or one that names no agent (as on a new installation), it writes nothing, prints the command to run and exits 1.
 
 #### `tui` - Terminal User Interface
 

@@ -12,7 +12,12 @@ Usage: agents-exe run [--session-file SESSIONFILE] [--alias NAME]
                       [--session-sandbox-max-running N] 
                       [--session-sandbox-disk-quota-mb N] 
                       [--session-sandbox-host-id ID] 
-                      [--session-sandbox-file-max-mb N]
+                      [--session-sandbox-file-max-mb N] 
+                      [--session-sandbox-allow-cap CAP] 
+                      [--session-sandbox-no-host-mounts] 
+                      [--session-sandbox-allow-mount DIR[:rw]] 
+                      [--session-sandbox-no-host-network] 
+                      [--session-sandbox-disk-mb N]
 
 Available options:
   --session-file SESSIONFILE
@@ -73,4 +78,26 @@ Available options:
                            The largest file the web UI's sandbox file browser
                            reads from a session sandbox; a larger one is refused
                            (413) (default: 20)
+  --session-sandbox-allow-cap CAP
+                           A Linux capability an agent's sessionSandbox.capAdd
+                           may add to its container (e.g. NET_RAW, for ping);
+                           repeat for several (default: none). An agent asking
+                           for one not allowed fails to load
+  --session-sandbox-no-host-mounts
+                           Refuse every host directory in a session sandbox: an
+                           agent's sessionSandbox.mounts, and the directories of
+                           its bash tools (keep those outside with runs: host,
+                           or allow them with --session-sandbox-allow-mount).
+                           Default: any is allowed
+  --session-sandbox-allow-mount DIR[:rw]
+                           Refuse every host directory in a session sandbox but
+                           DIR and those below it, read-only; with :rw, also
+                           read-write, and then DIR itself only; repeat for
+                           several
+  --session-sandbox-no-host-network
+                           Refuse sessionSandbox.net: host. Default: allowed
+  --session-sandbox-disk-mb N
+                           What one session may write in its container. Measured
+                           every 5 seconds: a session over it is stopped and
+                           says so (default: no limit)
   -h,--help                Show this help text

@@ -204,7 +204,8 @@ resources, and when to snapshot.
 &lt;p&gt;The flags given to the server set the limits around that. &lt;code&gt;--pin NAME=VALUE&lt;/code&gt;
 fixes a parameter so that no session can override it. &lt;code&gt;--session-sandbox podman&lt;/code&gt; turns sandboxes on, &lt;code&gt;--session-sandbox-images&lt;/code&gt; lists the images an
 agent may name, &lt;code&gt;--session-sandbox-allow-cap&lt;/code&gt; lists the Linux capabilities it
-may ask for. &lt;code&gt;--owner-api-keys&lt;/code&gt; gives each owner (each bearer token) its own
+may ask for, &lt;code&gt;--session-sandbox-allow-mount&lt;/code&gt; the host directories, and
+&lt;code&gt;--session-sandbox-disk-mb&lt;/code&gt; bounds what a session writes. &lt;code&gt;--owner-api-keys&lt;/code&gt; gives each owner (each bearer token) its own
 LLM keys.&lt;/p&gt;
 &lt;h3 id="the-requests-half"&gt;The request’s half&lt;/h3&gt;
 &lt;p&gt;&lt;code&gt;POST /v1/sessions&lt;/code&gt; takes the agent’s slug and a prompt, and can bring three
@@ -243,6 +244,11 @@ but the owner can change the session’s parameters afterwards. With
 &lt;code&gt;&amp;quot;session_token&amp;quot;: true&lt;/code&gt; the server returns a token for that one session,
 which a backend can hand to a browser so that it talks to the session
 directly, without being able to reach anything else.&lt;/p&gt;
+&lt;p&gt;An agent can also ask for the key itself: its file names a secret parameter
+in &lt;code&gt;apiKeyParam&lt;/code&gt;, and whoever starts the session gives their own LLM key. The
+server keeps that key in memory only, and hands it neither to the tools nor to
+a fork of the session
+(&lt;a href="/agents-exe/docs-agents-server.html#a-key-each-person-types"&gt;a key each person types&lt;/a&gt;).&lt;/p&gt;
 &lt;h3 id="tools-offered-by-whoever-creates-the-session"&gt;Tools offered by whoever creates the session&lt;/h3&gt;
 &lt;p&gt;The request can add tools to the session it creates. Each one is a name, a
 description and a JSON Schema, the shape of an MCP &lt;code&gt;tools/list&lt;/code&gt; entry:&lt;/p&gt;
@@ -365,7 +371,7 @@ eviction, the client supplies them again.
 forks the session or creates a new one.
 &lt;/li&gt;
 &lt;li&gt;Authentication is off unless &lt;code&gt;--auth-tokens&lt;/code&gt; is given. The server binds
-to &lt;code&gt;127.0.0.1&lt;/code&gt; by default.
+to &lt;code&gt;127.0.0.1&lt;/code&gt; by default, which any local program can reach; &lt;code&gt;--socket PATH --no-tcp&lt;/code&gt; leaves a Unix socket as the only way in.
 &lt;/li&gt;
 &lt;/ul&gt;
 &lt;h3 id="read-next"&gt;Read next&lt;/h3&gt;

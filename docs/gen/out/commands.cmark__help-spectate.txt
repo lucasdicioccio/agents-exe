@@ -1,0 +1,23 @@
+Usage: agents-exe spectate --attach URL|PATH [--token TOKEN] [--token-file FILE]
+                           [--panels SPEC] [--refresh SECONDS] 
+                           [--layout-file FILE]
+
+  Read-only live dashboard of a running server: session tree, tool calls and
+  model text
+
+Available options:
+  --attach URL|PATH        The running `agents-exe serve`/agents-server to
+                           watch: http://HOST:PORT, https://...,
+                           unix:///PATH/TO.sock, or a socket path
+  --token TOKEN            Bearer token (a server started with --auth-tokens)
+  --token-file FILE        Read the bearer token from FILE
+  --panels SPEC            Panels to show (tree, tools, text): ',' separates
+                           columns, '+' stacks panels in a column, ':N' is a
+                           panel's height share and '/N' a column's width share.
+                           Default: tree:60+tools:40/45,text/55
+  --refresh SECONDS        Time between two refreshes of the screen, from 0.1 to
+                           60 (default: 1)
+  --layout-file FILE       Saved layout: read at start when it exists, written
+                           by the W key (default:
+                           ~/.config/agents-exe/spectate-layout)
+  -h,--help                Show this help text

@@ -53,7 +53,11 @@ sections are part of a longer guide, which explains the why.&lt;/p&gt;
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/agents-exe/docs-agents-server.html#authentication"&gt;Turn on authentication&lt;/a&gt;, and &lt;a href="/agents-exe/docs-agents-server.html#session-tokens-and-sealed-sessions"&gt;give a browser access to one session only&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;&lt;a href="/agents-exe/docs-agents-server.html#api-keys-per-owner"&gt;Give each owner their own LLM keys&lt;/a&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-agents-server.html#api-keys-per-owner"&gt;Give each owner their own LLM keys&lt;/a&gt;, or &lt;a href="/agents-exe/docs-agents-server.html#a-key-each-person-types"&gt;let each person type theirs&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-agents-server.html#unauthenticated-llm-endpoints"&gt;Use an endpoint that needs no key&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-agents-server.html#on-a-unix-socket-only"&gt;Listen on a Unix socket only&lt;/a&gt;
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/agents-exe/docs-agents-server.html#storing-agents"&gt;Store agents over the API&lt;/a&gt;
 &lt;/li&gt;
@@ -69,6 +73,8 @@ sections are part of a longer guide, which explains the why.&lt;/p&gt;
 &lt;li&gt;&lt;a href="/agents-exe/docs-session-sandboxes.html#helpers-share-fork-fresh-none"&gt;Choose how a helper uses its caller’s sandbox&lt;/a&gt;
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/agents-exe/docs-session-sandboxes.html#recovering-a-stuck-sandbox"&gt;Recover a stuck sandbox&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-session-sandboxes.html#operator-limits-host-directories-host-network-disk"&gt;Limit the host directories, network and disk a container gets&lt;/a&gt;
 &lt;/li&gt;
 &lt;/ul&gt;
 &lt;h3 id="long-running-and-durable-work"&gt;Long-running and durable work&lt;/h3&gt;
@@ -713,12 +719,15 @@ sessions) and &lt;code&gt;durable-workflow-demo&lt;/code&gt;, which runs without
 &lt;pre&gt;&lt;code class="language-sh"&gt;cabal run durable-workflow-demo
 &lt;/code&gt;&lt;/pre&gt;
 &lt;h3 id="write-a-first-agent"&gt;Write a first agent&lt;/h3&gt;
-&lt;pre&gt;&lt;code class="language-sh"&gt;agents-exe init
+&lt;pre&gt;&lt;code class="language-sh"&gt;agents-exe init --agent-file agent.json
 &lt;/code&gt;&lt;/pre&gt;
-&lt;p&gt;writes a starter &lt;code&gt;agent.json&lt;/code&gt; and an empty &lt;code&gt;tools&lt;/code&gt; directory next to it,
-then, if the API-key file does not exist yet, creates it with a placeholder
-key and opens it in your editor. The agent it writes looks like this (system
-prompt shortened):&lt;/p&gt;
+&lt;p&gt;writes a starter &lt;code&gt;agent.json&lt;/code&gt; and an empty &lt;code&gt;tools&lt;/code&gt; directory next to it.
+Name the file: without &lt;code&gt;--agent-file&lt;/code&gt;, &lt;code&gt;init&lt;/code&gt; only writes an agent that an
+&lt;code&gt;agents-exe.cfg.json&lt;/code&gt; names. On a new installation there is none, so it writes
+nothing, prints the command to run and exits 1. The command above, like the
+first run of most &lt;code&gt;agents-exe&lt;/code&gt; commands, also creates &lt;code&gt;~/.config/agents-exe&lt;/code&gt;,
+with an API-key file holding placeholders and a few example agents. The agent
+&lt;code&gt;init&lt;/code&gt; writes looks like this (system prompt shortened):&lt;/p&gt;
 &lt;div class="code code--highlighted"&gt;&lt;div class="sourceCode"&gt;&lt;pre class="sourceCode"&gt;&lt;code class="sourceCode"&gt;&lt;span id="1"&gt;&lt;a href="#1" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="fu"&gt;{&lt;/span&gt;&lt;/span&gt;
 &lt;span id="2"&gt;&lt;a href="#2" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;tag&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;OpenAIAgentDescription&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;,&lt;/span&gt;&lt;/span&gt;
 &lt;span id="3"&gt;&lt;a href="#3" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="dt"&gt;&amp;quot;contents&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="fu"&gt;{&lt;/span&gt;&lt;/span&gt;
@@ -756,7 +765,10 @@ tools and helpers of their own.&lt;/p&gt;
 &lt;span id="5"&gt;&lt;a href="#5" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;      &lt;span class="dt"&gt;&amp;quot;value&amp;quot;&lt;/span&gt;&lt;span class="fu"&gt;:&lt;/span&gt; &lt;span class="st"&gt;&amp;quot;XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX&amp;quot;&lt;/span&gt;&lt;/span&gt;
 &lt;span id="6"&gt;&lt;a href="#6" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;    &lt;span class="fu"&gt;}&lt;/span&gt;&lt;/span&gt;
 &lt;span id="7"&gt;&lt;a href="#7" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;  &lt;span class="ot"&gt;]&lt;/span&gt;&lt;/span&gt;
-&lt;span id="8"&gt;&lt;a href="#8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="fu"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;&lt;p&gt;The &lt;code&gt;id&lt;/code&gt; must match the agent’s &lt;code&gt;apiKeyId&lt;/code&gt;.&lt;/p&gt;
+&lt;span id="8"&gt;&lt;a href="#8" aria-hidden="true" tabindex="-1"&gt;&lt;/a&gt;&lt;span class="fu"&gt;}&lt;/span&gt;&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;&lt;p&gt;The &lt;code&gt;id&lt;/code&gt; must match the agent’s &lt;code&gt;apiKeyId&lt;/code&gt;: an agent that names a key the
+file does not hold does not load. For an endpoint that needs no key, such as a
+local Ollama, set &lt;code&gt;&amp;quot;apiKeyId&amp;quot;: &amp;quot;&amp;quot;&lt;/code&gt;. Behind &lt;code&gt;serve&lt;/code&gt;, an agent can also
+&lt;a href="/agents-exe/docs-agents-server.html#a-key-each-person-types"&gt;ask each person for their own key&lt;/a&gt;.&lt;/p&gt;
 &lt;h3 id="run-it"&gt;Run it&lt;/h3&gt;
 &lt;pre&gt;&lt;code class="language-sh"&gt;agents-exe check --agent-file agent.json                     # validate the agent, its tools and helpers
 agents-exe run --agent-file agent.json --prompt &amp;quot;Hello!&amp;quot;     # one shot, answer on stdout
@@ -764,9 +776,11 @@ agents-exe tui --agent-file agent.json                       # the terminal UI
 agents-exe mcp-server --agent-file agent.json                # a stdio MCP server exposing the agent as a tool
 agents-exe serve --agent-file agent.json                     # sessions over HTTP, with a chat page
 &lt;/code&gt;&lt;/pre&gt;
-&lt;p&gt;&lt;code&gt;--agent-file&lt;/code&gt; can be given several times, and is auto-discovered from
-&lt;code&gt;agent.json&lt;/code&gt; when omitted; a project can also list its agents in
-&lt;code&gt;agents-exe.cfg.json&lt;/code&gt; (see &lt;a href="/agents-exe/docs-advanced-configuration.html"&gt;advanced configuration&lt;/a&gt;).&lt;/p&gt;
+&lt;p&gt;&lt;code&gt;--agent-file&lt;/code&gt; can be given several times. When it is omitted, the agents are
+those listed in &lt;code&gt;agents-exe.cfg.json&lt;/code&gt;, looked up in the current directory and
+its parents (see &lt;a href="/agents-exe/docs-advanced-configuration.html"&gt;advanced configuration&lt;/a&gt;),
+or without one the example agents in &lt;code&gt;~/.config/agents-exe/default&lt;/code&gt;. An
+&lt;code&gt;agent.json&lt;/code&gt; in the current directory is not picked up by itself.&lt;/p&gt;
 &lt;h3 id="where-next"&gt;Where next&lt;/h3&gt;
 &lt;ul&gt;
 &lt;li&gt;&lt;a href="/agents-exe/docs-tui.html"&gt;The TUI&lt;/a&gt;: keys, views, and how it shows tool calls and

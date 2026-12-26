@@ -1,0 +1,14 @@
+Usage: agents-exe budget COMMAND
+
+  The fleet's buckette budget: status (read only) and init (tenant setup from an
+  admin key)
+
+Available options:
+  -h,--help                Show this help text
+
+Available commands:
+  status                   Show the configured bucket: balances, holds, open
+                           reservations, pacing, use by agent and by class (read
+                           only)
+  init                     Set up the fleet's bucket, its classes and the
+                           run-time key from an admin key

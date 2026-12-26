@@ -1,0 +1,17 @@
+Usage: agents-exe session-index [--build | --update | --status | --clean] 
+                                [--db-path PATH] [--sessions-db PATH] 
+                                [--include-tool-outputs]
+
+  Manage the session search index
+
+Available options:
+  --build                  Build the search index from scratch
+  --update                 Incrementally update the search index
+  --status                 Show index status
+  --clean                  Remove the search index
+  --db-path PATH           Path to search index database
+  --sessions-db PATH       SQLite sessions database to include (default:
+                           agents-server.db next to the sessions directory, when
+                           it exists)
+  --include-tool-outputs   Include tool outputs in the index
+  -h,--help                Show this help text

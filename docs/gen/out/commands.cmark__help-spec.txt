@@ -1,0 +1,9 @@
+Usage: agents-exe spec COMMAND
+
+  Display specification documentation (e.g., bash-tools)
+
+Available options:
+  -h,--help                Show this help text
+
+Available commands:
+  bash-tools               Display the bash-tools specification documentation

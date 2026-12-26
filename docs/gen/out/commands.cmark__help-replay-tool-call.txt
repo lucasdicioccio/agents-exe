@@ -1,0 +1,13 @@
+Usage: agents-exe replay-tool-call (-s|--session SESSIONFILE)
+                                   (-i|--tool-call INDEX) (-t|--tool TOOLPATH) 
+                                   [--validate-only] [--raw]
+
+  Replay a tool call from a session file, validating and optionally executing
+
+Available options:
+  -s,--session SESSIONFILE Path to the session file containing the tool call
+  -i,--tool-call INDEX     Index of the tool call to replay (0-based)
+  -t,--tool TOOLPATH       Path to the tool script to execute
+  --validate-only          Only validate the tool call arguments, don't execute
+  --raw                    Show raw output instead of formatted
+  -h,--help                Show this help text

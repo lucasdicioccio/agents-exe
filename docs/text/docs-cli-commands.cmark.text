@@ -67,8 +67,20 @@ my-agent: A helpful file assistant (12 tools)
 
 - `0` - All agents loaded successfully
 
-- `1` - Configuration errors found
+- `1` - An agent does not load. The other agents are still checked and reported
 
+- `2` - With `--probe`: the agents load, but a tool, a required capability or a session sandbox has no working backend, or a budget probe failed
+
+
+An agent does not load when it, or one of its helpers, names an `apiKeyId` that the API keys file does not hold:
+
+```
+./custom-agent.json: error: agent 'my-agent' names the API key 'opnai', which is not in the API keys file: add it there, or set "apiKeyId": "" if the endpoint needs no key (in ./custom-agent.json)
+```
+
+`"apiKeyId": ""` is an agent without a key. Every command that loads agents (`run`, `tui`, `serve`, `mcp-server`, `session`, `tool-call`) refuses a missing key the same way.
+
+An agent with an `apiKeyParam` asks the person for the key instead, on `serve` only ([agents-server.md](/docs-agents-server.html#a-key-each-person-types )). It does not load when the parameter is not a required `secret` one of scope `session` without a default, when `apiKeyId` is not `""`, or when anything else in the agent reads the parameter.
 
 **Example:**
 
@@ -935,7 +947,7 @@ agents-exe serve [--agent-file FILE...] [--agent SLUG] [OPTIONS]
 
 `agents-exe serve` is `agents-server`'s code (sessions in SQLite or Postgres, the HTTP API and SSE stream, MCP over HTTP, the chat page) run behind agents-exe's own config loading, so it resolves agent files the same way every other `agents-exe` command does: `--agent-file` (repeatable), else `agents-exe.cfg.json`'s `agentsFiles` plus every `.json` and `.tramaj` file under `agentsDirectories`, else `~/.config/agents-exe/default`; `--agent SLUG` narrows to one agent by slug, failing with the list of available slugs if it does not match. It shares agents-exe's global `--api-keys`, `--set`/`--set-json`/`--pin`/`--pin-json` and `--params-file`, so those are not repeated below.
 
-The API keys file is optional for `serve`: when `--api-keys` is not given and the default `secret-keys` file does not exist, the server starts without keys and calls the LLM endpoints without authentication (for unauthenticated endpoints such as a LAN llama.cpp or ollama server). A file named with `--api-keys` must exist. See `agents-server.md`, "Unauthenticated LLM endpoints".
+The API keys file is optional: when `--api-keys` is not given and the default `secret-keys` file does not exist, the server starts without keys and calls the LLM endpoints without authentication (for unauthenticated endpoints such as a LAN llama.cpp or ollama server). A file named with `--api-keys` must exist, and hold every key id the agents name (`"apiKeyId": ""` for an agent without a key). See `agents-server.md`, "Unauthenticated LLM endpoints".
 
 **Options:**
 
@@ -952,7 +964,8 @@ The API keys file is optional for `serve`: when `--api-keys` is not given and th
 <tr><td><code>--admin-owners OWNER,…</code></td><td>(none)</td><td>Owners allowed to store and delete agents over the API (needs <code>--auth-tokens</code>)</td></tr>
 <tr><td><code>--no-ui</code></td><td>off</td><td>Do not serve the chat page at <code>/</code></td></tr>
 <tr><td><code>--cors-origin ORIGIN</code></td><td>(none)</td><td>Allow this origin to call the server cross-origin; repeatable, or <code>*</code> for any (needs no <code>--auth-tokens</code>)</td></tr>
-<tr><td><code>--socket PATH</code></td><td>(none)</td><td>Also listen on this Unix domain socket, in addition to <code>--bind</code>/<code>--port</code>; created <code>0600</code>, a stale file removed at start, closed and unlinked on shutdown. The socket is the local trust boundary: no <code>Origin</code>, no bearer token beyond <code>--auth-tokens</code>.</td></tr>
+<tr><td><code>--socket PATH</code></td><td>(none)</td><td>Also listen on this Unix domain socket, in addition to <code>--bind</code>/<code>--port</code> (or alone, with <code>--no-tcp</code>); created <code>0600</code>, a stale file removed at start, closed and unlinked on shutdown. The socket is the local trust boundary: no bearer token beyond <code>--auth-tokens</code>.</td></tr>
+<tr><td><code>--no-tcp</code></td><td>off</td><td>Listen on <code>--socket</code> only: no TCP port is opened, <code>--bind</code>/<code>--port</code> are not used. Refused at startup without <code>--socket</code></td></tr>
 <tr><td><code>--owner-api-keys OWNER=FILE</code></td><td>(none)</td><td>This owner's sessions call the LLM with the keys in <code>FILE</code> instead of the shared ones; repeatable (needs <code>--auth-tokens</code>)</td></tr>
 <tr><td><code>--isolate-tools docker:IMAGE\|process:PATH</code></td><td>(none)</td><td>Run bash and MCP tool calls outside the server, in a worker you provide</td></tr>
 <tr><td><code>--session-sandbox podman</code> and <code>--session-sandbox-*</code></td><td>off</td><td>A podman container per session for agents that declare <code>sessionSandbox</code>; see [Session sandboxes](#session-sandboxes) below</td></tr>
@@ -970,8 +983,11 @@ agents-exe serve --agent-file ./weather.json --api-keys ./keys.json --port 8080
 # From a directory with an agents-exe.cfg.json
 agents-exe serve --port 8080
 
-# One agent from a multi-agent config, over a local socket only auth-tokens gate
+# One agent from a multi-agent config, also over a local socket only auth-tokens gate
 agents-exe serve --agent architect --socket /run/agents-exe/agents.sock --auth-tokens ./tokens.json
+
+# On a local socket only, with no TCP port
+agents-exe serve --socket /run/agents-exe/agents.sock --no-tcp
 ```
 
 ### Session sandboxes
@@ -987,10 +1003,14 @@ agents-exe serve --agent architect --socket /run/agents-exe/agents.sock --auth-t
 <tr><td><code>--session-sandbox-keep N</code></td><td><code>3</code></td><td>Snapshots kept per session</td></tr>
 <tr><td><code>--session-sandbox-snapshot-max-age SECONDS</code></td><td>no limit</td><td>Age after which an unreferenced snapshot is dropped</td></tr>
 <tr><td><code>--session-sandbox-max-running N</code></td><td><code>8</code></td><td>Sandboxes running at once on this host</td></tr>
-<tr><td><code>--session-sandbox-disk-quota-mb N</code></td><td>not limited</td><td>Disk used by all snapshots on this host</td></tr>
+<tr><td><code>--session-sandbox-disk-quota-mb N</code></td><td>not limited</td><td>Disk all snapshots on this host add to their images</td></tr>
 <tr><td><code>--session-sandbox-host-id ID</code></td><td>the hostname</td><td>This machine's sandbox host id</td></tr>
 <tr><td><code>--session-sandbox-file-max-mb N</code></td><td><code>20</code></td><td>Largest file the web UI's sandbox file browser reads</td></tr>
 <tr><td><code>--session-sandbox-allow-cap CAP</code></td><td>none</td><td>A Linux capability an agent's <code>sessionSandbox.capAdd</code> may add; repeatable</td></tr>
+<tr><td><code>--session-sandbox-no-host-mounts</code></td><td>any allowed</td><td>Refuse every host directory in a container</td></tr>
+<tr><td><code>--session-sandbox-allow-mount DIR[:rw]</code></td><td>any allowed</td><td>Refuse every host directory but this one and those below, read-only; <code>:rw</code> allows <code>DIR</code> itself read-write; repeatable</td></tr>
+<tr><td><code>--session-sandbox-no-host-network</code></td><td>allowed</td><td>Refuse <code>net: host</code></td></tr>
+<tr><td><code>--session-sandbox-disk-mb N</code></td><td>not limited</td><td>What one session may write in its container; measured, and stopped beyond</td></tr>
 </table>
 ```
 
@@ -1070,13 +1090,15 @@ Initialize a new agent configuration.
 agents-exe init [--agent-file FILE]
 ```
 
+An agent file that exists is left as it is: name a new file to write a new one.
+
 **Creates:**
 
-- `agent.json` - Agent configuration
+- the agent file - Agent configuration
 
-- `tools/` - Tool directory
+- `tools/` next to it - Tool directory
 
-- `secret-keys` - API keys file (if doesn't exist)
+- the API keys file (if it doesn't exist)
 
 
 **Example:**
@@ -1084,6 +1106,8 @@ agents-exe init [--agent-file FILE]
 ```bash
 agents-exe init --agent-file ./my-agent.json
 ```
+
+**When it refuses:** without `--agent-file`, `init` writes the first agent file that `agents-exe.cfg.json` names (one that exists is left as it is). When there is no `agents-exe.cfg.json`, or it names no agent, `init` prints the command to run on stderr, writes nothing and exits 1.
 
 ### new
 
