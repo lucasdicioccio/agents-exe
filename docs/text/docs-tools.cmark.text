@@ -2041,7 +2041,7 @@ The Lua toolbox enables a powerful pattern called **Recursive Language Models (L
 <tr><td><code>Name</code></td><td>string</td><td>Unique name for this toolbox instance (used as tool prefix)</td></tr>
 <tr><td><code>Description</code></td><td>string</td><td>Human-readable description</td></tr>
 <tr><td><code>MaxMemoryMB</code></td><td>integer</td><td>Maximum Lua heap memory in megabytes</td></tr>
-<tr><td><code>MaxExecutionTimeSeconds</code></td><td>integer</td><td>Maximum script execution time in seconds</td></tr>
+<tr><td><code>MaxExecutionTimeSeconds</code></td><td>integer</td><td>Maximum script execution time in seconds; see [Time limit](#time-limit)</td></tr>
 <tr><td><code>AllowedTools</code></td><td>[string]</td><td>Whitelist of tool names Lua scripts can call via the portal</td></tr>
 <tr><td><code>AllowedHosts</code></td><td>[string]</td><td>Whitelist of network hosts accessible to Lua HTTP module (allowlist mode); must be empty or absent in denylist mode; defaults to <code>[]</code></td></tr>
 <tr><td><code>HttpMode</code></td><td>string?</td><td><code>"allowlist"</code> (default) or <code>"denylist"</code>; see [HTTP access](#http-access-allowlist-or-denylist)</td></tr>
@@ -2118,7 +2118,7 @@ The Lua toolbox provides a sandboxed execution environment:
 
 - **Memory limits**: a script whose Lua heap grows past `MaxMemoryMB` fails with a memory-limit error (`0` disables the limit)
 
-- **Timeout enforcement**: a script that exceeds `MaxExecutionTimeSeconds` fails with a timeout error. The error comes when the module function the script is in returns, and a loop that calls no module function is not interrupted
+- **Time limit**: a script is stopped at `MaxExecutionTimeSeconds` (see [Time limit](#time-limit )), or earlier when the call has a `timeout`
 
 - **Path sandboxing**: Filesystem access restricted to `FileSandbox` configuration
 
@@ -2126,10 +2126,29 @@ The Lua toolbox provides a sandboxed execution environment:
 
 - **Tool whitelist**: Only tools in `allowedTools` can be called through the portal
 
-- **Dangerous functions removed**: `os.execute`, `io.popen`, `loadfile`, `dofile`, etc. are removed
+- **Dangerous functions removed**: `os.execute`, `io.popen`, `loadfile`, `dofile`, etc. are removed. So is what reaches files or the process's input outside the `fs` module (`io.open`, `io.lines`, `io.input`, `io.output`, `io.read`, `io.stdin`), what loads libraries (`package.loadlib`, `package.searchers`), and `debug` but for `debug.traceback` and `debug.getinfo`
 
 - **Empty whitelist = no access**: Secure defaults - empty lists mean no access
 
+
+### Time limit
+
+A script that reaches its limit is stopped, whatever it is doing, and the call fails with `Lua script exceeded the time limit of N s`:
+
+- **Lua code** is interrupted, also inside `pcall`, `xpcall` or a coroutine: a script can catch the error, but gets it again at its next instruction.
+
+- **Waiting functions** (`http`, `time.sleep`, `tools.call`, `fs`) end at the limit. A tool started by `tools.call` is cancelled, as `cancel-tool-call` would do: a script tool's processes are terminated.
+
+- **Long searches**: `string.find`, `match`, `gmatch` and `gsub` are interrupted too, when a pattern backtracks for long.
+
+
+What the script did before stays: files written, tools called. Cancelling the call stops the script the same way.
+
+The error comes at most 2 seconds after the limit: that is how long a tool has to end. If a single C call the runtime cannot interrupt takes longer (sorting millions of values, a DNS lookup), the error comes anyway and that call is left to end by itself; the script does not go on after it.
+
+To make this hold, a `__gc` metamethod is refused by `setmetatable`, and the handler of `xpcall` runs one level deeper than in stock Lua (`debug.getinfo(3)` in it is the function that failed). A loop of plain Lua instructions runs about twice slower than without a limit.
+
+An exception in a module function is an error in the script, which `pcall` can catch. A table that contains itself, or is nested deeper than 200 levels, has no JSON form: `json.encode`, `tools.call` and returning it fail.
 
 ### Lua Standard Library Modules
 
@@ -2236,7 +2255,9 @@ The Lua toolbox exposes a single tool named `lua_{name}_execute`:
 
 Note: Modules (`json`, `text`, `time`, `fs`, `http`, `tools`) are available as pre-loaded global variables.
 
-The result is a JSON array of what the script returns: `return {status='ok'}` gives `[{"status": "ok"}]`. Return one value, a table for several results: `return a, b` comes back last first, as `[b, a]`. What a script prints is not part of the result. `timeout` has no effect for now: `MaxExecutionTimeSeconds` applies.
+The result is a JSON array of what the script returns: `return {status='ok'}` gives `[{"status": "ok"}]`. Return one value, a table for several results: `return a, b` comes back last first, as `[b, a]`. What a script prints is not part of the result.
+
+`timeout` is optional: the time limit of this call, in seconds (a fraction is rounded up). It can only lower the toolbox's `MaxExecutionTimeSeconds`; a larger value has no effect, and one that is not a number above 0 is an error.
 
 ### Error Handling
 

@@ -16,6 +16,7 @@ https://lucasdicioccio.github.io/agents-exe/docs-session-sandboxes.html
 https://lucasdicioccio.github.io/agents-exe/docs-ai-assistant-guidelines.html
 https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows-cli-start-plan.html
 https://lucasdicioccio.github.io/agents-exe/commands.html
+https://lucasdicioccio.github.io/agents-exe/docs-web-summarizer.html
 https://lucasdicioccio.github.io/agents-exe/reference.html
 https://lucasdicioccio.github.io/agents-exe/docs-agents-server.html
 https://lucasdicioccio.github.io/agents-exe/getting-started.html
@@ -52,6 +53,7 @@ https://lucasdicioccio.github.io/agents-exe/docs-tools.html
 https://lucasdicioccio.github.io/agents-exe/docs-sqq-dag.html
 https://lucasdicioccio.github.io/agents-exe/budget-monitor.html
 https://lucasdicioccio.github.io/agents-exe/docs-budgets.html
+https://lucasdicioccio.github.io/agents-exe/sponsors.html
 https://lucasdicioccio.github.io/agents-exe/specs.html
 https://lucasdicioccio.github.io/agents-exe/demo.html
 https://lucasdicioccio.github.io/agents-exe/about.html

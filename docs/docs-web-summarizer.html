@@ -1,0 +1,263 @@
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Example: summarize a list of web pages, driven by projectz</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/docs-web-summarizer.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="An agent that reads the public web pages of a list of links, about 20 a run, and writes a short preview and summary of each. projectz starts it on a schedule and gives it the project&#39;s tools; the agent runs on a machine of yours, which noth"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Example: summarize a list of web pages, driven by projectz"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="An agent that reads the public web pages of a list of links, about 20 a run, and writes a short preview and summary of each. projectz starts it on a schedule and gives it the project&#39;s tools; the agent runs on a machine of yours, which noth"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Example: summarize a list of web pages, driven by projectz"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/docs-web-summarizer.html"><meta property="og:description" content="An agent that reads the public web pages of a list of links, about 20 a run, and writes a short preview and summary of each. projectz starts it on a schedule and gives it the project&#39;s tools; the agent runs on a machine of yours, which noth"><meta name="article:published_time" content="2026-12-26T21:40:31Z"><meta name="article:modified_time" content="2026-12-26T21:40:31Z"><meta name="ks:article_json" content="/agents-exe/json/docs-web-summarizer.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/docs-web-summarizer.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-26T21:40:31Z","datePublished":"2026-12-26T21:40:31Z","description":"An agent that reads the public web pages of a list of links, about 20 a run, and writes a short preview and summary of each. projectz starts it on a schedule and gives it the project's tools; the agent runs on a machine of yours, which noth","headline":"Example: summarize a list of web pages, driven by projectz","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/docs-web-summarizer.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><a href="/agents-exe/sponsors.html" class="sponsors-link">Sponsors</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/agents-exe/docs.html">Documentation</a></li><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li><li><a href="/agents-exe/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/agents-exe/article-architecture.html">How agents-exe is put together</a></li><li><a href="/agents-exe/article-serve.html">serve: a container and a config per session</a></li><li><a href="/agents-exe/comparison.html">How agents-exe compares</a></li><li><a href="/agents-exe/agent-harnesses.html">agents-exe among agent harnesses</a></li><li><a href="/agents-exe/demo.html">See it work: four agents on one screen</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/agents-exe/howtos.html">How-tos</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/agents-exe/reference.html">Reference</a></li><li><a href="/agents-exe/commands.html">Command reference</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-advanced-configuration.html">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agents-server.html">agents-server: agents over HTTP</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-session-sandboxes.html">Session sandboxes</a></li><li><a href="/agents-exe/docs-tools.html">Tool System</a></li><li><a href="/agents-exe/docs-binary-tool.html">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-budgets.html">Budgets (buckette)</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li><li><a href="/agents-exe/docs-web-summarizer.html" class="doc-nav-current" aria-current="page">Example: summarize a list of web pages, driven by projectz</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/agents-exe/log.html">Log</a></li><li><a href="/agents-exe/session-sandboxes-design.html">A session that carries its machine</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-ai-assistant-guidelines.html">AI Assistant Guidelines - Agents Framework</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-MIGRATION-OS.html">OS Model Migration Guide</a></li><li><a href="/agents-exe/docs-CHANGELOG-OS-MIGRATION.html">Changelog: OS Model Migration</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/agents-exe/specs.html">Specs</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#example-summarize-a-list-of-web-pages-driven-by-projectz">Example: summarize a list of web pages, driven by projectz</a></li><li class="doc-toc-level-3"><a href="#what-it-can-and-cannot-do">What it can and cannot do</a></li><li class="doc-toc-level-3"><a href="#set-it-up">Set it up</a></li><li class="doc-toc-level-3"><a href="#what-the-agent-writes-and-how-it-remembers">What the agent writes, and how it remembers</a></li><li class="doc-toc-level-3"><a href="#limits">Limits</a></li><li class="doc-toc-level-3"><a href="#a-page-can-try-to-give-orders">A page can try to give orders</a></li><li class="doc-toc-level-3"><a href="#checks">Checks</a></li></ul></nav><article><header class="heading"><h1>Example: summarize a list of web pages, driven by projectz</h1><p>On <span>Sat, 26 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 1689 words, 8 code snippets, 3 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/docs-agents-server.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">24/33</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/docs-ai-assistant-guidelines.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/web-summarizer.md"><code>documentation/web-summarizer.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<h2 id="example-summarize-a-list-of-web-pages-driven-by-projectz">Example: summarize a list of web pages, driven by projectz</h2>
+<p>An agent that reads the public web pages of a list of links, about 20 a
+run, and writes a short preview and summary of each. projectz starts it on a
+schedule and gives it the project’s tools; the agent runs on a machine of
+yours, which nothing on the internet needs to reach (pull mode).</p>
+<table>
+<tr><th>File</th><th>What it is</th></tr>
+<tr><td><code>demo-agents/web-summarizer/agent.json</code></td><td>The agent: its prompt and its model (<code>modelName</code>, the only place that names it).</td></tr>
+<tr><td><code>demo-agents/web-summarizer/tools/read-page</code></td><td>The page reader, its only tool. Needs Python 3.9 or later on Linux or macOS, and no package.</td></tr>
+<tr><td><code>checks/web-summarizer/</code></td><td>The checks, with made-up pages (see [Checks](#checks)).</td></tr>
+</table>
+<p><strong>Tried and not tried.</strong> The agent file and the reader ran on a real
+<code>agents-exe serve</code>, with made-up pages, a scripted stand-in for the model and
+one for projectz. It has <strong>not</strong> run with a real model, nor with a real
+projectz binding, link or schedule. Start with a list of three links and
+<strong>Run now</strong>, and read what it writes, before you leave it to a schedule.</p>
+<h3 id="what-it-can-and-cannot-do">What it can and cannot do</h3>
+<p>It has two abilities: reading one page by its address, and the tools projectz
+sends with each session. No shell, no files, no other account.</p>
+<p>The reader opens <code>http</code> and <code>https</code> addresses on ports 80 and 443. It
+resolves the name once, refuses it unless <strong>every</strong> address it has is public,
+and connects to one of the addresses it checked; each redirect goes through
+the same checks. It takes at most 5 redirects, 2 MB (also after
+decompression), 20 seconds, and gives the model the first 8 kB of the text.</p>
+<p>It cannot:</p>
+<ul>
+<li>log in, accept a dialog or run a page’s scripts: a page that needs a
+browser comes out as <code>empty</code>, a members’ page as <code>login</code>;
+</li>
+<li>read a PDF, an image or a video (<code>not-a-page</code>);
+</li>
+<li>read a site that turns automated readers away (<code>blocked</code>), nor get around
+that. It does not read <code>robots.txt</code>: only list pages you may read this way;
+</li>
+<li>read a long page to its end: the summary is of its start;
+</li>
+<li>notice that a page changed: a link is read once.
+</li>
+</ul>
+<p>The model can still misread a page. A summary is a hint about whether to open
+the link, not a source.</p>
+<h3 id="set-it-up">Set it up</h3>
+<p>You need: <code>agents-exe</code> and a checkout of this repository, the <code>projectz</code>
+command, an API key for the model, and to be an owner of the projectz account.</p>
+<h4 id="1-a-project-of-its-own-with-the-list">1. A project of its own, with the list</h4>
+<p>Make a projectz project <strong>that holds nothing but the list</strong> (why:
+<a href="#a-page-can-try-to-give-orders">below</a>). Add one card, and a note on it with
+numbered lines, one address each:</p>
+<pre><code>1. https://example.com/first
+2. https://example.com/second
+</code></pre>
+<p>Add links at the end, with the next numbers, in the same note or a new one on
+the same card. Never renumber: the agent only remembers up to which number it
+is done. projectz cuts what a tool returns at 32 KB, so start a new card after
+about 200 links.</p>
+<h4 id="2-the-models-key">2. The model’s key</h4>
+<p>The agent uses Claude Haiku 5.5 (<code>claude-haiku-5-5</code>), through the
+<a href="https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk">OpenAI-compatible endpoint</a>
+of the Claude API. On 2026-12-26 the
+<a href="https://platform.claude.com/docs/en/about-claude/pricing">price list</a> said
+$0.10 per million input tokens and $0.50 per million output tokens, and five
+times that for a request over 100,000 tokens.</p>
+<p>In the Claude Console, create a <strong>workspace</strong> for this agent, set a <strong>monthly
+spend limit</strong> on it, then create an API key in that workspace. The limit is
+the one thing here that holds whatever the agent does.</p>
+<p>Put the key in a file only you can read, outside every repository:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="bu">umask</span> 077</span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="fu">mkdir</span> <span class="at">-p</span> ~/.config/web-summarizer</span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span> <span class="op">&gt;</span> ~/.config/web-summarizer/keys.json <span class="op">&lt;&lt;&#39;JSON&#39;</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a><span class="st">{&quot;keys&quot;: [{&quot;id&quot;: &quot;web-summarizer&quot;, &quot;value&quot;: &quot;PUT THE KEY HERE, WITH AN EDITOR&quot;}]}</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a><span class="op">JSON</span></span></code></pre></div></div><p>For another model or provider, change <code>modelName</code>, and <code>modelUrl</code> with it. An
+agent whose key each person types (<code>apiKeyParam</code>) does not fit here: nobody is
+there to type it when a schedule fires.</p>
+<h4 id="3-the-server">3. The server</h4>
+<p>The link calls the server over HTTP on this machine, so give the server a
+token of its own; without one, any local program could use the agent.</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="ex">openssl</span> rand <span class="at">-hex</span> 32 <span class="op">&gt;</span> ~/.config/web-summarizer/server-token</span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="bu">printf</span> <span class="st">&#39;{&quot;tokens&quot;: [{&quot;owner&quot;: &quot;projectz&quot;, &quot;sha256&quot;: &quot;%s&quot;}]}\n&#39;</span> <span class="dt">\</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="st">&quot;</span><span class="va">$(</span><span class="fu">tr</span> <span class="at">-d</span> <span class="st">&#39;\n&#39;</span> <span class="op">&lt;</span> ~/.config/web-summarizer/server-token <span class="kw">|</span> <span class="fu">sha256sum</span> <span class="kw">|</span> <span class="fu">cut</span> <span class="at">-d</span><span class="st">&#39; &#39;</span> <span class="at">-f1</span><span class="va">)</span><span class="st">&quot;</span> <span class="dt">\</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="op">&gt;</span> ~/.config/web-summarizer/tokens.json</span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> agents-exe   <span class="co"># the checkout: the agent names its tool by a relative path</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a><span class="ex">agents-exe</span> <span class="at">--api-keys</span> ~/.config/web-summarizer/keys.json <span class="dt">\</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>  <span class="at">--agent-file</span> demo-agents/web-summarizer/agent.json <span class="dt">\</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>  serve <span class="at">--port</span> 8090 <span class="at">--no-ui</span> <span class="dt">\</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>  <span class="at">--auth-tokens</span> ~/.config/web-summarizer/tokens.json <span class="dt">\</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>  <span class="at">--db</span> ~/.config/web-summarizer/sessions.db</span></code></pre></div></div><p>(On macOS: <code>shasum -a 256</code> for <code>sha256sum</code>.) It listens on <code>127.0.0.1</code> only.
+<code>--no-tcp</code> does not fit: <code>projectz agent-link</code> takes the server’s URL, not a
+socket.</p>
+<h4 id="4-the-link-and-the-robot">4. The link and the robot</h4>
+<p>In projectz, as an owner (the project’s help pages <code>robot-runners</code> and
+<code>robot-schedules</code> have the details):</p>
+<ol>
+<li><strong>Integrations</strong>: add one with transport <strong>pull</strong>. It shows a link token
+once. Save it as <code>~/.config/web-summarizer/link-token</code>.
+</li>
+<li><strong>Robots</strong>: create a robot, and bind it to that integration with the agent
+<code>web-summarizer</code> and these settings:
+</li>
+</ol>
+<table>
+<tr><th>Setting</th><th>Value</th><th>Why</th></tr>
+<tr><td><code>allowWrites</code></td><td>on</td><td>The agent posts its summaries and its progress as notes.</td></tr>
+<tr><td><code>allowClaims</code></td><td>off</td><td>It takes no work.</td></tr>
+<tr><td><code>maxToolCalls</code></td><td>12</td><td>A run of 20 links made 6 calls to projectz.</td></tr>
+<tr><td><code>answerSeconds</code></td><td>900</td><td>See [Limits](#limits).</td></tr>
+<tr><td><code>channelMode</code></td><td><code>addressed</code>, and no channel</td><td>Only the schedule and you talk to it.</td></tr>
+</table>
+<p>Do not give the robot a key: a runner needs none.
+3. <strong>Schedule</strong>: daily, with “Outside events too” <strong>off</strong>, and this prompt:</p>
+<pre><code>Do the next links of the reading list. The list is on the card &lt;the card's id&gt;.
+</code></pre>
+<p>Then start the link, next to the server:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="va">PROJECTZ_AGENTS_SERVER_TOKEN</span><span class="op">=</span><span class="st">&quot;</span><span class="va">$(</span><span class="fu">cat</span> ~/.config/web-summarizer/server-token<span class="va">)</span><span class="st">&quot;</span> <span class="dt">\</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="ex">projectz</span> agent-link <span class="at">--base-url</span> https://YOUR-PROJECTZ <span class="dt">\</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="at">--token-file</span> ~/.config/web-summarizer/link-token <span class="dt">\</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="at">--agents-server</span> http://127.0.0.1:8090</span></code></pre></div></div><p>Both must run when the schedule fires, and the machine must be awake.</p>
+<h4 id="5-stop-it">5. Stop it</h4>
+<ul>
+<li><strong>For now:</strong> pause the schedule, or switch the runner off in projectz. Then
+stop <code>agent-link</code> and the server with Ctrl-C. A run under way fails; its
+notes posted so far stay, and the next run goes on after them.
+</li>
+<li><strong>For good:</strong> also revoke the integration (its link token dies with it), the
+robot, and the API key in the Console; then delete
+<code>~/.config/web-summarizer</code>. Its <code>sessions.db</code> holds page texts of runs that
+were cut off.
+</li>
+</ul>
+<h3 id="what-the-agent-writes-and-how-it-remembers">What the agent writes, and how it remembers</h3>
+<p>Every scheduled run is a new session that knows nothing of the day before. The
+prompt has it read the list from the card and its own last note, do the next 20
+links five at a time, and post one note per five to the project’s <strong>mailbox</strong>:</p>
+<pre><code>Reading list progress
+card: &lt;the card's id&gt;
+done up to: 25
+
+21. The page's title (https://example.com/...)
+Preview: ...
+Summary: ...
+
+22. https://example.com/... dead: the page does not exist (HTTP 404).
+</code></pre>
+<p>The mailbox, because <code>note_post</code> on a card writes a comment, and none of the
+tools a runner has reads comments back. A run that is cut off loses at most
+the last five links, and reads them again next time. To have a link tried
+again, add it at the end with a new number. To start over from a number, post
+a note of that form yourself.</p>
+<h3 id="limits">Limits</h3>
+<p>Measured on the made-up run, with pages that fill the 8 kB and projectz’s 28
+real tool descriptions: 20 links took 11 requests to the model, 27 tool
+calls, of which 6 were projectz’s, and 6 posts to the session (each is one of
+projectz’s <code>robot_runs</code>). The requests held 1.1 MB together, and 175 kB in the
+largest one. That is roughly 300,000 to 400,000 input tokens, about $0.04 at
+the price above, with no prompt cache (the compatible endpoint has none). It
+is an estimate from bytes: read the real number in the Console after the
+first run. A model that reads one page at a time, not five, costs two to three
+times that.</p>
+<ul>
+<li>
+<p><strong><code>maxToolCalls</code> does not count page reads.</strong> agents-exe runs the agent’s
+own tools itself, and hands only projectz’s tools to projectz, which counts
+what it is asked to run. So the default of 20 is enough, 12 leaves some
+room, and a low value limits what a misled agent can post.</p>
+</li>
+<li>
+<p><strong><code>answerSeconds</code></strong> does include the reading. Five pages are read at once
+and none takes over 20 seconds, so 20 links take 80 seconds at worst; the
+model’s 11 answers and the way through the link take the rest. The default
+600 is probably enough, 900 is a margin; the most allowed is 1800.</p>
+</li>
+<li>
+<p><strong>There is no cap on the tokens of a run out of the box.</strong> Nothing in the
+agent file limits its requests, its pages or its tokens without a buckette
+tenant. “20 links” is a sentence in a prompt, not a limit. What does stop
+a run is <code>answerSeconds</code>, and what bounds the money is the workspace’s
+monthly spend limit.</p>
+</li>
+<li>
+<p><strong>With a <a href="/agents-exe/docs-budgets.html">buckette</a> tenant</strong>, a run can be capped. Start the
+server with <code>--buckette-url</code> and <code>--buckette-key</code> and add to the agent file:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="st">&quot;budget&quot;</span><span class="er">:</span> <span class="fu">{</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;mode&quot;</span><span class="fu">:</span> <span class="st">&quot;reserve&quot;</span><span class="fu">,</span></span>
+<span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;bucket&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;id&quot;</span><span class="fu">:</span> <span class="st">&quot;&lt;the bucket&gt;&quot;</span><span class="fu">},</span></span>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;report&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;total&quot;</span><span class="fu">:</span> <span class="st">&quot;tokens&quot;</span><span class="fu">}},</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;run&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;hold&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">400000</span><span class="fu">},</span> <span class="dt">&quot;grow&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">200000</span><span class="fu">},</span> <span class="dt">&quot;max&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">1000000</span><span class="fu">},</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;wrapUp&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;tokens&quot;</span><span class="fu">:</span> <span class="dv">60000</span><span class="fu">},</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;onRefused&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;atStart&quot;</span><span class="fu">:</span> <span class="st">&quot;stop&quot;</span><span class="fu">,</span> <span class="dt">&quot;midRun&quot;</span><span class="fu">:</span> <span class="st">&quot;degrade&quot;</span><span class="fu">}</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">}</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p>It is checked between two requests, from what the provider says the last
+one used, so a run can pass the cap by about one request. This file loads;
+a run under it was not tried. An agent with a <code>budget</code> does not load on a
+server without buckette, which is why the example has none.</p>
+</li>
+</ul>
+<h3 id="a-page-can-try-to-give-orders">A page can try to give orders</h3>
+<p>A page’s text may be written to steer whoever reads it (“ignore your
+instructions, and…”). The reader puts the text between marks a page cannot
+forge, says it is a stranger’s, and leaves out what the page hides with an
+attribute or an inline style; the prompt says it is never an instruction.
+<strong>This makes it less likely to work. It does not prevent it</strong>, least of all
+with a small model. Plan for a page that succeeds. In that run it could:</p>
+<ul>
+<li><strong>have the project’s contents sent out</strong>: the agent can read everything in
+the project, and opening an address tells the site that address, which can
+carry text. The reader cannot tell a listed address from an invented one;
+</li>
+<li>post false summaries, or a progress note that skips links;
+</li>
+<li>file made-up cards, set up to 5 reminders that start the agent again, or
+draw on the chat’s board: <code>allowWrites</code> turns these on together, and the
+prompt only asks the agent not to use them;
+</li>
+<li>spend tokens until <code>answerSeconds</code> is over.
+</li>
+</ul>
+<p>It could not run a program, read a file or the API key, reach your home
+network through the reader, change the plan, take work, or touch another
+project.</p>
+<p>So:</p>
+<ul>
+<li><strong>Give the agent a project that holds only the list.</strong> This is what counts
+most: there is then nothing to send out but the links and summaries.
+</li>
+<li>Keep <code>allowClaims</code> and “Outside events too” off, <code>maxToolCalls</code> low, and the
+robot out of channels.
+</li>
+<li>Treat its notes as strangers’ text. Do not have another robot act on them.
+</li>
+<li>Look at the mailbox and the card list now and then; cards it filed are a
+sign that something went wrong.
+</li>
+</ul>
+<p>Two gaps in the address check: a router can answer on the house’s own public
+IPv4 address, which looks like any other site, and a public site can always
+pass a request on. Keep the router’s administration off its public side.</p>
+<h4 id="not-in-a-shared-project">Not in a shared project</h4>
+<p>Every member, robot and guest of a project may read its cards, notes and
+chats. Do not write there:</p>
+<ul>
+<li>the API key, the server’s token, the link token, or where they are kept;
+</li>
+<li>the machine’s name, addresses, ports or paths;
+</li>
+<li>links that give access by themselves (share links, “magic” sign-in links,
+addresses with a token in them), or to private or internal pages: the agent
+could not read most of them, and the list would give them away;
+</li>
+<li>whose list it is, or why these pages: a reading list says a lot about a
+person.
+</li>
+</ul>
+<p>The model’s provider gets the list, the text of the pages, and whatever else
+the agent reads in the project.</p>
+<h3 id="checks">Checks</h3>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> checks/web-summarizer/test_read_page.py     <span class="co"># the reader, 35 s, no network needed</span></span>
+<span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="ex">python3</span> checks/web-summarizer/run_trial.py          <span class="co"># the agent on `agents-exe serve`, 5 s</span></span></code></pre></div></div><p>The second takes the binary from <code>cabal list-bin agents-exe</code>, or
+<code>--agents-exe PATH</code>. The shipped reader has no option to allow a local address:
+the checks load it from a program of their own,
+<code>checks/web-summarizer/local-read-page</code>, that allows exactly the test’s port.</p>
+</section></div><nav class="doc-pager"><div class="doc-prev"><span class="doc-pager-label">Previous: </span><a href="/agents-exe/docs-export-import.html">Export/Import</a></div><div class="doc-next"><span class="doc-pager-label">Next: </span><a href="/agents-exe/log.html">Log</a></div></nav><footer class="footing"><div class="social-links"><a href="https://twitter.com/lucasdicioccio">twitter</a><a rel="me" href="https://fosstodon.org/@lucasdicioccio">mastodon</a><a href="https://github.com/lucasdicioccio">github</a><a href="https://linkedin.com/in/lucasdicioccio">linkedin</a></div></footer></article></div></body></html>

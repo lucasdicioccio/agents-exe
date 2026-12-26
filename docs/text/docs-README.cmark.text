@@ -207,6 +207,8 @@ See [Durable Workflows How-To](/docs-durable-workflows-howto.html ) for a full w
 
 - [agents-server](/docs-agents-server.html ) - Agents over HTTP: sessions, events, OpenAPI, and a chat page
 
+- [Example: Summarize Web Pages](/docs-web-summarizer.html ) - An agent that reads a list of links, run on a schedule by projectz
+
 - [Asynchronous Tool Calls](/docs-async-tool-calls.html ) - Background tool calls, progress and cancellation
 
 - [Terminal UI](/docs-tui.html ) - TUI interface
