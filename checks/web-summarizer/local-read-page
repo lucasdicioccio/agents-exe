@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""The page reader, allowed to connect to the addresses in LOCAL_PAGES
+("127.0.0.1:8123 ...") and to nothing else. For the checks only: the shipped
+tool has no such option, so nothing a model writes can switch it on.
+"""
+import importlib.machinery
+import importlib.util
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOL = os.path.join(HERE, "..", "..", "demo-agents", "web-summarizer", "tools", "read-page")
+
+
+def load():
+    sys.dont_write_bytecode = True  # no cache file next to the tool
+    loader = importlib.machinery.SourceFileLoader("read_page", os.path.abspath(TOOL))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("read_page", loader))
+    loader.exec_module(module)
+    return module
+
+
+if __name__ == "__main__":
+    reader = load()
+    allowed = os.environ.get("LOCAL_PAGES", "").split()
+    reader.may_connect = lambda ip, port: "%s:%d" % (ip, port) in allowed
+    reader.main(sys.argv[1:])

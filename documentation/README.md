@@ -185,6 +185,7 @@ including a runnable mock-LLM demonstrator.
 - [Parameters, Bindings & Narrowing Sub-Agents](parameters-and-bindings.md) - Bind tool arguments to declared parameters, keep secrets out of the model, and narrow sub-agents at call time
 - [Durable Workflows How-To](durable-workflows-howto.md) - Resumable async execution
 - [agents-server](agents-server.md) - Agents over HTTP: sessions, events, OpenAPI, and a chat page
+- [Example: Summarize Web Pages](web-summarizer.md) - An agent that reads a list of links, run on a schedule by projectz
 - [Asynchronous Tool Calls](async-tool-calls.md) - Background tool calls, progress and cancellation
 - [Terminal UI](tui.md) - TUI interface
 - [CLI Reference](cli-commands.md) - Command reference
