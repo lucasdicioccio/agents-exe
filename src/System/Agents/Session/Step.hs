@@ -92,7 +92,7 @@ runStepMSync convId agent sess =
                 let mMailBlock = mailQuery mailEnvelopes
                 -- Execute tool calls with optional OS entity tracking
                 tracked <- traverse (mkReadyTrackedCall ctx agent0') missing.missingToolCalls
-                trackedWithEntities <- ensureTrackedCallEntities ctx tracked
+                trackedWithEntities <- refuseCalls ctx agent0' sess0 =<< ensureTrackedCallEntities ctx tracked
                 resultsWithTracked <- traverse (executeTrackedCallWithEntity agent0' ctx) trackedWithEntities
                 let toolResponses0 = map fst resultsWithTracked
                 -- Late results are collected once this round's calls ran, so a
@@ -243,7 +243,7 @@ startNewAsyncTurn convId agent sess sPrompt sTools uQuery blockForLate calls = d
     let shouldBlockForMail = blockForLate && null late && null calls
     (sessMail, mailEnvelopes) <- receiveMailForTurn agent shouldBlockForMail sessLate
     tracked <- traverse (mkReadyTrackedCall ctx agent) calls
-    trackedWithEntities <- ensureTrackedCallEntities ctx tracked
+    trackedWithEntities <- refuseCalls ctx agent sess =<< ensureTrackedCallEntities ctx tracked
     -- Design §5 "What the LLM sees" (@todos/os-as-standalone-server.md@):
     -- mail is deliberately *not* merged into 'uQuery' here. Whether it
     -- ends up as a separate user-visible block or folded into the last
@@ -1591,6 +1591,22 @@ mkReadyTrackedCall ctx agent call = do
             , tcChildSessionId = Nothing
             }
 
+{- | Give the new calls that the agent refuses ('ctxRefuseCall') their
+refusal as a result, so that they neither run nor get deferred.
+-}
+refuseCalls :: ToolExecutionContext -> Agent r -> Session -> [TrackedToolCall] -> IO [TrackedToolCall]
+refuseCalls ctx agent sess tracked = case agent.ctxRefuseCall of
+    Nothing -> pure tracked
+    Just refusalOf -> forM tracked $ \tc ->
+        refusalOf sess.turns tc.tcCall >>= \case
+            Nothing -> pure tc
+            Just why -> do
+                let result = TextResponse why
+                case (Ctx.ctxWorld ctx, tcEntityId tc) of
+                    (Just world, Just eid) -> TCT.completeToolCall world eid (Aeson.toJSON result)
+                    _ -> pure ()
+                pure tc{tcState = Completed, tcResult = Just result}
+
 {- | Ensure every tracked call has a corresponding OS entity when a world is
 available.
 
@@ -1643,6 +1659,9 @@ executeTrackedCallWithEntity ::
     ToolExecutionContext ->
     TrackedToolCall ->
     IO (UserToolResponse, TrackedToolCall)
+executeTrackedCallWithEntity _agent _ctx tc
+    -- Refused before it ran ('refuseCalls').
+    | tcState tc == Completed, Just result <- tcResult tc = pure (result, tc)
 executeTrackedCallWithEntity agent ctx tc = do
     -- Start execution in the OS world
     case (Ctx.ctxWorld ctx, tcEntityId tc) of

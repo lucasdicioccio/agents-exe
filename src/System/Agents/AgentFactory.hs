@@ -66,7 +66,9 @@ import System.Agents.Base (ConversationId)
 import qualified System.Agents.Base as Base
 import qualified System.Agents.Budget.Delegation as Delegation
 import qualified System.Agents.Budget.Run as Budget
+import qualified System.Agents.Budget.RunLimits as RunLimits
 import qualified System.Agents.Budget.Tools as BudgetTools
+import System.Agents.Budget.Types (RunLimits (..))
 import System.Agents.Combinators.ProgressiveDisclosure (agentEvaluateActiveTools, toolRegistrationToSystemTool)
 import qualified System.Agents.Combinators.ProgressiveDisclosure as ProgressiveDisclosure
 import System.Agents.Combinators.StoreSessionProgress (SessionSink (..), agentPersistSession)
@@ -231,6 +233,9 @@ buildAgent tracer deps role convId node = do
             Just slot -> typedKeyCompletion tracer deps.adTypedKey slot deps.adOnTextDelta agentCfg
             Nothing -> openAICompletion tracer deps.adApiKeys deps.adOnTextDelta agentCfg
     budgetedF <- withAgentBudget deps.adBudgetOwner agentCfg resolvedParams convId completeF
+    -- The agent's own limits (@runLimits@) are looked at first, so a run
+    -- they stop asks buckette for nothing.
+    let limits = RunLimits.LimitedAgent (budgetSessionKey convId) (Base.slug agentCfg) (Base.runLimits agentCfg)
     toolBudget <- agentToolBudget deps.adBudgetOwner agentCfg resolvedParams
     let (callStack, parent) = case role of
             RootAgent -> ([CallStackEntry "root" convId 0], Nothing)
@@ -256,9 +261,10 @@ buildAgent tracer deps role convId node = do
                   -- the model's own calls see: the node's and this agent's
                   -- session tools (@io_message_parent@ of a detached helper).
                   toolPortal =
-                    isolatePortal deps.adToolIsolation readTools $
-                        ToolPortal.makeToolPortal (contramap ToolPortalTrace tracer) readTools
-                , complete = budgetedF
+                    RunLimits.limitPortal limits $
+                      isolatePortal deps.adToolIsolation readTools $
+                          ToolPortal.makeToolPortal (contramap ToolPortalTrace tracer) readTools
+                , complete = RunLimits.limitComplete limits budgetedF
                 , contextConfig = defaultContextConfig
                 , ctxWorld = Nothing
                 , ctxEmit = Nothing
@@ -288,6 +294,7 @@ buildAgent tracer deps role convId node = do
                 , ctxUnwatchSession = Nothing
                 , ctxInterruptCompletions = False
                 , ctxMailInToolResult = False
+                , ctxRefuseCall = Just (RunLimits.refuseCall limits)
                 , ctxToolBudget = (\(env, ab) -> BudgetTools.toolBudgetMiddleware env ab (budgetSessionKey convId)) <$> toolBudget
                 }
     let configured = applyAgentDurableConfigWith (declaredDispositions registrations) agentCfg base
@@ -439,6 +446,7 @@ completionConfig tracer runtime onTextDelta agentCfg =
         , cfgModelFlavor = Maybe.fromMaybe OpenAI.OpenAIv1 $ OpenAI.parseFlavor $ Base.flavor agentCfg
         , cfgOnTextDelta = onTextDelta
         , cfgToolResultMaxBytes = Base.effectiveToolResultMaxBytes agentCfg
+        , cfgMaxOutputTokens = Base.runLimits agentCfg >>= (.rlMaxOutputTokens)
         }
 
 {- | 'openAICompletion' for an agent with an @apiKeyParam@: the key is looked

@@ -39,6 +39,13 @@
     "bashToolboxes": [
       { "tag": "SingleTool", "contents": { "Path": "demo-agents/web-summarizer/tools/read-page" } }
     ],
-    "maxConcurrency": 5
+    "maxConcurrency": 5,
+    "runLimits": {
+      "completions": 30,
+      "tokens": 1000000,
+      "toolCalls": { "bash_read_page": 25 },
+      "maxOutputTokens": 4000,
+      "onLimit": "degrade"
+    }
   }
 }

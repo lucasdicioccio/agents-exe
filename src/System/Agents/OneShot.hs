@@ -28,6 +28,7 @@ module System.Agents.OneShot (
     agentWithSessionProgress,
 
     -- * Utility functions
+    budgetExit,
     mapProgressiveDisclosureTrace,
     parseModelFlavor,
 
@@ -107,6 +108,7 @@ import System.Agents.AgentFactory (budgetSessionKey)
 import System.Agents.Budget.Run (BudgetRefused (..), getBudgetEnv)
 import qualified System.Agents.Budget.Delegation as Delegation
 import qualified System.Agents.Budget.Run as Budget
+import qualified System.Agents.Budget.RunLimits as RunLimits
 import System.Agents.Host (SandboxNeeds (..), checkSandboxNeeds, nodeSandboxNeeds)
 import System.Agents.SessionSandbox.Backend (sandboxErrorText)
 import System.Agents.SessionSandbox.Manager (SandboxManager (..))
@@ -240,7 +242,12 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
     -- The agent returns the final session as part of its stop result.
     -- @todos/buckette-integration.md@ §4.3: the run's hold is settled
     -- however the run ends; a refusal that stopped it is rethrown after.
-    let settleBudget why = getBudgetEnv >>= maybe (pure Nothing) (\env -> Budget.endRun env (budgetSessionKey convId) why)
+    -- The agent's own @runLimits@ end the run the same way, without buckette.
+    RunLimits.beginRun (budgetSessionKey convId)
+    let settleBudget why = do
+            limited <- RunLimits.endRun (budgetSessionKey convId)
+            refused <- getBudgetEnv >>= maybe (pure Nothing) (\env -> Budget.endRun env (budgetSessionKey convId) why)
+            pure (limited Applicative.<|> refused)
     result <-
         ( maybe id Sandbox.watchDisk config.runSandbox (runRootSession frameEnv agentWithQuery session0) `finally` for_ config.runSandbox (\mgr -> runSandboxAfter mgr sid latest config.extraSavePath)
         )
@@ -629,7 +636,7 @@ data OneShotResult = OneShotResult Text (Maybe Budget.Refusal)
 {- | The end of a one-shot run the budget stopped
 (@todos/buckette-integration.md@ §4.4, Q7): the reason on stderr, exit 75.
 -}
-budgetExit :: Budget.Refusal -> IO ()
+budgetExit :: Budget.Refusal -> IO a
 budgetExit refusal = do
     Text.hPutStrLn stderr (Budget.refusalMessage refusal)
     exitWith (ExitFailure 75)

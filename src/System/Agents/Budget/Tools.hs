@@ -421,6 +421,7 @@ refusalText now r =
         ReasonProtected -> ": held back for higher-priority work"
         ReasonUnreachable -> ": the budget could not be reached"
         ReasonConfig -> ": a budget configuration error"
+        ReasonRunLimit -> ": a limit of the agent file"
         ReasonExhausted -> ""
     shorts
         | Map.null r.rfShort = ""
@@ -445,6 +446,7 @@ reasonText = \case
     ReasonProtected -> "protected"
     ReasonUnreachable -> "unreachable"
     ReasonConfig -> "config"
+    ReasonRunLimit -> "run_limit"
 
 actionText :: ToolOnRefused -> Text
 actionText = \case

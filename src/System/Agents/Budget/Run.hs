@@ -95,7 +95,7 @@ module System.Agents.Budget.Run (
 import Control.Applicative ((<|>))
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.STM
-import Control.Exception (Exception, SomeException, throwIO, try)
+import Control.Exception (Exception (..), SomeException, throwIO, try)
 import Control.Monad (forM_, forever, unless, void, when)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
@@ -311,6 +311,8 @@ data RefusalReason
       ReasonUnreachable
     | -- | A configuration error (a key, a bucket, a class).
       ReasonConfig
+    | -- | A limit of the agent file (@runLimits@), counted without buckette.
+      ReasonRunLimit
     deriving (Show, Eq)
 
 data RefusalStage = AtStart | MidRun
@@ -332,7 +334,8 @@ data Refusal = Refusal
 newtype BudgetRefused = BudgetRefused Refusal
     deriving (Show)
 
-instance Exception BudgetRefused
+instance Exception BudgetRefused where
+    displayException (BudgetRefused r) = Text.unpack (refusalMessage r)
 
 -- | The pause reason (§4.4): @budget_exhausted@, @budget_protected@...
 refusalCode :: Refusal -> Text
@@ -341,6 +344,7 @@ refusalCode r = case r.rfReason of
     ReasonProtected -> "budget_protected"
     ReasonUnreachable -> "budget_unreachable"
     ReasonConfig -> "budget_config_error"
+    ReasonRunLimit -> "budget_run_limit"
 
 -- | One line for a person: the reason, the short dimensions, the ETA.
 refusalMessage :: Refusal -> Text
@@ -357,6 +361,7 @@ refusalMessage r =
         ReasonProtected -> "held back for higher-priority work"
         ReasonUnreachable -> "buckette could not be reached"
         ReasonConfig -> r.rfDetail
+        ReasonRunLimit -> "the run reached a limit of its agent file"
     shorts :: Text
     shorts
         | Map.null r.rfShort = if r.rfReason == ReasonConfig || Text.null r.rfDetail then "" else " (" <> r.rfDetail <> ")"
@@ -911,6 +916,7 @@ traceRefusalOf env sid bucket cls r = do
                 ReasonProtected -> "protected"
                 ReasonUnreachable -> "unreachable"
                 ReasonConfig -> "config"
+                ReasonRunLimit -> "run_limit"
             )
             (if r.rfStage == AtStart then "at_start" else "mid_run")
             r.rfRequested

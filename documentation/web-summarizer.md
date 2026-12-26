@@ -202,13 +202,20 @@ times that.
   and none takes over 20 seconds, so 20 links take 80 seconds at worst; the
   model's 11 answers and the way through the link take the rest. The default
   600 is probably enough, 900 is a margin; the most allowed is 1800.
-* **There is no cap on the tokens of a run out of the box.** Nothing in the
-  agent file limits its requests, its pages or its tokens without a buckette
-  tenant. "20 links" is a sentence in a prompt, not a limit. What does stop
-  a run is `answerSeconds`, and what bounds the money is the workspace's
-  monthly spend limit.
-* **With a [buckette](budgets.md) tenant**, a run can be capped. Start the
-  server with `--buckette-url` and `--buckette-key` and add to the agent file:
+* **The agent file caps a run** (`runLimits`): 30 requests to the model,
+  1,000,000 tokens, 25 page reads, 4,000 tokens an answer. Past one of the
+  first three, the run makes one last request, without tools, and ends; the
+  links it did not post a note for are read the next time. The tokens are
+  checked between two requests, so a run can pass them by about two. At the
+  prices above, that is about $0.20 for a run at worst, and up to five times
+  that if its requests grow over 100,000 tokens. A model that
+  reads one page at a time needs more than 30 requests for 20 links: raise
+  `completions` for one that does. See
+  [Limits of one run](budgets.md#limits-of-one-run-without-buckette-runlimits).
+* **It is a cap per run**, not per month: what bounds the money over time is
+  the workspace's monthly spend limit.
+* **With a [buckette](budgets.md) tenant**, several agents can share one
+  budget, or an agent have one per month. Start the server with `--buckette-url` and `--buckette-key` and add to the agent file:
 
   ```json
   "budget": {
@@ -223,9 +230,7 @@ times that.
   }
   ```
 
-  It is checked between two requests, from what the provider says the last
-  one used, so a run can pass the cap by about one request. This file loads;
-  a run under it was not tried. An agent with a `budget` does not load on a
+  This file loads; a run under it was not tried. An agent with a `budget` does not load on a
   server without buckette, which is why the example has none.
 
 ## A page can try to give orders
@@ -244,7 +249,8 @@ with a small model. Plan for a page that succeeds. In that run it could:
 * file made-up cards, set up to 5 reminders that start the agent again, or
   draw on the chat's board: `allowWrites` turns these on together, and the
   prompt only asks the agent not to use them;
-* spend tokens until `answerSeconds` is over.
+* spend tokens until `answerSeconds` is over, or a limit of `runLimits` is
+  reached.
 
 It could not run a program, read a file or the API key, reach your home
 network through the reader, change the plan, take work, or touch another

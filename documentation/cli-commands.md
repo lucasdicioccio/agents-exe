@@ -72,6 +72,10 @@ that the API keys file does not hold:
 (`run`, `tui`, `serve`, `mcp-server`, `session`, `tool-call`) refuses a missing
 key the same way.
 
+A tool name in an agent's [`runLimits`](budgets.md#limits-of-one-run-without-buckette-runlimits)
+that the agent has no tool for gets a `warning:` line; it does not change the
+exit code.
+
 An agent with an `apiKeyParam` asks the person for the key instead, on `serve`
 only ([agents-server.md](agents-server.md#a-key-each-person-types)). It does not
 load when the parameter is not a required `secret` one of scope `session`

@@ -30,7 +30,7 @@ import System.Agents.Session.Types (AsyncYieldStrategy, CallMode (..), Decorator
 
 -- Import FileSandbox types for unified sandboxing
 import System.Agents.FileSandbox.Predicate (PathPredicate (..))
-import System.Agents.Budget.Types (BudgetConfig)
+import System.Agents.Budget.Types (BudgetConfig, RunLimits (..))
 import System.Agents.SessionSandbox.Spec (HelperSandbox, SandboxSpec, ToolRuns)
 
 -- Note: FileSandboxConfig is defined here to avoid circular dependencies
@@ -2516,6 +2516,11 @@ data Agent
     the server's memory only and read by nothing but the call to the model
     ("System.Agents.TypedKey"). Works on @agents-server@ / @serve@ only.
     -}
+    , runLimits :: Maybe RunLimits
+    {- ^ What one run of this agent may do at most: completions, tokens,
+    calls of a tool, tokens of one answer. Counted by this process, without
+    buckette ("System.Agents.Budget.RunLimits"). Unset: no limit.
+    -}
     }
     deriving (Show, Eq, Generic)
 
@@ -2525,6 +2530,12 @@ result then takes at most an eighth of a 64k-token context.
 -}
 defaultToolResultMaxBytes :: Int
 defaultToolResultMaxBytes = 32768
+
+{- | The thinking the @claude-v1@ flavor asks for in every request. The
+provider refuses a request whose cap on the answer is not above it.
+-}
+claudeThinkingTokens :: Int
+claudeThinkingTokens = 10000
 
 -- | An agent's cap on one tool result's text in an LLM request; 'Nothing' is no cap.
 effectiveToolResultMaxBytes :: Agent -> Maybe Int
@@ -2595,7 +2606,14 @@ instance FromJSON Agent where
         agent <- Aeson.genericParseJSON agentOptions v
         case agent.toolResultMaxBytes of
             Just n | n < 0 -> fail "toolResultMaxBytes must be 0 (no cap) or positive"
-            _ -> pure agent
+            _ -> pure ()
+        case agent.runLimits >>= (.rlMaxOutputTokens) of
+            Just n
+                | n <= claudeThinkingTokens
+                , agent.flavor `elem` ["claude-v1", "ClaudeV1"] ->
+                    fail ("runLimits.maxOutputTokens must be over " <> show claudeThinkingTokens <> " with flavor " <> Text.unpack agent.flavor <> ", which asks for that many tokens of thinking")
+            _ -> pure ()
+        pure agent
 
 instance Ord Agent where
     compare a1 a2 = compare (slug a1) (slug a2)
