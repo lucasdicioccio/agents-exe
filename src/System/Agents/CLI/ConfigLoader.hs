@@ -23,6 +23,7 @@ module System.Agents.CLI.ConfigLoader (
     AgentsExeLogConfig (..),
     AgentsExeConfig (..),
     locateAgentsExeConfig,
+    projectAgentFiles,
 
     -- * Resolving the whole configuration
     ResolvedConfig (..),
@@ -201,6 +202,26 @@ locateAgentsExeConfig = do
             then pure (Just temptative)
             else go (takeDirectory path)
 
+-- | Read an @agents-exe.cfg.json@; one that does not parse is an error naming it.
+readAgentsExeConfig :: FilePath -> IO AgentsExeConfig
+readAgentsExeConfig path =
+    either (\err -> error ("failed to load agents-exe config at " <> path <> " " <> err)) pure
+        =<< Aeson.eitherDecodeFileStrict' path
+
+-- | The agent files a config names: @agentsFiles@, then those found in @agentsDirectories@.
+configAgentFiles :: AgentsExeConfig -> IO [FilePath]
+configAgentFiles cfg = do
+    inDirectories <- traverse FileLoader.listAgentDirectory cfg.agentsDirectories
+    pure $ cfg.agentsFiles <> mconcat inDirectories
+
+{- | The agent files of the @agents-exe.cfg.json@ that applies here, none
+without one. Unlike 'loadAgentsExeConfig', this neither falls back to the
+default agents directory nor writes anything.
+-}
+projectAgentFiles :: IO [FilePath]
+projectAgentFiles =
+    locateAgentsExeConfig >>= maybe (pure []) (\path -> readAgentsExeConfig path >>= configAgentFiles)
+
 -------------------------------------------------------------------------------
 -- Resolving the whole configuration
 -------------------------------------------------------------------------------
@@ -243,38 +264,35 @@ loadAgentsExeConfig defaultConfigDir = do
   where
     initFromAgentsExeConfig :: FilePath -> FilePath -> IO ResolvedConfig
     initFromAgentsExeConfig defaultCfgDir agentsexecfgpath = do
-        zeconfig <- Aeson.eitherDecodeFileStrict' agentsexecfgpath :: IO (Either String AgentsExeConfig)
-        case zeconfig of
-            Left err -> error ("failed to load agents-exe config at " <> agentsexecfgpath <> " " <> err)
-            Right obj -> do
-                -- Build session store from configuration
-                -- Priority: 1) cfgSessions, 2) agentsLogs.logSessionsJsonPrefix, 3) default
-                sessionStore <- case obj.cfgSessions of
-                    Just sessionsCfg -> buildSessionStoreFromConfig sessionsCfg
-                    Nothing -> case obj.agentsLogs >>= logSessionsJsonPrefix of
-                        Just prefix -> buildSimpleSessionStore prefix
-                        Nothing -> buildDefaultSessionStore defaultCfgDir
+        obj <- readAgentsExeConfig agentsexecfgpath
+        -- Build session store from configuration
+        -- Priority: 1) cfgSessions, 2) agentsLogs.logSessionsJsonPrefix, 3) default
+        sessionStore <- case obj.cfgSessions of
+            Just sessionsCfg -> buildSessionStoreFromConfig sessionsCfg
+            Nothing -> case obj.agentsLogs >>= logSessionsJsonPrefix of
+                Just prefix -> buildSimpleSessionStore prefix
+                Nothing -> buildDefaultSessionStore defaultCfgDir
 
-                jsonPathss <- traverse FileLoader.listAgentDirectory obj.agentsDirectories
-                libraries <-
-                    either
-                        (\err -> error ("failed to load tramajLibraries of " <> agentsexecfgpath <> ": " <> err))
-                        pure
-                        =<< Template.loadLibraryDirectories obj.cfgTramajLibraries
-                pure $
-                    ResolvedConfig
-                        (fromMaybe defaultCfgDir obj.agentsConfigDir)
-                        (obj.agentsFiles <> mconcat jsonPathss)
-                        (logJsonHttpEndpoint =<< obj.agentsLogs)
-                        (logJsonPath =<< obj.agentsLogs)
-                        (logRawPath =<< obj.agentsLogs)
-                        sessionStore
-                        (resolveAliases obj.cfgPromptAliases)
-                        obj.cfgSelfDescribeSlug
-                        obj.cfgSelfDescribeDescription
-                        obj.cfgKeymapPath
-                        libraries
-                        obj.cfgBuckette
+        agentFiles <- configAgentFiles obj
+        libraries <-
+            either
+                (\err -> error ("failed to load tramajLibraries of " <> agentsexecfgpath <> ": " <> err))
+                pure
+                =<< Template.loadLibraryDirectories obj.cfgTramajLibraries
+        pure $
+            ResolvedConfig
+                (fromMaybe defaultCfgDir obj.agentsConfigDir)
+                agentFiles
+                (logJsonHttpEndpoint =<< obj.agentsLogs)
+                (logJsonPath =<< obj.agentsLogs)
+                (logRawPath =<< obj.agentsLogs)
+                sessionStore
+                (resolveAliases obj.cfgPromptAliases)
+                obj.cfgSelfDescribeSlug
+                obj.cfgSelfDescribeDescription
+                obj.cfgKeymapPath
+                libraries
+                obj.cfgBuckette
 
     initWithoutAgentsExeConfig :: FilePath -> IO ResolvedConfig
     initWithoutAgentsExeConfig pconfigdir = do

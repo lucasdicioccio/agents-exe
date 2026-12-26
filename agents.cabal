@@ -625,6 +625,7 @@ test-suite agents-tests
     hs-source-dirs:   test
     main-is:          Main.hs
     ghc-options:      -threaded
+    build-tool-depends: agents:agents-exe
     other-modules:    ActivationSessionTests
                     , AgentFactoryTests
                     , OwnerIsolationTests
@@ -684,6 +685,7 @@ test-suite agents-tests
                     , RunnerCoordinationTests
                     , HostClientTests
                     , HttpClientTests
+                    , InitCommandTests
                     , ApiKeysTests
                     , TypedKeyTests
                     , HostLegacySessionTests

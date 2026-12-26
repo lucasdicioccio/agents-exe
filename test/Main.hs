@@ -123,6 +123,7 @@ import qualified OwnerIsolationTests
 import qualified System.Environment as Env
 import qualified HostClientTests
 import qualified HttpClientTests
+import qualified InitCommandTests
 import qualified ApiKeysTests
 import qualified HostLegacySessionTests
 import qualified DurableWorkflowTests
@@ -233,6 +234,7 @@ tests =
         , RunnerCoordinationTests.tests
         , HostClientTests.tests
         , HttpClientTests.tests
+        , InitCommandTests.tests
         , ApiKeysTests.tests
         , TypedKeyTests.tests
         , HostLegacySessionTests.tests

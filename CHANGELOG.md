@@ -4,6 +4,12 @@
 
 ### Breaking Changes
 
+#### `init` without an agent file to write refuses, and asks for `--agent-file`
+- **Breaking:** `agents-exe init` without `--agent-file` exits 1 when no `agents-exe.cfg.json` applies, or when it names no agent. The message shows the command to run, `agents-exe init --agent-file agent.json`, and nothing is written: no config directory, keys file or example agents. It used to pick one of the example agents in `~/.config/agents-exe/default`, print `Note: AgentFilePreExists` and exit 0 without writing an agent
+- With an `agents-exe.cfg.json` that names agents, `init` still takes the first one, and leaves a file that exists as it is
+- `--help` says what `--agent-file` defaults to (it said `agent.json`) and what `init` does
+- Library: `ConfigLoader.projectAgentFiles`, `Initialize.missingAgentFileMessage`
+
 #### An agent naming a missing API key does not load; `check` exits 1 when an agent does not load
 - **Breaking:** an `apiKeyId` that the API keys file does not hold is now an error. The agent (or the agent whose helper it is) does not load, and the message names the agent and the key id: `check` exits 1, `run`, `tui`, `serve` / `agents-server`, `mcp-server`, `session` and `tool-call` refuse to start on it. Such an agent used to call its model without authentication, silently
 - **What to write instead:** for an endpoint that needs no key, `"apiKeyId": ""`, also next to a keys file holding other keys. If the agents wrote a made-up name (`"none"`, `"ollama"`), replace it with `""` or add that id to the file. Without any keys file, nothing changes: every agent calls its model without authentication

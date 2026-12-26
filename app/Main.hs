@@ -35,7 +35,7 @@ import qualified Prod.Tracer as Prod
 import System.Directory (createDirectoryIfMissing, doesFileExist, getHomeDirectory)
 import System.Exit (ExitCode (..), exitFailure, exitWith)
 import System.FilePath ((</>))
-import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, stderr, stdout)
+import System.IO (BufferMode (..), hPutStr, hPutStrLn, hSetBuffering, stderr, stdout)
 
 import System.Agents.ApiKeys (ApiKeysFileError (..))
 import System.Agents.Base (Agent (..), AgentDescription (..), ExtraAgentRef (..))
@@ -384,6 +384,42 @@ initArgParserArgs = do
             rc.rcKeymapPath
             rc.rcTemplateLibraries
             rc.rcBuckette
+
+{- | Parser arguments that take nothing from the disk: what the command line
+says by itself, before any configuration is read or created.
+-}
+bareArgParserArgs :: ArgParserArgs
+bareArgParserArgs =
+    ArgParserArgs
+        { configdir = ""
+        , defaultAgentFiles = []
+        , defaultLogJsonHttpEndpoint = Nothing
+        , defaultLogJsonFilepath = Nothing
+        , defaultLogRawFilepath = Nothing
+        , defaultSessionStore = SessionStore.mkSimpleSessionStore ""
+        , argPromptAliases = Map.empty
+        , defaultSelfDescribeSlug = Nothing
+        , defaultSelfDescribeDescription = Nothing
+        , defaultKeymapPath = Nothing
+        , defaultTemplateLibraries = FileLoader.standardLibraries
+        , defaultBuckette = Nothing
+        }
+
+{- | @init@ refuses when neither @--agent-file@ nor an @agents-exe.cfg.json@
+names an agent file: the default agents directory only holds agents that
+exist, never one to write. Checked ahead of 'initArgParserArgs', which
+creates the config directory, so that a refusal writes nothing.
+-}
+refuseInitWithoutAgentFile :: IO ()
+refuseInitWithoutAgentFile = do
+    args <- getArgs
+    case execParserPure defaultPrefs (info (parseProgOptions bareArgParserArgs <**> helper) fullDesc) args of
+        Success Prog{mainCommand = Initialize, agentFiles = []} -> do
+            configured <- ConfigLoader.projectAgentFiles
+            when (null configured) $ do
+                hPutStr stderr InitializeCmd.missingAgentFileMessage
+                exitFailure
+        _ -> pure ()
 
 -- | Main program configuration
 data Prog = Prog
@@ -1338,7 +1374,7 @@ parseProgOptions argparserargs =
                 ( strOption
                     ( long "agent-file"
                         <> metavar "AGENTFILE"
-                        <> help (unlines ["root agent(s) description files", "defaults to 'agent.json'", "multi-support vary from command to command"])
+                        <> help (unlines ["root agent(s) description files", "defaults to the agents of agents-exe.cfg.json, or without one to those in ~/.config/agents-exe/default ('init' does not use the latter)", "multi-support vary from command to command"])
                     )
                 )
             )
@@ -1364,7 +1400,7 @@ parseProgOptions argparserargs =
                 <> command "echo-prompt" (info parseEchoPromptCommand (idm))
                 <> command "describe" (info (parseSelfDescribeCommand argparserargs) (idm))
                 <> command "describe-tool" (info parseDescribeToolCommand (progDesc "Validate and describe a tool script without agent context"))
-                <> command "init" (info parseInitializeCommand (idm))
+                <> command "init" (info parseInitializeCommand (progDesc "Write a new agent file, and its tools directory: agents-exe init --agent-file agent.json. Without --agent-file, takes the first agent file of agents-exe.cfg.json, and refuses when there is none"))
                 <> command "mcp-server" (info parseMcpServer (idm))
                 <> command "session-print" (info parseSessionPrintCommand (progDesc "Print a session file in markdown format"))
                 <> command "session-edit" (info parseSessionEditCommand (progDesc "Edit a session file (reads JSON from STDIN, writes JSON to STDOUT)"))
@@ -1475,6 +1511,7 @@ main = do
     Landlock.landlockLauncherHook
     hSetBuffering stderr LineBuffering
     hSetBuffering stdout LineBuffering
+    refuseInitWithoutAgentFile
     argzparam <- initArgParserArgs
     (prog =<< execParser (infoProg argzparam)) `finally` shutdownBudget
   where
