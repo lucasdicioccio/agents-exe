@@ -93,7 +93,7 @@ See [documentation/architecture.md](documentation/architecture.md) for detailed 
 Getting started:
 
 ```console
-agents-exe init
+agents-exe init --agent-file agent.json
 ```
 
 will guide you into writing an `agent.json` and its tools directory.
@@ -111,7 +111,7 @@ These options apply to all commands:
 | `--log-http URL` | (none) | HTTP endpoint for JSON log sink |
 | `--log-json-file FILE` | (none) | Local JSON file log sink |
 | `--session-json-file-prefix PREFIX` | (none) | Prefix for session JSON files |
-| `--agent-file AGENTFILE` | (auto-discovered) | Root agent description file(s). Can be specified multiple times. Defaults to `agent.json` |
+| `--agent-file AGENTFILE` | (auto-discovered) | Root agent description file(s). Can be specified multiple times. Defaults to the agents of `agents-exe.cfg.json`, or without one to those in `~/.config/agents-exe/default` |
 
 ### Commands
 
@@ -129,9 +129,11 @@ agents-exe check --agent-file custom-agent.json
 Initializes a new agent project with a sample `agent.json` and tools directory structure.
 
 ```console
-agents-exe init
 agents-exe init --agent-file my-agent.json
 ```
+
+Without `--agent-file`, `init` takes the first agent of the configuration
+(the example agents, on a new installation) and leaves it as it is if it exists.
 
 #### `tui` - Terminal User Interface
 
@@ -534,7 +536,7 @@ equivalent to a closed issue, so B is unblocked automatically.
 git clone https://github.com/lucasdicioccio/agents-exe
 cd agents-exe
 cabal run -- agents-exe --help
-cabal run -- agents-exe init
+cabal run -- agents-exe init --agent-file agent.json
 ```
 
 ## Running Tests
@@ -562,8 +564,8 @@ podman run -it --entrypoint=bash agents-exe:latest
 Then inside the container:
 
 ```console
-agents-exe init
-agents-exe tui
+agents-exe init --agent-file agent.json
+agents-exe tui --agent-file agent.json
 ```
 
 ## JSON Logging

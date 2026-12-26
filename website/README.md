@@ -10,7 +10,7 @@ Kitchen-Sink assembles them into a static site.
   pages (`index.cmark`, `getting-started.cmark`, the hubs `docs.cmark`,
   `howtos.cmark`, `reference.cmark` and `log.cmark`, the articles
   `article-*.cmark`, `comparison.cmark`, `agent-harnesses.cmark`,
-  `demo.cmark`, the log article `session-sandboxes-design.cmark`,
+  `demo.cmark`, `budget-monitor.cmark`, `about.cmark`, the log article `session-sandboxes-design.cmark`,
   `llms.txt`), the layout pages (`topics`, `hashtags`, `glossary`) and the
   CSS/JS they reference.
 - `scripts/` — `sync-repo-docs.sh` regenerates the mirrored pages

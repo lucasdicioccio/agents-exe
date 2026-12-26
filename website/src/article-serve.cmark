@@ -118,6 +118,12 @@ but the owner can change the session's parameters afterwards. With
 which a backend can hand to a browser so that it talks to the session
 directly, without being able to reach anything else.
 
+An agent can also ask for the key itself: its file names a secret parameter
+in `apiKeyParam`, and whoever starts the session gives their own LLM key. The
+server keeps that key in memory only, and hands it neither to the tools nor to
+a fork of the session
+([a key each person types](/docs-agents-server.html#a-key-each-person-types)).
+
 ## Tools offered by whoever creates the session
 
 The request can add tools to the session it creates. Each one is a name, a
@@ -244,7 +250,8 @@ to write a new agent for each way a client wants to use it.
 * Offered tools are fixed at creation. A client that wants a different set
   forks the session or creates a new one.
 * Authentication is off unless `--auth-tokens` is given. The server binds
-  to `127.0.0.1` by default.
+  to `127.0.0.1` by default, which any local program can reach; `--socket
+  PATH --no-tcp` leaves a Unix socket as the only way in.
 
 ## Read next
 
