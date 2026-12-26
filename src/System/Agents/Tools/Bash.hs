@@ -721,7 +721,10 @@ runValueWithOptions opts cfg tracer script mCtx val = do
                          Right launch -> do
                            let process = (proc launch.launchCommand launch.launchArgs){env = Just launch.launchEnv, cwd = launch.launchCwd}
                            fmap Right $ case mCtx >>= ctxProgressCallback of
-                               Nothing -> readCreateProcessWithExitCode process input
+                               -- nobody to report to (a script calls it, or the
+                               -- command line), but a cancel must still end the
+                               -- processes the tool started
+                               Nothing -> runProcessReportingOutput (const (pure ())) process input
                                Just report -> case mProcess of
                                    Nothing -> runProcessReportingOutput report process input
                                    Just p -> do

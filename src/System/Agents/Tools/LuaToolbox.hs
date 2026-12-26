@@ -11,7 +11,7 @@ This module implements the Lua toolbox functionality with per-tool-call isolatio
 * Lua state is destroyed immediately after execution completes
 * No persistent state between calls (use SQLite for persistence)
 * Memory limits via a counting Lua allocator (see 'applyMemoryLimit')
-* Timeout enforcement via Haskell watchdog thread
+* Time limit: the calling thread waits for the script and stops it (see "System.Agents.Tools.LuaToolbox.Stop")
 * Error handling and stack trace capture
 * Integration with the Tool Portal for calling other tools
 * Standard library modules: json, text, time, fs, http, tools
@@ -117,12 +117,12 @@ module System.Agents.Tools.LuaToolbox (
 
     -- * Script execution
     executeScriptWithPortal,
+    executeScriptWithin,
 
     -- * Sandbox configuration
     configureSandbox,
     applyMemoryLimit,
     closeLimitedState,
-    applyTimeout,
 
     -- * Module registration
     registerStandardModules,
@@ -136,16 +136,17 @@ module System.Agents.Tools.LuaToolbox (
     module System.Agents.Tools.LuaToolbox.Modules.Tools,
 ) where
 
-import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (race)
-import Control.Exception (SomeException, bracket, try)
-import Control.Monad (replicateM, when)
+import Control.Concurrent (forkIOWithUnmask, newEmptyMVar, putMVar, readMVar)
+import Control.Exception (SomeException, bracket, mask_, onException, try)
+import Control.Monad (replicateM, void, when)
 import qualified Data.Aeson as Aeson
+import Data.Maybe (isNothing)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import Data.Time (NominalDiffTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Foreign.C.Types (CInt (..), CSize (..))
 import qualified HsLua as Lua
+import System.Timeout (timeout)
 
 import Prod.Tracer (Tracer (..), contramap, runTracer)
 
@@ -160,6 +161,7 @@ import qualified System.Agents.Tools.LuaToolbox.Modules.Json as JsonMod
 import qualified System.Agents.Tools.LuaToolbox.Modules.Text as TextMod
 import qualified System.Agents.Tools.LuaToolbox.Modules.Time as TimeMod
 import qualified System.Agents.Tools.LuaToolbox.Modules.Tools as ToolsMod
+import System.Agents.Tools.LuaToolbox.Stop (Stop, boundedFs, hardenState, newStop, requestStop, withStopInstalled)
 import System.Agents.Tools.LuaToolbox.Utils (luaToJsonValue, toName)
 
 -- Re-export module traces
@@ -391,13 +393,15 @@ propagation (World, EventQueue) for TUI visibility of nested subcalls.
 -}
 registerStandardModules ::
     Tracer IO LuaModuleTrace ->
+    -- | What stops the script: the functions that wait obey it
+    Stop ->
     Lua.State ->
     LuaToolboxDescription ->
     -- | Parent execution context for OS integration field propagation
     ToolExecutionContext ->
     ToolPortal ->
     IO ()
-registerStandardModules moduleTracer lstate desc parentCtx portal = do
+registerStandardModules moduleTracer stop lstate desc parentCtx portal = do
     -- Create individual module tracers using contramap
     let fsTracer = contramap FsTrace moduleTracer
     let httpTracer = contramap HttpTrace moduleTracer
@@ -413,14 +417,14 @@ registerStandardModules moduleTracer lstate desc parentCtx portal = do
     TextMod.registerTextModule textTracer lstate
 
     -- Register time module
-    TimeMod.registerTimeModule timeTracer lstate
+    TimeMod.registerTimeModule timeTracer stop lstate
 
     -- Register fs module with unified sandbox
     -- Security: uses the unified FileSandbox with predicate-based access control
     let fsSandboxConfig = effectiveFileSandbox defaultFileSandboxConfig (luaToolboxFileSandbox desc)
     -- @todos/session-sandbox.md@ §9: the files of the session's sandbox
     -- when it has one
-    fs <- toolFsFor parentCtx.ctxSessionSandbox
+    fs <- boundedFs stop <$> toolFsFor parentCtx.ctxSessionSandbox
     FsMod.registerFsModule
         fsTracer
         fs
@@ -432,6 +436,7 @@ registerStandardModules moduleTracer lstate desc parentCtx portal = do
     -- network access; deniedHosts are refused in both modes
     HttpMod.registerHttpModule
         httpTracer
+        stop
         lstate
         HttpMod.HttpConfig
             { HttpMod.httpMode = luaToolboxEffectiveHttpMode desc
@@ -444,6 +449,7 @@ registerStandardModules moduleTracer lstate desc parentCtx portal = do
     -- Pass parent context for OS field propagation
     ToolsMod.registerToolsModule
         toolsTracer
+        stop
         lstate
         ToolsMod.ToolsConfig
             { ToolsMod.toolsAllowedTools = desc.luaToolboxAllowedTools
@@ -509,8 +515,14 @@ This removes access to:
 * os.remove - could delete files
 * os.rename - could move files
 * io.popen - could execute shell commands
+* io.open, io.lines, io.input, io.output - could reach files outside the
+  sandbox, and block on a named pipe
+* io.read, io.stdin - could wait for the process's input
 * loadfile/dofile - could load arbitrary Lua files
-* package.loadlib - could load native libraries
+* package.loadlib, package.searchpath, package.searchers - could load native
+  libraries and files
+* debug, but for traceback and getinfo - could remove the hook of the time
+  limit ('debug.sethook')
 
 The safe subset includes:
 * Basic types and operators
@@ -519,7 +531,9 @@ The safe subset includes:
 * Math functions (math library)
 * Coroutine support (coroutine library)
 * Error handling (pcall, xpcall)
-* Basic io (print, tostring, tonumber, etc.)
+* Basic io (print, io.write, tostring, tonumber, etc.)
+
+'hardenState' then replaces the functions that could outlast the time limit.
 
 Note: The 'require' function is kept available but will not work for
 loading external modules since package.path is empty. Our pre-registered
@@ -552,11 +566,37 @@ configureSandbox lstate = Lua.runWith lstate $ do
             [ "popen"
             , "open"
             , "tmpfile"
+            , "lines"
+            , "input"
+            , "output"
+            , "read"
+            , "stdin"
+            ]
+
+    withTable "debug" $
+        removeFields
+            [ "debug"
+            , "gethook"
+            , "getlocal"
+            , "getmetatable"
+            , "getregistry"
+            , "getupvalue"
+            , "getuservalue"
+            , "setcstacklimit"
+            , "sethook"
+            , "setlocal"
+            , "setmetatable"
+            , "setupvalue"
+            , "setuservalue"
+            , "upvalueid"
+            , "upvaluejoin"
             ]
 
     -- Configure package.path to prevent loading external Lua files
     -- Our built-in modules are registered as globals and in package.loaded
     configurePackagePath
+
+    Lua.liftIO $ hardenState lstate
   where
     removeGlobals :: [Text.Text] -> Lua.Lua ()
     removeGlobals names = mapM_ removeGlobal names
@@ -616,6 +656,14 @@ configurePackagePath = do
     Lua.newtable
     Lua.settable (Lua.nthTop 3)
 
+    -- A script can set path and cpath again: nothing must read them
+    Lua.pushName "searchers"
+    Lua.newtable
+    Lua.settable (Lua.nthTop 3)
+    mapM_
+        (\name -> Lua.pushName name >> Lua.pushnil >> Lua.settable (Lua.nthTop 3))
+        ["loadlib", "searchpath"]
+
     Lua.pop 1
 
 {- | Apply a memory limit to the Lua state.
@@ -674,26 +722,15 @@ foreign import ccall safe "agents_memlimit_close"
 
 {- | A message for a script error, fit to show to the script's author.
 
-Only 'MemoryError' has a dedicated wording; the others keep their 'Show'
-form, which callers already relied on.
+The limits have a dedicated wording; the others keep their 'Show' form, which
+callers already relied on.
 -}
 scriptErrorMessage :: ScriptError -> Text.Text
 scriptErrorMessage (MemoryError maxMB) =
     "Lua script exceeded the memory limit of " <> Text.pack (show maxMB) <> " MB"
+scriptErrorMessage (TimeoutError seconds) =
+    "Lua script exceeded the time limit of " <> Text.pack (show seconds) <> " s"
 scriptErrorMessage err = Text.pack (show err)
-
-{- | Apply a timeout to Lua script execution.
-
-The timeout is handled at the execution level using Haskell's
-async and timeout mechanisms, not within Lua itself.
--}
-applyTimeout :: Int -> IO a -> IO (Maybe a)
-applyTimeout seconds go =
-    fmap eitherToMaybe $ race (threadDelay (seconds * 1000000)) (go)
-  where
-    eitherToMaybe :: Either a b -> Maybe b
-    eitherToMaybe (Right v) = Just v
-    eitherToMaybe _ = Nothing
 
 -------------------------------------------------------------------------------
 -- Script Execution
@@ -739,10 +776,32 @@ executeScriptWithPortal ::
     -- | Tool portal for calling other tools
     ToolPortal ->
     IO (Either ScriptError ExecutionResult)
-executeScriptWithPortal tracer toolbox script parentCtx portal = do
+executeScriptWithPortal tracer toolbox = executeScriptWithin tracer toolbox Nothing
+
+{- | 'executeScriptWithPortal' with a time limit for this call, in seconds. It
+can only lower the toolbox's own.
+
+The script runs in a thread of its own, which this one waits for. At the limit,
+or when this thread is cancelled, the script is stopped: see
+"System.Agents.Tools.LuaToolbox.Stop". A script in a long C call that does not
+look at the stop (sorting millions of numbers) ends after that call; the
+answer does not wait for it longer than 'stopGraceMicros'.
+-}
+executeScriptWithin ::
+    Tracer IO Trace ->
+    Toolbox ->
+    -- | Time limit of this call, in seconds
+    Maybe Int ->
+    -- | Lua script source
+    Text.Text ->
+    ToolExecutionContext ->
+    ToolPortal ->
+    IO (Either ScriptError ExecutionResult)
+executeScriptWithin tracer toolbox callLimit script parentCtx portal = do
     startTime <- getCurrentTime
     let desc = toolboxConfig toolbox
-    let maxTime = desc.luaToolboxMaxExecutionTimeSeconds
+    let toolboxLimit = max 0 desc.luaToolboxMaxExecutionTimeSeconds
+    let maxTime = maybe toolboxLimit (max 0 . min toolboxLimit) callLimit
     let maxMemory = desc.luaToolboxMaxMemoryMB
 
     -- Trace script execution start with full script content
@@ -756,13 +815,28 @@ executeScriptWithPortal tracer toolbox script parentCtx portal = do
                 { ctxDeadline = Just (maybe scriptDeadline (min scriptDeadline) (ctxDeadline parentCtx))
                 }
 
-    -- Execute with a fresh Lua state using bracket pattern
-    result <-
-        try $
-            bracket
-                (createFreshState tracer desc portalCtx portal)
-                (destroyState tracer)
-                (\lstate -> executeScriptInternal tracer lstate script maxTime maxMemory)
+    -- Execute with a fresh Lua state, in a thread this one can give up on
+    stop <- newStop
+    done <- newEmptyMVar
+    let runScript =
+            withStopInstalled stop $ \newState ->
+                bracket
+                    (createFreshState tracer desc portalCtx portal stop newState)
+                    (destroyState tracer)
+                    (\lstate -> executeScriptInternal lstate script maxMemory)
+        stopScript = do
+            requestStop stop
+            void $ timeout stopGraceMicros (readMVar done)
+    outcome <- mask_ $ do
+        _ <- forkIOWithUnmask $ \unmask -> try (unmask runScript) >>= putMVar done
+        inTime <- timeout (maxTime * 1000000) (readMVar done) `onException` stopScript
+        when (isNothing inTime) stopScript
+        pure inTime
+    result <- case outcome of
+        Just res -> pure res
+        Nothing -> do
+            runTracer tracer (ScriptTimeoutTrace maxTime)
+            pure $ Right $ Left $ TimeoutError maxTime
 
     endTime <- getCurrentTime
     let execTime = diffUTCTime endTime startTime
@@ -775,6 +849,9 @@ executeScriptWithPortal tracer toolbox script parentCtx portal = do
         Right execResult -> do
             case execResult of
                 Left err -> do
+                    case err of
+                        MemoryError mb -> runTracer tracer (MemoryLimitExceededTrace mb)
+                        _ -> pure ()
                     runTracer tracer (LuaErrorTrace (Text.pack $ show err))
                     pure $ Left err
                 Right val -> do
@@ -785,6 +862,12 @@ executeScriptWithPortal tracer toolbox script parentCtx portal = do
                                 { resultValues = val
                                 , resultExecutionTime = execTime
                                 }
+
+{- | How long to wait for a script to be gone once it was stopped. It takes a
+moment, but for a tool that is slow to end or a long C call.
+-}
+stopGraceMicros :: Int
+stopGraceMicros = 2000000
 
 {- | Create a fresh Lua state with sandbox and modules configured.
 
@@ -797,10 +880,14 @@ createFreshState ::
     -- | Parent execution context for OS integration field propagation
     ToolExecutionContext ->
     ToolPortal ->
+    -- | What stops the script
+    Stop ->
+    -- | Makes a state that obeys it
+    IO Lua.State ->
     IO Lua.State
-createFreshState tracer desc parentCtx portal = do
+createFreshState tracer desc parentCtx portal stop newState = do
     -- Create fresh Lua state
-    lstate <- Lua.newstate
+    lstate <- newState
 
     -- Configure sandbox
     configureSandbox lstate
@@ -812,6 +899,7 @@ createFreshState tracer desc parentCtx portal = do
     -- Register standard modules with parent context for OS field propagation
     registerStandardModules
         (contramap ModuleRegistrationTrace tracer)
+        stop
         lstate
         desc
         parentCtx
@@ -827,58 +915,41 @@ destroyState tracer lstate = do
 
 -- | Internal execution function that runs in the context of a fresh Lua state.
 executeScriptInternal ::
-    Tracer IO Trace ->
     Lua.State ->
     Text.Text ->
-    -- | Timeout in seconds
-    Int ->
     -- | Memory limit in megabytes (reported when the limit is hit)
     Int ->
     IO (Either ScriptError [Aeson.Value])
-executeScriptInternal tracer lstate script maxTime maxMemory = do
-    -- Execute with timeout
-    result <- applyTimeout maxTime $ do
-        Lua.runWith lstate $ do
-            -- Load the script
-            let scriptBS = Text.encodeUtf8 script
-            status <- Lua.loadbuffer scriptBS (toName "=user")
-            if status /= Lua.OK
-                then do
-                    nrets <- Lua.gettop
-                    jsonValues <- replicateM (stackIndexToInt nrets) luaToJsonValue
-                    pure $ Left $ LuaRuntimeError jsonValues
-                else do
-                    -- Execute the loaded chunk with regular pcall (no traceback)
-                    -- The memory limit is only enforced inside this pcall
-                    execStatus <-
-                        withMemoryLimitEnforced lstate $
-                            Lua.pcall 0 Lua.multret Nothing
-                    if execStatus /= Lua.OK
-                        then do
-                            nrets <- Lua.gettop
-                            jsonValues <- replicateM (stackIndexToInt nrets) luaToJsonValue
-                            limitHit <- Lua.liftIO $ memoryLimitExceeded lstate
-                            pure $
-                                Left $
-                                    if execStatus == Lua.ErrMem || (limitHit && any isMemoryMessage jsonValues)
-                                        then MemoryError maxMemory
-                                        else LuaRuntimeError jsonValues
-                        else do
-                            -- Convert result to JSON
-                            nrets <- Lua.gettop
-                            jsonValues <- replicateM (stackIndexToInt nrets) luaToJsonValue
-                            pure $ Right jsonValues
-
-    case result of
-        Nothing -> do
-            -- Timeout occurred
-            runTracer tracer (ScriptTimeoutTrace maxTime)
-            pure $ Left $ TimeoutError maxTime
-        Just (Left (MemoryError mb)) -> do
-            runTracer tracer (MemoryLimitExceededTrace mb)
-            pure $ Left $ MemoryError mb
-        Just val -> pure val
+executeScriptInternal lstate script maxMemory =
+    Lua.runWith lstate $ do
+        -- Load the script
+        let scriptBS = Text.encodeUtf8 script
+        status <- Lua.loadbuffer scriptBS (toName "=user")
+        if status /= Lua.OK
+            then Left . LuaRuntimeError <$> popValues
+            else do
+                -- Execute the loaded chunk with regular pcall (no traceback)
+                -- The memory limit is only enforced inside this pcall
+                execStatus <-
+                    withMemoryLimitEnforced lstate $
+                        Lua.pcall 0 Lua.multret Nothing
+                values <- popValues
+                if execStatus == Lua.OK
+                    then pure $ Right values
+                    else do
+                        limitHit <- Lua.liftIO $ memoryLimitExceeded lstate
+                        pure $
+                            Left $
+                                if execStatus == Lua.ErrMem || (limitHit && any isMemoryMessage values)
+                                    then MemoryError maxMemory
+                                    else LuaRuntimeError values
   where
+    -- Everything on the stack, as JSON
+    popValues :: Lua.Lua [Aeson.Value]
+    popValues = do
+        nrets <- Lua.gettop
+        replicateM (stackIndexToInt nrets) luaToJsonValue
+
     -- Lua's own memory error, possibly re-raised by the script with a position
     isMemoryMessage :: Aeson.Value -> Bool
     isMemoryMessage (Aeson.String msg) = "not enough memory" `Text.isInfixOf` msg

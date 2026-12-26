@@ -464,8 +464,8 @@ resourceLimitTests :: TestTree
 resourceLimitTests =
     testGroup
         "Resource Limits"
-        [ -- testCase "Timeout enforcement" testTimeout
-          testCase "Memory limit stops a script that accumulates data" testMemoryLimitAccumulation
+        [ testCase "Timeout enforcement" testTimeout
+        , testCase "Memory limit stops a script that accumulates data" testMemoryLimitAccumulation
         , testCase "Memory limit stops a single oversized allocation" testMemoryLimitSingleAllocation
         , testCase "Memory limit counts data built by Haskell modules" testMemoryLimitHaskellAllocation
         , testCase "Memory limit leaves a script under the limit alone" testMemoryLimitNotReached

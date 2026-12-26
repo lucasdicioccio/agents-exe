@@ -89,6 +89,7 @@ import Data.ByteString.Lazy (toStrict)
 import Data.Foldable (toList)
 import Data.Foldable.WithIndex (ifoldl')
 import qualified Data.Map.Strict as Map
+import qualified Data.Scientific as Scientific
 import qualified Data.Maybe as Maybe
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -2329,7 +2330,7 @@ buildLuaToolDescription config =
         config.luaToolboxDescription
             <> "\n\nRuns the Lua source code in 'script', from a clean state each time, for at most "
             <> Text.pack (show config.luaToolboxMaxExecutionTimeSeconds)
-            <> " seconds.\n\n"
+            <> " seconds. A script that takes longer is stopped and returns nothing; what it did until then (files, tool calls) stays.\n\n"
             <> "RESULT: a JSON array of what the script returns, so return one value: a table for several results. "
             <> "Example: return {status='ok', data=123} -> [{\"status\":\"ok\",\"data\":123}]. "
             <> "What the script prints is not shown to you.\n\n"
@@ -2368,7 +2369,7 @@ registerLuaTool box =
             , ParamProperty
                 { propertyKey = "timeout"
                 , propertyType = NumberParamType
-                , propertyDescription = "Has no effect for now: the toolbox's own time limit applies"
+                , propertyDescription = "Time limit of this call in seconds, to stop the script earlier than the " <> Text.pack (show config.luaToolboxMaxExecutionTimeSeconds) <> " seconds it has otherwise. It cannot give it more"
                 , propertyRequired = False
                 }
             ]
@@ -2423,7 +2424,7 @@ This creates a tool that executes Lua scripts in a sandboxed environment.
 The tool accepts a 'script' parameter containing the Lua source code.
 
 The tool execution:
-1. Extracts the script from the arguments
+1. Extracts the script, and its optional time limit, from the arguments
 2. Gets the tool portal from the execution context
 3. Executes the script with portal access, passing the parent context for
    OS integration field propagation (World, EventQueue) to enable TUI
@@ -2443,14 +2444,17 @@ luaTool box =
     run tracer ctx (Aeson.Object v) = do
         -- Extract script from arguments
         case KeyMap.lookup (AesonKey.fromText "script") v of
-            Just (Aeson.String script) -> do
+            Just (Aeson.String script) -> case callTimeout v of
+              Left err -> pure $ LuaToolError call err
+              Right limit -> do
                 -- Execute script with portal, passing the parent context and tracer
                 -- The parent context enables OS integration fields to propagate
                 -- to nested subcalls for TUI visibility
                 result <-
-                    LuaTools.executeScriptWithPortal
+                    LuaTools.executeScriptWithin
                         (contramap LuaToolsTrace tracer)
                         box
+                        limit
                         script
                         ctx
                         (Context.ctxToolPortal ctx)
@@ -2462,6 +2466,17 @@ luaTool box =
                 pure $ LuaToolError call "Missing 'script' parameter or invalid type"
     run _tracer _ctx _ =
         pure $ LuaToolError call "Arguments must be a JSON object"
+
+    -- The time limit the call asks for, in whole seconds
+    callTimeout :: KeyMap.KeyMap Aeson.Value -> Either Text (Maybe Int)
+    callTimeout v = case KeyMap.lookup (AesonKey.fromText "timeout") v of
+        Nothing -> Right Nothing
+        Just Aeson.Null -> Right Nothing
+        Just (Aeson.Number n)
+            | seconds > 0 -> Right (Just (ceiling (min 1e9 seconds)))
+          where
+            seconds = Scientific.toRealFloat n :: Double
+        Just _ -> Left "'timeout' must be a number of seconds above 0"
 
 -------------------------------------------------------------------------------
 -- Internal tool builders (copied from Tools to avoid import cycle)

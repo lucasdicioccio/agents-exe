@@ -41,11 +41,11 @@ registerJsonModule tracer lstate = Lua.runWith lstate $ do
     Lua.newtable
 
     Lua.pushName "encode"
-    Lua.pushHaskellFunction (luaEncode tracer)
+    Utils.pushModuleFunction (luaEncode tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "decode"
-    Lua.pushHaskellFunction (luaDecode tracer)
+    Utils.pushModuleFunction (luaDecode tracer)
     Lua.settable (Lua.nthTop 3)
 
     Lua.setglobal (Lua.Name "json")
@@ -84,14 +84,17 @@ luaToAesonValue = do
     Utils.luaToJsonValue
 
 aesonToLuaValue :: Aeson.Value -> Lua.LuaE Lua.Exception ()
-aesonToLuaValue Aeson.Null = Lua.pushnil
-aesonToLuaValue (Aeson.Bool b) = Lua.pushboolean b
-aesonToLuaValue (Aeson.Number n) =
+aesonToLuaValue v = Utils.checkBeforeValue >> pushAeson v
+
+pushAeson :: Aeson.Value -> Lua.LuaE Lua.Exception ()
+pushAeson Aeson.Null = Lua.pushnil
+pushAeson (Aeson.Bool b) = Lua.pushboolean b
+pushAeson (Aeson.Number n) =
     case floatingOrInteger @Double @Integer n of
         Left d -> Lua.pushnumber (realToFrac d)
         Right i -> Lua.pushinteger (fromIntegral i)
-aesonToLuaValue (Aeson.String t) = Lua.pushstring (Text.encodeUtf8 t)
-aesonToLuaValue (Aeson.Array arr) = do
+pushAeson (Aeson.String t) = Lua.pushstring (Text.encodeUtf8 t)
+pushAeson (Aeson.Array arr) = do
     Lua.newtable
     mapM_
         ( \(i :: Int, val) -> do
@@ -101,7 +104,7 @@ aesonToLuaValue (Aeson.Array arr) = do
             Lua.settable (Lua.nthTop 3)
         )
         (zip [0 ..] (Vector.toList arr))
-aesonToLuaValue (Aeson.Object obj) = do
+pushAeson (Aeson.Object obj) = do
     Lua.newtable
     mapM_
         ( \(k, val) -> do

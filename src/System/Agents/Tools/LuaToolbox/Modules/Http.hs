@@ -57,7 +57,8 @@ import qualified Network.Socket as NS
 import Network.URI (URI (..), parseURI, uriAuthority, uriRegName)
 import Prod.Tracer (Tracer (..), runTracer)
 import System.Agents.Base (LuaHttpMode (..))
-import System.Agents.Tools.LuaToolbox.Utils (argBytes, argText, decodeLenient)
+import System.Agents.Tools.LuaToolbox.Stop (Stop, bounded)
+import System.Agents.Tools.LuaToolbox.Utils (argBytes, argText, decodeLenient, pushModuleFunction)
 
 stackIdxToInt :: Lua.StackIndex -> Int
 stackIdxToInt (Lua.StackIndex n) = fromIntegral n
@@ -112,22 +113,22 @@ maxRedirects :: Int
 maxRedirects = 10
 
 -- | Register the http module.
-registerHttpModule :: Tracer IO HttpTrace -> Lua.State -> HttpConfig -> IO ()
-registerHttpModule tracer lstate config = do
+registerHttpModule :: Tracer IO HttpTrace -> Stop -> Lua.State -> HttpConfig -> IO ()
+registerHttpModule tracer stop lstate config = do
     manager <- HTTPS.newTlsManager
     Lua.runWith lstate $ do
         Lua.newtable
 
         Lua.pushName "get"
-        Lua.pushHaskellFunction (luaGet tracer config manager)
+        pushModuleFunction (luaGet tracer stop config manager)
         Lua.settable (Lua.nthTop 3)
 
         Lua.pushName "post"
-        Lua.pushHaskellFunction (luaPost tracer config manager)
+        pushModuleFunction (luaPost tracer stop config manager)
         Lua.settable (Lua.nthTop 3)
 
         Lua.pushName "request"
-        Lua.pushHaskellFunction (luaRequest tracer config manager)
+        pushModuleFunction (luaRequest tracer stop config manager)
         Lua.settable (Lua.nthTop 3)
 
         Lua.setglobal (Lua.Name "http")
@@ -237,8 +238,8 @@ addrKey (NS.SockAddrInet6 _ _ h _) =
 addrKey _ = Nothing
 
 -- | HTTP GET request with host validation.
-luaGet :: Tracer IO HttpTrace -> HttpConfig -> Manager -> Lua.LuaE Lua.Exception Lua.NumResults
-luaGet tracer config manager = do
+luaGet :: Tracer IO HttpTrace -> Stop -> HttpConfig -> Manager -> Lua.LuaE Lua.Exception Lua.NumResults
+luaGet tracer stop config manager = do
     top <- Lua.gettop
     let nargs = getStackInt top
     if nargs < 1
@@ -261,7 +262,7 @@ luaGet tracer config manager = do
             Lua.pop (getStackInt top)
 
             -- Validate host
-            checked <- liftIO $ checkUrl config url
+            checked <- liftIO $ bounded stop $ checkUrl config url
             case checked of
                 Left (code, err) -> do
                     liftIO $ runTracer tracer (HttpGetTrace url code (Just err) Nothing)
@@ -270,11 +271,11 @@ luaGet tracer config manager = do
                     pure 2
                 Right () -> do
                     let opts = fromMaybe defaultOptions mOptions
-                    performRequest tracer config manager "GET" url opts (RequestBodyLBS LBS.empty)
+                    performRequest tracer stop config manager "GET" url opts (RequestBodyLBS LBS.empty)
 
 -- | HTTP POST request with host validation: @http.post(url, body, [options])@.
-luaPost :: Tracer IO HttpTrace -> HttpConfig -> Manager -> Lua.LuaE Lua.Exception Lua.NumResults
-luaPost tracer config manager = do
+luaPost :: Tracer IO HttpTrace -> Stop -> HttpConfig -> Manager -> Lua.LuaE Lua.Exception Lua.NumResults
+luaPost tracer stop config manager = do
     top <- Lua.gettop
     let nargs = getStackInt top
     if nargs < 2
@@ -298,7 +299,7 @@ luaPost tracer config manager = do
             Lua.pop (getStackInt top)
 
             -- Validate host
-            checked <- liftIO $ checkUrl config url
+            checked <- liftIO $ bounded stop $ checkUrl config url
             case checked of
                 Left (code, err) -> do
                     liftIO $ runTracer tracer (HttpPostTrace url code (Just err) Nothing)
@@ -307,11 +308,11 @@ luaPost tracer config manager = do
                     pure 2
                 Right () -> do
                     let opts = fromMaybe defaultOptions mOptions
-                    performRequest tracer config manager "POST" url opts (RequestBodyBS bodyBs)
+                    performRequest tracer stop config manager "POST" url opts (RequestBodyBS bodyBs)
 
 -- | Generic HTTP request with host validation.
-luaRequest :: Tracer IO HttpTrace -> HttpConfig -> Manager -> Lua.LuaE Lua.Exception Lua.NumResults
-luaRequest tracer config manager = do
+luaRequest :: Tracer IO HttpTrace -> Stop -> HttpConfig -> Manager -> Lua.LuaE Lua.Exception Lua.NumResults
+luaRequest tracer stop config manager = do
     top <- Lua.gettop
     isTable <- (== Lua.TypeTable) <$> Lua.ltype (Lua.nthBottom 1)
     if not isTable
@@ -343,7 +344,7 @@ luaRequest tracer config manager = do
             Lua.pop (getStackInt top)
 
             -- Validate host
-            checked <- liftIO $ checkUrl config url
+            checked <- liftIO $ bounded stop $ checkUrl config url
             case checked of
                 Left (code, err) -> do
                     liftIO $ runTracer tracer (HttpRequestTrace reqMethod url code (Just err) Nothing)
@@ -355,7 +356,7 @@ luaRequest tracer config manager = do
                     let reqBody = case mBodyBs of
                             Just bs -> RequestBodyBS bs
                             Nothing -> RequestBodyLBS LBS.empty
-                    performRequest tracer config manager (Text.unpack reqMethod) url opts reqBody
+                    performRequest tracer stop config manager (Text.unpack reqMethod) url opts reqBody
 
 -- | Request options.
 data RequestOptions = RequestOptions
@@ -443,9 +444,9 @@ into the next request ('getRedirectedRequest', so methods and headers change
 as http-client would change them), and that hop's URL goes through
 'checkUrl' before it is sent. A refused hop ends the call with an error.
 -}
-performRequest :: Tracer IO HttpTrace -> HttpConfig -> Manager -> String -> Text -> RequestOptions -> RequestBody -> Lua.LuaE Lua.Exception Lua.NumResults
-performRequest tracer config manager reqMethod url opts reqBody = do
-    result <- liftIO $ try $ do
+performRequest :: Tracer IO HttpTrace -> Stop -> HttpConfig -> Manager -> String -> Text -> RequestOptions -> RequestBody -> Lua.LuaE Lua.Exception Lua.NumResults
+performRequest tracer stop config manager reqMethod url opts reqBody = do
+    result <- liftIO $ bounded stop $ try $ do
         initReq <- parseRequest (Text.unpack url)
         let req =
                 initReq

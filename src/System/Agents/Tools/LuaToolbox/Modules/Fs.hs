@@ -38,7 +38,7 @@ import System.Agents.FileSandbox (
     AccessResult (..),
     FileSandbox (..),
  )
-import System.Agents.Tools.LuaToolbox.Utils (argBytes, argText)
+import System.Agents.Tools.LuaToolbox.Utils (argBytes, argText, pushModuleFunction)
 import System.Agents.Tools.ToolFs (FsError, ToolFs (..), fsDirExists, fsErrorText, fsFileExists, fsReadOrThrow, fsValidateAccess, fsValidateRead, fsValidateWrite)
 
 stackIdxToInt :: Lua.StackIndex -> Int
@@ -89,35 +89,35 @@ registerFsModule tracer fs lstate config = Lua.runWith lstate $ do
     Lua.newtable
 
     Lua.pushName "read"
-    Lua.pushHaskellFunction (luaRead tracer fs config)
+    pushModuleFunction (luaRead tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "write"
-    Lua.pushHaskellFunction (luaWrite tracer fs config)
+    pushModuleFunction (luaWrite tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "exists"
-    Lua.pushHaskellFunction (luaExists tracer fs config)
+    pushModuleFunction (luaExists tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "list"
-    Lua.pushHaskellFunction (luaList tracer fs config)
+    pushModuleFunction (luaList tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "mkdir"
-    Lua.pushHaskellFunction (luaMkdir tracer fs config)
+    pushModuleFunction (luaMkdir tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "isdir"
-    Lua.pushHaskellFunction (luaIsDir tracer fs config)
+    pushModuleFunction (luaIsDir tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "isfile"
-    Lua.pushHaskellFunction (luaIsFile tracer fs config)
+    pushModuleFunction (luaIsFile tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.pushName "patch"
-    Lua.pushHaskellFunction (luaPatch tracer fs config)
+    pushModuleFunction (luaPatch tracer fs config)
     Lua.settable (Lua.nthTop 3)
 
     Lua.setglobal (Lua.Name "fs")
