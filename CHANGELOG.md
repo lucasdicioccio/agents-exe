@@ -24,6 +24,12 @@
 
 ### New Features
 
+#### Script tools: numbers and booleans are accepted as arguments
+- **Fixed:** a script tool that declares an argument as `number`, `integer` or `boolean` refused every call that followed its schema (`parsing Text failed, expected String, but encountered Number`). A JSON number or boolean is now passed to the script as plain text (`1.5`, `3`, `true`; `3.0` is `3`), in every `mode` and whatever `type` and `backing_type` say. Strings are passed as they are. The same goes for the scripts of skills, and for `tools.call` from a Lua script
+- Arrays and objects are still refused. The message names the argument and what it takes, instead of showing a Haskell value: `invalid arguments: argument 'weight_kg': expected a string, a number or a boolean (declared type: number), but got an array`
+- See documentation/binary-tool.md (Argument Values)
+- Library: `ScriptTypes.collectArguments`, `scriptArgumentText`; `Bash.runScriptErrorText`
+
 #### Lua toolbox: a script is stopped at its time limit, whatever it does
 - **Fixed:** `while true do end` never ended: in `agents-server` it held its session and a core for good. `time.sleep`, `http`, `fs` and `tools.call` gave the timeout error only once they returned. A script is now stopped at `MaxExecutionTimeSeconds`, in `pcall`, `xpcall`, coroutines and long pattern searches too, and a tool it called is cancelled. The error comes at most 2 seconds after the limit
 - Cancelling a Lua tool call stops the script; it used to run on to its end

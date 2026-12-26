@@ -53,6 +53,7 @@ import System.Agents.Session.Types (
  )
 import System.Agents.ToolSchema (ToolName (..))
 import System.Agents.Tools.Base (CallResult (..))
+import System.Agents.Tools.Bash (runScriptErrorText)
 import System.Agents.Tools.Context (ToolCall (..))
 
 data CompatToolCall
@@ -184,7 +185,7 @@ callResultToUserToolResponse _ result =
         ToolNotFound _ msg ->
             JsonResponse $ Aeson.object ["error" .= msg]
         BashToolError _ err ->
-            JsonResponse $ Aeson.object ["error" .= ("Bash tool error: " <> Text.pack (show err))]
+            JsonResponse $ Aeson.object ["error" .= ("Bash tool error: " <> runScriptErrorText err)]
         IOToolError _ err ->
             JsonResponse $ Aeson.object ["error" .= ("IO tool error: " <> Text.pack (show err))]
         McpToolError _ err ->

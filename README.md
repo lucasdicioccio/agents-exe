@@ -302,6 +302,9 @@ The description format is a JSON-encoded object with the following structure:
 | `dashdashequal` | Added as `--arg-name=value` (single argument) |
 | `stdin` | Concatenated to stdin with blank line separators |
 
+A call may give a string, a number or a boolean: the script gets its plain text
+(`1.5`, `3`, `true`). See [Argument Values](documentation/binary-tool.md#argument-values).
+
 See `System.Agents.Tools.Bash.ScriptInfo` for the proper definition.
 
 Agents-exe adheres to the same specifications, allowing you to use an

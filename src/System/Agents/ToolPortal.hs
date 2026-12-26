@@ -77,6 +77,7 @@ import System.Agents.ToolRegistration (Tool, ToolRegistration (..))
 import qualified System.Agents.ToolRegistration as ToolRegistration
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
 import System.Agents.Tools.Base (CallResult (..), toolRun)
+import System.Agents.Tools.Bash (runScriptErrorText)
 import System.Agents.Tools.Context (
     ToolCall (..),
     ToolExecutionContext,
@@ -353,7 +354,7 @@ callResultToJson (ToolNotFound _ msg) =
 callResultToJson (BashToolError _ err) =
     Aeson.object
         [ "type" .= ("error" :: Text)
-        , "error" .= show err
+        , "error" .= runScriptErrorText err
         , "toolType" .= ("bash" :: Text)
         ]
 callResultToJson (IOToolError _ err) =

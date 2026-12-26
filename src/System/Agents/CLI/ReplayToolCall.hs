@@ -33,7 +33,7 @@ import System.Posix.Files as Posix
 import qualified Prod.Tracer as Prod
 import System.Agents.Session.Base (LlmToolCall (..), LlmTurnContent (..), Session (..), Turn (..))
 import qualified System.Agents.ToolRegistration as ToolReg
-import System.Agents.Tools.Bash (LoadTrace, RunTrace, ScriptDescription (..), ScriptInfo (..), loadScriptTools, runValue)
+import System.Agents.Tools.Bash (LoadTrace, RunTrace, ScriptDescription (..), ScriptInfo (..), loadScriptTools, runScriptErrorText, runValue)
 import System.Agents.Tools.Validation (formatValidationErrors, validateToolInput)
 
 -- | Information about a tool call extracted from a session
@@ -267,7 +267,7 @@ handleReplayToolCall tracer opts = do
                                                 runResult <- runValue (Prod.contramap BashRunTrace tracer) scriptDesc Nothing (Aeson.Object argObj)
                                                 case runResult of
                                                     Left err -> do
-                                                        Text.hPutStrLn stderr $ "Tool execution failed: " <> Text.pack (show err)
+                                                        Text.hPutStrLn stderr $ "Tool execution failed: " <> runScriptErrorText err
                                                         exitFailure
                                                     Right output -> do
                                                         if opts.replayShowRaw
