@@ -119,6 +119,7 @@ mkAsyncAgent policy =
         , ctxContinueAs = Nothing
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
+        , ctxRefuseCall = Nothing
         , ctxToolBudget = Nothing
         }
 

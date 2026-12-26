@@ -64,6 +64,10 @@ module System.Agents.Budget.Types (
     OwnerBudget (..),
     mergeBucketteConfig,
 
+    -- * Limits of one run, counted here
+    RunLimits (..),
+    countsSomething,
+
     -- * Validation
     validateBudgetConfig,
     validateBucketteConfig,
@@ -173,6 +177,57 @@ instance ToJSON BudgetConfig where
                     , ("tools" .=) <$> b.budgetTools
                     , ("delegation" .=) <$> b.budgetDelegation
                     ]
+
+{- | An agent's @runLimits@: what one of its runs may do at most, counted by
+this process ("System.Agents.Budget.RunLimits"), with or without buckette.
+Independent of @budget@.
+-}
+data RunLimits = RunLimits
+    { rlCompletions :: Maybe Int
+    -- ^ @completions@: requests to the model.
+    , rlTokens :: Maybe Int
+    -- ^ @tokens@: the total the provider reports for them.
+    , rlToolCalls :: Map Text Int
+    -- ^ @toolCalls@: calls per tool, by the name the model calls it by.
+    , rlMaxOutputTokens :: Maybe Int
+    -- ^ @maxOutputTokens@: what one completion may write; sent to the provider.
+    , rlOnLimit :: RefusalAction
+    -- ^ @onLimit@: 'ActStop' (the default) or 'ActDegrade'.
+    }
+    deriving (Show, Eq, Ord)
+
+-- | Whether there is anything to count, beyond a cap the provider applies.
+countsSomething :: RunLimits -> Bool
+countsSomething l = isJust l.rlCompletions || isJust l.rlTokens || not (Map.null l.rlToolCalls)
+
+instance FromJSON RunLimits where
+    parseJSON = Aeson.withObject "runLimits" $ \o -> do
+        rejectUnknown "runLimits" ["completions", "tokens", "toolCalls", "maxOutputTokens", "onLimit"] o
+        limits <-
+            RunLimits
+                <$> o .:? "completions"
+                <*> o .:? "tokens"
+                <*> o .:? "toolCalls" .!= Map.empty
+                <*> o .:? "maxOutputTokens"
+                <*> o .:? "onLimit" .!= ActStop
+        let positive name = maybe (pure ()) $ \n -> when (n < 1) $ fail ("runLimits." <> name <> " must be at least 1")
+        positive "completions" limits.rlCompletions
+        positive "tokens" limits.rlTokens
+        positive "maxOutputTokens" limits.rlMaxOutputTokens
+        when (any (< 0) limits.rlToolCalls) $ fail "runLimits.toolCalls: a limit must not be negative"
+        when (limits.rlOnLimit == ActAsk) $ fail "runLimits.onLimit: expected \"stop\" or \"degrade\""
+        pure limits
+
+instance ToJSON RunLimits where
+    toJSON l =
+        Aeson.object $
+            catMaybes
+                [ ("completions" .=) <$> l.rlCompletions
+                , ("tokens" .=) <$> l.rlTokens
+                , if Map.null l.rlToolCalls then Nothing else Just ("toolCalls" .= l.rlToolCalls)
+                , ("maxOutputTokens" .=) <$> l.rlMaxOutputTokens
+                , Just ("onLimit" .= l.rlOnLimit)
+                ]
 
 -- | A field of the provider's token usage (§3).
 data TokenField = TokPrompt | TokCompletion | TokTotal | TokCached | TokThinking

@@ -46,6 +46,7 @@ import qualified System.Agents.Base as Base
 import System.Agents.Base (HelperRef (..))
 import qualified System.Agents.Budget.Delegation as Delegation
 import qualified System.Agents.Budget.Run as Budget
+import qualified System.Agents.Budget.RunLimits as RunLimits
 import System.Agents.OS.Conversation (
     ConversationConfig (..),
     ConversationState (..),
@@ -573,7 +574,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
     runSubAgentInTool ctx parentBaseConvId parentCallStack subcallBaseConvId subcallCallStack query hereBindings restBindings callWith = do
         -- @todos/buckette-integration.md@ §4.3: a helper run in-tool has no
         -- loop driver of its own to settle its run's hold; the call does.
-        let settleChildRun = Budget.getBudgetEnv >>= mapM_ (\env -> Budget.endRun env (AgentFactory.budgetSessionKey subcallBaseConvId) "idle")
+        let settleChildRun = RunLimits.endRun (AgentFactory.budgetSessionKey subcallBaseConvId) >> Budget.getBudgetEnv >>= mapM_ (\env -> Budget.endRun env (AgentFactory.budgetSessionKey subcallBaseConvId) "idle")
         -- Extract OS integration fields from context (same as before Phase
         -- 5 split this branch out of the unconditional path).
         let mWorld = Ctx.ctxWorld ctx

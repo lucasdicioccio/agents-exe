@@ -109,6 +109,17 @@ and tail around a line saying what was left out. The session keeps the whole
 result; the cut is made when the request is built. See
 [One tool result's size](agents-server.md#one-tool-results-size-toolresultmaxbytes).
 
+The agent-level `runLimits` caps what one run may do: requests to the model,
+tokens, calls of a tool, tokens of one answer. Off unless set:
+
+```json
+{ "runLimits": { "completions": 30, "tokens": 1000000,
+                 "toolCalls": { "bash_read_page": 25 },
+                 "maxOutputTokens": 4000, "onLimit": "degrade" } }
+```
+
+See [Limits of one run](budgets.md#limits-of-one-run-without-buckette-runlimits).
+
 The `extraAgents` field in an agent's JSON configuration declares references to agents outside the `toolDirectory` hierarchy.
 
 **Field Structure:**

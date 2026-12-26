@@ -252,6 +252,7 @@ resumeTest = do
                         , cfgModelFlavor = OpenAI.OpenAIv1
                         , cfgOnTextDelta = Nothing
                         , cfgToolResultMaxBytes = cap
+                        , cfgMaxOutputTokens = Nothing
                         }
         uncapped <- try (complete Nothing bigSession)
         case uncapped of

@@ -7,7 +7,7 @@
 module System.Agents.MCP.Server where
 
 import Conduit (stdinC)
-import Control.Exception (SomeException, catch)
+import Control.Exception (SomeException, catch, displayException, finally, fromException)
 import Control.Monad (void)
 import Control.Monad.Logger (LoggingT (..), defaultOutput, logDebugN)
 import Control.Monad.Reader (runReaderT)
@@ -41,8 +41,10 @@ import qualified System.Agents.MCP.Base as Mcp
 import System.Agents.MCP.Server.Runtime
 
 -- Agent execution imports
-import System.Agents.AgentFactory (AgentRole (..), buildAgent, defaultAgentDeps)
+import System.Agents.AgentFactory (AgentRole (..), budgetSessionKey, buildAgent, defaultAgentDeps)
 import qualified System.Agents.AgentFactory as AgentFactory
+import System.Agents.Budget.Run (BudgetRefused)
+import qualified System.Agents.Budget.RunLimits as RunLimits
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 import System.Agents.Session.Base (
     Agent (..),
@@ -282,7 +284,8 @@ runAgentWithQuery tracer onProgress apiKeys tree query = do
     -- Run the agent loop with exception handling
     result <-
         (Right <$> runUntilBlocked convId agent session0)
-            `catch` (\e -> pure $ Left $ show (e :: SomeException))
+            `catch` (\e -> pure $ Left $ maybe (show (e :: SomeException)) displayException (fromException e :: Maybe BudgetRefused))
+            `finally` RunLimits.endRun (budgetSessionKey convId)
 
     case result of
         Left err -> do

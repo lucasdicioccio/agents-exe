@@ -37,6 +37,7 @@ import Control.Monad (forM_)
 import Data.Map (Map)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as LByteString
+import Control.Exception (catch)
 import Data.Maybe (catMaybes, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -52,9 +53,12 @@ import qualified System.Agents.AgentFactory as AgentFactory
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import qualified System.Agents.FileLoader as FileLoader
 import qualified System.Agents.Base as Base
+import System.Agents.Budget.Run (BudgetRefused (..))
+import qualified System.Agents.Budget.RunLimits as RunLimits
 import System.Agents.CLI.Aliases (AliasDefinition)
 import System.Agents.CLI.OneShot (PromptScriptOptions (..), loadPromptScriptOptions)
 import System.Agents.Media.Types (MediaAttachment (..))
+import System.Agents.OneShot (budgetExit)
 import System.Agents.Session.AgentConfig (applyAgentDurableConfig, buildToolCallPolicy)
 import System.Agents.Session.Base
 import System.Agents.Session.Step (getPartialTurn, runStepM)
@@ -250,13 +254,21 @@ handleSessionDurable ::
     IO ()
 handleSessionDurable store apiKeysFile agentFiles aliases opts =
     case opts.sdCommand of
-        SessionStart promptOpts runStep -> handleStart store apiKeysFile agentFiles aliases promptOpts runStep
-        SessionStep sid -> handleStep store apiKeysFile agentFiles sid
-        SessionPause sid -> handlePause store apiKeysFile agentFiles sid
-        SessionResume sid -> handleResume store apiKeysFile agentFiles sid
+        SessionStart promptOpts runStep -> refusable $ handleStart store apiKeysFile agentFiles aliases promptOpts runStep
+        SessionStep sid -> limited sid $ handleStep store apiKeysFile agentFiles sid
+        SessionPause sid -> limited sid $ handlePause store apiKeysFile agentFiles sid
+        SessionResume sid -> limited sid $ handleResume store apiKeysFile agentFiles sid
         SessionPending sid -> handlePending store sid
         SessionComplete token path mdb -> handleComplete store mdb token path
         SessionRunIsolated sid -> handleRunIsolated store apiKeysFile agentFiles sid
+  where
+    -- A run that its limits or its budget stopped ends as @run@'s does.
+    refusable :: IO () -> IO ()
+    refusable act = act `catch` \(BudgetRefused refusal) -> budgetExit refusal
+    limited :: SessionId -> IO () -> IO ()
+    limited sid act = do
+        refusable act
+        RunLimits.endRun (AgentFactory.budgetSessionKey (SessionStore.sessionIdToConversationId sid)) >>= mapM_ budgetExit
 
 -- | Start a new durable session from a prompt.
 handleStart ::

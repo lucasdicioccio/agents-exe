@@ -55,6 +55,7 @@ library agents-lib
                     , System.Agents.Budget.Options
                     , System.Agents.Budget.Probe
                     , System.Agents.Budget.Run
+                    , System.Agents.Budget.RunLimits
                     , System.Agents.Budget.Tools
                     , System.Agents.Budget.Trace
                     , System.Agents.Budget.Types
@@ -701,6 +702,7 @@ test-suite agents-tests
                     , SessionPrintTests
                     , SkillsTests
                     , BudgetTests
+                    , RunLimitsTests
                     , DelegationTests
                     , ToolBudgetTests
                     , SpectateTests

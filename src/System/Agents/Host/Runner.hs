@@ -159,6 +159,7 @@ import System.Timeout (timeout)
 import System.Agents.AgentFactory (AgentDeps (..), AgentRole (..), budgetSessionKey, buildAgent)
 import System.Agents.Budget.Run (BudgetRefused (..), getBudgetEnv)
 import qualified System.Agents.Budget.Run as Budget
+import qualified System.Agents.Budget.RunLimits as RunLimits
 import System.Agents.Budget.Ledger (etaSeconds)
 import qualified System.Agents.Budget.Delegation as Delegation
 import System.Agents.Budget.Trace (BudgetTrace (..), budgetTraceEvent)
@@ -1866,6 +1867,9 @@ startRun runner live mode overlay sess0 meta =
                 False -> pure (Left (RunInProgress live.lsSessionId))
                 True -> do
                     let agent = withParams overlay agent0
+                    -- A run that ended does not count towards the next one's
+                    -- @runLimits@; one that waited, or was paused, goes on.
+                    when (lastRunEnded meta) $ RunLimits.beginRun (budgetKey live.lsSessionId)
                     -- Mail another process accepted while the session was not
                     -- running here.
                     when runner.srHost.hostCoordination.coEnabled $ syncMail live
@@ -1914,7 +1918,8 @@ runLoop runner live mode agent0 = do
         Left (e :: SomeException)
             | isJust (fromException e :: Maybe SomeAsyncException) -> settleBudget sid "cancelled" >> throwIO e
             -- @todos/buckette-integration.md@ §4.4: the budget stopped the run
-            -- before a completion; the session pauses as it was.
+            -- before a completion, or its agent's @runLimits@ did; the session
+            -- pauses as it was.
             | Just (BudgetRefused refusal) <- fromException e -> budgetStopRun runner live refusal
             | otherwise -> failRun runner live (Text.pack (displayException e)) >> settleBudget sid "failed"
   where
@@ -1980,6 +1985,7 @@ runLoop runner live mode agent0 = do
                             | pauseRequested || isJust wrappedUp = StatusPaused
                             | otherwise = sessionStatusOf sess
                     _ <- store runner live meta sess status (Budget.refusalMessage <$> wrappedUp) >>= either (throwIO . ConcurrentModification) pure
+                    when (status == StatusIdle || isJust wrappedUp) $ void $ RunLimits.endRun (budgetKey sid)
                     atomically $ writeTVar live.lsRun Nothing
                     releaseRun runner sid
                     when (status == StatusWaitingExternal) $
@@ -2659,7 +2665,20 @@ settleBudget sid why = getBudgetEnv >>= mapM_ (\env -> void (Budget.endRun env (
 
 -- | The refusal a @degrade@ wrap-up ended the session's run with, if any.
 budgetRunRefusal :: SessionId -> IO (Maybe Budget.Refusal)
-budgetRunRefusal sid = getBudgetEnv >>= maybe (pure Nothing) (\env -> Budget.runRefusal env (budgetKey sid))
+budgetRunRefusal sid = do
+    limited <- RunLimits.runRefusal (budgetKey sid)
+    refused <- getBudgetEnv >>= maybe (pure Nothing) (\env -> Budget.runRefusal env (budgetKey sid))
+    pure (limited <|> refused)
+
+{- | Whether a session's last run is over, from its stored status: it gave its
+answer, failed, or was stopped by the budget or by a limit of its agent.
+-}
+lastRunEnded :: SessionMeta -> Bool
+lastRunEnded meta = case meta.smStatus of
+    StatusIdle -> True
+    StatusFailed -> True
+    StatusPaused -> maybe False ("budget_" `Text.isPrefixOf`) meta.smStatusDetail
+    _ -> False
 
 -- | The @budget.refused@ event (§4.4): why, what was short, when it could work.
 budgetRefusedEvent :: Budget.Refusal -> EventBody
@@ -2689,6 +2708,7 @@ budgetStopRun runner live refusal = do
                 loaded <- loadLatest runner live
                 for_ loaded $ \(sess, meta) ->
                     void $ store runner live meta sess StatusPaused (Just (Budget.refusalMessage refusal))
+                void $ RunLimits.endRun (budgetKey live.lsSessionId)
                 atomically $ writeTVar live.lsRun Nothing
                 releaseRun runner live.lsSessionId
                 emit runner live.lsSessionId $ budgetRefusedEvent refusal

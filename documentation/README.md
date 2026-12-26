@@ -180,7 +180,7 @@ including a runnable mock-LLM demonstrator.
 - [MCP Protocol](mcp.md) - Model Context Protocol integration
 - [Session Management](sessions.md) - Session lifecycle and persistence
 - [Session Sandboxes](session-sandboxes.md) - A podman container per session, snapshotted when idle, restored on resume
-- [Budgets](budgets.md) - Optional buckette budgets for a fleet of agents
+- [Budgets](budgets.md) - Limits of one run in the agent file (`runLimits`), and optional buckette budgets for a fleet of agents
 - [Agent Templates](agent-templates.md) - Write an agent file as a tramaj program: shared sandboxes and toolboxes, values picked by the operator
 - [Parameters, Bindings & Narrowing Sub-Agents](parameters-and-bindings.md) - Bind tool arguments to declared parameters, keep secrets out of the model, and narrow sub-agents at call time
 - [Durable Workflows How-To](durable-workflows-howto.md) - Resumable async execution

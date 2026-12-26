@@ -194,6 +194,7 @@ resumeTest = do
                         , cfgModelFlavor = OpenAI.OpenAIv1
                         , cfgOnTextDelta = Nothing
                         , cfgToolResultMaxBytes = Nothing
+                        , cfgMaxOutputTokens = Nothing
                         }
         (rsp, calls) <- complete (resumed (MediaResponse (storedOctet truncatedOutput)))
         rsp.responseText @?= Just "resumed"

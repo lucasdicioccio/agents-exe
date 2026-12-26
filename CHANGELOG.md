@@ -42,6 +42,16 @@
 - See documentation/tools.md (Time limit)
 - Library: `LuaToolbox.executeScriptWithin` takes a limit for the call; `LuaToolbox.Stop`; `registerStandardModules` and the `register*Module` functions that wait take a `Stop`; `applyTimeout` is gone
 
+#### An agent file can limit what one run does, without buckette: `runLimits`
+- An agent's new `runLimits` caps one run: `completions` (requests to the model), `tokens` (the total the provider reports), `toolCalls` (calls per tool name), and `maxOutputTokens` (one answer, sent to the provider as `max_tokens`, or `max_completion_tokens` to `api.openai.com`). An agent without it is unchanged. It needs no buckette, and works next to a `budget`
+- Past a limit the run ends as one that buckette refuses does: `onLimit: "stop"` (the default) pauses the session with the reason (`budget_run_limit: ...`) as its status detail, `"degrade"` first asks for one last answer without tools. `run` and the `session` commands exit 75. A tool call over its limit does not run
+- The count goes on while a run waits for a deferred call, over a pause, a tail call, a compaction and a restart. Resuming a session that a limit paused starts a new run. A helper's runs have their own file's limits
+- `check` warns about a tool name in `toolCalls` that the agent does not have
+- A run that buckette refuses under the `session` commands prints the reason and exits 75, as with `run` (it ended with the exception's text)
+- The `web-summarizer` example sets it
+- See documentation/budgets.md (Limits of one run)
+- Library: `Base.Agent` gains `runLimits`; `Budget.Types.RunLimits`; `System.Agents.Budget.RunLimits`; `Session.Base.Agent` gains `ctxRefuseCall`; `OpenAICompletionConfig` gains `cfgMaxOutputTokens`; `Budget.Run.ReasonRunLimit`; `OneShot.budgetExit`
+
 #### Lua toolbox: functions with several arguments read the right ones, and a tool description that matches
 - **Fixed:** the Lua module functions that take several arguments read the wrong ones. `fs.write(path, content)` wrote a file named after the content, `fs.patch` searched for the wrong text, `text.split`, `text.find`, `text.gsub`, `text.startswith`, `text.endswith` and `text.sub` gave wrong results, `http.post(url, body)` sent the URL as the body, `http.request` always answered `Invalid URL`
 - **Fixed:** `http.get(url, {headers = ...})` ended the whole process, `agents-server` included. So did a `text` function given bytes that are not UTF-8. Headers now reach the server, and such bytes become U+FFFD

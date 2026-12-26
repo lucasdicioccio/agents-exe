@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
@@ -46,6 +47,8 @@ data OpenAICompletionConfig = OpenAICompletionConfig
     ('capToolResultText'); 'Nothing' sends results whole. The agent's
     @toolResultMaxBytes@ ('System.Agents.Base.effectiveToolResultMaxBytes').
     -}
+    , cfgMaxOutputTokens :: Maybe Int
+    -- ^ What one completion may write (@runLimits.maxOutputTokens@), when limited ('withMaxOutputTokens').
     }
 
 {- | Creates a completion function that uses OpenAI's API via callLLMPayload.
@@ -186,7 +189,7 @@ mediaContentPartWith fallback media
 
 mkOpenAICompletion :: OpenAICompletionConfig -> (LlmCompletion -> IO (LlmResponse, [LlmToolCall]))
 mkOpenAICompletion config completion = do
-    let payload = buildOpenAIPayloadWith config.cfgToolResultMaxBytes config.cfgModelName config.cfgModelFlavor (isJust config.cfgOnTextDelta) completion
+    let payload = maybe id (withMaxOutputTokens config.cfgBaseUrl) config.cfgMaxOutputTokens $ buildOpenAIPayloadWith config.cfgToolResultMaxBytes config.cfgModelName config.cfgModelFlavor (isJust config.cfgOnTextDelta) completion
 
     result <- case config.cfgOnTextDelta of
         Nothing -> OpenAI.callLLMPayload config.cfgTracer config.cfgRuntime config.cfgBaseUrl payload
@@ -218,6 +221,19 @@ mkOpenAICompletion config completion = do
     toolCallToLlmToolCall :: OpenAI.OpenAIToolCall -> LlmToolCall
     toolCallToLlmToolCall tc = LlmToolCall $ Aeson.Object tc.rawToolCall
 
+
+{- | A request with a cap on what the answer may hold. The field is
+@max_tokens@, which OpenAI-compatible servers know; OpenAI's own endpoint
+takes @max_completion_tokens@, and its newer models refuse the other.
+-}
+withMaxOutputTokens :: OpenAI.ApiBaseUrl -> Int -> Aeson.Value -> Aeson.Value
+withMaxOutputTokens (OpenAI.ApiBaseUrl url) n = \case
+    Aeson.Object o -> Aeson.Object (KeyMap.insert field (Aeson.toJSON n) o)
+    other -> other
+  where
+    field
+        | "https://api.openai.com" `Text.isPrefixOf` url = "max_completion_tokens"
+        | otherwise = "max_tokens"
 
 {- | The OpenAI-compatible request body for one completion: the model, the
 messages (system prompt, history, tool responses, user query) and the tools.

@@ -239,6 +239,7 @@ module System.Agents.Session.Base (
     noNarrowing,
 ) where
 
+import Data.Text (Text)
 import Prod.Tracer (Tracer)
 
 import System.Agents.Base (ConversationId)
@@ -566,6 +567,12 @@ data Agent r = Agent
     decorators of this agent's tool calls. Set by
     "System.Agents.AgentFactory" for an agent with a @budget@ on a process
     with buckette; 'Nothing' (the default) leaves those decorators inert.
+    -}
+    , ctxRefuseCall :: Maybe ([Turn] -> LlmToolCall -> IO (Maybe Text))
+    {- ^ Asked once about each tool call the model makes, before it runs or
+    is deferred, with the session's turns: a text refuses the call, and is
+    its result. Set by "System.Agents.AgentFactory" to count the calls that
+    the agent's @runLimits@ limit. 'Nothing': every call runs.
     -}
     }
     deriving (Functor)

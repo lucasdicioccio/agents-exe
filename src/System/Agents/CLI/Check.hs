@@ -38,6 +38,7 @@ import System.Agents.Budget.Agents (checkBudgetNeeds, probeAgents)
 import System.Agents.Budget.Probe (ProbeAgent (..))
 import qualified System.Agents.Budget.Probe as Budget
 import qualified System.Agents.Budget.Run as Budget
+import System.Agents.Budget.Types (RunLimits (..))
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import qualified Data.Map.Strict as Map
 import System.Exit (ExitCode (..), exitWith)
@@ -125,9 +126,10 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
     budgets <- newIORef []
     budgetSetting <- Budget.getBudgetSetting
     let quiet = opts.probe && opts.probeJson
+        say = if quiet then Text.hPutStrLn stderr else Text.putStrLn
         loadError agentFile msg = do
             modifyIORef' loadFailed (const True)
-            (if quiet then Text.hPutStrLn stderr else Text.putStrLn) (Text.pack agentFile <> ": error: " <> msg)
+            say (Text.pack agentFile <> ": error: " <> msg)
 
     forM_ agentFiles $ \agentFile -> reportingFailure (loadError agentFile) $ do
         when opts.showConfig $ printEvaluatedConfig (FileLoader.TemplateEnv templateLibraries processParams) agentFile
@@ -150,6 +152,8 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
                     -- cannot work on this process is a load error.
                     budgetErrors <- checkBudgetNeeds (AgentTree.osTreeRoot tree)
                     mapM_ (\e -> loadError agentFile ("budget: " <> e)) budgetErrors
+                    unmatched <- unmatchedRunLimits (AgentTree.osTreeRoot tree)
+                    forM_ unmatched $ \w -> say (Text.pack agentFile <> ": warning: " <> w)
                     -- Print agent check information
                     unless quiet $ printAgentCheckOS opts tree
                     when opts.probe $ do
@@ -309,6 +313,19 @@ printEvaluatedConfig env agentFile = do
     case result of
         Left _ -> pure ()
         Right (value, _) -> LBS8.putStrLn (Aeson.encodePretty value)
+
+{- | The tools that @runLimits.toolCalls@ names and the agent does not have: a
+misspelled name limits nothing. A tool that a client declares for its session
+is not known here, so this is no error.
+-}
+unmatchedRunLimits :: AgentTree.OSAgentNode -> IO [Text]
+unmatchedRunLimits node = do
+    tools <- readTVarIO (AgentTree.osNodeTools node)
+    let cfg = AgentTree.osNodeConfig node
+        known = [(declareTool t).toolDescriptionName.getToolName | t <- tools]
+        limited = maybe [] (Map.keys . (.rlToolCalls)) (Base.runLimits cfg)
+        own = ["agent " <> cfg.slug <> ": runLimits.toolCalls." <> name <> ": the agent has no tool of that name (fine when a client declares it for its sessions)" | name <- limited, name `notElem` known]
+    (own <>) . concat <$> mapM unmatchedRunLimits (AgentTree.osNodeChildren node)
 
 -- | Print agent check information using OS-native structures
 printAgentCheckOS :: CheckOptions -> AgentTree.OSAgentTree -> IO ()
