@@ -132,8 +132,10 @@ Initializes a new agent project with a sample `agent.json` and tools directory s
 agents-exe init --agent-file my-agent.json
 ```
 
-Without `--agent-file`, `init` takes the first agent of the configuration
-(the example agents, on a new installation) and leaves it as it is if it exists.
+Without `--agent-file`, `init` writes the first agent file that
+`agents-exe.cfg.json` names, and leaves it as it is if it exists. With no
+`agents-exe.cfg.json`, or one that names no agent (as on a new installation), it
+writes nothing, prints the command to run and exits 1.
 
 #### `tui` - Terminal User Interface
 

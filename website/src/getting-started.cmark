@@ -61,12 +61,12 @@ agents-exe init --agent-file agent.json
 ```
 
 writes a starter `agent.json` and an empty `tools` directory next to it.
-Name the file: without `--agent-file`, `init` takes the first agent of your
-configuration, which on a new installation is an example that already exists,
-and writes nothing here. The first `agents-exe` command you run also creates
-`~/.config/agents-exe`, with an API-key file holding placeholders and a few
-example agents. The agent `init` writes looks like this (system prompt
-shortened):
+Name the file: without `--agent-file`, `init` only writes an agent that an
+`agents-exe.cfg.json` names. On a new installation there is none, so it writes
+nothing, prints the command to run and exits 1. The command above, like the
+first run of most `agents-exe` commands, also creates `~/.config/agents-exe`,
+with an API-key file holding placeholders and a few example agents. The agent
+`init` writes looks like this (system prompt shortened):
 
 ```json
 {
