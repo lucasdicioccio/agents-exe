@@ -42,7 +42,8 @@ cabal run agents-server -- \
 | `--stream-tokens` | off | Stream LLM answers: the events stream gets `text.delta` events as the text arrives. See [Streaming answers](#streaming-answers). |
 | `--no-ui` | off | Do not serve the chat page at `/`. See [Finding your way around](#finding-your-way-around). |
 | `--cors-origin ORIGIN` | (none) | Allow this origin to call the server cross-origin (a browser page on another host or port). Repeatable, or `*` for any origin — refused at startup together with `--auth-tokens`. See [Authentication](#authentication). |
-| `--socket PATH` | (none) | Also listen on this Unix domain socket, in addition to `--bind`/`--port`. A stale file at the path is removed at start; the socket is created with mode `0600`. Requests over it carry no `Origin` header and need no bearer token beyond what `--auth-tokens` imposes elsewhere: the socket, and who can reach it on the filesystem, is the trust boundary. Closed and unlinked on shutdown. |
+| `--socket PATH` | (none) | Also listen on this Unix domain socket, in addition to `--bind`/`--port` (or alone, with `--no-tcp`). A stale file at the path is removed at start; the socket is created with mode `0600`. Requests over it need no bearer token beyond what `--auth-tokens` imposes elsewhere: the socket, and who can reach it on the filesystem, is the trust boundary. A request that carries an `Origin` gets the same [origin check](#authentication) as over TCP. Closed and unlinked on shutdown. |
+| `--no-tcp` | off | Listen on `--socket` only: no TCP port is opened, and `--bind`/`--port` are not used. Refused at startup without `--socket`. See [On a Unix socket only](#on-a-unix-socket-only). |
 | `--owner-api-keys OWNER=FILE` | (none) | This owner's sessions call the LLM with the keys in `FILE` instead of the ones in `--api-keys`. Repeatable. Needs `--auth-tokens`. See [API keys per owner](#api-keys-per-owner). |
 | `--isolate-tools docker:IMAGE\|process:PATH` | (none) | Run bash and MCP tool calls outside the server process. See [Isolating tool calls](#isolating-tool-calls). |
 | `--sandbox bwrap\|landlock\|auto` | (none) | How bash tools declaring `runtime.sandbox` are confined. Without it such a tool fails its agent's load. See [Sandboxing bash tools](#sandboxing-bash-tools). |
@@ -85,7 +86,7 @@ shares agents-exe's global `--api-keys`, `--set`/`--pin`/`--set-json`/
 `--pin-json` and `--params-file`. Its own flags are the rest of this table
 (`--db`, `--bind`, `--port`, `--live-session-ttl`, `--shutdown-grace`,
 `--auth-tokens`, `--stream-tokens`, `--admin-owners`, `--no-ui`,
-`--cors-origin`, `--socket`, `--owner-api-keys`, `--isolate-tools`); `--db`
+`--cors-origin`, `--socket`, `--no-tcp`, `--owner-api-keys`, `--isolate-tools`); `--db`
 defaults next to the resolved sessions
 directory instead of `./agents-server.db`. The bash-tool runtime options
 (`--sandbox`, `--envdir-root`, `--run-as-mechanism`, `--backend`) are
@@ -107,7 +108,7 @@ using it:
 
 | Path | What it is |
 |---|---|
-| `GET /` | A small chat page, for a person at this machine. Served on a loopback bind, or when `--auth-tokens` is on; `--no-ui` turns it off. |
+| `GET /` | A small chat page, for a person at this machine. Served on a loopback bind, with `--no-tcp`, or when `--auth-tokens` is on; `--no-ui` turns it off. |
 | `GET /openapi.json` | The whole API as an OpenAPI 3 document, generated from the routes. |
 | `GET /healthz` | Liveness and counters. |
 | `GET /favicon.ico`, `GET /favicon.png` | The project's icon (a PNG, embedded in the binary), so browser tabs show it. |
@@ -2151,7 +2152,8 @@ Ready-made units live in `bundling/systemd/`:
   binary at `~/.local/bin/agents-server`, then `systemctl --user daemon-reload`
   and `systemctl --user enable --now agents-server`. The server creates and
   owns its socket (it does not use systemd socket activation), so this is a
-  plain service, not a `.socket` unit.
+  plain service, not a `.socket` unit. To listen on the socket only, replace
+  its `--bind` and `--port` with `--no-tcp`.
 
 Create a user and directories for its state, put the agent files, API keys
 and token file somewhere readable, and write a unit. This one uses
@@ -2196,7 +2198,9 @@ sudo systemctl enable --now agents-server
 * `--bind 127.0.0.1` keeps the service off the network; put a reverse proxy
   (for TLS, or to publish it beyond this machine) in front of it, or add
   `--cors-origin` if a browser page on another origin on this machine needs
-  to reach it directly (see [Authentication](#authentication)).
+  to reach it directly (see [Authentication](#authentication)). Any program
+  on this machine still reaches a loopback port; `--socket PATH --no-tcp`
+  opens none (see [On a Unix socket only](#on-a-unix-socket-only)).
 * `--auth-tokens` is strongly recommended for anything not strictly
   loopback-only: see the warning at the top of this document.
 * The server writes one JSON object per line to stderr, with no other output
@@ -2216,6 +2220,28 @@ sudo systemctl enable --now agents-server
   `systemctl stop`. `recoverOnStartup` then picks up sessions a crash left
   `running`, as described above.
 
+### On a Unix socket only
+
+Without `--auth-tokens`, any local program that reaches the loopback port can
+run the agents. `--no-tcp` leaves the Unix socket as the only way in, so file
+permissions decide who gets there:
+
+```bash
+agents-exe serve --socket /run/agents/agents.sock --no-tcp
+curl --unix-socket /run/agents/agents.sock http://localhost/healthz
+```
+
+* The server refuses to start with `--no-tcp` and no `--socket`. `--bind` and
+  `--port` are not used, and `server.started` logs both as `null`.
+* The socket is created `0600`: only the server's own user (and root) can
+  connect. A reverse proxy running as another user needs a relay in between,
+  such as `systemd-socket-proxyd`.
+* A proxy forwards the browser's `Origin`. Without `--auth-tokens`, name the
+  public origin with `--cors-origin https://agents.example`, or its requests
+  get `403 forbidden_origin`.
+* `/openapi.json` names no server address. A client reads that as the address
+  it fetched the document from.
+
 ---
 
 ## Logs
@@ -2225,7 +2251,7 @@ and, when known, `session_id`:
 
 | `kind` | Fields |
 |---|---|
-| `server.started` | `bind`, `port`, `agents`, `admin_owners`, `database`, `authentication` (`bearer` or `none`), `ui`, and `warning` when authentication is off |
+| `server.started` | `bind` and `port` (`null` with `--no-tcp`), `socket`, `agents`, `admin_owners`, `database`, `authentication` (`bearer` or `none`), `ui`, and `warning` when authentication is off |
 | `http.request` | `method`, `path`, `status`, `ms` (when the response starts) |
 | `session.failed` | `session_id`, `reason`, `category` (see below) |
 | `run.started`, `session.updated`, `calls.deferred`, `run.stopped`, `tool.started`, `tool.completed`, `tool.progressed`, `subcall.started`, `subcall.completed`, `subcall.failed`, `session.created`, `session.deleted`, `hook.failed` | `session_id` |

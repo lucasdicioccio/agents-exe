@@ -44,6 +44,7 @@ import System.Exit (ExitCode (..), exitFailure, exitSuccess)
 import System.IO (IOMode (..), hPutStrLn, stderr, withFile)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Posix.Process (exitImmediately)
+import System.Process (createPipe)
 import System.Timeout (timeout)
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -139,7 +140,10 @@ tests =
         , testCase "the favicon is served without a token" faviconTest
         , testCase "EventSource may carry its token as a query parameter" accessTokenTest
         , testCase "an attached file is stored on the turn that carried it" mediaRoundTripTest
-        , testCase "--socket: /healthz answers over a Unix domain socket" socketHealthzTest
+        , testCase "--socket: /healthz answers over a Unix domain socket, and over TCP" socketHealthzTest
+        , testCase "--no-tcp: only the Unix socket listens" noTcpTest
+        , testCase "--no-tcp without --socket is refused at startup" noTcpStartupTest
+        , testCase "--no-tcp is off unless given" noTcpFlagTest
         , testCase "reconnecting with Last-Event-ID replays exactly the missed events" reconnectLastEventIdTest
         , testCase "GET /v1/events sees session.created and session.deleted" crossSessionEventsTest
         , testCase "GET /v1/events is owner-scoped when auth is on" ownerScopedEventsTest
@@ -1682,6 +1686,7 @@ corsWildcardStartupTest = withSystemTempDirectory "agents-server-cors" $ \dir ->
                 , soNoUI = True
                 , soCorsOrigins = ["*"]
                 , soSocket = Nothing
+                , soNoTcp = False
                 , soOwnerApiKeys = []
                 , soIsolateTools = Nothing
                 , soSessionSandbox = Nothing
@@ -1805,6 +1810,7 @@ ownerApiKeysStartupTest = withSystemTempDirectory "agents-server-owner-keys" $ \
                 , soNoUI = True
                 , soCorsOrigins = []
                 , soSocket = Nothing
+                , soNoTcp = False
                 , soOwnerApiKeys = [("alice", dir </> "alice.json")]
                 , soIsolateTools = Nothing
                 , soSessionSandbox = Nothing
@@ -2678,15 +2684,92 @@ failureReasonUnitTest = do
 -------------------------------------------------------------------------------
 
 {- | @runServer@ with @--socket@ set, on a real (if throwaway) TCP port
-alongside it. Confirms the socket file appears, is reachable with a plain
-HTTP/1.1 request, and is gone once the server stops.
+alongside it: both listen, the socket answers a plain HTTP/1.1 request, and
+it is gone once the server stops.
 -}
 socketHealthzTest :: Assertion
-socketHealthzTest = withSystemTempDirectory "agents-server-socket" $ \dir -> do
-    let agentFile = dir </> "agent.json"
-        keysFile = dir </> "keys.json"
-        sockPath = dir </> "agents-server.sock"
-    LByteString.writeFile agentFile $
+socketHealthzTest = withSocketServer id $ \port sockPath records -> do
+    response <- httpOverUnixSocket sockPath (rawGet "/healthz" [])
+    assertBool ("expected 200 OK, got: " <> Char8.unpack response) ("200 OK" `ByteString.isInfixOf` response)
+    assertBool ("expected the healthz body, got: " <> Char8.unpack response) ("\"ok\":true" `ByteString.isInfixOf` response)
+    started <- startedRecord records
+    (field "bind" started, field "port" started) @?= (Aeson.String "127.0.0.1", Aeson.toJSON port)
+    accepts <- tcpAccepts port
+    assertBool "the TCP port listens too" accepts
+
+{- | With @--no-tcp@ the server answers on the socket (the chat page
+included), applies the origin check there, and leaves @--port@ closed.
+-}
+noTcpTest :: Assertion
+noTcpTest = withSocketServer (\o -> o{soNoTcp = True, soNoUI = False, soCorsOrigins = ["https://agents.example"]}) $ \port sockPath records -> do
+    let get path headers = httpOverUnixSocket sockPath (rawGet path headers)
+        answers what status response =
+            assertBool (what <> ": expected " <> Char8.unpack status <> ", got: " <> Char8.unpack (ByteString.take 200 response)) (("HTTP/1.1 " <> status) `ByteString.isPrefixOf` response)
+    get "/healthz" [] >>= answers "/healthz" "200"
+    get "/" [] >>= answers "the chat page" "200"
+    get "/v1/agents" [] >>= answers "without an Origin" "200"
+    get "/v1/agents" ["Origin: https://agents.example"] >>= answers "a --cors-origin" "200"
+    get "/v1/agents" ["Origin: https://evil.example"] >>= answers "another origin" "403"
+    document <- get "/openapi.json" []
+    answers "/openapi.json" "200" document
+    assertBool "the document names no TCP address" (not (("127.0.0.1:" <> Char8.pack (show port)) `ByteString.isInfixOf` document))
+    started <- startedRecord records
+    (field "bind" started, field "port" started, field "socket" started) @?= (Aeson.Null, Aeson.Null, Aeson.toJSON sockPath)
+    accepts <- tcpAccepts port
+    assertBool "nothing listens on --port" (not accepts)
+
+-- | The startup check runs before any file is touched, so bogus paths are fine.
+noTcpStartupTest :: Assertion
+noTcpStartupTest = withSystemTempDirectory "agents-server-no-tcp" $ \dir -> do
+    let db = dir </> "agents.db"
+    result <- try (runServer (socketServerOptions dir 0){soSocket = Nothing, soNoTcp = True} silentLogger)
+    case result of
+        Left (e :: IOException) -> assertBool ("names both flags, got " <> show e) (all (`List.isInfixOf` show e) ["--no-tcp", "--socket"])
+        Right () -> assertFailure "expected --no-tcp without --socket to be refused at startup"
+    doesFileExist db >>= (@?= False)
+
+noTcpFlagTest :: Assertion
+noTcpFlagTest = do
+    let parsed args = case Options.execParserPure Options.defaultPrefs (Options.info agentsServerOptions mempty) (["--agent-file", "agent.json"] <> args) of
+            Options.Success (opts, _) -> pure (soNoTcp opts, soSocket opts)
+            _ -> assertFailure ("agents-server refused " <> show args)
+    parsed [] >>= (@?= (False, Nothing))
+    parsed ["--socket", "a.sock"] >>= (@?= (False, Just "a.sock"))
+    parsed ["--socket", "a.sock", "--no-tcp"] >>= (@?= (True, Just "a.sock"))
+
+-- | Options for a server on @agents-server.sock@ and the given port, its files in the directory.
+socketServerOptions :: FilePath -> Int -> ServerOptions
+socketServerOptions dir port =
+    ServerOptions
+        { soAgentFiles = [dir </> "agent.json"]
+        , soApiKeysFile = Just (dir </> "keys.json")
+        , soDatabase = dir </> "agents.db"
+        , soBind = "127.0.0.1"
+        , soPort = port
+        , soLiveSessionTtl = 900
+        , soShutdownGrace = 1
+        , soAuthTokens = Nothing
+        , soStreamTokens = False
+        , soAdminOwners = []
+        , soNoUI = True
+        , soCorsOrigins = []
+        , soSocket = Just (dir </> "agents-server.sock")
+        , soNoTcp = False
+        , soOwnerApiKeys = []
+        , soIsolateTools = Nothing
+        , soSessionSandbox = Nothing
+        , soLegacySessionDirs = []
+        , soProcessParams = mempty
+        , soTemplateLibraries = standardLibraries
+        }
+
+{- | Run a server with 'socketServerOptions', adjusted, on a free port. The
+action gets the port, the socket's path and the log so far, once the server
+has reported its start. Checks that the socket is gone after the stop.
+-}
+withSocketServer :: (ServerOptions -> ServerOptions) -> (Int -> FilePath -> IO [Aeson.Value] -> Assertion) -> Assertion
+withSocketServer adjust action = withSystemTempDirectory "agents-server-socket" $ \dir -> do
+    LByteString.writeFile (dir </> "agent.json") $
         Aeson.encode $
             Aeson.object
                 [ "tag" .= ("OpenAIAgentDescription" :: Text)
@@ -2703,37 +2786,45 @@ socketHealthzTest = withSystemTempDirectory "agents-server-socket" $ \dir -> do
                         , "mcpServers" .= ([] :: [Text])
                         ]
                 ]
-    writeFile keysFile "{\"keys\": [{\"id\": \"none\", \"value\": \"unused\"}]}"
+    writeFile (dir </> "keys.json") "{\"keys\": [{\"id\": \"none\", \"value\": \"unused\"}]}"
     port <- getFreePort
-    let opts =
-            ServerOptions
-                { soAgentFiles = [agentFile]
-                , soApiKeysFile = Just keysFile
-                , soDatabase = dir </> "agents.db"
-                , soBind = "127.0.0.1"
-                , soPort = port
-                , soLiveSessionTtl = 900
-                , soShutdownGrace = 1
-                , soAuthTokens = Nothing
-                , soStreamTokens = False
-                , soAdminOwners = []
-                , soNoUI = True
-                , soCorsOrigins = []
-                , soSocket = Just sockPath
-                , soOwnerApiKeys = []
-                , soIsolateTools = Nothing
-                , soSessionSandbox = Nothing
-                , soLegacySessionDirs = []
-                , soProcessParams = mempty
-                , soTemplateLibraries = standardLibraries
-                }
-    serverAsync <- async (runServer opts silentLogger)
-    waitForFile sockPath
-    response <- httpOverUnixSocket sockPath "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    Async.cancel serverAsync
-    assertBool ("expected 200 OK, got: " <> Char8.unpack response) ("200 OK" `ByteString.isInfixOf` response)
-    assertBool ("expected the healthz body, got: " <> Char8.unpack response) ("\"ok\":true" `ByteString.isInfixOf` response)
+    logged <- newIORef []
+    (logOut, logIn) <- createPipe
+    logger <- newHandleLogger logIn
+    let sockPath = dir </> "agents-server.sock"
+        records = readIORef logged
+        collect = do
+            line <- Char8.hGetLine logOut
+            forM_ (Aeson.decodeStrict line) $ \record -> modifyIORef' logged (<> [record])
+            collect
+    Async.withAsync collect $ \_ ->
+        Async.withAsync (runServer (adjust (socketServerOptions dir port)) logger) $ \server -> do
+            let ready = do
+                    done <- Async.poll server
+                    forM_ done $ \r -> assertFailure ("the server stopped early: " <> show r)
+                    found <- any ((== "server.started") . field "kind") <$> records
+                    unless found (threadDelay 20_000 >> ready)
+            timeout 5_000_000 ready >>= maybe (assertFailure "the server did not report its start in time") pure
+            action port sockPath records
     waitForFileGone sockPath
+
+startedRecord :: IO [Aeson.Value] -> IO Aeson.Value
+startedRecord records =
+    filter ((== "server.started") . field "kind") <$> records >>= \case
+        [record] -> pure record
+        other -> assertFailure ("expected one server.started record, got " <> show other)
+
+-- | Whether something accepts connections on this loopback port.
+tcpAccepts :: Int -> IO Bool
+tcpAccepts port = do
+    sock <- NS.socket NS.AF_INET NS.Stream NS.defaultProtocol
+    result <- try (NS.connect sock (NS.SockAddrInet (fromIntegral port) (NS.tupleToHostAddress (127, 0, 0, 1))))
+    NS.close sock
+    pure (either (\(_ :: IOException) -> False) (const True) result)
+
+rawGet :: ByteString.ByteString -> [ByteString.ByteString] -> ByteString.ByteString
+rawGet path headers =
+    ByteString.concat (map (<> "\r\n") (["GET " <> path <> " HTTP/1.1", "Host: localhost", "Connection: close"] <> headers <> [""]))
 
 -- | A free TCP port on loopback, picked by asking the kernel for one (a
 -- small, accepted race: nothing stops another process taking it before
@@ -2747,17 +2838,6 @@ getFreePort = do
     case addr of
         NS.SockAddrInet p _ -> pure (fromIntegral p)
         other -> assertFailure ("expected an IPv4 address, got: " <> show other) >> pure 0
-
-waitForFile :: FilePath -> IO ()
-waitForFile path = do
-    got <- timeout 5_000_000 poll
-    case got of
-        Just () -> pure ()
-        Nothing -> assertFailure ("expected " <> path <> " to appear in time")
-  where
-    poll = do
-        exists <- doesFileExist path
-        if exists then pure () else threadDelay 20_000 >> poll
 
 waitForFileGone :: FilePath -> IO ()
 waitForFileGone path = do

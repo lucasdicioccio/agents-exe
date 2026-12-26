@@ -5,6 +5,7 @@
 #   systemctl --user enable --now agents-server
 # From this machine:
 #   curl --unix-socket "$XDG_RUNTIME_DIR/agents-server.sock" http://localhost/healthz
+# To listen on the socket only, replace --bind and --port below with --no-tcp.
 [Unit]
 Description=agents-server (user)
 
