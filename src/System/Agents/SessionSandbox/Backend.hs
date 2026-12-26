@@ -25,6 +25,7 @@ module System.Agents.SessionSandbox.Backend (
     -- * The interface
     SandboxBackend (..),
     BackendSupport (..),
+    ImageLayer (..),
     ExecRequest (..),
     plainExec,
     SandboxError (..),
@@ -119,6 +120,15 @@ data BackendSupport = BackendSupport
     }
     deriving (Show, Eq)
 
+{- | A layer of an image: what tells it from another image's layer, and its
+size in bytes. Two images that share a layer have an equal one.
+-}
+data ImageLayer = ImageLayer
+    { ilKey :: Text
+    , ilBytes :: Integer
+    }
+    deriving (Show, Eq, Ord)
+
 -- | One command to run inside an instance.
 data ExecRequest = ExecRequest
     { erArgv :: [String]
@@ -143,6 +153,8 @@ data SandboxError
       SandboxElsewhere SandboxHostId
     | -- | The disk quota of snapshots is reached.
       SandboxQuotaReached Int
+    | -- | The session's container wrote more than the operator's limit: bytes, limit in MB.
+      SandboxDiskExceeded Integer Int
     deriving (Show, Eq)
 
 sandboxErrorText :: SandboxError -> Text
@@ -151,6 +163,12 @@ sandboxErrorText = \case
     SandboxCapReached n -> "sandbox_failed: the cap of " <> Text.pack (show n) <> " running session sandboxes on this host is reached (--session-sandbox-max-running)"
     SandboxElsewhere h -> "sandbox_elsewhere: this session's sandbox lives on host " <> hostIdText h
     SandboxQuotaReached n -> "sandbox_failed: snapshot: the disk quota of " <> Text.pack (show n) <> " MB for snapshots is reached (--session-sandbox-disk-quota-mb)"
+    SandboxDiskExceeded used n ->
+        "sandbox_failed: disk: this session has written "
+            <> Text.pack (show (used `div` (1024 * 1024)))
+            <> " MB in its container, over the limit of "
+            <> Text.pack (show n)
+            <> " MB (--session-sandbox-disk-mb). The container was stopped and does not start again as it is: recover the sandbox with the choice \"discard\" to go back to its last snapshot or its image, or ask the operator for a higher limit"
 
 -- | A backend on one host (§4).
 data SandboxBackend = SandboxBackend
@@ -181,6 +199,12 @@ data SandboxBackend = SandboxBackend
     {- ^ Whether the backend still has this snapshot (checked before a
     restore, and by a recovery, §8). 'False' only when it says it has not.
     -}
+    , sbDiskUsed :: InstanceRef -> SandboxSpec -> IO (Either SandboxError Integer)
+    {- ^ The bytes a session has written: this instance's own files, and what
+    the snapshot it was created from adds to the spec's image.
+    -}
+    , sbImageLayers :: Text -> IO (Maybe [ImageLayer])
+    -- ^ The layers of an image or a snapshot, by name; 'Nothing' when unknown.
     , sbExec :: InstanceRef -> ExecRequest -> Launch
     -- ^ The host command that runs this argv inside.
     }

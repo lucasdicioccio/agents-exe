@@ -1962,13 +1962,20 @@ point before a risky step; forking the session is the undo.
 | `--session-sandbox podman` | enables the backend; without it an agent with `sessionSandbox` fails to load | off |
 | `--session-sandbox-images PATTERN` | glob an image must match (repeatable) | any |
 | `--session-sandbox-allow-cap CAP` | a Linux capability an agent's `capAdd` may name (repeatable); an agent naming one not allowed fails to load, and an instance is never created with one | none |
+| `--session-sandbox-no-host-mounts` | refuses every host directory in a container | any is allowed |
+| `--session-sandbox-allow-mount DIR[:rw]` | refuses every host directory but `DIR` and those below, read-only; with `:rw`, `DIR` itself also read-write (repeatable) | any is allowed |
+| `--session-sandbox-no-host-network` | refuses `net: host` | allowed |
+| `--session-sandbox-disk-mb N` | what one session may write in its container; it is measured, and stopped beyond | no limit |
 | `--session-sandbox-idle-seconds N` | `idle.afterSeconds` for agents that do not say | 300 |
 | `--session-sandbox-keep N` | `snapshot.keep` for agents that do not say | 3 |
 | `--session-sandbox-snapshot-max-age S` | `snapshot.maxAgeSeconds` for agents that do not say | no limit |
 | `--session-sandbox-max-running N` | instances running at once on this host; a start beyond is refused | 8 |
-| `--session-sandbox-disk-quota-mb N` | disk used by all snapshots; a snapshot beyond fails and leaves the instance | reported, not limited |
+| `--session-sandbox-disk-quota-mb N` | disk all snapshots add to the images their sessions started from; a snapshot beyond fails and leaves the instance | reported, not limited |
 | `--session-sandbox-file-max-mb N` | the largest file `GET .../sandbox/file` (the web UI's file browser) reads from a sandbox; a larger one is `413` | 20 |
 | `--session-sandbox-host-id ID` | this machine's sandbox host id, stable across restarts | the hostname |
+
+What the mount, network and disk options refuse, and what they cannot, is in
+[session-sandboxes.md](session-sandboxes.md#operator-limits-host-directories-host-network-disk).
 
 `--session-sandbox` and `--isolate-tools` are refused together. Retention:
 a snapshot a session, an archive or a fork points at is never dropped;
@@ -1980,7 +1987,8 @@ rootless overlay with podman 5.7, so this bounds the cost of a deep chain
 rather than avoiding a hard limit). `GET /healthz` and the runner's stats
 report, under `sandboxes`, the instances running on this host, the
 snapshots and the bytes they use, and the limits in force (`max_running`,
-`disk_quota_mb`, and the defaults `keep`, `snapshot_max_age_seconds`,
+`disk_mb`, `disk_quota_mb` with the `disk_quota_used_bytes` it counts, and the
+defaults `keep`, `snapshot_max_age_seconds`,
 `idle_seconds`).
 
 **Processes.** A cancelled tool call (a timeout, a stop, a cancelled run)

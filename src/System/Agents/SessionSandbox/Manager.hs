@@ -68,14 +68,24 @@ module System.Agents.SessionSandbox.Manager (
     SandboxStatus (..),
     sandboxStatus,
     totalSnapshotBytes,
+    totalQuotaBytes,
+    distinctBytes,
     imageAllowed,
     capsNotAllowed,
+    operatorRefusals,
+    diskAllowed,
+
+    -- * The disk limit of a running instance
+    diskTick,
+    watchDisk,
 ) where
 
-import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (forConcurrently, race, withAsync)
+import Control.Concurrent.MVar (MVar, isEmptyMVar, newMVar, withMVar)
 import Control.Concurrent.STM
-import Control.Exception (SomeException, try)
-import Control.Monad (filterM, forM, forM_)
+import Control.Exception (SomeAsyncException, SomeException, catch, fromException, throwIO, try)
+import Control.Monad (filterM, forM, forM_, forever, void)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -100,6 +110,7 @@ import System.Agents.Session.Types (SessionId (..))
 import System.Agents.SessionSandbox.Backend
 import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..))
 import qualified System.Agents.SessionSandbox.Files as SandboxFiles
+import System.Agents.SessionSandbox.Limits (HostMounts (..), imageRefused, resolveMounts)
 import System.Agents.SessionSandbox.Mcp (stopSessionMcp)
 import System.Agents.SessionSandbox.Podman (labelBwrap, labelSession)
 import System.Agents.SessionSandbox.Spec
@@ -138,6 +149,15 @@ data SandboxConfig = SandboxConfig
     {- ^ @--session-sandbox-allow-cap@: the capabilities an agent's @capAdd@
     may name, normalized; none means none (unlike 'scImages').
     -}
+    , scHostMounts :: HostMounts
+    {- ^ @--session-sandbox-no-host-mounts@, @--session-sandbox-allow-mount@:
+    the host directories a container may get, those of the agent's bash tools
+    included; any by default.
+    -}
+    , scHostNetwork :: Bool
+    -- ^ Whether @net: host@ is allowed; @--session-sandbox-no-host-network@ says no.
+    , scDiskMb :: Maybe Int
+    -- ^ @--session-sandbox-disk-mb@: what one session may write in its container, default no limit.
     }
     deriving (Show, Eq)
 
@@ -153,6 +173,9 @@ defaultSandboxConfig =
         , scFileMaxBytes = 20 * 1024 * 1024
         , scStoreId = "default"
         , scAllowedCaps = []
+        , scHostMounts = AnyHostMounts
+        , scHostNetwork = True
+        , scDiskMb = Nothing
         }
 
 -- | The retention and limits in force for one sandbox.
@@ -163,6 +186,8 @@ data SandboxLimits = SandboxLimits
     , slMaxAgeSeconds :: Maybe Int
     , slMaxRunning :: Int
     , slDiskQuotaMb :: Maybe Int
+    , slDiskMb :: Maybe Int
+    -- ^ What this session may write in its container ('diskAllowed').
     }
     deriving (Show, Eq)
 
@@ -176,6 +201,7 @@ sandboxLimits cfg spec =
         , slMaxAgeSeconds = spec.specSnapshotMaxAgeSeconds <|> cfg.scSnapshotMaxAge
         , slMaxRunning = cfg.scMaxRunning
         , slDiskQuotaMb = cfg.scDiskQuotaMb
+        , slDiskMb = diskAllowed cfg spec
         }
   where
     a <|> b = maybe b Just a
@@ -189,6 +215,7 @@ instance Aeson.ToJSON SandboxLimits where
             , "snapshot_max_age_seconds" .= l.slMaxAgeSeconds
             , "max_running" .= l.slMaxRunning
             , "disk_quota_mb" .= l.slDiskQuotaMb
+            , "disk_mb" .= l.slDiskMb
             ]
 
 -- | Whether the operator's @--session-sandbox-images@ allow an image.
@@ -203,9 +230,44 @@ allowing is not given back to a session recorded with it.
 capsNotAllowed :: SandboxConfig -> SandboxSpec -> [Text]
 capsNotAllowed cfg spec = [c | c <- spec.specCapAdd, c `notElem` cfg.scAllowedCaps]
 
-capsRefused :: [Text] -> SandboxError
-capsRefused caps =
-    SandboxFailed "create" ("capAdd " <> Text.intercalate ", " caps <> " is not allowed by --session-sandbox-allow-cap")
+{- | What a session may write in its container, in MB: the operator's
+@--session-sandbox-disk-mb@, or less when its spec's @resources.diskMb@ says
+so. Without the operator's option nothing is measured, whatever the spec says.
+-}
+diskAllowed :: SandboxConfig -> SandboxSpec -> Maybe Int
+diskAllowed cfg spec = (\n -> maybe n (min n) spec.specResources.resDiskMb) <$> cfg.scDiskMb
+
+{- | What a spec asks of the host that the operator's options refuse, each
+naming the key and the option, or the spec with its host paths resolved, as it
+is to be given to the backend. Checked when an agent loads, and each time an
+instance is created or started: a record may be older than the options, and a
+symlink may have changed since. The directories are the server's own
+('resolveMounts').
+-}
+operatorRefusals :: SandboxConfig -> [FilePath] -> SandboxSpec -> IO (Either [Text] SandboxSpec)
+operatorRefusals cfg own spec = do
+    mounts <- resolveMounts cfg.scHostMounts own spec.specMounts
+    let caps = capsNotAllowed cfg spec
+        refused =
+            maybe [] (\why -> ["sessionSandbox.image: " <> why]) (imageRefused cfg.scHostMounts spec.specImage)
+                <> ["sessionSandbox.capAdd: " <> Text.intercalate ", " caps <> " is not allowed by --session-sandbox-allow-cap" | not (null caps)]
+                <> ["sessionSandbox.net: the host's network is refused by --session-sandbox-no-host-network (use \"private\" or \"none\")" | spec.specNet == NetHost, not cfg.scHostNetwork]
+                <> [ "sessionSandbox.resources.diskMb: " <> Text.pack (show asked) <> " is over the " <> Text.pack (show most) <> " MB allowed by --session-sandbox-disk-mb"
+                   | Just asked <- [spec.specResources.resDiskMb]
+                   , Just most <- [cfg.scDiskMb]
+                   , asked > most
+                   ]
+                <> either (map ("sessionSandbox.mounts: " <>)) (const []) mounts
+    pure $ case (refused, mounts) of
+        ([], Right ms) -> Right spec{specMounts = ms}
+        _ -> Left refused
+
+-- | 'operatorRefusals' for a spec about to be used, the tool files of stored agents allowed.
+refusalsNow :: SandboxManager -> SandboxSpec -> IO (Either [Text] SandboxSpec)
+refusalsNow mgr spec = readTVarIO mgr.smOwnDirs >>= \own -> operatorRefusals mgr.smConfig own spec
+
+refusedByOperator :: [Text] -> SandboxError
+refusedByOperator = SandboxFailed "create" . Text.intercalate "; "
 
 -------------------------------------------------------------------------------
 -- The manager
@@ -230,6 +292,12 @@ data SandboxManager = SandboxManager
     -- ^ Instances in which bwrap was found usable, by name.
     , smIdleFailures :: TVar (Map.Map SessionId (Int, UTCTime))
     -- ^ Failed idle steps, for the backoff (§8).
+    , smLayers :: TVar (Map.Map Text [ImageLayer])
+    -- ^ The layers of snapshots, which never change, for 'totalQuotaBytes'.
+    , smUnmeasured :: TVar (Map.Map SessionId Int)
+    -- ^ How many times in a row 'diskTick' could not measure an instance.
+    , smOwnDirs :: TVar [FilePath]
+    -- ^ Where this server writes the tool files of stored agents, which are mounted for them under any rule.
     , smReconcileLock :: MVar ()
     {- ^ Held by 'reconcile' and by 'recoverSandbox', so that a recovery
     never runs while reconciliation compares the records with what the
@@ -245,6 +313,9 @@ newSandboxManager cfg hosts st =
         <*> newTVarIO (\_ -> pure ())
         <*> newTVarIO Set.empty
         <*> newTVarIO Map.empty
+        <*> newTVarIO Map.empty
+        <*> newTVarIO Map.empty
+        <*> newTVarIO []
         <*> newMVar ()
 
 setSandboxEmitter :: SandboxManager -> (SandboxEvent -> IO ()) -> IO ()
@@ -377,13 +448,36 @@ ensureRunning mgr sid =
                                 Right inst -> pure (Right inst)
 
 startLocked :: SandboxManager -> SandboxBackend -> SessionId -> SandboxRecord -> IO (Either SandboxError InstanceRef)
-startLocked mgr b owner r = case (r.recState, r.recInstance) of
+startLocked mgr b owner r0 =
+    refusalsNow mgr r0.recSpec >>= \case
+        Left why -> do
+            -- it may run already: started under options that allowed it
+            stopRefused mgr b owner r0 (refusedByOperator why)
+            pure (Left (refusedByOperator why))
+        Right spec -> startAllowed mgr b owner r0{recSpec = spec}
+
+-- | Stop a running instance that may not go on, and say why on its record.
+stopRefused :: SandboxManager -> SandboxBackend -> SessionId -> SandboxRecord -> SandboxError -> IO ()
+stopRefused mgr b owner r why =
+    for_ (if r.recState == SbRunning then r.recInstance else Nothing) $ \inst -> do
+        stopServersIn mgr owner
+        procs <- stopProcessesIn mgr owner "sandbox stopped"
+        b.sbStop inst >>= \case
+            Right () -> mgr.smStore.sstPut owner r{recState = SbFailed, recDetail = Just (sandboxErrorText why), recStoppedProcesses = r.recStoppedProcesses <> procs}
+            -- still running: the next call, or the next tick, tries again
+            Left e -> mgr.smStore.sstPut owner r{recDetail = Just (sandboxErrorText why <> "; stopping it failed: " <> sandboxErrorText e)}
+
+-- | 'startLocked', once the operator's options allow the spec, whose host paths are resolved.
+startAllowed :: SandboxManager -> SandboxBackend -> SessionId -> SandboxRecord -> IO (Either SandboxError InstanceRef)
+startAllowed mgr b owner r = case (r.recState, r.recInstance) of
     (SbRunning, Just inst) -> pure (Right inst)
     (SbStopped, Just inst) -> do
         capOk <- underCap
         if not capOk
             then pure (Left (SandboxCapReached mgr.smConfig.scMaxRunning))
-            else
+            else overIfThere inst >>= \case
+              Just e -> pure (Left e)
+              Nothing ->
                 b.sbStart inst >>= \case
                     Right () -> running inst "stopped" (Just ("[sandbox restarted from its stopped instance. Files are as they were. " <> processesLine r.recStoppedProcesses <> "]"))
                     Left _ -> do
@@ -393,7 +487,7 @@ startLocked mgr b owner r = case (r.recState, r.recInstance) of
         st <- b.sbStatus inst
         case st of
             InstanceRunning -> running inst "stopped" Nothing
-            InstanceStopped -> startLocked mgr b owner r{recState = SbStopped}
+            InstanceStopped -> startAllowed mgr b owner r{recState = SbStopped}
             InstanceUnknown -> fromScratch Nothing
     (SbLost, _) -> fromScratch (Just "lost")
     _ -> fromScratch Nothing
@@ -401,6 +495,13 @@ startLocked mgr b owner r = case (r.recState, r.recInstance) of
     underCap = do
         n <- countRunning mgr
         pure (n < mgr.smConfig.scMaxRunning)
+
+    -- an instance that is gone is not over the limit: starting it finds out
+    overIfThere :: InstanceRef -> IO (Maybe SandboxError)
+    overIfThere inst =
+        b.sbStatus inst >>= \case
+            InstanceUnknown -> pure Nothing
+            _ -> overDisk mgr b r.recSpec inst
 
     running inst from notice = do
         ok <- checkBwrap mgr b r inst
@@ -419,11 +520,8 @@ startLocked mgr b owner r = case (r.recState, r.recInstance) of
     fromScratch :: Maybe Text -> IO (Either SandboxError InstanceRef)
     fromScratch why = do
         capOk <- underCap
-        let refused = capsNotAllowed mgr.smConfig r.recSpec
         if not capOk
             then pure (Left (SandboxCapReached mgr.smConfig.scMaxRunning))
-            else if not (null refused)
-            then pure (Left (capsRefused refused))
             else
               restorePoint >>= \case
                Left e -> pure (Left e)
@@ -437,8 +535,10 @@ startLocked mgr b owner r = case (r.recState, r.recInstance) of
                 created <- b.sbCreate name r.recSpec labels fromRef
                 case created of
                     Left e -> pure (Left e)
-                    Right inst ->
-                        b.sbStart inst >>= \case
+                    Right inst -> do
+                        -- a snapshot may hold more than the limit already
+                        over <- if isJust snap then overDisk mgr b r.recSpec inst else pure Nothing
+                        maybe (b.sbStart inst) (pure . Left) over >>= \case
                             Left e -> b.sbRemove inst >> pure (Left e)
                             Right () -> do
                                 let from = maybe "image" (.snapId) snap
@@ -672,19 +772,103 @@ withProbeInstance mgr spec act = case localBackend mgr of
     Left e -> pure (Left (sandboxErrorText e))
     Right b -> do
         name <- ("agents-probe-" <>) . UUID.toText <$> UUIDv4.nextRandom
-        let refused = capsNotAllowed mgr.smConfig spec
-        (if null refused then b.sbCreate name spec [] Nothing else pure (Left (capsRefused refused))) >>= \case
+        allowed <- refusalsNow mgr spec
+        either (pure . Left . refusedByOperator) (\s -> b.sbCreate name s [] Nothing) allowed >>= \case
             Left e -> pure (Left (sandboxErrorText e))
             Right inst -> do
                 r <- try $ do
                     started <- b.sbStart inst
                     case started of
                         Left e -> pure (Left (sandboxErrorText e))
-                        Right () -> Right <$> act (b.sbExec inst)
+                        Right ()
+                            | isNothing (diskAllowed mgr.smConfig spec) -> Right <$> act (b.sbExec inst)
+                            | otherwise -> either (Left . sandboxErrorText) Right <$> race (untilOverDisk b inst) (act (b.sbExec inst))
                 _ <- b.sbRemove inst
                 pure $ case r of
                     Left (e :: SomeException) -> Left (Text.pack (show e))
                     Right x -> x
+  where
+    untilOverDisk :: SandboxBackend -> InstanceRef -> IO SandboxError
+    untilOverDisk b inst =
+        threadDelay diskWatchMicros
+            >> overDisk mgr b spec inst
+            >>= \case
+                Just e@SandboxDiskExceeded{} -> pure e
+                _ -> untilOverDisk b inst
+
+-- | How often a running instance is measured.
+diskWatchMicros :: Int
+diskWatchMicros = 5000000
+
+{- | Why an instance may not run (on), for what its session has written:
+'Nothing' within the limit, or without one. An instance that cannot be measured
+within a minute may not either.
+-}
+overDisk :: SandboxManager -> SandboxBackend -> SandboxSpec -> InstanceRef -> IO (Maybe SandboxError)
+overDisk mgr b spec inst = case diskAllowed mgr.smConfig spec of
+    Nothing -> pure Nothing
+    Just mb -> do
+        used <- fromMaybe (Left (SandboxFailed "disk" "measuring took more than a minute")) <$> timeout 60000000 (b.sbDiskUsed inst spec)
+        pure $ case used of
+            Right n
+                | n > fromIntegral mb * 1024 * 1024 -> Just (SandboxDiskExceeded n mb)
+                | otherwise -> Nothing
+            Left e -> Just (SandboxFailed "disk" ("what this session wrote cannot be measured, which --session-sandbox-disk-mb needs: " <> sandboxErrorText e))
+
+{- | Measure every running instance of this host and stop those over the limit
+(@--session-sandbox-disk-mb@): the record becomes @failed@ and says why, and so
+does each tool call after. Returns the sessions stopped.
+
+The instance is stopped before its lock is taken, since a call into the
+container may hold the lock for as long as the container likes. One that cannot
+be measured is stopped at the third time in a row; a time when its lock is held
+does not count, since podman says nothing of a container it is committing.
+-}
+diskTick :: SandboxManager -> IO [SessionId]
+diskTick mgr = case (mgr.smConfig.scDiskMb, localBackend mgr) of
+    (Just _, Right b) -> do
+        recs <- mgr.smStore.sstList
+        let live = [(sid, r, inst) | (sid, r) <- recs, isNothing r.recSharedFrom, r.recState == SbRunning, r.recHost == mgr.smHosts.shLocal, Just inst <- [r.recInstance]]
+        fmap catMaybes $ forConcurrently live $ \(sid, r, inst) ->
+            (overDisk mgr b r.recSpec inst >>= confirmed sid) >>= \case
+                Nothing -> pure Nothing
+                Just why -> do
+                    -- gone, or stopped by an idle step meanwhile: nothing to stop
+                    st <- b.sbStatus inst
+                    if st /= InstanceRunning
+                        then pure Nothing
+                        else do
+                            _ <- b.sbStop inst
+                            done <- timeout 60000000 $ withSandboxLock mgr sid $ do
+                                cur <- mgr.smStore.sstGet sid
+                                for_ cur $ \c -> if c.recInstance == Just inst then stopRefused mgr b sid c why else pure ()
+                            for_ done $ \() -> emitEv mgr sid "failed" r.recHost ["step" .= ("disk" :: Text), "detail" .= sandboxErrorText why]
+                            pure (Just sid)
+    _ -> pure []
+  where
+    confirmed :: SessionId -> Maybe SandboxError -> IO (Maybe SandboxError)
+    confirmed sid = \case
+        Just why@SandboxFailed{} -> do
+            free <- lockFor mgr sid >>= isEmptyMVar >>= pure . not
+            n <- atomically $ do
+                modifyTVar' mgr.smUnmeasured (Map.insertWith (+) sid (if free then 1 else 0))
+                Map.findWithDefault 0 sid <$> readTVar mgr.smUnmeasured
+            if n < 3 then pure Nothing else forget sid >> pure (Just why)
+        verdict -> forget sid >> pure verdict
+    forget :: SessionId -> IO ()
+    forget sid = atomically $ modifyTVar' mgr.smUnmeasured (Map.delete sid)
+
+-- | Run an action with 'diskTick' every few seconds, when there is a limit.
+watchDisk :: SandboxManager -> IO a -> IO a
+watchDisk mgr act
+    | isNothing mgr.smConfig.scDiskMb = act
+    | otherwise = withAsync (forever (threadDelay diskWatchMicros >> tick)) (const act)
+  where
+    -- a failed tick is tried again; a cancel is not a failure, and ends the loop
+    tick =
+        void (diskTick mgr) `catch` \(e :: SomeException) -> case fromException e of
+            Just (async :: SomeAsyncException) -> throwIO async
+            Nothing -> pure ()
 
 -- | @POST /v1/sessions/:id/sandbox/stop@: the idle step now.
 stopNow :: SandboxManager -> SessionId -> Maybe Int -> IO (Either Text SandboxRecord)
@@ -714,7 +898,9 @@ stopNow mgr sid turns =
 
 takeSnapshot :: SandboxManager -> SandboxBackend -> SessionId -> SandboxRecord -> InstanceRef -> SnapshotReason -> Maybe Text -> Int -> IO (Either SandboxError SnapshotRow)
 takeSnapshot mgr b sid r inst reason label turnCount = do
-    quota <- quotaCheck
+    -- over its own limit, it is not saved: a session could not start from it
+    over <- overDisk mgr b r.recSpec inst
+    quota <- maybe quotaCheck (pure . Left) over
     case quota of
         Left e -> pure (Left e)
         Right () -> do
@@ -762,13 +948,13 @@ takeSnapshot mgr b sid r inst reason label turnCount = do
     quotaCheck = case mgr.smConfig.scDiskQuotaMb of
         Nothing -> pure (Right ())
         Just mb -> do
-            used <- totalSnapshotBytes mgr
+            used <- totalQuotaBytes mgr
             if used < fromIntegral mb * 1024 * 1024
                 then pure (Right ())
                 else do
                     -- drop what the rules allow first, then look again
                     _ <- applyRetentionLocked mgr sid
-                    used' <- totalSnapshotBytes mgr
+                    used' <- totalQuotaBytes mgr
                     pure (if used' < fromIntegral mb * 1024 * 1024 then Right () else Left (SandboxQuotaReached mb))
 
 {- | A snapshot now, the instance kept running (@POST .../sandbox/snapshot@,
@@ -911,7 +1097,38 @@ dropSnapshot mgr row = case mgr.smHosts.shBackend row.snapHost of
                 pure True
             Left _ -> pure False
 
--- | Bytes used by every snapshot of this host.
+{- | What the disk quota counts (@--session-sandbox-disk-quota-mb@): the
+layers of this host's snapshots, each once however many snapshots hold it, less
+those of the images their sessions started from, which are on the disk without
+any snapshot. An image removed or replaced since is kept by the snapshots alone,
+and is counted, once. A snapshot whose layers cannot be read counts for its
+whole size.
+-}
+totalQuotaBytes :: SandboxManager -> IO Integer
+totalQuotaBytes mgr = case localBackend mgr of
+    Left _ -> totalSnapshotBytes mgr
+    Right b -> do
+        rows <- filter ((== mgr.smHosts.shLocal) . (.snapHost)) <$> mgr.smStore.sstSnapshots
+        recs <- mgr.smStore.sstList
+        let refs = Set.fromList (map (.snapRef) rows)
+            -- a session that names a snapshot as its image does not make it free
+            images = Set.fromList [r.recSpec.specImage | (_, r) <- recs, not (isSnapshotName r.recSpec.specImage)]
+        known <- readTVarIO mgr.smLayers
+        found <- forM (Set.toList (refs `Set.difference` Map.keysSet known)) $ \ref -> fmap ((,) ref) <$> b.sbImageLayers ref
+        let layers = (known `Map.restrictKeys` refs) <> Map.fromList (catMaybes found)
+        atomically $ writeTVar mgr.smLayers layers
+        base <- if null rows then pure [] else mapM b.sbImageLayers (Set.toList images)
+        let unread = sum [fromMaybe 0 s.snapSizeBytes | s <- rows, Map.notMember s.snapRef layers]
+        pure (unread + distinctBytes (concat (catMaybes base)) (Map.elems layers))
+  where
+    isSnapshotName :: Text -> Bool
+    isSnapshotName i = any (`Text.isPrefixOf` i) ["localhost/agents-exe/", "agents-exe/"]
+
+-- | The bytes of the layers that some of these images hold, each layer once, without the ones given first.
+distinctBytes :: [ImageLayer] -> [[ImageLayer]] -> Integer
+distinctBytes without images = sum (map (.ilBytes) (Set.toList (Set.fromList (concat images) `Set.difference` Set.fromList without)))
+
+-- | Bytes used by every snapshot of this host, each with the whole image it holds.
 totalSnapshotBytes :: SandboxManager -> IO Integer
 totalSnapshotBytes mgr = do
     rows <- mgr.smStore.sstSnapshots
@@ -960,7 +1177,19 @@ shutdownSandboxes :: SandboxManager -> NominalDiffTime -> IO ()
 shutdownSandboxes mgr bound = do
     recs <- mgr.smStore.sstList
     let running = [sid | (sid, r) <- recs, isNothing r.recSharedFrom, r.recState == SbRunning, r.recHost == mgr.smHosts.shLocal]
-    _ <- timeout (round (realToFrac bound * 1000000 :: Double)) $ forM_ running $ \sid -> idleStep mgr sid ReasonShutdown Nothing
+    _ <- timeout (round (realToFrac bound * 1000000 :: Double)) $ forM_ running $ \sid -> do
+        _ <- idleStep mgr sid ReasonShutdown Nothing
+        -- nothing measures an instance once the server is gone, so with a limit
+        -- none is left running (idle.then: keep, or a snapshot that failed)
+        case (mgr.smConfig.scDiskMb, localBackend mgr) of
+            (Just _, Right b) -> withSandboxLock mgr sid $
+                mgr.smStore.sstGet sid >>= \case
+                    Just r | r.recState == SbRunning, Just inst <- r.recInstance -> do
+                        stopServersIn mgr sid
+                        procs <- stopProcessesIn mgr sid "sandbox stopped"
+                        b.sbStop inst >>= either (const (pure ())) (\() -> mgr.smStore.sstPut sid r{recState = SbStopped, recStoppedProcesses = r.recStoppedProcesses <> procs})
+                    _ -> pure ()
+            _ -> pure ()
     pure ()
 
 data ReconcileReport = ReconcileReport
@@ -997,7 +1226,12 @@ reconcile mgr = case localBackend mgr of
                     (SbRunning, InstanceRunning) -> do
                         now <- getCurrentTime
                         mgr.smStore.sstPut sid r{recLastRunEnded = Just (fromMaybe now r.recLastRunEnded)}
-                        pure (Just (Left sid))
+                        -- started by a server whose options allowed what these do not
+                        refusalsNow mgr r.recSpec >>= \case
+                            Right _ -> pure (Just (Left sid))
+                            Left why -> do
+                                stopRefused mgr b sid r (refusedByOperator why)
+                                pure (Just (Right (Left sid)))
                     (_, InstanceStopped) -> do
                         mgr.smStore.sstPut sid r{recState = SbStopped}
                         pure (Just (Right (Left sid)))

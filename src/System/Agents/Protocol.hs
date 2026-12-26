@@ -742,6 +742,10 @@ data SandboxTotals = SandboxTotals
     , sbtSnapshots :: Int
     , sbtSnapshotBytes :: Integer
     , sbtDiskQuotaMb :: Maybe Int
+    , sbtDiskQuotaUsedBytes :: Maybe Integer
+    -- ^ What counts against the quota, when there is one: what the snapshots add to their images.
+    , sbtDiskMb :: Maybe Int
+    -- ^ What one session may write in its container.
     , sbtKeep :: Int
     , sbtSnapshotMaxAgeSeconds :: Maybe Int
     , sbtIdleSeconds :: Int
@@ -757,6 +761,8 @@ instance Aeson.ToJSON SandboxTotals where
             , "snapshots" .= t.sbtSnapshots
             , "snapshot_bytes" .= t.sbtSnapshotBytes
             , "disk_quota_mb" .= t.sbtDiskQuotaMb
+            , "disk_quota_used_bytes" .= t.sbtDiskQuotaUsedBytes
+            , "disk_mb" .= t.sbtDiskMb
             , "keep" .= t.sbtKeep
             , "snapshot_max_age_seconds" .= t.sbtSnapshotMaxAgeSeconds
             , "idle_seconds" .= t.sbtIdleSeconds
@@ -771,6 +777,8 @@ instance Aeson.FromJSON SandboxTotals where
             <*> o .: "snapshots"
             <*> o .: "snapshot_bytes"
             <*> o .:? "disk_quota_mb"
+            <*> o .:? "disk_quota_used_bytes"
+            <*> o .:? "disk_mb"
             <*> o .: "keep"
             <*> o .:? "snapshot_max_age_seconds"
             <*> o .: "idle_seconds"

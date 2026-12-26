@@ -276,7 +276,8 @@ are the ones first recommended, and each can be changed:
 | `--session-sandbox-keep N` | `snapshot.keep` for agents that do not say | 3 |
 | `--session-sandbox-snapshot-max-age SECONDS` | `snapshot.maxAgeSeconds` for agents that do not say | none: no time limit |
 | `--session-sandbox-max-running N` | instances running at once on this host; a start beyond it is refused (§8) | 8 |
-| `--session-sandbox-disk-quota-mb N` | disk used by all snapshots on this host; a snapshot beyond it fails as in §8 | none: disk use is reported, not limited |
+| `--session-sandbox-disk-quota-mb N` | disk all snapshots on this host add to their images; a snapshot beyond it fails as in §8 | none: disk use is reported, not limited |
+| `--session-sandbox-no-host-mounts`, `--session-sandbox-allow-mount DIR[:rw]`, `--session-sandbox-no-host-network`, `--session-sandbox-disk-mb N` | what a container may have of the host, and write. *Built after the core delivery* | none: nothing refused or limited |
 | `--session-sandbox-host-id ID` | this machine's sandbox host id (§4.1) | the hostname |
 
 The first three are defaults: a value in the agent file wins, as

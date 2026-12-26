@@ -437,12 +437,15 @@ newSessionRunnerWith config host = do
             forever $ do
                 threadDelay 2_000_000
                 guarded runner (void (sandboxIdleTick runner))
+    diskLoop <- case host.hostSandbox of
+        Just mgr | isJust mgr.smConfig.scDiskMb -> pure <$> async (Sandbox.watchDisk mgr (forever (threadDelay maxBound)))
+        _ -> pure []
     -- @todos/buckette-integration.md@ §9 (slice 13): the budget's traces of
     -- this runner's sessions are their budget.* events too.
     unsink <- Budget.registerBudgetSink $ \t -> do
         mRunner <- atomically (tryReadTMVar self)
         for_ mRunner (`budgetEventOf` t)
-    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (background <> sandboxLoop) tasks (stopListening >> unsink)
+    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (background <> sandboxLoop <> diskLoop) tasks (stopListening >> unsink)
     atomically $ putTMVar self runner
     for_ host.hostSandbox $ \mgr ->
         Sandbox.setSandboxEmitter mgr $ \ev -> emit runner ev.sevSession (SandboxChanged ev.sevKind ev.sevFields)
@@ -580,6 +583,7 @@ runnerStats runner = do
         let here = mgr.smHosts.shLocal
             cfg = mgr.smConfig
             mine = [s | s <- rows, s.snapHost == here]
+        quotaUsed <- traverse (const (Sandbox.totalQuotaBytes mgr)) cfg.scDiskQuotaMb
         pure
             SandboxTotals
                 { sbtHost = hostIdText here
@@ -588,6 +592,8 @@ runnerStats runner = do
                 , sbtSnapshots = length mine
                 , sbtSnapshotBytes = sum [fromMaybe 0 s.snapSizeBytes | s <- mine]
                 , sbtDiskQuotaMb = cfg.scDiskQuotaMb
+                , sbtDiskQuotaUsedBytes = quotaUsed
+                , sbtDiskMb = cfg.scDiskMb
                 , sbtKeep = cfg.scKeep
                 , sbtSnapshotMaxAgeSeconds = cfg.scSnapshotMaxAge
                 , sbtIdleSeconds = cfg.scIdleSeconds

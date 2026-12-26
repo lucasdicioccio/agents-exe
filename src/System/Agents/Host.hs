@@ -94,10 +94,11 @@ import System.Agents.Session.Types (IsolationSpec, SessionId)
 import System.Agents.Session.WatchStore (WatchStore, mkSqliteWatchStore)
 import System.Agents.SessionStore (FileSessionStore (..), SessionBackend, backendCatalog, fileSessionBackend, mkCompositeSessionStore, mkSqliteSessionStore)
 import System.Agents.SessionSandbox.Backend (BackendSupport (..), SandboxBackend (..), SandboxHostId (..), singleHost)
-import System.Agents.SessionSandbox.Manager (SandboxConfig (..), SandboxManager (..), capsNotAllowed, defaultSandboxConfig, imageAllowed, newSandboxManager, withProbeInstance)
+import System.Agents.SessionSandbox.Manager (SandboxConfig (..), SandboxManager (..), defaultSandboxConfig, imageAllowed, newSandboxManager, operatorRefusals, withProbeInstance)
+import System.Agents.SessionSandbox.Limits (AllowedMount, HostMounts (..), allowedMountsProblem, resolveMounts)
 import System.Agents.SessionSandbox.Mcp (McpProbe (..), setMcpProbe)
-import System.Agents.SessionSandbox.Podman (defaultPodmanConfig, podmanBackend)
-import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SandboxSpec (..), ToolRuns (..))
+import System.Agents.SessionSandbox.Podman (PodmanConfig (..), defaultPodmanConfig, podmanBackend)
+import System.Agents.SessionSandbox.Spec (SandboxMount (..), HelperSandbox (..), SandboxSpec (..), ToolRuns (..))
 import System.Agents.SessionSandbox.Store (SandboxStore, mkSqliteSandboxStore)
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import System.Agents.Tools.Base (Tool (..), ToolDef (..))
@@ -554,6 +555,7 @@ withHostStores cfg stores tracer action = do
                         [] -> pure $ Right tree.osTreeRoot
                         errs -> releaseAgentNode tree.osTreeRoot >> pure (Left (Text.intercalate "; " errs))
     loadAll cfg.hcAgentFiles $ \(roots, templates) -> withSystemTempDirectory "agents-stored" $ \filesRoot -> do
+        forM_ sandboxManager $ \mgr -> atomically $ writeTVar mgr.smOwnDirs [filesRoot]
         agents <- indexBySlug roots
         templateAgents <- indexTemplates agents templates
         loaded <- newTVarIO Map.empty
@@ -806,15 +808,17 @@ openSandboxBackend setup = do
     hostId <- maybe (SandboxHostId . Text.strip . Text.pack . nodeName <$> getSystemID) (pure . SandboxHostId) setup.sssHostId
     let sbBackend = setup.sssBackend hostId
     support <- sbBackend.sbProbe
-    pure $ case support.bsAvailable of
-        Left why -> Left ("--session-sandbox " <> sbBackend.sbName <> ": " <> why)
-        Right () -> Right sbBackend
+    badMounts <- allowedMountsProblem setup.sssConfig.scHostMounts
+    pure $ case (support.bsAvailable, badMounts) of
+        (Left why, _) -> Left ("--session-sandbox " <> sbBackend.sbName <> ": " <> why)
+        (_, Just why) -> Left why
+        (Right (), Nothing) -> Right sbBackend
 
 -- | Rootless podman, the only backend built (@--session-sandbox podman@).
 podmanSandboxSetup :: Maybe Text -> SandboxConfig -> SessionSandboxSetup
 podmanSandboxSetup hostId cfg =
     SessionSandboxSetup
-        { sssBackend = \h -> podmanBackend (defaultPodmanConfig h cfg.scStoreId)
+        { sssBackend = \h -> podmanBackend (defaultPodmanConfig h cfg.scStoreId){pcDiskMeasured = isJust cfg.scDiskMb}
         , sssHostId = hostId
         , sssConfig = cfg
         }
@@ -833,6 +837,14 @@ data SessionSandboxFlags = SessionSandboxFlags
     -- ^ The largest file the serve UI's file browser reads, in MiB.
     , ssfAllowedCaps :: [Text]
     -- ^ @--session-sandbox-allow-cap@, normalized: what an agent's @capAdd@ may name.
+    , ssfNoHostMounts :: Bool
+    -- ^ @--session-sandbox-no-host-mounts@.
+    , ssfAllowedMounts :: [AllowedMount]
+    -- ^ @--session-sandbox-allow-mount@: when any is given, only these are allowed.
+    , ssfNoHostNetwork :: Bool
+    -- ^ @--session-sandbox-no-host-network@.
+    , ssfDiskMb :: Maybe Int
+    -- ^ @--session-sandbox-disk-mb@.
     }
     deriving (Show, Eq)
 
@@ -851,6 +863,9 @@ sessionSandboxSetup f =
             , scDiskQuotaMb = f.ssfDiskQuotaMb
             , scFileMaxBytes = f.ssfFileMaxMb * 1024 * 1024
             , scAllowedCaps = f.ssfAllowedCaps
+            , scHostMounts = if f.ssfNoHostMounts || not (null f.ssfAllowedMounts) then OnlyHostMounts f.ssfAllowedMounts else AnyHostMounts
+            , scHostNetwork = not f.ssfNoHostNetwork
+            , scDiskMb = f.ssfDiskMb
             }
 
 -- | What a session of an agent tree needs inside its sandbox.
@@ -920,15 +935,22 @@ checkSandboxNeeds mgr toolRuntime root = do
         Just spec -> do
             needs <- nodeSandboxNeeds node
             let slug = Base.slug node.osNodeConfig
+            refusals <- case mgr of
+                Nothing -> pure []
+                Just m -> do
+                    asked <- either id (const []) <$> operatorRefusals m.smConfig [] spec
+                    -- its bash tools' directories are mounted too, read-only
+                    own <- readTVarIO m.smOwnDirs
+                    tools <- resolveMounts m.smConfig.scHostMounts own [SandboxMount d d False | d <- needs.snToolDirs]
+                    pure (asked <> either (map (<> ". It holds bash tools of this agent, and is mounted for them")) (const []) tools)
             pure $ case mgr of
                 Nothing -> ["agent " <> slug <> ": sessionSandbox: this host has no session sandbox backend (start it with --session-sandbox podman)"]
                 Just m ->
                     [ "agent " <> slug <> ": sessionSandbox.image: " <> spec.specImage <> " is not allowed by --session-sandbox-images"
                     | not (imageAllowed m.smConfig spec.specImage)
                     ]
-                        <> [ "agent " <> slug <> ": sessionSandbox.capAdd: " <> Text.intercalate ", " refused <> " is not allowed by --session-sandbox-allow-cap"
-                           | let refused = capsNotAllowed m.smConfig spec
-                           , not (null refused)
+                        <> [ "agent " <> slug <> ": " <> why
+                           | why <- refusals
                            ]
                         <> [ "agent " <> slug <> ": a tool declares runtime.sandbox and runs inside a session sandbox, where --sandbox landlock cannot confine it (use --sandbox bwrap or auto)"
                            | needs.snBwrap

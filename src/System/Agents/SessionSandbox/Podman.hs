@@ -11,6 +11,8 @@ rootless, as the operator's user.
 | 'sbExec' | @podman exec -i --workdir W --env K=V ... N ARGV@, under 'execSupervisor' |
 | 'sbSnapshot' (filesystem) | @podman commit --pause@ to @localhost/agents-exe/...@, with @--squash@ past 'pcSquashAtLayers' |
 | 'sbDropSnapshot' | @podman rmi@ |
+| 'sbDiskUsed' | @du@ on the container's overlay directory (@podman unshare@), else @podman inspect --size@ |
+| 'sbImageLayers' | @podman history@ |
 
 Secrets never go into @podman create@: a commit records the container's
 configuration, its environment included. Values reach a tool through
@@ -40,14 +42,16 @@ module System.Agents.SessionSandbox.Podman (
     labelStore,
     labelHost,
     labelBwrap,
+    parseHistory,
 ) where
 
 import Control.Exception (IOException, try)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import System.Exit (ExitCode (..))
+import System.FilePath (takeDirectory)
 import System.Process (readProcessWithExitCode)
 import Text.Read (readMaybe)
 
@@ -71,17 +75,31 @@ data PodmanConfig = PodmanConfig
     100, is a bound on the cost of a deep chain more than a guard against a
     limit.
     -}
+    , pcDiskMeasured :: Bool
+    {- ^ The operator limits what an instance writes
+    (@--session-sandbox-disk-mb@): then nothing of it may be written where
+    'sbDiskUsed' does not look. An image's @VOLUME@ is a directory of the
+    container rather than an anonymous volume, and the container has no log
+    (its first process says nothing, but a tool could write to that
+    process's output).
+    -}
     }
     deriving (Show, Eq)
 
 defaultPodmanConfig :: SandboxHostId -> Text -> PodmanConfig
-defaultPodmanConfig h store = PodmanConfig "podman" h store 100
+defaultPodmanConfig h store = PodmanConfig "podman" h store 100 False
 
-labelSession, labelStore, labelHost, labelBwrap :: Text
+labelSession, labelStore, labelHost, labelBwrap, labelBaseBytes :: Text
 labelSession = "agents-exe.session"
 labelStore = "agents-exe.store"
 labelHost = "agents-exe.host"
 labelBwrap = "agents-exe.bwrap"
+-- | On a snapshot: the size of the image its session started from, first of all.
+labelBaseBytes = "agents-exe.base-bytes"
+
+-- | What the name of every snapshot starts with.
+snapshotPrefix :: Text
+snapshotPrefix = "localhost/agents-exe/"
 
 {- | The @podman create@ options that let @bwrap@ build its namespaces inside
 a rootless container (§9.1, verified on podman 5.7): capabilities in the
@@ -110,6 +128,7 @@ podmanCreateArgs cfg name spec extraLabels fromSnapshot =
             [ ["--volume", m.mountHost <> ":" <> m.mountAt <> ":" <> (if m.mountRw then "rw" else "ro")]
             | m <- spec.specMounts
             ]
+        , if cfg.pcDiskMeasured then ["--image-volume", "ignore", "--log-driver", "none"] else []
         , if lookup labelBwrap extraLabels == Just "1" then bwrapCreateOptions else []
         , -- the agent's capAdd, already checked against --session-sandbox-allow-cap
           concat [["--cap-add", Text.unpack c] | c <- spec.specCapAdd]
@@ -219,11 +238,13 @@ podmanBackend cfg =
         , sbSnapshot = \ref kind snapName -> case kind of
             SnapshotMemory -> pure (Left (SandboxFailed "snapshot" "memory snapshots are not supported"))
             SnapshotFilesystem -> do
-                let image = "localhost/agents-exe/" <> Text.unpack snapName
-                depth <- layersOf ref
+                let image = Text.unpack (snapshotPrefix <> snapName)
+                origin <- originOf ref
+                let depth = (.orLayers) <$> origin
+                    baseLabel = maybe [] (\n -> ["--change", "LABEL " <> Text.unpack labelBaseBytes <> "=" <> show n]) (origin >>= (.orBaseBytes))
                 -- §6.4: a long chain is flattened into one layer
                 let squash = ["--squash" | maybe False (\n -> n + 1 >= cfg.pcSquashAtLayers) depth]
-                r <- podman "snapshot" (["commit", "--pause", "-q"] <> squash <> ["--change", "LABEL " <> Text.unpack labelHost <> "=" <> Text.unpack (hostIdText cfg.pcHost), "--change", "LABEL " <> Text.unpack labelStore <> "=" <> Text.unpack cfg.pcStoreId, Text.unpack ref.irName, image])
+                r <- podman "snapshot" (["commit", "--pause", "-q"] <> squash <> ["--change", "LABEL " <> Text.unpack labelHost <> "=" <> Text.unpack (hostIdText cfg.pcHost), "--change", "LABEL " <> Text.unpack labelStore <> "=" <> Text.unpack cfg.pcStoreId] <> baseLabel <> [Text.unpack ref.irName, image])
                 case r of
                     Left e -> pure (Left e)
                     Right _ -> do
@@ -241,7 +262,7 @@ podmanBackend cfg =
             r <- podman "list-snapshots" ["images", "--filter", "label=" <> Text.unpack labelHost <> "=" <> Text.unpack (hostIdText cfg.pcHost), "--filter", "label=" <> Text.unpack labelStore <> "=" <> Text.unpack cfg.pcStoreId, "--format", "{{.Repository}}:{{.Tag}}"]
             pure $ case r of
                 Left _ -> []
-                Right out -> [SnapshotRef "podman" cfg.pcHost (Text.strip l) | l <- Text.lines (Text.pack out), "localhost/agents-exe/" `Text.isPrefixOf` Text.strip l]
+                Right out -> [SnapshotRef "podman" cfg.pcHost (Text.strip l) | l <- Text.lines (Text.pack out), snapshotPrefix `Text.isPrefixOf` Text.strip l]
         , sbSnapshotExists = \ref -> do
             -- exit 1 says there is no such image; any other failure says
             -- nothing of the image, which is then not taken for gone
@@ -250,6 +271,8 @@ podmanBackend cfg =
                 Right (ExitFailure 1, _, _) -> False
                 Right _ -> True
                 Left (_ :: IOException) -> True
+        , sbDiskUsed = diskUsed
+        , sbImageLayers = \name -> either (const Nothing) (parseHistory . LBS8.pack) <$> podman "layers" ["history", "--no-trunc", "--format", "json", Text.unpack name]
         , sbExec = \ref req -> supervisedExec cfg.pcExecutable ref.irName req
         }
   where
@@ -261,14 +284,71 @@ podmanBackend cfg =
             Right (ExitSuccess, out, _) -> Right out
             Right (ExitFailure _, out, err) -> Left (SandboxFailed step (Text.strip (Text.pack (if null err then out else err))))
 
-    -- The layers of the image an instance was created from.
-    layersOf :: InstanceRef -> IO (Maybe Int)
-    layersOf ref =
-        podman "layers" ["inspect", "--type", "container", "--format", "{{.Image}}", Text.unpack ref.irName] >>= \case
-            Left _ -> pure Nothing
-            Right imageId ->
-                either (const Nothing) (readMaybe . Text.unpack . Text.strip . Text.pack)
-                    <$> podman "layers" ["image", "inspect", "--format", "{{len .RootFS.Layers}}", Text.unpack (Text.strip (Text.pack imageId))]
+    -- The image an instance was created from.
+    originOf :: InstanceRef -> IO (Maybe Origin)
+    originOf ref =
+        podman "layers" ["inspect", "--type", "container", "--format", "{{.Image}} {{.ImageName}}", Text.unpack ref.irName] >>= \case
+            Right out | (imageId : name) <- words out -> do
+                r <- podman "layers" ["image", "inspect", "--format", "{{len .RootFS.Layers}} {{.Size}} {{index .Labels \"" <> Text.unpack labelBaseBytes <> "\"}}", imageId]
+                pure $ case words <$> r of
+                    Right (l : s : label)
+                        | Just layers <- readMaybe l
+                        , Just size <- readMaybe s ->
+                            Just . Origin layers size $
+                                -- the label is only this backend's on a snapshot
+                                if any ((snapshotPrefix `Text.isPrefixOf`) . Text.pack) name
+                                    then case label of
+                                        [n] -> readMaybe n
+                                        _ -> Nothing
+                                    else Just size
+                    _ -> Nothing
+            _ -> pure Nothing
+
+    diskUsed :: InstanceRef -> SandboxSpec -> IO (Either SandboxError Integer)
+    diskUsed ref spec =
+        originOf ref >>= \case
+            Nothing -> pure (Left (SandboxFailed "disk" ("the image of " <> ref.irName <> " cannot be read")))
+            Just o -> do
+                -- a snapshot taken before snapshots said the size of their first image
+                base <- case o.orBaseBytes of
+                    Just n -> pure n
+                    Nothing -> either (const 0) (fromMaybe 0 . readMaybe . Text.unpack . Text.strip . Text.pack) <$> podman "disk" ["image", "inspect", "--format", "{{.Size}}", Text.unpack spec.specImage]
+                fmap (+ max 0 (o.orBytes - base)) <$> written ref
+
+    -- What an instance has written: its overlay directory as du counts it
+    -- (blocks, so many small files count for what they take and a sparse file
+    -- for what it holds), and podman's own count of the file sizes when du
+    -- cannot say, or says it missed something.
+    written :: InstanceRef -> IO (Either SandboxError Integer)
+    written ref = do
+        dirs <- podman "disk" ["inspect", "--type", "container", "--format", "{{.GraphDriver.Name}}\n{{index .GraphDriver.Data \"UpperDir\"}}\n{{.StaticDir}}\n{{.HostsPath}}", Text.unpack ref.irName]
+        byDu <- case lines <$> dirs of
+            Right ("overlay" : upper@('/' : _) : rest) -> do
+                -- rootless, the files belong to the container's users
+                let own = [d | d@('/' : _) <- take 1 rest] <> [takeDirectory h | h@('/' : _) <- take 1 (drop 1 rest)]
+                    du = ["du", "-s", "-c", "-x", "-B1", upper] <> own
+                rootless <- try (readProcessWithExitCode cfg.pcExecutable ("unshare" : du) "")
+                r <- case rootless of
+                    Right (_, out, _) | Just _ <- duTotal out -> pure rootless
+                    _ -> try (readProcessWithExitCode "du" (drop 1 du) "")
+                pure $ case r of
+                    Left (_ :: IOException) -> Nothing
+                    Right (code, out, _) -> (,) (code == ExitSuccess) <$> duTotal out
+            _ -> pure Nothing
+        case byDu of
+            Just (True, n) -> pure (Right n)
+            _ -> do
+                r <- podman "disk" ["inspect", "--type", "container", "--size", "--format", "{{.SizeRw}}", Text.unpack ref.irName]
+                pure $ case r of
+                    Left e -> Left e
+                    Right out -> case readMaybe (Text.unpack (Text.strip (Text.pack out))) of
+                        Just n -> Right (max n (maybe 0 snd byDu))
+                        Nothing -> Left (SandboxFailed "disk" ("podman does not say what " <> ref.irName <> " has written"))
+
+    duTotal :: String -> Maybe Integer
+    duTotal out = case reverse (lines out) of
+        (l : _) -> readMaybe (takeWhile (/= '\t') l)
+        [] -> Nothing
 
     probe :: IO BackendSupport
     probe = do
@@ -296,3 +376,25 @@ podmanBackend cfg =
             case names of
                 (n : _) -> pure (InstanceRef "podman" cfg.pcHost n, InstanceLabels (lbl labelSession) (lbl labelStore) (lbl labelHost))
                 [] -> fail "no name"
+
+-- | The image an instance was created from: its layers, its size, and the size of the image its session started from.
+data Origin = Origin
+    { orLayers :: Int
+    , orBytes :: Integer
+    , orBaseBytes :: Maybe Integer
+    -- ^ 'Nothing' for a snapshot that does not say.
+    }
+
+{- | The layers of an image from @podman history --format json@, newest first.
+An entry's time (to the nanosecond, for a commit), command and size, with its
+height in the image, tell it from every other.
+-}
+parseHistory :: LBS8.ByteString -> Maybe [ImageLayer]
+parseHistory raw = do
+    entries <- Aeson.decode raw
+    flip AesonTypes.parseMaybe (zip [length entries, length entries - 1 ..] entries) $ mapM $ \(height, v) ->
+        flip (Aeson.withObject "history") v $ \o -> do
+            created <- o Aeson..: "created"
+            by <- o Aeson..:? "CreatedBy"
+            size <- o Aeson..: "size"
+            pure (ImageLayer (Text.unwords [Text.pack (show height), created, Text.pack (show size), fromMaybe "" by]) size)

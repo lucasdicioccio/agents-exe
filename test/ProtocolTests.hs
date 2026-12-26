@@ -108,7 +108,7 @@ tests =
             eventRoundTripAt to (MailDropped to mid 7 (FromSession from (Just "helper")) "cancelled" (Just "alice"))
             eventRoundTripAt from (MailDropped to mid 7 (FromUser Nothing) "purged" Nothing)
         , testCase "eventKind matches every kind string" eventKindTest
-        , testCase "RunnerStats" (roundTrip (RunnerStats 3 1 Nothing)), testCase "RunnerStats with sandboxes" (roundTrip (RunnerStats 3 1 (Just (SandboxTotals "h" 2 8 5 1024 Nothing 3 (Just 60) 300))))
+        , testCase "RunnerStats" (roundTrip (RunnerStats 3 1 Nothing)), testCase "RunnerStats with sandboxes" (roundTrip (RunnerStats 3 1 (Just (SandboxTotals "h" 2 8 5 1024 (Just 9) (Just 12) (Just 7) 3 (Just 60) 300))))
         , testCase "AgentParameter" $ do
             roundTrip (AgentParameter "tenant" (Just "which tenant") True ScopeSession True False True)
             roundTrip (AgentParameter "tenant" Nothing False ScopeProcess False True True)

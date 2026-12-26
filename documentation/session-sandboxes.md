@@ -16,6 +16,7 @@ its decisions and what was measured, in
 - [Snapshots and lineage](#snapshots-and-lineage)
 - [Helpers: share, fork, fresh, none](#helpers-share-fork-fresh-none)
 - [What runs inside, what stays on the host](#what-runs-inside-what-stays-on-the-host)
+- [Operator limits: host directories, host network, disk](#operator-limits-host-directories-host-network-disk)
 - [Reference: the `sessionSandbox` key](#reference-the-sessionsandbox-key)
 - [Reference: operator options](#reference-operator-options)
 - [Reference: API, events and clients](#reference-api-events-and-clients)
@@ -343,7 +344,7 @@ snapshotted`), and the next restore line names them.
 | `image` | the OCI image a new instance starts from | required |
 | `workdir` | where tools run (created if missing) | `/work` |
 | `net` | `host`, `none`, `private` (podman's own network, outgoing only) | `private` |
-| `resources` | `cpus`, `memoryMb` | none |
+| `resources` | `cpus`, `memoryMb`; `diskMb`, enforced only when the operator sets `--session-sandbox-disk-mb`, and at most that | none |
 | `mounts` | host directories (relative to the agent file) as `{"host", "at", "mode"}`, read-only unless `"mode": "rw"`; a `rw` mount is outside every snapshot | none |
 | `start` | `create` (with the session), `first-run`, `first-call` | `first-run` |
 | `idle.afterSeconds` | seconds after a run stops before `idle.then` | the operator's default, 300 |
@@ -394,16 +395,20 @@ spec, so a changed `capAdd` applies to new sessions.
 | `--session-sandbox podman` | enables the backend; without it an agent with `sessionSandbox` fails to load | off |
 | `--session-sandbox-images PATTERN` | glob an image must match (repeatable) | any |
 | `--session-sandbox-allow-cap CAP` | a Linux capability an agent's `capAdd` may name (repeatable); an agent naming one not allowed fails to load, and an instance is never created with one | none |
+| `--session-sandbox-no-host-mounts` | refuses every host directory in a container | any is allowed |
+| `--session-sandbox-allow-mount DIR[:rw]` | refuses every host directory but `DIR` and those below, read-only; with `:rw`, `DIR` itself also read-write (repeatable) | any is allowed |
+| `--session-sandbox-no-host-network` | refuses `net: host` | allowed |
+| `--session-sandbox-disk-mb N` | what one session may write in its container; it is measured, and stopped beyond | no limit |
 | `--session-sandbox-idle-seconds N` | `idle.afterSeconds` for agents that do not say | 300 |
 | `--session-sandbox-keep N` | `snapshot.keep` for agents that do not say | 3 |
 | `--session-sandbox-snapshot-max-age S` | `snapshot.maxAgeSeconds` for agents that do not say | no limit |
 | `--session-sandbox-max-running N` | instances running at once on this host; a start beyond is refused | 8 |
-| `--session-sandbox-disk-quota-mb N` | disk used by all snapshots; a snapshot beyond fails and leaves the instance | reported, not limited |
+| `--session-sandbox-disk-quota-mb N` | disk all snapshots add to the images their sessions started from; a snapshot beyond fails and leaves the instance | reported, not limited |
 | `--session-sandbox-file-max-mb N` | the largest file `GET .../sandbox/file` (the web UI's file browser) reads from a sandbox; a larger one is `413` | 20 |
 | `--session-sandbox-host-id ID` | this machine's sandbox host id, stable across restarts | the hostname |
 
-The first four are defaults that an agent file overrides; the last three
-are limits of the host. `--session-sandbox` and `--isolate-tools` are
+`idle-seconds`, `keep` and `snapshot-max-age` are defaults that an agent file
+overrides; the others are limits of the host, which it cannot raise. `--session-sandbox` and `--isolate-tools` are
 refused together: both claim bash tool calls.
 
 **Failures fail closed.** A run that cannot get its container fails with
@@ -437,6 +442,111 @@ agents-exe session-print ./ubuntu.session.json --with-archives   # the sandbox s
 
 Without `--session-file` nothing can resume the session, so its container
 and snapshots are removed at the end of the run.
+
+## Operator limits: host directories, host network, disk
+
+Whoever writes an agent file decides what its containers ask for: `mounts`
+can name any directory the server's account can read, and `net: host` gives
+the machine's network, services listening on `127.0.0.1` included. When agent
+authors are not trusted with that account, the operator bounds it:
+
+```bash
+agents-exe --agent-file ./agent.json serve --session-sandbox podman \
+  --session-sandbox-allow-mount /srv/datasets \
+  --session-sandbox-allow-mount /srv/exchange:rw \
+  --session-sandbox-no-host-network \
+  --session-sandbox-disk-mb 4000
+```
+
+Without these options nothing is refused and nothing is limited, as before.
+
+An agent that asks for more fails to load, and the message names the key and
+the option: `sessionSandbox.net: the host's network is refused by
+--session-sandbox-no-host-network (use "private" or "none")`. The same check
+runs in the server each time a container is created or started, whatever asked
+for it: a new session, a resumed, restored, recovered or forked one, a
+helper, and the container that lists an MCP server's tools. A session recorded
+before the options were set is refused too (`sandbox_failed`), and one whose
+container still runs is stopped at the server's start. Nothing is dropped
+silently: the session keeps its spec, and starts again if the operator allows
+it.
+
+**Host directories.** `--session-sandbox-no-host-mounts` refuses them all;
+`--session-sandbox-allow-mount DIR` refuses all but `DIR` and what is below.
+
+- `..` and symlinks are resolved first, and the resolved path is what podman
+  gets. A symlink that leaves the allowed directory is refused.
+- `DIR` allows read-only mounts. `DIR:rw` also allows `"mode": "rw"`, for that
+  directory itself and not for those below it: a session writing in `DIR` could
+  replace a directory below by a symlink to anywhere, just as another
+  session's mount of it is checked. List each read-write directory; one below
+  another is refused at start.
+- The directories of an agent's **bash tools** are host directories as well:
+  they are mounted read-only for the tools to run inside, so they need to be
+  allowed too, or their toolbox entry marked `"runs": "host"`. The tool files
+  stored with an agent (`PUT /v1/agents/:slug`) are the exception: the server
+  writes them itself, in a directory of its own, and mounts that read-only.
+- The socket of a container engine (podman, docker, containerd, cri-o, at the
+  usual places or named by `DOCKER_HOST` / `CONTAINER_HOST`) gives the server's
+  account to whoever reaches it. It is refused with every directory above it
+  (`/run`, `/`), even in an allowed directory. A socket elsewhere, in a
+  directory you allow, is yours to keep out, as are the server's own files (its
+  database, its API keys).
+- An image read from a host path (`oci-archive:/…`, `dir:/…`) is refused while
+  mounts are restricted.
+- Allow only directories that the agents' authors cannot change by other
+  means: between the check and podman's use of the path, a process on the host
+  that can rename things there could still swap one.
+
+**Network.** `--session-sandbox-no-host-network` refuses `net: host`.
+`private`, the default, still reaches the internet, the local network and what
+the host serves on its own addresses: it is not a firewall. Use `none`, or the
+host's firewall, for that.
+
+**Disk.** `--session-sandbox-disk-mb N` limits what one session writes in its
+container: the container's own files, plus those its earlier snapshots hold,
+so an idle snapshot and a restore do not start the count again. The server
+measures each running container every 5 seconds. Past the limit it stops the
+container; the sandbox is `failed`, with the reason on the record, in the
+`sandbox.failed` event (`step`: `disk`) and in the answer of each tool call
+after. The files stay. The container starts again if the operator raises the
+limit, or recover it with `discard` to go back to the last snapshot. An agent
+may ask for less with `resources.diskMb`; asking for more fails its load.
+
+This is a measure, **not a hard limit**:
+
+- A fast writer gets past `N` by what it writes in the 5 seconds between two
+  measures, plus the time to measure and stop. Leave room on the disk.
+- It counts blocks, not inodes: many empty files are nearly free. A file that
+  was deleted and is still held open is not seen.
+- `rw` mounts are outside it, and the snapshots have their own limit, the
+  quota below. It is per session, so the total is bounded by the number of
+  sessions kept, not by `--session-sandbox-max-running`.
+- Nothing is measured while the server is down. A normal stop leaves no
+  container running when there is a limit; a crash does, until the next start.
+- With the limit, a container has no `podman logs`, and an image's `VOLUME`
+  is an ordinary directory of the container: neither would be counted
+  otherwise. A container created before the limit was set keeps its own until
+  it is next restored.
+
+podman's hard limit (`podman create --storage-opt size=`) works only where the
+storage driver supports it (overlay on XFS with project quotas), and fails to
+create a container elsewhere, so agents-exe does not pass it. Where it works,
+set `size` under `[storage.options.overlay]` in `storage.conf`; otherwise, put
+podman's storage on a filesystem of its own.
+
+**Snapshot quota.** `--session-sandbox-disk-quota-mb` counts what snapshots
+add to the disk: a layer that several snapshots share counts once, and the
+images sessions started from do not count. Two exceptions count for what they
+take: a snapshot flattened into one layer (past 100) holds its own copy of the
+image, and an image that was removed or replaced since is kept by its snapshots
+alone. The sizes shown per snapshot (`size_bytes`) are still those of the whole
+image.
+
+**What these options do not cover.** They bound the container. A tool marked
+`"runs": "host"`, an MCP server on the host, and the system, SQLite and OpenAPI
+tools run as the server's account, outside it: restrict who may store agents
+(`--admin-owners`).
 
 ## Reference: API, events and clients
 
