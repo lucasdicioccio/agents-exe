@@ -81,6 +81,7 @@ import qualified SqliteRestoreFromTests
 -- Import LuaToolbox HTTP module tests
 import qualified LuaToolboxHttpTests
 import qualified LuaToolboxHttpDenylistTests
+import qualified LuaToolboxArgumentTests
 -- Import OS Core ECS tests
 import qualified OS.CoreTests
 -- Import OS Conversation tests
@@ -206,6 +207,7 @@ tests =
         , SqliteRestoreFromTests.tests
         , LuaToolboxHttpTests.luaToolboxHttpTests
         , LuaToolboxHttpDenylistTests.luaToolboxHttpDenylistTests
+        , LuaToolboxArgumentTests.luaToolboxArgumentTests
         , DeveloperToolboxTests.tests
         , DeveloperToolboxWriteRangeTests.tests
         , DeveloperToolboxSearchTests.tests

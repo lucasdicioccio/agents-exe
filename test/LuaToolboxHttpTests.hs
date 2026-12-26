@@ -186,9 +186,6 @@ httpPostTests =
         "HTTP POST"
         [ testCase "http.post argument order - url first, body second" testHttpPostArgumentOrder
         , testCase "http.post validates host before request" testHttpPostHostValidation
-        -- NOTE: http.post with options is currently broken due to argument parsing bug
-        -- See: luaPost function in src/System/Agents/Tools/LuaToolbox/Modules/Http.hs
-        -- The bug: when 3 arguments are passed, nthTop indices are wrong
         , testCase "http.post with options table" testHttpPostWithOptions
         , testCase "http.post blocks non-whitelisted hosts" testHttpPostBlocksNonWhitelisted
         ]
@@ -250,9 +247,7 @@ testHttpPostHostValidation = withTestToolboxHttp $ \box -> do
                 _ -> pure () -- OK, might get other error formats
 
 -- | Test http.post with options table (third argument)
--- NOTE: This test is disabled because of a known bug in luaPost.
--- The bug is that when nargs >= 3, the argument indices are calculated incorrectly.
--- See the comments in luaPost function.
+-- (what the server gets is checked in LuaToolboxArgumentTests)
 testHttpPostWithOptions :: Assertion
 testHttpPostWithOptions = withTestToolboxHttp $ \box -> do
     let ctx = mkTestContext dummyPortal

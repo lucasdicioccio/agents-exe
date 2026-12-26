@@ -1,0 +1,212 @@
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | What the Lua module functions do with their arguments, checked on their
+effects (the file written, the request received), and what the tool
+description tells the model about them.
+-}
+module LuaToolboxArgumentTests (luaToolboxArgumentTests) where
+
+import Control.Monad (forM_)
+import qualified Data.Aeson as Aeson
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Lazy as LBS
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.UUID as UUID
+import Network.HTTP.Types (status200)
+import qualified Network.Wai as Wai
+import qualified Network.Wai.Handler.Warp as Warp
+import Prod.Tracer (silent)
+import System.Directory (listDirectory)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
+import Test.Tasty
+import Test.Tasty.HUnit
+
+import System.Agents.Base (ConversationId (..), FileSandboxConfig (..), FileSandboxSpec (..), LuaToolboxDescription (..))
+import System.Agents.FileSandbox.Predicate (fromPathList)
+import System.Agents.Session.Types (SessionId (..), TurnId (..))
+import System.Agents.ToolRegistration (ToolRegistration (..), registerLuaTool)
+import System.Agents.ToolSchema (ToolDescription (..))
+import System.Agents.Tools.Context (ToolCall (..), ToolPortal, ToolResult (..), mkMinimalContext)
+import qualified System.Agents.Tools.LuaToolbox as LuaToolbox
+
+luaToolboxArgumentTests :: TestTree
+luaToolboxArgumentTests =
+    testGroup
+        "LuaToolbox module arguments"
+        [ fsTests
+        , textTests
+        , httpTests
+        , toolsTests
+        , valueTests
+        , descriptionTests
+        ]
+
+mkDesc :: [FilePath] -> [Text] -> LuaToolboxDescription
+mkDesc dirs tools =
+    LuaToolboxDescription
+        { luaToolboxName = "test"
+        , luaToolboxDescription = "Test toolbox"
+        , luaToolboxMaxMemoryMB = 64
+        , luaToolboxMaxExecutionTimeSeconds = 10
+        , luaToolboxAllowedTools = tools
+        , luaToolboxAllowedHosts = ["127.0.0.1"]
+        , luaToolboxHttpMode = Nothing
+        , luaToolboxDeniedHosts = Nothing
+        , luaToolboxActivation = Nothing
+        , luaToolboxFileSandbox =
+            if null dirs
+                then Nothing
+                else Just (InlineFileSandbox FileSandboxConfig{fsbPredicate = fromPathList dirs, fsbMaxFileSize = Nothing, fsbName = Nothing})
+        }
+
+mkBox :: LuaToolboxDescription -> IO LuaToolbox.Toolbox
+mkBox desc = LuaToolbox.initializeToolbox silent desc >>= either (assertFailure . ("init: " <>)) pure
+
+runScript :: LuaToolboxDescription -> ToolPortal -> Text -> IO [Aeson.Value]
+runScript desc portal script = do
+    box <- mkBox desc
+    let ctx = mkMinimalContext (SessionId UUID.nil) (ConversationId UUID.nil) (TurnId UUID.nil) portal
+    LuaToolbox.executeScriptWithPortal silent box script ctx portal
+        >>= either (assertFailure . ("script: " <>) . show) (pure . (.resultValues))
+
+-- | Echoes the call it gets.
+echoPortal :: ToolPortal
+echoPortal _ call =
+    pure ToolResult{resultData = Aeson.object ["data" Aeson..= [Aeson.String call.callToolName, call.callArgs]], resultDuration = 0.1, resultTraceId = "t"}
+
+-- | The JSON value a script returns.
+returns :: Text -> Aeson.Value -> TestTree
+returns script expected =
+    testCase (Text.unpack script) $ runScript (mkDesc [] ["echo"]) echoPortal ("return " <> script) >>= (@?= [expected])
+
+json :: LBS.ByteString -> Aeson.Value
+json = maybe (error "test JSON") id . Aeson.decode
+
+fsTests :: TestTree
+fsTests =
+    testGroup
+        "fs"
+        [ testCase "write puts the content in the file of that path" $ inDir $ \dir run -> do
+            run ("return fs.write(" <> path dir "a.txt" <> ", 'hello')") >>= (@?= [Aeson.Bool True])
+            listDirectory dir >>= (@?= ["a.txt"])
+            BS.readFile (dir </> "a.txt") >>= (@?= "hello")
+            run ("return fs.read(" <> path dir "a.txt" <> ")") >>= (@?= [Aeson.String "hello"])
+        , testCase "write ignores extra arguments and keeps bytes that are not UTF-8" $ inDir $ \dir run -> do
+            run ("return fs.write(" <> path dir "a.bin" <> ", string.char(255, 0, 65), 'w')") >>= (@?= [Aeson.Bool True])
+            BS.readFile (dir </> "a.bin") >>= (@?= BS.pack [255, 0, 65])
+        , testCase "patch replaces the searched text" $ inDir $ \dir run -> do
+            BS.writeFile (dir </> "a.txt") "ttl = 300\nmax = 5\n"
+            vals <- run ("local ok, err = fs.patch(" <> path dir "a.txt" <> ", 'ttl = 300', 'ttl = 900') return {ok, err}")
+            vals @?= [json "[true, \"\"]"]
+            BS.readFile (dir </> "a.txt") >>= (@?= "ttl = 900\nmax = 5\n")
+        , testCase "patch refuses an empty search text and a file that is not UTF-8" $ inDir $ \dir run -> do
+            BS.writeFile (dir </> "a.txt") "abc"
+            BS.writeFile (dir </> "a.bin") (BS.pack [255, 97])
+            run ("return (fs.patch(" <> path dir "a.txt" <> ", '', 'x'))") >>= (@?= [Aeson.Bool False])
+            run ("return (fs.patch(" <> path dir "a.bin" <> ", 'a', 'x'))") >>= (@?= [Aeson.Bool False])
+            BS.readFile (dir </> "a.bin") >>= (@?= BS.pack [255, 97])
+        ]
+  where
+    inDir act = withSystemTempDirectory "lua-args" $ \dir -> act dir (runScript (mkDesc [dir] []) echoPortal)
+    path dir name = "'" <> Text.pack (dir </> name) <> "'"
+
+textTests :: TestTree
+textTests =
+    testGroup
+        "text"
+        [ returns "text.split('a,b,c', ',')" (json "[\"a\",\"b\",\"c\"]")
+        , returns "{text.find('a.b', '.')}" (json "[2,2]")
+        , returns "{text.find('a.b', '.', 1, true)}" (json "[2,2]")
+        , returns "{text.gsub('a-b-c', '-', '+')}" (json "[\"a+b+c\",2]")
+        , returns "{text.startswith('abc', 'ab'), text.startswith('abc', 'bc')}" (json "[true,false]")
+        , returns "{text.endswith('abc', 'bc'), text.endswith('abc', 'ab')}" (json "[true,false]")
+        , returns "{text.sub('abcdef', 2, 4), text.sub('abcdef', -2), text.sub('abcdef', 2, -2)}" (json "[\"bcd\",\"ef\",\"bcde\"]")
+        , returns "(text.sub('abc'))" Aeson.Null
+        , returns "select(2, text.split('abc', ''))" (Aeson.String "text.split: the separator must not be empty")
+        , returns "select(2, text.find('abc', ''))" (Aeson.String "text.find: the text to find must not be empty")
+        , returns "select(2, text.gsub('abc', '', 'x'))" (Aeson.String "text.gsub: the text to replace must not be empty")
+        , returns "text.trim(' ' .. string.char(255) .. ' ')" (Aeson.String "\xFFFD")
+        ]
+
+httpTests :: TestTree
+httpTests =
+    testGroup
+        "http"
+        [ request "get" "http.get(URL)" ("GET", Nothing, "")
+        , request "get with headers" "http.get(URL, {headers = {['X-Key'] = 'k'}})" ("GET", Just "k", "")
+        , request "get with a nil second argument" "http.get(URL, nil)" ("GET", Nothing, "")
+        , request "post" "http.post(URL, 'the body')" ("POST", Nothing, "the body")
+        , request "post with headers" "http.post(URL, 'the body', {headers = {['X-Key'] = 'k'}})" ("POST", Just "k", "the body")
+        , request "request" "http.request({method = 'PUT', url = URL, body = 'the body', headers = {['X-Key'] = 'k'}})" ("PUT", Just "k", "the body")
+        , request "request without a method is a GET" "http.request({url = URL})" ("GET", Nothing, "")
+        , testCase "request without a table says how to call it" $
+            runScript (mkDesc [] []) echoPortal "return (select(2, http.request('http://127.0.0.1/')))" >>= \vals -> case vals of
+                [Aeson.String msg] -> assertBool (Text.unpack msg) ("Usage: http.request({" `Text.isPrefixOf` msg)
+                _ -> assertFailure (show vals)
+        ]
+  where
+    -- the request the server gets, and the response the script gets
+    request name call expected = testCase name $ do
+        seen <- newIORef []
+        let app req respond = do
+                body <- Wai.strictRequestBody req
+                atomicModifyIORef' seen (\l -> ((Wai.requestMethod req, lookup "X-Key" (Wai.requestHeaders req), body) : l, ()))
+                respond (Wai.responseLBS status200 [("Content-Type", "text/x-test")] "ok")
+        Warp.testWithApplication (pure app) $ \port -> do
+            let url = "'http://127.0.0.1:" <> Text.pack (show port) <> "/x'"
+                script = "local r, err = " <> Text.replace "URL" url call <> " if not r then return err end return {r.status, r.body, r.headers['content-type']}"
+            runScript (mkDesc [] []) echoPortal script >>= (@?= [json "[200,\"ok\",\"text/x-test\"]"])
+        readIORef seen >>= (@?= [expected])
+
+toolsTests :: TestTree
+toolsTests =
+    testGroup
+        "tools"
+        [ returns "json.decode(tools.call('echo', {a = 1}).result_txt).data" (json "[\"echo\",{\"a\":1}]")
+        , returns "json.decode(tools.call('echo', {a = 1}, 'extra').result_txt).data" (json "[\"echo\",{\"a\":1}]")
+        , returns "tools.call('nope', {}).result_txt" (Aeson.String "Tool 'nope' not in allowed whitelist; tools you can call: echo")
+        ]
+
+valueTests :: TestTree
+valueTests =
+    testGroup
+        "values"
+        [ testCase "a float is written with its shortest digits" $ do
+            vals <- runScript (mkDesc [] []) echoPortal "return {0.1, 6.5, 2, -1.25}"
+            Aeson.encode vals @?= "[[0.1,6.5,2,-1.25]]"
+        , returns "string.char(255)" (Aeson.String "\xFFFD")
+        , returns "json.decode(json.encode({string.char(255)}))" (json "[\"\xEF\xBF\xBD\"]")
+        ]
+
+descriptionTests :: TestTree
+descriptionTests =
+    testGroup
+        "tool description"
+        [ testCase "the documented result is the one a call gives" $ do
+            txt <- describe (mkDesc [] [])
+            has txt "return {status='ok', data=123} -> [{\"status\":\"ok\",\"data\":123}]"
+            runScript (mkDesc [] []) echoPortal "return {status='ok', data=123}" >>= (@?= json' "[{\"status\":\"ok\",\"data\":123}]")
+        , testCase "the example calls an allowed tool" $ do
+            txt <- describe (mkDesc [] ["bash_quote", "sqlite_db_query"])
+            has txt "tools.call('bash_quote', "
+            has txt "Tools you can call: bash_quote, sqlite_db_query"
+        , testCase "the example calls no tool when none is allowed" $ do
+            txt <- describe (mkDesc [] [])
+            assertBool "no tools.call" (not ("tools.call(" `Text.isInfixOf` txt))
+            has txt "tools (disabled"
+        , testCase "each example script runs" $ withSystemTempDirectory "lua-args" $ \dir ->
+            forM_ [mkDesc [] ["echo"], mkDesc [dir] [], mkDesc [] []] $ \desc -> do
+                txt <- describe desc
+                vals <- runScript desc echoPortal (snd (Text.breakOnEnd "EXAMPLE SCRIPT:\n" txt))
+                length vals @?= 1
+        ]
+  where
+    json' = maybe (error "test JSON") id . Aeson.decode
+    describe desc = do
+        box <- mkBox desc
+        either assertFailure (pure . toolDescriptionText . declareTool) (registerLuaTool box)
+    has txt needle = assertBool ("expected " <> show needle <> " in " <> Text.unpack txt) (needle `Text.isInfixOf` txt)

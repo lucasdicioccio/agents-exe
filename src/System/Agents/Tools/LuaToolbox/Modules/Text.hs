@@ -13,6 +13,8 @@ import qualified Data.Text.Encoding as Text
 import qualified HsLua as Lua
 import Prod.Tracer (Tracer (..), runTracer)
 
+import System.Agents.Tools.LuaToolbox.Utils (argText)
+
 stackIdxToInt :: Lua.StackIndex -> Int
 stackIdxToInt (Lua.StackIndex n) = fromIntegral n
 
@@ -97,47 +99,65 @@ registerTextModule tracer lstate = Lua.runWith lstate $ do
 -- | Split a string by a delimiter.
 luaSplit :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
 luaSplit tracer = do
-    str <- getTextArg (Lua.nthTop 2)
-    delim <- getTextArg (Lua.nthTop 1)
-    Lua.pop 2
-    let parts = Text.splitOn delim str
-    Lua.liftIO $ runTracer tracer (TextSplitTrace str delim parts)
-    pushTextList parts
-    pure 1
+    str <- getTextArg (Lua.nthBottom 1)
+    delim <- getTextArg (Lua.nthBottom 2)
+    Lua.settop 0
+    if Text.null delim
+        then do
+            Lua.pushnil
+            Lua.pushstring "text.split: the separator must not be empty"
+            pure 2
+        else do
+            let parts = Text.splitOn delim str
+            Lua.liftIO $ runTracer tracer (TextSplitTrace str delim parts)
+            pushTextList parts
+            pure 1
 
 -- | Find substring position.
 luaFind :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
 luaFind tracer = do
-    str <- getTextArg (Lua.nthTop 2)
-    pattern <- getTextArg (Lua.nthTop 1)
-    Lua.pop 2
-    case Text.breakOn pattern str of
-        (_, "") -> do
-            Lua.liftIO $ runTracer tracer (TextFindTrace str pattern Nothing)
+    str <- getTextArg (Lua.nthBottom 1)
+    pattern <- getTextArg (Lua.nthBottom 2)
+    Lua.settop 0
+    if Text.null pattern
+        then do
             Lua.pushnil
-            pure 1
-        (before, _) -> do
-            let startPos = Text.length before + 1
-            let endPos = startPos + Text.length pattern - 1
-            Lua.liftIO $ runTracer tracer (TextFindTrace str pattern (Just (startPos, endPos)))
-            Lua.pushinteger (fromIntegral startPos)
-            Lua.pushinteger (fromIntegral endPos)
+            Lua.pushstring "text.find: the text to find must not be empty"
             pure 2
+        else do
+            case Text.breakOn pattern str of
+                (_, "") -> do
+                    Lua.liftIO $ runTracer tracer (TextFindTrace str pattern Nothing)
+                    Lua.pushnil
+                    pure 1
+                (before, _) -> do
+                    let startPos = Text.length before + 1
+                    let endPos = startPos + Text.length pattern - 1
+                    Lua.liftIO $ runTracer tracer (TextFindTrace str pattern (Just (startPos, endPos)))
+                    Lua.pushinteger (fromIntegral startPos)
+                    Lua.pushinteger (fromIntegral endPos)
+                    pure 2
 
 -- | Global substitution.
 luaGsub :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
 luaGsub tracer = do
-    str <- getTextArg (Lua.nthTop 3)
-    pattern <- getTextArg (Lua.nthTop 2)
-    replacement <- getTextArg (Lua.nthTop 1)
-    Lua.pop 3
-    let parts = Text.splitOn pattern str
-    let count = length parts - 1
-    let result = Text.intercalate replacement parts
-    Lua.liftIO $ runTracer tracer (TextGsubTrace str pattern replacement result count)
-    Lua.pushstring (Text.encodeUtf8 result)
-    Lua.pushinteger (fromIntegral count)
-    pure 2
+    str <- getTextArg (Lua.nthBottom 1)
+    pattern <- getTextArg (Lua.nthBottom 2)
+    replacement <- getTextArg (Lua.nthBottom 3)
+    Lua.settop 0
+    if Text.null pattern
+        then do
+            Lua.pushnil
+            Lua.pushstring "text.gsub: the text to replace must not be empty"
+            pure 2
+        else do
+            let parts = Text.splitOn pattern str
+            let count = length parts - 1
+            let result = Text.intercalate replacement parts
+            Lua.liftIO $ runTracer tracer (TextGsubTrace str pattern replacement result count)
+            Lua.pushstring (Text.encodeUtf8 result)
+            Lua.pushinteger (fromIntegral count)
+            pure 2
 
 -- | Trim whitespace from both ends.
 luaTrim :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
@@ -152,9 +172,9 @@ luaTrim tracer = do
 -- | Check if string starts with prefix.
 luaStartswith :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
 luaStartswith tracer = do
-    str <- getTextArg (Lua.nthTop 2)
-    prefix <- getTextArg (Lua.nthTop 1)
-    Lua.pop 2
+    str <- getTextArg (Lua.nthBottom 1)
+    prefix <- getTextArg (Lua.nthBottom 2)
+    Lua.settop 0
     let result = prefix `Text.isPrefixOf` str
     Lua.liftIO $ runTracer tracer (TextStartswithTrace str prefix result)
     Lua.pushboolean result
@@ -163,9 +183,9 @@ luaStartswith tracer = do
 -- | Check if string ends with suffix.
 luaEndswith :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
 luaEndswith tracer = do
-    str <- getTextArg (Lua.nthTop 2)
-    suffix <- getTextArg (Lua.nthTop 1)
-    Lua.pop 2
+    str <- getTextArg (Lua.nthBottom 1)
+    suffix <- getTextArg (Lua.nthBottom 2)
+    Lua.settop 0
     let result = suffix `Text.isSuffixOf` str
     Lua.liftIO $ runTracer tracer (TextEndswithTrace str suffix result)
     Lua.pushboolean result
@@ -207,9 +227,9 @@ luaSub tracer = do
     top <- Lua.gettop
     let topInt = getStackInt top
     let nargs = topInt
-    str <- getTextArg (Lua.nthTop (fromIntegral topInt))
-    mStart <- Lua.tointeger (Lua.nthTop (fromIntegral (topInt - 1)))
-    mEnd <- if nargs >= 3 then Lua.tointeger (Lua.nthTop 1) else pure Nothing
+    str <- getTextArg (Lua.nthBottom 1)
+    mStart <- if nargs >= 2 then Lua.tointeger (Lua.nthBottom 2) else pure Nothing
+    mEnd <- if nargs >= 3 then Lua.tointeger (Lua.nthBottom 3) else pure Nothing
     Lua.pop topInt
     case mStart of
         Nothing -> do
@@ -235,9 +255,7 @@ luaSub tracer = do
 
 -- | Helper to get a text argument from the stack.
 getTextArg :: Lua.StackIndex -> Lua.LuaE Lua.Exception Text
-getTextArg idx = do
-    bs <- Lua.tostring' idx
-    pure $ Text.decodeUtf8 bs
+getTextArg = argText
 
 -- | Push a list of Text values as a Lua table.
 pushTextList :: [Text] -> Lua.LuaE Lua.Exception ()

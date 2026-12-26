@@ -2265,9 +2265,10 @@ registerDeveloperTools box =
 
 This generates a comprehensive description that includes:
 * The user-provided short description
-* Calling convention (parameters and return format)
-* Available modules based on configuration
+* What a script gives back
+* The signatures of the available modules, based on configuration
 * Security restrictions
+* An example that calls an allowed tool, when there is one
 -}
 buildLuaToolDescription :: LuaToolboxDescription -> Text
 buildLuaToolDescription config =
@@ -2278,61 +2279,64 @@ buildLuaToolDescription config =
             Just (NamedFileSandbox _) -> False
             Nothing -> False
         deniedHosts = luaToolboxEffectiveDeniedHosts config
+        httpApi = "http: get(url, {headers = {...}}), post(url, body, {headers = {...}}), request({method = 'GET', url = ..., headers = {...}, body = ...}) -> {status, headers, body}, header names in lowercase " :: Text
         httpModuleLine = case luaToolboxEffectiveHttpMode config of
             LuaHttpDenylist
-                | null deniedHosts -> "http (get, post, request - any host)"
-                | otherwise -> "http (get, post, request - any host except: " <> Text.intercalate ", " deniedHosts <> ")"
+                | null deniedHosts -> httpApi <> "(any host)"
+                | otherwise -> httpApi <> "(any host except: " <> Text.intercalate ", " deniedHosts <> ")"
             LuaHttpAllowlist
                 | null config.luaToolboxAllowedHosts -> "http (disabled - no allowed hosts configured)"
-                | null deniedHosts -> "http (get, post, request - host restricted to: " <> Text.intercalate ", " config.luaToolboxAllowedHosts <> ")"
-                | otherwise -> "http (get, post, request - host restricted to: " <> Text.intercalate ", " config.luaToolboxAllowedHosts <> "; never: " <> Text.intercalate ", " deniedHosts <> ")"
+                | null deniedHosts -> httpApi <> "(host restricted to: " <> Text.intercalate ", " config.luaToolboxAllowedHosts <> ")"
+                | otherwise -> httpApi <> "(host restricted to: " <> Text.intercalate ", " config.luaToolboxAllowedHosts <> "; never: " <> Text.intercalate ", " deniedHosts <> ")"
         hasToolAccess = not (null config.luaToolboxAllowedTools)
 
         -- Build module list dynamically
         coreModules :: [Text]
         coreModules =
-            [ "json (encode/decode)"
-            , "text (split, find, trim, etc.)"
-            , "time (now, sleep, format)"
+            [ "json: encode(value) -> string; decode(string) -> value"
+            , "text: split(s, sep) -> array; find(s, sub) -> first, last; gsub(s, old, new) -> string, count; startswith(s, x); endswith(s, x); sub(s, i, j); len, lower, upper, trim(s). Plain text, not patterns: use Lua's string library for patterns"
+            , "time: now() -> seconds since 1970; format(seconds, '%Y-%m-%d'); diff(a, b); sleep(seconds)"
             ]
 
         optionalModules :: [Text]
         optionalModules =
             [ if hasFileAccess
-                then "fs (read, write, list, etc. - path restricted)"
+                then "fs: read(path) -> string; write(path, content) -> true (replaces the file); patch(path, old, new) -> ok, error, diff (replaces every occurrence of the exact text old, use it for a small change); list(dir) -> array of names; exists(path), isdir(path), isfile(path), mkdir(path). Paths outside the file sandbox are refused"
                 else "fs (disabled - no file sandbox configured)"
             , httpModuleLine
             , if hasToolAccess
-                then "tools (call other tools - whitelist: " <> Text.intercalate ", " config.luaToolboxAllowedTools <> ")"
+                then "tools: call(name, arguments) -> {status, result_txt}; status is 'ok', 'error', 'not-found' or 'not-allowed'. When it is 'ok', json.decode(result_txt).data is the tool's output: a string for script tools, {columns, rows} for SQLite. Tools you can call: " <> Text.intercalate ", " config.luaToolboxAllowedTools
                 else "tools (disabled - no allowed tools configured)"
             ]
 
         allModules = coreModules ++ optionalModules
-        moduleList = Text.intercalate "\n- " ("" : allModules)
+        moduleList = " " <> Text.intercalate "\n- " allModules
 
-        -- Tool name for examples
-        toolPrefix = "lua_" <> config.luaToolboxName <> "_"
+        exampleScript = case config.luaToolboxAllowedTools of
+            (toolName : _) ->
+                "local result = tools.call('"
+                    <> toolName
+                    <> "', {--[[ the arguments of that tool ]]})\n"
+                    <> "if result.status ~= 'ok' then return {error = result.result_txt} end\n"
+                    <> "return json.decode(result.result_txt).data"
+            []
+                | hasFileAccess ->
+                    "local content, err = fs.read('notes.txt')\n"
+                        <> "if not content then return {error = err} end\n"
+                        <> "return {lines = #text.split(content, '\\n')}"
+                | otherwise -> "return {parts = text.split('a,b', ',')}"
      in
         config.luaToolboxDescription
-            <> "\n\nCALLING CONVENTION:\n"
-            <> "Parameters:\n"
-            <> "- script (string, required): Lua source code to execute\n"
-            <> "- timeout (integer, optional): Override timeout in seconds\n\n"
-            <> "Return format: JSON object with 'values' array and 'executionTime'\n"
-            <> "Example: return {status='ok', data=123} -> {\"values\": [{\"status\":\"ok\",\"data\":123}], \"executionTime\": 0.001}\n\n"
-            <> "AVAILABLE MODULES (use via require('modulename')):\n-"
+            <> "\n\nRuns the Lua source code in 'script', from a clean state each time, for at most "
+            <> Text.pack (show config.luaToolboxMaxExecutionTimeSeconds)
+            <> " seconds.\n\n"
+            <> "RESULT: a JSON array of what the script returns, so return one value: a table for several results. "
+            <> "Example: return {status='ok', data=123} -> [{\"status\":\"ok\",\"data\":123}]. "
+            <> "What the script prints is not shown to you.\n\n"
+            <> "MODULES (globals, no require needed). A function that fails returns nil or false, then the error message:\n-"
             <> moduleList
             <> "\n\nEXAMPLE SCRIPT:\n"
-            <> "local json = require('json')\n"
-            <> "local tools = require('tools')\n"
-            <> "local result = tools.call('"
-            <> toolPrefix
-            <> "bash_read_file', {filepath='/path/to/file'})\n"
-            <> "if result.status == 'ok' then\n"
-            <> "  return json.decode(result.result_txt)\n"
-            <> "else\n"
-            <> "  return {error = result.result_txt}\n"
-            <> "end"
+            <> exampleScript
 
 {- | Register a Lua toolbox with the LLM system.
 
@@ -2364,7 +2368,7 @@ registerLuaTool box =
             , ParamProperty
                 { propertyKey = "timeout"
                 , propertyType = NumberParamType
-                , propertyDescription = "Optional timeout override in seconds (default: toolbox configured timeout)"
+                , propertyDescription = "Has no effect for now: the toolbox's own time limit applies"
                 , propertyRequired = False
                 }
             ]
