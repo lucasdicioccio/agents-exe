@@ -33,7 +33,7 @@ the creator runs itself), and can run each session in a container of its
 own.
 
 ```sh
-agents-exe init                                              # write an agent.json and its tools directory
+agents-exe init --agent-file agent.json                      # write an agent.json and its tools directory
 agents-exe run --agent-file agent.json --prompt "Hello!"     # one shot
 agents-exe tui --agent-file agent.json                       # interactive terminal UI
 agents-exe serve --agent-file agent.json                     # sessions over HTTP, durable, with a chat page

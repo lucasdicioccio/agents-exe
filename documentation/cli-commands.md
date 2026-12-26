@@ -1052,10 +1052,14 @@ Initialize a new agent configuration.
 agents-exe init [--agent-file FILE]
 ```
 
+Without `--agent-file`, `init` takes the first agent of the configuration (the
+example agents in `~/.config/agents-exe/default`, on a new installation), and an
+agent file that exists is left as it is: name the file to write a new one.
+
 **Creates:**
-- `agent.json` - Agent configuration
-- `tools/` - Tool directory
-- `secret-keys` - API keys file (if doesn't exist)
+- the agent file - Agent configuration
+- `tools/` next to it - Tool directory
+- the API keys file (if it doesn't exist)
 
 **Example:**
 ```bash

@@ -114,6 +114,10 @@ for src in test/tui-snapshots/png/*.png; do
 done
 
 # README's command reference, as one page
+# Every command `agents-exe --help` lists, for the links to their exact help texts.
+HELP_COMMANDS="check init config new paths run tui serve spectate mcp-server session session-print session-edit \
+  session-index session-search budget describe describe-tool tool-call check-tool-call list-tool-calls \
+  replay-tool-call echo-prompt spec cowsay"
 $MIRROR --kind readme-section --source README.md --title "Command reference" \
   --topic reference --keywords "cli, commands, options, check, init, tui, run, serve, mcp-server" \
   --summary "The global options and every agents-exe command, as the README lists them." \
@@ -123,7 +127,7 @@ $MIRROR --kind readme-section --source README.md --title "Command reference" \
   --intro "# Command reference
 
 The exact help text of each command, as printed by the binary this site was
-produced with: [agents-exe --help](/gen/out/commands.cmark__help-agents-exe.txt), $(for c in check config init run tui serve mcp-server session describe new; do printf '[%s](/gen/out/commands.cmark__help-%s.txt), ' "$c" "$c"; done | sed 's/, $//')." > "$OUT/commands.cmark"
+produced with: [agents-exe --help](/gen/out/commands.cmark__help-agents-exe.txt), $(for c in $HELP_COMMANDS; do printf '[%s](/gen/out/commands.cmark__help-%s.txt), ' "$c" "$c"; done | sed 's/, $//')." > "$OUT/commands.cmark"
 
 # The command reference's help texts are produced by the binary itself at
 # `kitchen-sink produce` time (generator sections, published under
@@ -131,7 +135,7 @@ produced with: [agents-exe --help](/gen/out/commands.cmark__help-agents-exe.txt)
 # Needs agents-exe on the PATH. The first line the binary prints ("hi") is dropped.
 {
   printf '\n=generator:cmd.json\n{"cmd":"sh"\n,"args":["-c","agents-exe --help 2>&1 | sed 1d"]\n,"target":"help-agents-exe.txt"\n}\n'
-  for c in check config init run tui serve mcp-server session describe new; do
+  for c in $HELP_COMMANDS; do
     printf '\n=generator:cmd.json\n{"cmd":"sh"\n,"args":["-c","agents-exe %s --help 2>&1"]\n,"target":"help-%s.txt"\n}\n' "$c" "$c"
   done
 } >> "$OUT/commands.cmark"

@@ -63,7 +63,9 @@ sections are part of a longer guide, which explains the why.
 - [Follow a session live](/docs-agents-server.html#following-a-session-live)
 - [Attach the TUI to a server](/docs-agents-server.html#attaching-the-tui)
 - [Turn on authentication](/docs-agents-server.html#authentication), and [give a browser access to one session only](/docs-agents-server.html#session-tokens-and-sealed-sessions)
-- [Give each owner their own LLM keys](/docs-agents-server.html#api-keys-per-owner)
+- [Give each owner their own LLM keys](/docs-agents-server.html#api-keys-per-owner), or [let each person type theirs](/docs-agents-server.html#a-key-each-person-types)
+- [Use an endpoint that needs no key](/docs-agents-server.html#unauthenticated-llm-endpoints)
+- [Listen on a Unix socket only](/docs-agents-server.html#on-a-unix-socket-only)
 - [Store agents over the API](/docs-agents-server.html#storing-agents)
 - [Run it as a systemd service](/docs-agents-server.html#running-as-a-service)
 
@@ -73,6 +75,7 @@ sections are part of a longer guide, which explains the why.
 - [Run it under the server, the TUI or `agents-exe run`](/docs-session-sandboxes.html#running-it)
 - [Choose how a helper uses its caller's sandbox](/docs-session-sandboxes.html#helpers-share-fork-fresh-none)
 - [Recover a stuck sandbox](/docs-session-sandboxes.html#recovering-a-stuck-sandbox)
+- [Limit the host directories, network and disk a container gets](/docs-session-sandboxes.html#operator-limits-host-directories-host-network-disk)
 
 ## Long-running and durable work
 
