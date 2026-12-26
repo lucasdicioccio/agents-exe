@@ -196,7 +196,8 @@ paramsDoc =
     says
         "Parameter values, by name (see the agent's `params` in GET /v1/agents). \
         \A null value clears a session-scope value. Session-scope values are kept \
-        \with the session; secret ones only in memory. A session token cannot set them."
+        \with the session; secret ones only in memory. A session token cannot set them. \
+        \The agent's `llm_key`, if it has one, is given here, under the name it says."
 
 {- | A tool declared by schema only, as a session's @tools@ entry: the shape
 of a @DeclaredToolbox@ tool (and of an MCP @tools/list@ entry). Orphan
@@ -674,6 +675,8 @@ data AgentBody = AgentBody
     -- ^ The stored configuration, for @database@ agents.
     , abTemplateParameters :: Maybe [RawJson]
     -- ^ What a new session supplies, for an agent file that is a @.tramaj@ template.
+    , abLlmKey :: Maybe RawJson
+    -- ^ The LLM key a person has to type, when the agent asks for one.
     }
     deriving (Show, Eq, Generic)
 
@@ -696,6 +699,7 @@ instance ToSchema AgentBody where
             , ("source", oneOfValues "Where the definition comes from." ["file", "database"])
             , ("config", says "The stored configuration, for database agents only.")
             , ("template_parameters", says "Only for an agent file that is a .tramaj template reading parameters the operator did not supply: what POST /v1/sessions must give in template_params, each {name, required, description, default, proposed, closed}. default is a value to pre-fill a form with; proposed is a list of values to choose from, from the template's one-of / proposed annotations; closed is true when only those values are accepted (one-of). Such an agent lists no tools or helpers: it is loaded per session.")
+            , ("llm_key", says "Only for an agent that calls its model with a key the person types (apiKeyParam): {param, endpoint}. Send the key in `params` under the name `param` when creating a session; it is used with `endpoint` only.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
@@ -829,6 +833,7 @@ instance ToSchema SessionBody where
                         OpenApi._schemaProperties metaSchema
                             <> [ ("session", OpenApi.Inline (opaqueObject "The conversation: a turn tree. See documentation/sessions.md."))
                                , ("pending", pendingRef)
+                               , ("llm_key", OpenApi.Inline (opaqueObject "Only when the session's agent calls its model with a key the person types (apiKeyParam): {param, endpoint, set}. `set` is false when the server does not have the key (after a restart, an idle time, a fork, or when the endpoint refused it): send it again in `params` under the name `param`. The key itself is never answered."))
                                ]
                     }
 

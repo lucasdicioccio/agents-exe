@@ -55,6 +55,7 @@ import AgentsServer.Log (failureCategory, failureReason, failureReasonLimit, hos
 import AgentsServer.Server (ServerOptions (..), agentsServerOptions, runServer)
 import MarkdownTests (markdownTests)
 import TemplateFormTests (templateFormTests)
+import TypedKeyServerTests (typedKeyServerTests)
 import Control.Exception (IOException, SomeException, finally, try)
 import qualified Options.Applicative as Options
 import qualified System.Agents.Tools.ScriptRuntime as ScriptRuntime
@@ -162,6 +163,7 @@ tests =
         , testCase "failure reasons: credentials blanked, long ones cut, causes classified" failureReasonUnitTest
         , markdownTests
         , templateFormTests
+        , typedKeyServerTests
         ]
 
 -------------------------------------------------------------------------------
@@ -2200,7 +2202,11 @@ uiPageTest = do
             , "img.src = blobUrl("
             , "pre.textContent = await text()"
             , "JSON.stringify({compact: true})"
-            , "JSON.stringify({agent, prompt: text, params: paramValues(['session', 'message'])})"
+            , "JSON.stringify({agent, prompt: text, params: Object.assign(paramValues(['session', 'message']), key)})"
+            , -- the LLM key a person types: a password box, sent once in params
+              "id='llmkey-value' type='password'"
+            , "autocomplete='new-password'"
+            , "'/params', {method: 'PUT'"
             , -- live: the session's feed redraws on a new frame, and says why
               -- a continue was not done; the list follows the server-wide feed
               "es.addEventListener('session.continued'"

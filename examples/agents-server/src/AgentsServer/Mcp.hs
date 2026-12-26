@@ -63,7 +63,8 @@ data McpContext = McpContext
 -}
 handleMcp :: McpContext -> LByteString.ByteString -> IO (Status, Maybe Aeson.Value)
 handleMcp ctx raw = case Aeson.eitherDecode raw of
-    Left err -> pure (status400, Just (rpcError Aeson.Null (-32700) ("parse error: " <> Text.pack err)))
+    -- Not the parser's message: it quotes the body, which may hold a secret.
+    Left _ -> pure (status400, Just (rpcError Aeson.Null (-32700) "parse error: the body is not valid JSON"))
     Right (Aeson.Array batch)
         | Vector.null batch -> pure (status400, Just (rpcError Aeson.Null (-32600) "empty batch"))
         | otherwise -> do

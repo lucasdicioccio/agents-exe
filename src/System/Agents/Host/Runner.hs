@@ -64,6 +64,7 @@ module System.Agents.Host.Runner (
     decideBudget,
     settleBudget,
     setSessionParams,
+    sessionLlmKey,
     resume,
     completeCall,
     cancelRun,
@@ -109,6 +110,7 @@ module System.Agents.Host.Runner (
     AgentDescriptor (..),
     ToolDescriptor (..),
     AgentParameter (..),
+    LlmKeyRequest (..),
 
     -- * Events
     Event (..),
@@ -179,6 +181,7 @@ import System.Agents.Protocol (
     Event (..),
     EventBody (..),
     EventSeq (..),
+    LlmKeyRequest (..),
     NewMessage (..),
     RunMode (..),
     RunnerError (..),
@@ -230,6 +233,8 @@ import System.Agents.SessionSandbox.Backend (SandboxError (..), SandboxHosts (..
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SandboxMount (..), SandboxSpec (..), StartPolicy (..))
 import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), sandboxStateText)
 import qualified System.Agents.SessionSandbox.Files as SandboxFiles
+import qualified System.Agents.LLMs.OpenAI as OpenAI
+import System.Agents.TypedKey (KeySlot (..), TypedKeySource (..), agentKeySlot, parseTypedKey)
 import System.Agents.Tools.Params.Types (
     ParamName,
     ParamScope (..),
@@ -357,6 +362,13 @@ data LiveSession = LiveSession
     , lsCompactFloor :: TVar Int
     {- ^ After a compaction that failed: the size the session must reach
     before the runner tries again (§6).
+    -}
+    , lsLlmKeys :: TVar (Map KeySlot OpenAI.ApiKey)
+    {- ^ The LLM keys typed for this session (an agent's @apiKeyParam@,
+    "System.Agents.TypedKey"), apart from 'lsParams' on purpose: parameters
+    reach tools, helpers and the store, and a key may reach none of them.
+    Only 'findLlmKey' reads this. Gone with this 'LiveSession': after a
+    restart or an eviction the person types the key again.
     -}
     }
 
@@ -612,6 +624,7 @@ getLive runner sid = do
             <*> newTVarIO Nothing
             <*> newTVarIO Map.empty
             <*> newTVarIO 0
+            <*> newTVarIO Map.empty
 
 lookupLive :: SessionRunner -> SessionId -> IO (Maybe LiveSession)
 lookupLive runner sid = Map.lookup sid <$> readTVarIO runner.srLive
@@ -655,6 +668,7 @@ dropLive runner live = do
     forM_ (mAgent >>= (.ctxAsyncEngine)) shutdownAsyncEngine
     atomically $ do
         writeTVar live.lsEvicted True
+        writeTVar live.lsLlmKeys Map.empty
         modifyTVar' runner.srLive (Map.delete live.lsSessionId)
 
 -- | Evict sessions idle for longer than the host's TTL.
@@ -1006,6 +1020,7 @@ newAgent runner live owner sessionTools relation node = do
                 deps0
                     { adLiveParams = readTVarIO live.lsParams
                     , adBudgetOwner = owner
+                    , adTypedKey = sessionKeySource runner live <$> agentKeySlot node.osNodeConfig
                     , adSessionTools =
                         map (registerDeclaredTool sessionToolboxName) sessionTools
                             -- @todos/helper-call-modes.md@ §4.3: a detached
@@ -1700,11 +1715,102 @@ prepareParams runner live node supplied = do
         forbidden = Set.fromList [d.paramName | d <- decls, d.paramScope == ScopeProcess] <> pinned
     case resolveSuppliedParams forbidden decls supplied of
         Left err -> pure (Left err)
-        Right (sessionPs, messagePs, removals) -> do
-            sessionSnapshot <- atomically $ do
-                modifyTVar' live.lsParams (\m -> Map.union sessionPs (foldr Map.delete m removals))
-                readTVar live.lsParams
-            pure $ Right (Map.union messagePs sessionSnapshot)
+        Right (suppliedPs, messagePs, removals) -> case takeKey suppliedPs of
+            Left err -> pure (Left err)
+            Right (sessionPs, setKey) -> do
+                sessionSnapshot <- atomically $ do
+                    modifyTVar' live.lsParams (\m -> Map.union sessionPs (foldr Map.delete m removals))
+                    modifyTVar' live.lsLlmKeys (setKey . Map.filterWithKey (\s _ -> s.ksParam `notElem` removals))
+                    readTVar live.lsParams
+                pure $ Right (Map.union messagePs sessionSnapshot)
+  where
+    -- The agent's LLM key goes to 'lsLlmKeys' and never among the
+    -- parameters: the overlay this answers is what tools can read.
+    takeKey :: Params -> Either RunnerError (Params, Map KeySlot OpenAI.ApiKey -> Map KeySlot OpenAI.ApiKey)
+    takeKey sessionPs = case agentKeySlot node.osNodeConfig of
+        Just slot | Just pv <- Map.lookup slot.ksParam sessionPs -> case parseTypedKey pv.pvValue of
+            Nothing -> Left $ InvalidParams [slot.ksParam]
+            Just key -> Right (Map.delete slot.ksParam sessionPs, Map.insert slot key)
+        _ -> Right (sessionPs, id)
+
+{- | The LLM key a session's agent calls its model with, and the session it
+was typed for: the session itself, else, for a helper call, the sessions
+above it. Only the exact parameter and endpoint match ('KeySlot'), so a
+helper that talks to another server does not get it. A session a client
+created under a parent, and a fork, are sessions of their own: they ask.
+-}
+findLlmKey :: SessionRunner -> SessionMeta -> KeySlot -> IO (Maybe (LiveSession, OpenAI.ApiKey))
+findLlmKey runner meta0 slot = go [] meta0
+  where
+    go seen meta
+        | meta.smSessionId `elem` seen = pure Nothing
+        | otherwise = do
+            mLive <- lookupLive runner meta.smSessionId
+            mine <- maybe (pure Nothing) (\live -> fmap ((,) live) . Map.lookup slot <$> readTVarIO live.lsLlmKeys) mLive
+            case (mine, callerOf meta) of
+                (Just found, _) -> pure (Just found)
+                (Nothing, Just parent) -> runner.srHost.hostBackend.sbLoadMeta parent >>= maybe (pure Nothing) (go (meta.smSessionId : seen) . snd)
+                (Nothing, Nothing) -> pure Nothing
+    -- 'ReportNone' is what marks a child a client created ('createSessionWithTemplate').
+    callerOf :: SessionMeta -> Maybe SessionId
+    callerOf meta = case meta.smRelation of
+        Just RelationCall -> meta.smParent
+        Just RelationDetached | Just call <- meta.smHelperCall, call.hciReport /= ReportNone -> meta.smParent
+        _ -> Nothing
+
+-- | How a session's agent gets its key at each call to the model ('adTypedKey').
+sessionKeySource :: SessionRunner -> LiveSession -> KeySlot -> TypedKeySource
+sessionKeySource runner live slot =
+    TypedKeySource
+        { tksLookup =
+            find >>= traverse (\(holder, key) -> do
+                -- A helper at work keeps the session holding its key in memory.
+                now <- getCurrentTime
+                atomically $ writeTVar holder.lsLastTouched now
+                pure key)
+        , tksRefused = \key ->
+            find >>= mapM_ (\(holder, _) ->
+                atomically $ modifyTVar' holder.lsLlmKeys (Map.filter ((/= OpenAI.revealApiKey key) . OpenAI.revealApiKey)))
+        }
+  where
+    find = do
+        cached <- readTVarIO live.lsLatest
+        mMeta <- maybe (runner.srHost.hostBackend.sbLoadMeta live.lsSessionId) (pure . Just) cached
+        maybe (pure Nothing) (\(_, meta) -> findLlmKey runner meta slot) mMeta
+
+-- | The parameter to type an LLM key for, when the session's agent asks for one and has none.
+missingLlmKey :: SessionRunner -> SessionMeta -> OSAgentNode -> IO [ParamName]
+missingLlmKey runner meta node = case agentKeySlot node.osNodeConfig of
+    Nothing -> pure []
+    Just slot -> maybe [slot.ksParam] (const []) <$> findLlmKey runner meta slot
+
+{- | What a session's agent asks for ('LlmKeyRequest') and whether the
+session has it now. 'Nothing' for an agent that asks for none, an unknown
+session, and an archive, which never runs. Never the key.
+-}
+sessionLlmKey :: SessionRunner -> SessionMeta -> IO (Maybe (LlmKeyRequest, Bool))
+sessionLlmKey runner meta
+    | meta.smRelation == Just RelationArchive = pure Nothing
+    | otherwise =
+        agentNodeFor runner meta >>= \case
+            Right node | Just slot <- agentKeySlot node.osNodeConfig -> do
+                found <- findLlmKey runner meta slot
+                pure $ Just (LlmKeyRequest slot.ksParam slot.ksEndpoint, isJust found)
+            _ -> pure Nothing
+
+-- | A session that was not created keeps no key.
+forgetKeysOnFailure :: LiveSession -> IO (Either e a) -> IO (Either e a)
+forgetKeysOnFailure live action = do
+    result <- action `onException` forget
+    case result of
+        Left _ -> result <$ forget
+        Right _ -> pure result
+  where
+    forget = atomically $ writeTVar live.lsLlmKeys Map.empty
+
+-- | 'missingRequiredParams', and the LLM key ('missingLlmKey').
+missingRequired :: SessionRunner -> SessionMeta -> OSAgentNode -> RunnerAgent -> Params -> IO [ParamName]
+missingRequired runner meta node agent overlay = (<> missingRequiredParams node agent overlay) <$> missingLlmKey runner meta node
 
 -- | Required parameters still unbound once 'prepareParams' overlay is merged in.
 missingRequiredParams :: OSAgentNode -> RunnerAgent -> Params -> [ParamName]
@@ -1713,7 +1819,13 @@ missingRequiredParams node agent overlay = unboundRequiredParams node (Map.union
 -- | Required parameters of an agent with no value among the given ones.
 unboundRequiredParams :: OSAgentNode -> Params -> [ParamName]
 unboundRequiredParams node bound =
-    [d.paramName | d <- nodeParameterDecls node, d.paramRequired, not (Map.member d.paramName bound)]
+    [ d.paramName
+    | d <- nodeParameterDecls node
+    , d.paramRequired
+    , not (Map.member d.paramName bound)
+    , -- The LLM key is no parameter value: see 'missingLlmKey'.
+    Just d.paramName /= Base.apiKeyParam node.osNodeConfig
+    ]
 
 {- | Required parameters of a session's agent with no value left after a
 restart: neither a process value or default ('osNodeParams'), nor a
@@ -1728,7 +1840,8 @@ lostRequiredParams runner live meta =
         Right node -> do
             resolved <- readTVarIO node.osNodeParams
             overlay <- readTVarIO live.lsParams
-            pure $ unboundRequiredParams node (Map.union overlay resolved)
+            noKey <- missingLlmKey runner meta node
+            pure $ noKey <> unboundRequiredParams node (Map.union overlay resolved)
 
 -------------------------------------------------------------------------------
 -- Runs
@@ -2011,8 +2124,10 @@ serverContinueAs runner live call =
                 Left err -> pure (Left err)
                 Right (slug, node, same) -> do
                     clashes <- if same then pure [] else sessionToolClashes node meta.smTools
+                    noKey <- if same then pure [] else missingLlmKey runner meta node
                     case clashes of
                         (_ : _) -> pure $ Left (toolClashText slug clashes)
+                        [] | (p : _) <- noKey -> pure $ Left $ "agent '" <> slug <> "' needs an LLM key ('" <> p <> "') that only the person can type for this session"
                         [] -> do
                             rid <- newRequestId
                             let req =
@@ -2127,6 +2242,8 @@ continueLocked runner live agent sess meta req strict prompt = do
         -- §5.3: the session keeps the values the called agent declares.
         atomically $
             modifyTVar' live.lsParams (carryOverParams [d.paramName | d <- nodeParameterDecls declared] Map.empty)
+                -- A key typed for another agent or endpoint is of no use any more.
+                >> modifyTVar' live.lsLlmKeys (Map.filterWithKey (\slot _ -> Just slot == agentKeySlot declared.osNodeConfig))
         built <- newAgent runner live owner meta.smTools meta.smRelation node
         forM_ agent.ctxAsyncEngine shutdownAsyncEngine
         let narrowed = isNarrowed narrowing
@@ -2184,7 +2301,7 @@ continueSession runner sid params =
                             (if same then pure [] else sessionToolClashes node meta.smTools) >>= \case
                                 clashes@(_ : _) -> pure $ Left $ ToolNameClash clashes
                                 [] ->
-                                    prepareParams runner live node params.cnParams >>= \case
+                                    withPreparedKey (prepareParams runner live node params.cnParams) meta node >>= \case
                                         Left err -> pure (Left err)
                                         Right overlay -> do
                                             rid <- newRequestId
@@ -2209,6 +2326,14 @@ continueSession runner sid params =
                                                         Right ()
                                                             | idle -> startRun runner live UntilBlocked Map.empty sess meta
                                                             | otherwise -> pure (Right meta)
+  where
+    withPreparedKey prepare meta node =
+        prepare >>= \case
+            Left err -> pure (Left err)
+            Right overlay ->
+                missingLlmKey runner meta node >>= \case
+                    [] -> pure (Right overlay)
+                    missing -> pure (Left (MissingRequiredParams missing))
 
 -- | Whether an agent's JSON config enables a given boolean option, looked
 -- up by the session's recorded agent slug.
@@ -2287,8 +2412,9 @@ wakeOnMail runner sid = guarded runner $ withLive runner sid $ \live -> do
             Right node ->
                 prepareParams runner live node Map.empty >>= \case
                     Left _ -> pure ()
-                    Right overlay
-                        | not (null (missingRequiredParams node agent overlay)) -> pure ()
+                    Right overlay -> missingRequired runner meta node agent overlay >>= \missing -> case () of
+                      _
+                        | not (null missing) -> pure ()
                         | meta.smStatus == StatusIdle || null sess.turns ->
                             -- Nothing is pending: the mail is the next user turn.
                             mailTurn agent sess >>= \case
@@ -2728,7 +2854,7 @@ stored ('sessionAgent').
 createSessionForNodeAt :: SessionRunner -> SessionId -> Maybe SessionId -> Maybe Text -> Text -> OSAgentNode -> SessionOrigin -> SessionSecurity -> [Base.DeclaredToolSpec] -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
 createSessionForNodeAt runner sid parent owner slug node origin security tools message mode supplied = do
     let adjust = origin.soAdjust
-    withLive runner sid $ \live -> do
+    withLive runner sid $ \live -> forgetKeysOnFailure live $ do
       -- Always from the node in hand: a helper that is not also a root
       -- agent is unknown to 'lookupAgent', and 'sessionAgent' below would
       -- refuse it (sending the call back to the in-tool path, which knows
@@ -2756,7 +2882,7 @@ createSessionForNodeAt runner sid parent owner slug node origin security tools m
                 sandboxOnCreate runner sid parent origin.soRelation (origin.soHelperCall >>= (.hciSandbox)) node
                 sessionAgent runner live meta0 >>= \case
                     Left err -> pure (Left err)
-                    Right agent -> case missingRequiredParams node agent overlay of
+                    Right agent -> missingRequired runner meta0 node agent overlay >>= \case
                         missing@(_ : _) -> pure $ Left $ MissingRequiredParams missing
                         [] -> case message of
                             Nothing -> do
@@ -2853,7 +2979,10 @@ postMessage runner sid message mode supplied =
                                                         Right node ->
                                                             prepareParams runner live node supplied >>= \case
                                                                 Left err -> pure (Left err)
-                                                                Right overlay -> startRun runner live m overlay sess meta
+                                                                Right overlay ->
+                                                                    missingLlmKey runner meta node >>= \case
+                                                                        [] -> startRun runner live m overlay sess meta
+                                                                        missing -> pure $ Left $ MissingRequiredParams missing
                         else
                             let status = sessionStatusOf sess
                                 {- G2 (@todos/os-as-standalone-server.md@ Phase 3b):
@@ -2881,7 +3010,7 @@ postMessage runner sid message mode supplied =
                                                     Right overlay ->
                                                         sessionAgent runner live meta >>= \case
                                                             Left err -> pure (Left err)
-                                                            Right agent -> case missingRequiredParams node agent overlay of
+                                                            Right agent -> missingRequired runner meta node agent overlay >>= \case
                                                                 missing@(_ : _) -> pure $ Left $ MissingRequiredParams missing
                                                                 [] -> do
                                                                     sPrompt <- agent.sysPrompt
@@ -2937,7 +3066,7 @@ resume runner sid mode supplied =
                         Right overlay ->
                             sessionAgent runner live meta >>= \case
                                 Left err -> pure (Left err)
-                                Right agent -> case missingRequiredParams node agent overlay of
+                                Right agent -> missingRequired runner meta node agent overlay >>= \case
                                     missing@(_ : _) -> pure $ Left $ MissingRequiredParams missing
                                     [] -> startRun runner live mode overlay sess meta
 
@@ -3030,7 +3159,7 @@ completeCall runner token result autoResume supplied = do
                             | autoResume && status == StatusReady ->
                                 sessionAgent runner live meta' >>= \case
                                     Left err -> pure (Left err)
-                                    Right agent -> case missingRequiredParams node agent overlay of
+                                    Right agent -> missingRequired runner meta' node agent overlay >>= \case
                                         missing@(_ : _) -> pure $ Left $ MissingRequiredParams missing
                                         [] -> startRun runner live UntilBlocked overlay woken meta'
                             | otherwise -> pure (Right meta')
@@ -3205,7 +3334,10 @@ sendMail runner sid owner priority body =
                                 Right node ->
                                     prepareParams runner live node Map.empty >>= \case
                                         Left _ -> pure ()
-                                        Right overlay -> void $ startRun runner live UntilBlocked overlay sess meta
+                                        Right overlay -> do
+                                            -- Without its key the session stays paused, asking for it.
+                                            noKey <- missingLlmKey runner meta node
+                                            when (null noKey) $ void $ startRun runner live UntilBlocked overlay sess meta
 
 {- | A session's mail, oldest first: every envelope ever accepted, or only
 those unread past the session's stored 'mailCursor' (G6). Uses 'getSession'
@@ -3354,7 +3486,7 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
                     , smTools = sourceMeta.smTools
                     , smTemplateParams = keptTemplateParams sourceMeta slug
                     }
-        withLive runner newSid $ \live -> do
+        withLive runner newSid $ \live -> forgetKeysOnFailure live $ do
             atomically $ writeTVar live.lsParams (Map.map (\v -> ParamValue v False) sourceMeta.smParams)
             validated <-
                 if Map.null supplied
@@ -3513,6 +3645,7 @@ templateDescriptor runner ta =
         , adUpdatedBy = Nothing
         , adConfig = Nothing
         , adTemplateParams = ta.taParams
+        , adLlmKey = llmKeyRequest cfg
         }
   where
     cfg = ta.taAgent
@@ -3531,6 +3664,9 @@ templateDescriptor runner ta =
             , apBound = Map.member d.paramName host.hostProcessParams || isJust d.paramDefault
             , apPinned = d.paramScope == ScopeProcess || d.paramName `Set.member` pinnedNames
             }
+
+llmKeyRequest :: Base.Agent -> Maybe LlmKeyRequest
+llmKeyRequest agent = (\slot -> LlmKeyRequest slot.ksParam slot.ksEndpoint) <$> agentKeySlot agent
 
 -- | Build one agent's 'AgentDescriptor' from its live 'OSAgentNode'.
 agentDescriptor :: SessionRunner -> Text -> (AgentSource, OSAgentNode) -> IO AgentDescriptor
@@ -3582,6 +3718,7 @@ agentDescriptor runner slug (source, node) = do
             , adUpdatedBy = updatedBy
             , adConfig = config
             , adTemplateParams = []
+            , adLlmKey = llmKeyRequest cfg
             }
 
 {- | Wait until the session's active run stops, or the timeout expires.

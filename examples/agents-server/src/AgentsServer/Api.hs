@@ -1232,7 +1232,17 @@ loadView env sid = do
     (sess, meta) <- loadSession env sid
     -- @todos/buckette-integration.md@ §9: the session's budget, with buckette.
     budget <- sessionBudgetJSON sid
-    pure $ withFields (Aeson.toJSON meta) (["session" .= sess, "pending" .= pendingDeferredCalls sess] <> maybe [] (\b -> ["budget" .= b]) budget)
+    -- Whether the session has the LLM key its agent asks a person for: never the key.
+    llmKey <- sessionLlmKey env.envRunner meta
+    pure $
+        withFields
+            (Aeson.toJSON meta)
+            ( ["session" .= sess, "pending" .= pendingDeferredCalls sess]
+                <> maybe [] (\b -> ["budget" .= b]) budget
+                <> [ "llm_key" .= Aeson.object ["param" .= k.lkParam, "endpoint" .= k.lkEndpoint, "set" .= isSet]
+                   | Just (k, isSet) <- [llmKey]
+                   ]
+            )
 
 withFields :: Aeson.Value -> [Aeson.Pair] -> Aeson.Value
 withFields (Aeson.Object o) pairs = Aeson.Object (o <> KeyMap.fromList pairs)
@@ -1266,7 +1276,13 @@ jsonBody req = do
     case Aeson.eitherDecode raw of
         Right (Aeson.Object o) -> pure o
         Right _ -> badRequest "the body must be a JSON object"
-        Left err -> badRequest ("invalid JSON body: " <> Text.pack err)
+        Left _ -> badRequest invalidJson
+
+{- | The parser's own message quotes the body where it stopped reading, which
+may be a secret (a password in @params@): it is not repeated.
+-}
+invalidJson :: Text
+invalidJson = "invalid JSON body"
 
 -- | Like 'jsonBody', with an empty body read as @{}@.
 jsonBodyOrEmpty :: Request -> IO Aeson.Object
@@ -1277,7 +1293,7 @@ jsonBodyOrEmpty req = do
         else case Aeson.eitherDecode raw of
             Right (Aeson.Object o) -> pure o
             Right _ -> badRequest "the body must be a JSON object"
-            Left err -> badRequest ("invalid JSON body: " <> Text.pack err)
+            Left _ -> badRequest invalidJson
 
 parseBody :: Aeson.Object -> (Aeson.Object -> Aeson.Parser a) -> IO a
 parseBody o parser = either (badRequest . Text.pack) pure (Aeson.parseEither parser o)

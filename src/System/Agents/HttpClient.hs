@@ -79,6 +79,20 @@ newRuntime token =
                     }
         TlsHttpClient.newTlsManagerWith setts
 
+{- | Runtimes for tokens only known at each call, over one connection
+manager. Redirects are not followed: http-client would send the
+@Authorization@ header along to wherever one points.
+-}
+newRuntimeForTokens :: IO (Token -> Runtime)
+newRuntimeForTokens = do
+    let setts =
+            TlsHttpClient.tlsManagerSettings
+                { HttpClient.managerResponseTimeout = HttpClient.responseTimeoutMicro 600_000_000
+                , HttpClient.managerModifyRequest = \req -> pure req{HttpClient.redirectCount = 0}
+                }
+    manager <- TlsHttpClient.newTlsManagerWith setts
+    pure (`httpsClientApi` manager)
+
 httpsClientApi :: Token -> Manager -> Runtime
 httpsClientApi token manager =
     Runtime getF postF runRequestF postStreamF

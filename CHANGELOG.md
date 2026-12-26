@@ -18,6 +18,15 @@
 
 ### New Features
 
+#### Serve: an agent can ask each person for their own LLM key
+- An agent file's new `apiKeyParam` names a `secret`, `session`-scope parameter whose value is the key the agent calls its model with (with `"apiKeyId": ""`). The web UI shows a password box naming the endpoint; the API and MCP take the key among `params`. Agents without it are unchanged
+- The key is kept in the server's memory only: never in the database, a file, a log, a trace, an event or an answer, and tools, bindings and helpers' `with` cannot read it. It is blanked when the model's server quotes it back
+- It is forgotten at a restart, after `--live-session-ttl` of idle time, on a `401`, and a fork does not have it. The session then asks again (`409 params_required`) instead of calling without a key. `GET /v1/agents/:slug` and `GET /v1/sessions/:id` gain `llm_key` (`param`, `endpoint`, and `set` for a session)
+- It is sent to one endpoint only: helpers use it when they have the same `apiKeyParam` and `modelUrl`, redirects are not followed, a stored agent cannot have an `apiKeyParam`, and in a template a session fills in `modelUrl` may depend on closed (`one-of`) parameters only
+- **Changed:** the error for a request body that is not JSON (`400`, and `-32700` over MCP) no longer quotes the parser's message, which held a piece of the body
+- See documentation/agents-server.md (A key each person types)
+- Library: `System.Agents.TypedKey`; `Base.Agent` gains `apiKeyParam`; `AgentDeps` gains `adTypedKey`; `AgentDescriptor` gains `adLlmKey` (`LlmKeyRequest`); `Runner.sessionLlmKey`; `HttpClient.newRuntimeForTokens`; `AgentTree.InvalidKeyParam`
+
 #### Lua scripts can use the helper tools: detached `prompt_agent`, `io_helpers`, `io_message_parent`
 - A tool a Lua script calls with `tools.call` now runs as a call of the calling session: it gets the session's mailbox and mail router, spawn-session and the runner's sub-agent hook, watch/unwatch, cancel, sandbox, parameters and bindings. From a script, `io_prompt_agent_<slug>` with `"mode": "detached"` starts a helper of the calling session (its reports are that session's mail, `maxDetachedHelpers` counts it), `io_helpers` (`list`, `send`, `status`, `stop`, `wait`) works on that session's helpers, and a detached helper's script can call `io_message_parent`. They used to answer "detached helper sessions are not available in this context", "helper sessions are not available in this context" and `PortalToolNotFound "io_message_parent"`. A tail call from a script is still refused
 - The portal sees the tools the model's calls see: the agent's tools and its session's tools (declared tools of an `agents-server` session, `io_message_parent` of a detached helper), still filtered by the toolbox's `AllowedTools` and by tool isolation

@@ -95,6 +95,7 @@ fails when the template:
 | a parameter absent from `parameters` | undeclared parameter |
 | a parameter declared with scope `session` or `message` | a template is evaluated once, at load, and those have no value then |
 | a parameter declared `secret` | the value would be written into the configuration; bind it to a tool argument instead |
+| (server only) a session-supplied parameter without `one-of`, in the `modelUrl` of an agent with an `apiKeyParam` | whoever starts the session would choose where typed keys go |
 | `$ctx` as a whole (`lookup($ctx, ...)`, `has($ctx, ...)`) | each parameter is read by name, so that the reads can be checked |
 
 Evaluation happens at load and only then. A value that changes per session
