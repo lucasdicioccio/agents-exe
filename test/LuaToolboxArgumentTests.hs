@@ -19,7 +19,7 @@ import Network.HTTP.Types (status200)
 import qualified Network.Wai as Wai
 import qualified Network.Wai.Handler.Warp as Warp
 import Prod.Tracer (silent)
-import System.Directory (listDirectory)
+import System.Directory (getPermissions, listDirectory, setOwnerExecutable, setPermissions)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty
@@ -28,9 +28,11 @@ import Test.Tasty.HUnit
 import System.Agents.Base (ConversationId (..), FileSandboxConfig (..), FileSandboxSpec (..), LuaToolboxDescription (..))
 import System.Agents.FileSandbox.Predicate (fromPathList)
 import System.Agents.Session.Types (SessionId (..), TurnId (..))
-import System.Agents.ToolRegistration (ToolRegistration (..), registerLuaTool)
+import System.Agents.ToolPortal (makeToolPortal)
+import System.Agents.ToolRegistration (ToolRegistration (..), registerBashToolInLLM, registerLuaTool)
 import System.Agents.ToolSchema (ToolDescription (..))
 import System.Agents.Tools.Context (ToolCall (..), ToolPortal, ToolResult (..), mkMinimalContext)
+import qualified System.Agents.Tools.Bash as Bash
 import qualified System.Agents.Tools.LuaToolbox as LuaToolbox
 
 luaToolboxArgumentTests :: TestTree
@@ -169,7 +171,59 @@ toolsTests =
         [ returns "json.decode(tools.call('echo', {a = 1}).result_txt).data" (json "[\"echo\",{\"a\":1}]")
         , returns "json.decode(tools.call('echo', {a = 1}, 'extra').result_txt).data" (json "[\"echo\",{\"a\":1}]")
         , returns "tools.call('nope', {}).result_txt" (Aeson.String "Tool 'nope' not in allowed whitelist; tools you can call: echo")
+        , sends "tools.call('echo', {})" "{}"
+        , sends "tools.call('echo')" "{}"
+        , sends "tools.call('echo', json.decode('{}'))" "{}"
+        , sends "tools.call('echo', nil)" "null"
+        , sends "tools.call('echo', {tags = {}, o = {inner = {}}})" "{\"tags\":[],\"o\":{\"inner\":[]}}"
+        , sends "tools.call('echo', {tags = {'a', 'b'}})" "{\"tags\":[\"a\",\"b\"]}"
+        , sends "tools.call('echo', {'a', 'b'})" "[\"a\",\"b\"]"
+        , sends "tools.call('echo', {{}})" "[[]]"
+        , returns "tools.call().result_txt" (Aeson.String "Usage: tools.call(toolName, payload)")
+        , returns "{json.encode({}), {}}" (json "[\"[]\",[]]")
+        , scriptToolTests
         ]
+  where
+    -- the arguments the portal gets, read before they are Lua values again
+    sends call args = testCase (Text.unpack call) $ do
+        vals <- runScript (mkDesc [] ["echo"]) echoPortal ("return " <> call <> ".result_txt")
+        case vals of
+            [Aeson.String txt] ->
+                Aeson.decodeStrictText txt @?= Just (json ("{\"data\":[\"echo\"," <> args <> "]}"))
+            _ -> assertFailure (show vals)
+
+-- | Real script tools, reached through the portal an agent builds.
+scriptToolTests :: TestTree
+scriptToolTests =
+    testGroup
+        "script tools"
+        [ calls "without arguments, given an empty table" "tools.call('bash_noargs', {})" "ran run\n"
+        , calls "without arguments, given nothing" "tools.call('bash_noargs')" "ran run\n"
+        , calls "with an argument, given a table" "tools.call('bash_greet', {who = 'you'})" "ran run you\n"
+        ]
+  where
+    calls name call expected = testCase name $ withSystemTempDirectory "lua-args" $ \dir -> do
+        noargs <- scriptTool dir "noargs" "[]"
+        greet <-
+            scriptTool
+                dir
+                "greet"
+                "[{\"name\":\"who\",\"description\":\"d\",\"type\":\"string\",\"backing_type\":\"string\",\"arity\":\"single\",\"mode\":\"positional\"}]"
+        let portal = makeToolPortal silent (pure [noargs, greet])
+            desc = mkDesc [] ["bash_noargs", "bash_greet"]
+        runScript desc portal ("local r = " <> call <> " return {r.status, json.decode(r.result_txt).data}")
+            >>= (@?= [Aeson.toJSON ["ok", expected :: Text]])
+
+    scriptTool dir slug args = do
+        let path = dir </> slug
+        writeFile path $
+            unlines
+                [ "#!/bin/sh"
+                , "if [ \"$1\" = describe ]; then echo '{\"slug\":\"" <> slug <> "\",\"description\":\"d\",\"args\":" <> args <> "}'; exit; fi"
+                , "echo \"ran $*\""
+                ]
+        getPermissions path >>= setPermissions path . setOwnerExecutable True
+        registerBashToolInLLM Nothing <$> (Bash.loadScript silent path >>= either (assertFailure . show) pure)
 
 valueTests :: TestTree
 valueTests =

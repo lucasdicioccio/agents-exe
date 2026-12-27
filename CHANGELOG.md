@@ -73,6 +73,10 @@
 - See documentation/budgets.md (Limits of one run)
 - Library: `Base.Agent` gains `runLimits`; `Budget.Types.RunLimits`; `System.Agents.Budget.RunLimits`; `Session.Base.Agent` gains `ctxRefuseCall`; `OpenAICompletionConfig` gains `cfgMaxOutputTokens`; `Budget.Run.ReasonRunLimit`; `OneShot.budgetExit`
 
+#### Lua toolbox: a tool that takes no arguments can be called
+- **Fixed:** `tools.call(name, {})` sent `[]` as the arguments, which a script tool refused (`expected Object, but encountered Array`). It now sends `{}`, and so does `tools.call(name)`, which answered with the usage message
+- An empty table inside the arguments, in `json.encode` and in a script's result is still `[]`; `tools.call(name, nil)` still sends `null`. See documentation/tools.md (Lua toolbox)
+
 #### Lua toolbox: functions with several arguments read the right ones, and a tool description that matches
 - **Fixed:** the Lua module functions that take several arguments read the wrong ones. `fs.write(path, content)` wrote a file named after the content, `fs.patch` searched for the wrong text, `text.split`, `text.find`, `text.gsub`, `text.startswith`, `text.endswith` and `text.sub` gave wrong results, `http.post(url, body)` sent the URL as the body, `http.request` always answered `Invalid URL`
 - **Fixed:** `http.get(url, {headers = ...})` ended the whole process, `agents-server` included. So did a `text` function given bytes that are not UTF-8. Headers now reach the server, and such bytes become U+FFFD

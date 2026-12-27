@@ -2164,6 +2164,17 @@ text that way. Bytes that are not UTF-8 are replaced by U+FFFD in the `text`
 module and in a script's result; `fs.read`, `fs.write` and the `http` bodies
 keep them, and `fs.patch` refuses a file that is not UTF-8.
 
+The arguments of `tools.call` are the tool's, as a table with their names. For a
+tool that takes none, pass an empty table or nothing: `tools.call(name, {})` and
+`tools.call(name)` both send `{}`. An explicit `nil`, as in
+`tools.call(name, nil)` or with a variable that was never set, sends `null`,
+which a script tool refuses.
+
+An empty table is `{}` only as the whole arguments. Lua does not tell an empty
+list from an empty object, and everywhere else it is a list: `json.encode({})`
+is `[]`, `return {}` gives `[[]]`, and `tools.call(name, {tags = {}})` sends
+`{"tags": []}`.
+
 `tools.call` returns `{status, result_txt, duration, trace_id}`. `status` is
 `ok`, `error`, `not-found` or `not-allowed`. With `ok`, `result_txt` is a JSON
 string whose `data` is the tool's output (a string for script tools,
