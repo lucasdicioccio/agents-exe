@@ -19,7 +19,7 @@ import qualified HsLua as Lua
 import Prod.Tracer (Tracer (..), runTracer)
 
 import System.Agents.Tools.LuaToolbox.Stop (Stop, bounded)
-import System.Agents.Tools.LuaToolbox.Utils (argText, pushModuleFunction)
+import System.Agents.Tools.LuaToolbox.Utils (argText, onlyArgument, pushModuleFunction)
 
 stackIdxToInt :: Lua.StackIndex -> Int
 stackIdxToInt (Lua.StackIndex n) = fromIntegral n
@@ -78,6 +78,7 @@ luaNow tracer = do
 -- | Sleep for specified seconds, at most until the script is stopped.
 luaSleep :: Tracer IO TimeTrace -> Stop -> Lua.LuaE Lua.Exception Lua.NumResults
 luaSleep tracer stop = do
+    onlyArgument
     mSeconds <- Lua.tonumber (Lua.nthTop 1)
     Lua.pop 1
     case mSeconds of
@@ -112,8 +113,8 @@ luaFormat tracer stop = do
             Lua.pushstring "Usage: time.format(timestamp, format)"
             pure 2
         else do
-            mTimestamp <- Lua.tonumber (Lua.nthTop 2)
-            fmtText <- argText (Lua.nthTop 1)
+            mTimestamp <- Lua.tonumber (Lua.nthBottom 1)
+            fmtText <- argText (Lua.nthBottom 2)
             Lua.pop topInt
             case mTimestamp of
                 Nothing -> do
@@ -143,8 +144,8 @@ luaDiff tracer = do
             Lua.pushstring "Usage: time.diff(timestamp1, timestamp2)"
             pure 2
         else do
-            mT1 <- Lua.tonumber (Lua.nthTop 2)
-            mT2 <- Lua.tonumber (Lua.nthTop 1)
+            mT1 <- Lua.tonumber (Lua.nthBottom 1)
+            mT2 <- Lua.tonumber (Lua.nthBottom 2)
             Lua.pop topInt
             case (mT1, mT2) of
                 (Just t1, Just t2) -> do

@@ -12,6 +12,13 @@
 - See documentation/tools.md (Lua toolbox, Tool Naming)
 - Library: `LuaToolbox.executeScriptWithin` also returns what the script printed; `LuaToolbox.maxPrintedBytes`
 
+#### Lua toolbox: http options that would be ignored are refused, and extra arguments are ignored
+- **Breaking:** `http.get`, `http.post` and `http.request` refuse an option they do not know, options or headers that are not a table with names, and a table as the body. They answer `nil` and a message that shows the right call, and send nothing. Such options were dropped without a word: `http.post(url, body, {["Content-Type"] = "application/json"})` sent the request without the header. A script that passes an option such as `timeout`, which never did anything, must drop it
+- **Fixed:** the module functions of one argument read the last one they were given: `json.encode(value, 2)` gave `2`, and `json.encode(value, {indent = true})` gave `{"indent":true}`. They now ignore the others, as Lua's own functions do; so do `time.format` and `time.diff`
+- The tool description's example reads a SQLite query's rows and a script tool's JSON when those tools are allowed. It also says where headers go, that the `text` functions take exact text and what to use for patterns, and that Lua has no `continue`. From upkeep sweep #3, with a 35B model
+- See documentation/tools.md (Lua Standard Library Modules)
+- Library: `LuaToolbox.Modules.Http.parseOptions` takes the usage and the other option names, and returns the reason for a refusal
+
 #### `init` without an agent file to write refuses, and asks for `--agent-file`
 - **Breaking:** `agents-exe init` without `--agent-file` exits 1 when no `agents-exe.cfg.json` applies, or when it names no agent. The message shows the command to run, `agents-exe init --agent-file agent.json`, and nothing is written: no config directory, keys file or example agents. It used to pick one of the example agents in `~/.config/agents-exe/default`, print `Note: AgentFilePreExists` and exit 0 without writing an agent
 - With an `agents-exe.cfg.json` that names agents, `init` still takes the first one, and leaves a file that exists as it is

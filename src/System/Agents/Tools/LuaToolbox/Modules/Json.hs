@@ -58,6 +58,7 @@ registerJsonModule tracer lstate = Lua.runWith lstate $ do
 -- | Encode a Lua value to JSON string.
 luaEncode :: Tracer IO JsonTrace -> Lua.LuaE Lua.Exception Lua.NumResults
 luaEncode tracer = do
+    Utils.onlyArgument
     jsonVal <- luaToAesonValue
     -- Lua.liftIO $ print jsonVal
     let txt = LazyText.toStrict $ AesonText.encodeToLazyText jsonVal
@@ -69,6 +70,7 @@ luaEncode tracer = do
 -- | Decode a JSON string to a Lua value.
 luaDecode :: Tracer IO JsonTrace -> Lua.LuaE Lua.Exception Lua.NumResults
 luaDecode tracer = do
+    Utils.onlyArgument
     str <- Utils.argBytes (Lua.nthTop 1)
     Lua.pop 1
     let textStr = Utils.decodeLenient str

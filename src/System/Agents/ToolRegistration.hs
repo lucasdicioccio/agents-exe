@@ -87,6 +87,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString.Base64 as B64
 import Data.ByteString.Lazy (toStrict)
 import Data.Foldable (toList)
+import qualified Data.List as List
 import Data.Foldable.WithIndex (ifoldl')
 import qualified Data.Map.Strict as Map
 import qualified Data.Scientific as Scientific
@@ -2280,7 +2281,7 @@ buildLuaToolDescription config =
             Just (NamedFileSandbox _) -> False
             Nothing -> False
         deniedHosts = luaToolboxEffectiveDeniedHosts config
-        httpApi = "http: get(url, {headers = {...}}), post(url, body, {headers = {...}}), request({method = 'GET', url = ..., headers = {...}, body = ...}) -> {status, headers, body}, header names in lowercase " :: Text
+        httpApi = "http: get(url, options), post(url, body, options), request({method = 'PUT', url = ..., body = ..., headers = {...}}) -> {status, headers, body}, header names in lowercase. options is {headers = {['Accept'] = 'text/plain'}}, body is a string " :: Text
         httpModuleLine = case luaToolboxEffectiveHttpMode config of
             LuaHttpDenylist
                 | null deniedHosts -> httpApi <> "(any host)"
@@ -2295,7 +2296,7 @@ buildLuaToolDescription config =
         coreModules :: [Text]
         coreModules =
             [ "json: encode(value) -> string; decode(string) -> value"
-            , "text: split(s, sep) -> array; find(s, sub) -> first, last; gsub(s, old, new) -> string, count; startswith(s, x); endswith(s, x); sub(s, i, j); len, lower, upper, trim(s). Plain text, not patterns: use Lua's string library for patterns"
+            , "text (exact text, never patterns: in these functions '%d+' and '$' are ordinary characters): split(s, sep) -> array; find(s, sub) -> first, last; gsub(s, old, new) -> string, count; startswith(s, x); endswith(s, x); sub(s, i, j); len(s); lower(s); upper(s); trim(s). For patterns use Lua's string library: string.gsub(s, '%s+$', ''), string.match(s, '%d+')"
             , "time: now() -> seconds since 1970; format(seconds, '%Y-%m-%d'); diff(a, b); sleep(seconds)"
             ]
 
@@ -2306,20 +2307,35 @@ buildLuaToolDescription config =
                 else "fs (disabled - no file sandbox configured)"
             , httpModuleLine
             , if hasToolAccess
-                then "tools: call(name, arguments) -> {status, result_txt}; status is 'ok', 'error', 'not-found' or 'not-allowed'. When it is 'ok', json.decode(result_txt).data is the tool's output: a string for script tools, {columns, rows} for SQLite. Tools you can call: " <> Text.intercalate ", " config.luaToolboxAllowedTools
+                then "tools: call(name, arguments) -> {status, result_txt}; status is 'ok', 'error', 'not-found' or 'not-allowed'. When it is 'ok', json.decode(result_txt).data is the tool's output. For SQLite that is {columns, rows}, each row an array in the order of columns. For script tools it is the text they print: when that text is JSON, decode it too, json.decode(json.decode(result_txt).data). Tools you can call: " <> Text.intercalate ", " config.luaToolboxAllowedTools
                 else "tools (disabled - no allowed tools configured)"
             ]
 
         allModules = coreModules ++ optionalModules
         moduleList = " " <> Text.intercalate "\n- " allModules
 
+        -- What a tool gives back depends on its kind, so the example reads
+        -- the output of a SQLite query and of a script tool when both can be
+        -- called.
         exampleScript = case config.luaToolboxAllowedTools of
-            (toolName : _) ->
-                "local result = tools.call('"
-                    <> toolName
-                    <> "', {--[[ the arguments of that tool ]]})\n"
-                    <> "if result.status ~= 'ok' then return {error = result.result_txt} end\n"
-                    <> "return json.decode(result.result_txt).data"
+            names@(firstTool : _) ->
+                let queryName = List.find (\name -> "sqlite_" `Text.isPrefixOf` name && "_query" `Text.isSuffixOf` name) names
+                    scriptName = List.find ("bash_" `Text.isPrefixOf`) names
+                    call var name =
+                        "local " <> var <> " = tools.call('" <> name <> "', {--[[ the arguments of that tool ]]})\n"
+                            <> "if " <> var <> ".status ~= 'ok' then return {error = " <> var <> ".result_txt} end\n"
+                    readRows =
+                        "local firsts = {}\n"
+                            <> "for i, row in ipairs(json.decode(found.result_txt).data.rows) do firsts[i] = row[1] end -- a row is an array: row[1] is its first column\n"
+                    readText = "local text_printed = json.decode(ran.result_txt).data\n"
+                    decoded = "json.decode(text_printed)" :: Text
+                 in case (queryName, scriptName) of
+                        (Just query, Just script) ->
+                            call "found" query <> readRows <> call "ran" script <> readText
+                                <> "return {firsts = firsts, output = " <> decoded <> "} -- decoded again: this script prints JSON"
+                        (Just query, Nothing) -> call "found" query <> readRows <> "return firsts"
+                        (Nothing, Just script) -> call "ran" script <> readText <> "return " <> decoded <> " or text_printed -- decoded again when the script prints JSON"
+                        (Nothing, Nothing) -> call "result" firstTool <> "return json.decode(result.result_txt).data"
             []
                 | hasFileAccess ->
                     "local content, err = fs.read('notes.txt')\n"
@@ -2328,7 +2344,7 @@ buildLuaToolDescription config =
                 | otherwise -> "return {parts = text.split('a,b', ',')}"
      in
         config.luaToolboxDescription
-            <> "\n\nRuns the Lua source code in 'script', from a clean state each time, for at most "
+            <> "\n\nRuns the Lua 5.4 source code in 'script' (Lua has no 'continue' statement: use if), from a clean state each time, for at most "
             <> Text.pack (show config.luaToolboxMaxExecutionTimeSeconds)
             <> " seconds. A script that takes longer is stopped and returns nothing; what it did until then (files, tool calls) stays.\n\n"
             <> "RESULT: a JSON array of the values the script returns, in order. "

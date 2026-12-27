@@ -2150,10 +2150,10 @@ Simply use the module name directly (e.g., `json.encode()`, `text.split()`).
 | Module | Functions | Description |
 |--------|-----------|-------------|
 | `json` | `json.encode`, `json.decode` | JSON manipulation |
-| `http` | `http.get(url, {headers = {...}})`, `http.post(url, body, {headers = {...}})`, `http.request({method = ..., url = ..., headers = {...}, body = ...})` | HTTP requests (host-restricted). They return `{status, headers, body}`, with the header names in lowercase |
+| `http` | `http.get(url, {headers = {...}})`, `http.post(url, body, {headers = {...}})`, `http.request({method = ..., url = ..., headers = {...}, body = ...})` | HTTP requests (host-restricted). They return `{status, headers, body}`, with the header names in lowercase. The body is a string. Headers go inside `headers`; any other option, or a table as the body, is refused before anything is sent |
 | `time` | `time.now`, `time.sleep`, `time.format`, `time.diff` | Time utilities |
 | `fs` | `fs.read(path)`, `fs.write(path, content)`, `fs.patch(path, old, new)`, `fs.list(dir)`, `fs.exists`, `fs.isdir`, `fs.isfile`, `fs.mkdir` | File system (sandboxed) |
-| `text` | `text.split`, `text.trim`, `text.upper`, `text.lower`, `text.find`, `text.gsub`, `text.startswith`, `text.endswith`, `text.len`, `text.sub` | String utilities, on plain text (not Lua patterns) |
+| `text` | `text.split`, `text.trim`, `text.upper`, `text.lower`, `text.find`, `text.gsub`, `text.startswith`, `text.endswith`, `text.len`, `text.sub` | String utilities, on exact text. For a pattern use Lua's own `string.gsub`, `string.match` |
 | `tools` | `tools.call(name, arguments)`, `tools.list()` | Tool portal integration |
 
 A function that fails returns `nil` (`false` for `fs.write`, `fs.mkdir` and
@@ -2177,7 +2177,9 @@ is `[]`, `return {}` gives `[[]]`, and `tools.call(name, {tags = {}})` sends
 `tools.call` returns `{status, result_txt, duration, trace_id}`. `status` is
 `ok`, `error`, `not-found` or `not-allowed`. With `ok`, `result_txt` is a JSON
 string whose `data` is the tool's output (a string for script tools,
-`{columns, rows, rowCount}` for SQLite):
+`{columns, rows, rowCount}` for SQLite, each row an array in the order of
+`columns`). When a script tool prints JSON, decode its output too:
+`json.decode(json.decode(result.result_txt).data)`.
 
 ```lua
 local result = tools.call("sqlite_db_query", {sql = "SELECT 1"})

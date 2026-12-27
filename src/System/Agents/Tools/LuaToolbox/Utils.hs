@@ -10,6 +10,7 @@ module System.Agents.Tools.LuaToolbox.Utils (
     checkBeforeValue,
     decodeLenient,
     luaToJsonValue,
+    onlyArgument,
     pushModuleFunction,
     toName,
 ) where
@@ -70,6 +71,12 @@ foreign import ccall unsafe "agents_timelimit_stopped"
 -------------------------------------------------------------------------------
 -- Reading arguments
 -------------------------------------------------------------------------------
+
+{- | For a function of one argument: drop the others, as Lua functions do, so
+that the argument is on top of the stack (@nil@ when there is none).
+-}
+onlyArgument :: Lua.LuaE Lua.Exception ()
+onlyArgument = Lua.settop 1
 
 {- | The value at an index as bytes, leaving the stack as it was.
 
