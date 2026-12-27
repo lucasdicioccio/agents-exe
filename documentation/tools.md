@@ -494,6 +494,13 @@ It answers `{"columns": [...], "rows": [[...]], "rowCount": N,
 "executionTime": ...}`; on a versioned toolbox a write also returns the
 `versionHandle` of the snapshot it made.
 
+A `REAL` value is written with the shortest digits that read back as the same
+double: `2.35`, `0.1`, `1.0e-7`, and `2` for `2.0`. A very large one is written
+out with zeros (`1e22` as `10000000000000000000000`), negative zero as `0`, and
+an infinity as `1.0e9999` or `-1.0e9999`, which a reader of doubles takes as
+infinity. Lua's `json.decode` does not yet: it garbles a whole number outside
+the 64-bit integers, an infinity included.
+
 ### Versioned toolboxes
 
 A `SqliteVersioned` toolbox never modifies its database in place. Each write
