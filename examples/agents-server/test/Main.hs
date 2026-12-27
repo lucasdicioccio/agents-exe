@@ -50,6 +50,8 @@ import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.Runners (parseOptions, tryIngredients)
 
+import AcmeTests (acmeTests)
+import AgentsServer.Acme (noAcmeFlags)
 import AgentsServer.Api
 import AgentsServer.Auth (authTokensFromList, authenticate, bearerToken, loadAuthTokens, tokenDigest)
 import AgentsServer.Log (failureCategory, failureReason, failureReasonLimit, hostTraceLogger, newHandleLogger, silentLogger)
@@ -165,6 +167,7 @@ tests =
         , testCase "GET .../tools: an agent's and a session's tools now, activation, MCP list changes" toolListTest
         , testCase "session.failed logs a bounded, redacted reason and a category; successes log as before" failureReasonLogTest
         , testCase "failure reasons: credentials blanked, long ones cut, causes classified" failureReasonUnitTest
+        , acmeTests withSocketServer getFreePort
         , markdownTests
         , templateFormTests
         , typedKeyServerTests
@@ -1687,6 +1690,7 @@ corsWildcardStartupTest = withSystemTempDirectory "agents-server-cors" $ \dir ->
                 , soCorsOrigins = ["*"]
                 , soSocket = Nothing
                 , soNoTcp = False
+                , soAcme = noAcmeFlags
                 , soOwnerApiKeys = []
                 , soIsolateTools = Nothing
                 , soSessionSandbox = Nothing
@@ -1811,6 +1815,7 @@ ownerApiKeysStartupTest = withSystemTempDirectory "agents-server-owner-keys" $ \
                 , soCorsOrigins = []
                 , soSocket = Nothing
                 , soNoTcp = False
+                , soAcme = noAcmeFlags
                 , soOwnerApiKeys = [("alice", dir </> "alice.json")]
                 , soIsolateTools = Nothing
                 , soSessionSandbox = Nothing
@@ -2755,6 +2760,7 @@ socketServerOptions dir port =
         , soCorsOrigins = []
         , soSocket = Just (dir </> "agents-server.sock")
         , soNoTcp = False
+        , soAcme = noAcmeFlags
         , soOwnerApiKeys = []
         , soIsolateTools = Nothing
         , soSessionSandbox = Nothing

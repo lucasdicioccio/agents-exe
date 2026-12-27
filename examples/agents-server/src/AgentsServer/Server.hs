@@ -21,8 +21,9 @@ module AgentsServer.Server (
 ) where
 
 import Control.Concurrent.Async (concurrently_)
+import Control.Concurrent.MVar (newEmptyMVar, readMVar, tryPutMVar)
 import Control.Exception (IOException, catch, finally, throwIO, try)
-import Control.Monad (forM_, join, when)
+import Control.Monad (forM_, join, void, when)
 import Data.Aeson ((.=))
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import qualified Data.Aeson as Aeson
@@ -34,12 +35,14 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEnc
 import Data.Time (NominalDiffTime)
 import Network.Wai.Handler.Warp
+import Network.Wai.Handler.WarpTLS (runTLS)
 import qualified Network.Socket as Socket
 import Options.Applicative
 import System.Directory (doesFileExist, removeFile)
 import System.Posix.Files (ownerReadMode, ownerWriteMode, setFileMode, unionFileModes)
 import System.Posix.Signals (Handler (CatchOnce), installHandler, sigINT, sigTERM)
 
+import AgentsServer.Acme
 import AgentsServer.Api
 import AgentsServer.Auth (loadAuthTokens)
 import AgentsServer.Log
@@ -94,6 +97,11 @@ data ServerOptions = ServerOptions
     , soNoTcp :: Bool
     {- ^ @--no-tcp@: listen on 'soSocket' only; 'soBind' and 'soPort' are not
     used. Refused at startup without a socket.
+    -}
+    , soAcme :: AcmeFlags
+    {- ^ @--acme-*@: the TCP listener speaks HTTPS, with certificates the
+    server gets and renews itself (see "AgentsServer.Acme"). 'noAcmeFlags':
+    plain HTTP. The Unix socket is not concerned.
     -}
     , soOwnerApiKeys :: [(Text, FilePath)]
     {- ^ @--owner-api-keys OWNER=FILE@, repeatable: the owner's sessions call
@@ -174,6 +182,7 @@ data ServerFlags = ServerFlags
     , sfCorsOrigins :: [Text]
     , sfSocket :: Maybe FilePath
     , sfNoTcp :: Bool
+    , sfAcme :: AcmeFlags
     , sfOwnerApiKeys :: [(Text, FilePath)]
     , sfIsolateTools :: Maybe IsolationSpec
     , sfSessionSandbox :: Maybe SessionSandboxFlags
@@ -227,6 +236,7 @@ serverFlags defaultDb =
         <*> many (Text.pack <$> strOption (long "cors-origin" <> metavar "ORIGIN" <> help "Allow this origin to call the server cross-origin (e.g. http://localhost:5173); repeat for several, or pass \"*\" for any (needs no --auth-tokens)"))
         <*> optional (strOption (long "socket" <> metavar "PATH" <> help "Also listen on this Unix domain socket (in addition to --bind/--port, or alone with --no-tcp); a stale file there is removed at start, the socket is created 0600. The socket is the local trust boundary: requests over it need no bearer token beyond --auth-tokens"))
         <*> switch (long "no-tcp" <> help "Listen on the --socket only: no TCP port is opened, --bind and --port are not used (needs --socket)")
+        <*> acmeFlags
         <*> many (option (eitherReader parseOwnerApiKeys) (long "owner-api-keys" <> metavar "OWNER=FILE" <> help "This owner's sessions call the LLM with the keys in FILE (same format as --api-keys) instead of the shared ones; repeat for several owners (needs --auth-tokens)"))
         <*> optional (option (eitherReader parseIsolateTools) (long "isolate-tools" <> metavar "docker:IMAGE|process:PATH" <> help "Run bash and MCP tool calls outside the server: each call is handed, as a JSON envelope on stdin, to `docker run --rm -i IMAGE` or to the worker executable at PATH. Off by default"))
         <*> sessionSandboxFlags
@@ -262,6 +272,7 @@ serverOptionsFromFlags agentFiles apiKeysFile flags params =
         , soCorsOrigins = flags.sfCorsOrigins
         , soSocket = flags.sfSocket
         , soNoTcp = flags.sfNoTcp
+        , soAcme = flags.sfAcme
         , soOwnerApiKeys = flags.sfOwnerApiKeys
         , soIsolateTools = flags.sfIsolateTools
         , soSessionSandbox = flags.sfSessionSandbox
@@ -322,6 +333,9 @@ runServer opts logger = do
     when (opts.soNoTcp && null opts.soSocket) $
         throwIO $
             userError "--no-tcp needs --socket: without a TCP port and a Unix socket, there is nothing to listen on"
+    when (opts.soNoTcp && opts.soAcme /= noAcmeFlags) $
+        throwIO $
+            userError "the --acme-* options need a TCP port: they cannot be used with --no-tcp"
     auth <- traverse loadAuthTokens opts.soAuthTokens
     when (not (null opts.soAdminOwners) && null auth) $
         throwIO $
@@ -332,6 +346,7 @@ runServer opts logger = do
     when ("*" `elem` opts.soCorsOrigins && isJust auth) $
         throwIO $
             userError "--cors-origin '*' needs no authentication: with --auth-tokens, list the exact origins allowed to send bearer tokens"
+    acme <- setupAcme logger opts.soAcme
     let cfg =
             (defaultHostConfig opts.soAgentFiles opts.soApiKeysFile opts.soDatabase)
                 { hcLiveSessionTtl = opts.soLiveSessionTtl
@@ -353,17 +368,22 @@ runServer opts logger = do
             _ <- recoverOnStartup runner
             env0 <- newServerEnv host runner auth
             -- The socket alone is as local as a loopback bind, whatever --bind says.
-            let ui = not opts.soNoUI && (opts.soNoTcp || uiEnabled (Text.pack opts.soBind) (isJust auth))
+            -- With certificates of its own the server is meant to be reached from
+            -- elsewhere, through a port forward if --bind is loopback.
+            let localBind = if isJust acme then "" else Text.pack opts.soBind
+                ui = not opts.soNoUI && (opts.soNoTcp || uiEnabled localBind (isJust auth))
                 env =
                     env0
                         { envAdmins = opts.soAdminOwners
                         , envUI = ui
-                        , envDocument = Aeson.toJSON (apiDocument (baseUrl opts))
+                        , envDocument = Aeson.toJSON (apiDocument (maybe (baseUrl opts) (Just . acmeBaseUrl) acme))
                         , envCorsOrigins = opts.soCorsOrigins
                         }
             mUnixSock <- traverse openUnixSocket opts.soSocket
             restoreSignals <- newIORef (pure ())
-            let started =
+            listening <- newEmptyMVar
+            let started = do
+                    void $ tryPutMVar listening ()
                     logLine logger "server.started" $
                         [ "bind" .= unlessNoTcp opts.soBind
                         , "port" .= unlessNoTcp opts.soPort
@@ -379,6 +399,7 @@ runServer opts logger = do
                             <> [ "warning" .= ("no authentication: anyone who can reach this address can run the agents" :: String)
                                | Nothing <- [auth]
                                ]
+                            <> maybe [] acmeStartedFields acme
                 app = requestLogger logger (application env)
                 listener = setGracefulShutdownTimeout (Just opts.soShutdownGrace) defaultSettings
                 -- One listener reports the start and installs the OS signal
@@ -390,7 +411,11 @@ runServer opts logger = do
                     setBeforeMainLoop started
                         . setInstallShutdownHandler (onSignals restoreSignals env otherSock)
                         $ listener
-                runTcp = runSettings (setHost (fromString opts.soBind) (setPort opts.soPort (mainListener mUnixSock))) app
+                tcpSettings = setHost (fromString opts.soBind) (setPort opts.soPort (mainListener mUnixSock))
+                -- Over TCP it is HTTPS or plain HTTP, never one for the other.
+                runTcp = case acme of
+                    Nothing -> runSettings tcpSettings app
+                    Just a -> withAcme a opts.soBind (readMVar listening) (runTLS (acmeTlsSettings a) (logConnectionErrors logger tcpSettings) app)
                 runUnix settings sock = runSettingsSocket settings sock app `finally` closeUnixSocket sock opts.soSocket
             (`finally` join (atomicModifyIORef' restoreSignals (\restore -> (pure (), restore)))) $ case mUnixSock of
                 Nothing -> runTcp

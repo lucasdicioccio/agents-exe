@@ -104,6 +104,15 @@
 - See documentation/agents-server.md (A key each person types)
 - Library: `System.Agents.TypedKey`; `Base.Agent` gains `apiKeyParam`; `AgentDeps` gains `adTypedKey`; `AgentDescriptor` gains `adLlmKey` (`LlmKeyRequest`); `Runner.sessionLlmKey`; `HttpClient.newRuntimeForTokens`; `AgentTree.InvalidKeyParam`
 
+#### `serve` gets and renews its own TLS certificate (`--acme-domain`)
+- `agents-exe serve` and `agents-server` can serve HTTPS without a proxy, with certificates from an ACME server such as Let's Encrypt: `--acme-domain`, `--acme-contact`, `--acme-directory` (`letsencrypt`, `letsencrypt-staging` or a URL; no default) and `--acme-state-dir`, all four needed. `--acme-challenge` picks `tls-alpn-01` (default, port 443) or `http-01` (port 80). Without these options nothing changes
+- `--port` then speaks HTTPS only: before the first certificate, or when an order fails, it refuses plain HTTP rather than fall back to it. A failed order is logged (`certificate.failed`) and tried again; the server stays up. `--socket` stays as it is; `--no-tcp` is refused together with these options
+- `--acme-http-port` (80 with `http-01`) is a plain HTTP listener that only answers challenges and redirects to HTTPS. `--acme-public-port` is for a public HTTPS port other than 443
+- The keys are created `0600`, in a state directory that is `0700` and refused when other users can access it
+- See documentation/agents-server.md (HTTPS with its own certificate) for the DNS, ports and permissions it needs. Tried against Pebble only, not yet against Let's Encrypt: `checks/acme-e2e/run_e2e.py`
+- New dependencies: `acme-not-a-joke`, `acme-not-a-joke-wai`, `acme-not-a-joke-warp`, `warp-tls`; the freeze file's `index-state` moves to 2026-12-26 for them
+- Library: `ServerOptions` gains `soAcme`, `ServerFlags` gains `sfAcme`
+
 #### `serve --no-tcp`: listen on the Unix socket only
 - `agents-exe serve` and `agents-server` take `--no-tcp`: with `--socket PATH`, the server listens on that socket and opens no TCP port, so another local program cannot reach an unauthenticated server through loopback. It refuses to start without `--socket`. Without the option nothing changes: `--socket` is still in addition to `--bind`/`--port`
 - With it, `server.started` logs `bind` and `port` as `null`, `/openapi.json` names no server address, and the chat page is served whatever `--bind` says. The origin check applies as over TCP: behind a reverse proxy, name the public origin with `--cors-origin`. See documentation/agents-server.md (On a Unix socket only)

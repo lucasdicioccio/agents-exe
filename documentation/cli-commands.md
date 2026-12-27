@@ -939,6 +939,7 @@ endpoints".
 | `--cors-origin ORIGIN` | (none) | Allow this origin to call the server cross-origin; repeatable, or `*` for any (needs no `--auth-tokens`) |
 | `--socket PATH` | (none) | Also listen on this Unix domain socket, in addition to `--bind`/`--port` (or alone, with `--no-tcp`); created `0600`, a stale file removed at start, closed and unlinked on shutdown. The socket is the local trust boundary: no bearer token beyond `--auth-tokens`. |
 | `--no-tcp` | off | Listen on `--socket` only: no TCP port is opened, `--bind`/`--port` are not used. Refused at startup without `--socket` |
+| `--acme-domain DOMAIN`, `--acme-contact EMAIL`, `--acme-directory letsencrypt\|letsencrypt-staging\|URL`, `--acme-state-dir DIR` | (none) | Serve HTTPS with a certificate the server gets and renews itself; all four go together. Also `--acme-challenge tls-alpn-01\|http-01`, `--acme-http-port PORT`, `--acme-public-port PORT`. Read [HTTPS with its own certificate](agents-server.md#https-with-its-own-certificate) first: DNS, ports, file permissions |
 | `--owner-api-keys OWNER=FILE` | (none) | This owner's sessions call the LLM with the keys in `FILE` instead of the shared ones; repeatable (needs `--auth-tokens`) |
 | `--isolate-tools docker:IMAGE\|process:PATH` | (none) | Run bash and MCP tool calls outside the server, in a worker you provide |
 | `--session-sandbox podman` and `--session-sandbox-*` | off | A podman container per session for agents that declare `sessionSandbox`; see [Session sandboxes](#session-sandboxes) below |
