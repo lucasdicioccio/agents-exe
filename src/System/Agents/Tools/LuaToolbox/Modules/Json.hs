@@ -10,7 +10,12 @@ module System.Agents.Tools.LuaToolbox.Modules.Json (
 
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Text as AesonText
-import Data.Scientific (floatingOrInteger)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BS8
+import Data.Char (isDigit)
+import Data.Int (Int64)
+import Data.Scientific (Scientific)
+import qualified Data.Scientific as Scientific
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -67,7 +72,10 @@ luaDecode tracer = do
     str <- Utils.argBytes (Lua.nthTop 1)
     Lua.pop 1
     let textStr = Utils.decodeLenient str
-    case Aeson.eitherDecodeStrict' str of
+    let decoded
+            | hugeExponent str = Left "a number has an exponent too large to read"
+            | otherwise = Aeson.eitherDecodeStrict' str
+    case decoded of
         Left err -> do
             Lua.liftIO $ runTracer tracer (JsonDecodeTrace textStr (Left (Text.pack err)))
             Lua.pushnil
@@ -77,6 +85,26 @@ luaDecode tracer = do
             Lua.liftIO $ runTracer tracer (JsonDecodeTrace textStr (Right val))
             aesonToLuaValue val
             pure 1
+
+{- | Whether a number, outside the strings, has an exponent of 19 digits or
+more. aeson reads an exponent into an 'Int' and lets it wrap, so that
+@1e18446744073709551617@ would be read as 10.
+-}
+hugeExponent :: BS.ByteString -> Bool
+hugeExponent = outside
+  where
+    outside s = case BS8.uncons (BS8.dropWhile (`notElem` ['"', 'e', 'E']) s) of
+        Nothing -> False
+        Just ('"', rest) -> inString rest
+        Just (_, rest) -> digits (unsigned rest) > 18 || outside rest
+    inString s = case BS8.uncons (BS8.dropWhile (`notElem` ['"', '\\']) s) of
+        Nothing -> False
+        Just ('"', rest) -> outside rest
+        Just (_, escaped) -> inString (BS.drop 1 escaped)
+    unsigned s = case BS8.uncons s of
+        Just (sign, rest) | sign == '+' || sign == '-' -> rest
+        _ -> s
+    digits = BS.length . BS8.takeWhile isDigit . BS8.dropWhile (== '0')
 
 -- | Convert Lua value at top of stack to Aeson Value.
 luaToAesonValue :: Lua.LuaE Lua.Exception Aeson.Value
@@ -89,10 +117,7 @@ aesonToLuaValue v = Utils.checkBeforeValue >> pushAeson v
 pushAeson :: Aeson.Value -> Lua.LuaE Lua.Exception ()
 pushAeson Aeson.Null = Lua.pushnil
 pushAeson (Aeson.Bool b) = Lua.pushboolean b
-pushAeson (Aeson.Number n) =
-    case floatingOrInteger @Double @Integer n of
-        Left d -> Lua.pushnumber (realToFrac d)
-        Right i -> Lua.pushinteger (fromIntegral i)
+pushAeson (Aeson.Number n) = pushNumber n
 pushAeson (Aeson.String t) = Lua.pushstring (Text.encodeUtf8 t)
 pushAeson (Aeson.Array arr) = do
     Lua.newtable
@@ -113,3 +138,17 @@ pushAeson (Aeson.Object obj) = do
             Lua.settable (Lua.nthTop 3)
         )
         (KeyMap.toList obj)
+
+{- | A whole number that fits in a Lua integer (64 bits) is one, exactly.
+Any other number is a float: the nearest double, or an infinity when too
+large for one.
+
+Both conversions answer a huge exponent without computing @10 ^ exponent@,
+unlike 'Scientific.floatingOrInteger'. 'hugeExponent' keeps the exponent far
+from the bounds of 'Int'.
+-}
+pushNumber :: Scientific -> Lua.LuaE Lua.Exception ()
+pushNumber n =
+    case Scientific.toBoundedInteger n :: Maybe Int64 of
+        Just i -> Lua.pushinteger (Lua.Integer i)
+        Nothing -> Lua.pushnumber (Lua.Number (Scientific.toRealFloat n))

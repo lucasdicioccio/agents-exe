@@ -16,6 +16,7 @@ import Control.Exception (bracket)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (fromJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -62,6 +63,7 @@ luaToJsonValueTests =
         , testGroup "Test 5: Edge Cases" edgeCaseTests
         , testGroup "Test 6: JSON Round-trip" roundTripTests
         , testGroup "Array Sequence Verification" arraySequenceTests
+        , testGroup "Numbers" numberTests
         ]
 
 -------------------------------------------------------------------------------
@@ -905,3 +907,87 @@ testArrayRoundTrip = withTestToolbox $ \box -> do
                     ]
             execResult.resultValues @?= [expected]
 
+
+-------------------------------------------------------------------------------
+-- Numbers: JSON to Lua (json.decode) and back (json.encode, results)
+-------------------------------------------------------------------------------
+
+numberTests :: [TestTree]
+numberTests =
+    [ integer "9223372036854775807" "9223372036854775807"
+    , integer "-9223372036854775808" "-9223372036854775808"
+    , integer "9223372036854775807.0" "9223372036854775807"
+    , integer "9.223372036854775807e18" "9223372036854775807"
+    , integer "1.5e3" "1500"
+    , integer "100e-2" "1"
+    , integer "0e1000000000" "0"
+    , integer "-0.0" "0"
+    , float "9223372036854775808" "9.2233720368548e+18"
+    , float "-9223372036854775809" "-9.2233720368548e+18"
+    , float "18446744073709551616" "1.844674407371e+19"
+    , float "10000000000000000000000" "1e+22"
+    , float "1e22" "1e+22"
+    , float ("1" <> Text.replicate 400 "0") "inf"
+    , float "1.0e9999" "inf"
+    , float "-1.0e9999" "-inf"
+    , float "1e1000000000" "inf"
+    , float "10e999999999999999999" "inf"
+    , float "1e-1000000000" "0.0"
+    , float "1e-999999999999999999" "0.0"
+    , float "1.5" "1.5"
+    , float "-0.1" "-0.1"
+    , float "9223372036854775806.5" "9.2233720368548e+18"
+    , testCase "an exponent too large to read is an error" $
+        returned "local v, err = json.decode('1e99999999999999999999') return {v == nil, type(err)}"
+            >>= (@?= "[[true,\"string\"]]")
+    , testCase "an exponent that would wrap around is an error" $
+        returned "return {json.decode('[1E+18446744073709551617]') == nil, json.decode('1e-18446744073709551617') == nil}"
+            >>= (@?= "[[true,true]]")
+    , testCase "digits in a string are not an exponent" $
+        returned "return json.decode([=[[\"\\\"e99999999999999999999\", \"\\\\\", 1e000000000000000000001]]=])"
+            >>= (@?= "[[\"\\\"e99999999999999999999\",\"\\\\\",10]]")
+    , encodes "math.maxinteger" "9223372036854775807"
+    , encodes "math.mininteger" "-9223372036854775808"
+    , encodes "9007199254740993" "9007199254740993"
+    , encodes "2^63" "9223372036854775808"
+    , encodes "1e22" "10000000000000000000000"
+    , encodes "2.0" "2"
+    , encodes "0.1" "0.1"
+    , encodes "math.huge" "1.0e9999"
+    , encodes "-math.huge" "-1.0e9999"
+    , testCase "numbers survive a round trip" $
+        returned
+            "local t = {math.maxinteger, math.mininteger, 0.25, math.huge, -math.huge} \
+            \local back = json.decode(json.encode(t)) \
+            \for i, v in ipairs(t) do if back[i] ~= v or math.type(back[i]) ~= math.type(v) then return i end end \
+            \return 'same'"
+            >>= (@?= "[\"same\"]")
+    , testCase "a returned infinity stays one" $
+        returned "return {math.huge, -math.huge}" >>= (@?= "[[1.0e9999,-1.0e9999]]")
+    , testCase "NaN has no JSON form: json.encode fails" $
+        returned "local ok, err = pcall(json.encode, {0/0}) return {ok, (tostring(err):find('NaN')) ~= nil}"
+            >>= (@?= "[[false,true]]")
+    , testCase "NaN has no JSON form: returning it fails" $ withTestToolbox $ \box -> do
+        result <- LuaToolbox.executeScriptWithPortal silent box "return 0/0" (mkTestContext dummyPortal) dummyPortal
+        case result of
+            Left err -> assertBool (show err) ("NaN" `Text.isInfixOf` Text.pack (show err))
+            Right r -> assertFailure (show r.resultValues)
+    ]
+  where
+    integer = decodes "integer"
+    float = decodes "float"
+    decodes kind text shown =
+        testCase ("decode " <> Text.unpack (Text.take 40 text) <> " is the " <> Text.unpack kind <> " " <> Text.unpack shown) $
+            returned ("local v = json.decode('" <> text <> "') return {math.type(v), tostring(v)}")
+                >>= (@?= Aeson.encode [[kind, shown]])
+    encodes expr expected =
+        testCase ("encode " <> Text.unpack expr) $
+            returned ("return json.encode(" <> expr <> ")") >>= (@?= Aeson.encode [expected :: Text])
+
+    -- what the script returns, as the JSON text of the list of its values
+    returned script = do
+        out <- newIORef ""
+        withTestToolbox $ \box -> do
+            result <- LuaToolbox.executeScriptWithPortal silent box script (mkTestContext dummyPortal) dummyPortal
+            either (assertFailure . show) (writeIORef out . Aeson.encode . (.resultValues)) result
+        readIORef out

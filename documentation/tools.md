@@ -497,9 +497,8 @@ It answers `{"columns": [...], "rows": [[...]], "rowCount": N,
 A `REAL` value is written with the shortest digits that read back as the same
 double: `2.35`, `0.1`, `1.0e-7`, and `2` for `2.0`. A very large one is written
 out with zeros (`1e22` as `10000000000000000000000`), negative zero as `0`, and
-an infinity as `1.0e9999` or `-1.0e9999`, which a reader of doubles takes as
-infinity. Lua's `json.decode` does not yet: it garbles a whole number outside
-the 64-bit integers, an infinity included.
+an infinity as `1.0e9999` or `-1.0e9999`, which a reader of doubles, Lua's
+`json.decode` included, takes as infinity.
 
 ### Versioned toolboxes
 
@@ -2185,6 +2184,23 @@ local result = tools.call("sqlite_db_query", {sql = "SELECT 1"})
 if result.status ~= "ok" then return {error = result.result_txt} end
 return json.decode(result.result_txt).data.rows
 ```
+
+#### Numbers
+
+`json.decode` gives a whole number as a Lua integer when it fits in 64 bits
+(-9223372036854775808 to 9223372036854775807), however it is written (`2.0`
+and `1.5e3` too). Any other number is a float, the nearest double:
+`9223372036854775808` becomes `9.2233720368548e+18`, and a number too large
+for a double becomes `math.huge` or `-math.huge`; a text with an exponent of 19
+digits or more is refused (`nil` and a message). An integer outside 64 bits
+therefore loses its last digits; ask the tool for it as a string when they
+matter.
+
+In `json.encode`, `tools.call` and a script's result, a Lua integer is written
+exactly, and so is a whole float (`2.0` is `2`). JSON has no infinity:
+`math.huge` is written `1.0e9999` and `-math.huge` `-1.0e9999`, which
+`json.decode` and most readers of doubles take as infinity (some refuse them).
+A NaN, such as `0/0`, has no JSON form: the same three fail.
 
 ### fs Module and Sandbox
 
