@@ -74,10 +74,11 @@ import qualified System.Agents.Combinators.ProgressiveDisclosure as ProgressiveD
 import System.Agents.Combinators.StoreSessionProgress (SessionSink (..), agentPersistSession)
 import qualified System.Agents.HttpClient as HttpClient
 import qualified System.Agents.LLMs.OpenAI as OpenAI
-import System.Agents.Session.AgentConfig (DeclaredDispositions, applyAgentDurableConfigWith, withForcedDeferrals)
+import System.Agents.Session.AgentConfig (DeclaredDispositions, applyAgentDurableConfigWith, withForcedDeferrals, withoutUserAddresses)
 import System.Agents.Session.Async (ContinuationStore)
 import System.Agents.Session.Base
 import qualified System.Agents.Session.Compat as SessionCompat
+import System.Agents.Session.GivenAddresses (guardPortal)
 import System.Agents.Session.OpenAI (OpenAICompletionConfig (..), mkOpenAICompletion)
 import System.Agents.Session.Step (naiveTilNoToolCallStep)
 import System.Agents.SessionStore (SessionLabels (..), SessionStore, conversationIdToSessionId)
@@ -163,6 +164,10 @@ data AgentDeps = AgentDeps
     for its session (@agents-server@). 'Nothing', everywhere else, fails its
     calls to the model: such an agent never falls back on another key.
     -}
+    , adHelperSession :: Bool
+    {- ^ Whether another agent started the session these agents run for, so
+    that its user messages are a model's writing. A 'SubAgent' is one anyway.
+    -}
     }
 
 -- | Dependencies that store nothing.
@@ -180,6 +185,7 @@ defaultAgentDeps keys =
         , adSessionTools = []
         , adBudgetOwner = Nothing
         , adTypedKey = Nothing
+        , adHelperSession = False
         }
 
 -- | Dependencies that store sessions as files, as the CLI and TUI do.
@@ -310,16 +316,21 @@ buildAgent tracer deps role convId node = do
             (fmap (`Map.union` resolvedParams) deps.adLiveParams)
             exposeBindings
             readTools
-            (withForcedDeferrals (forcedDeferrals registrations) withResources)
+            (withForcedDeferrals (forcedDeferrals registrations) (if isHelper then withoutUserAddresses withResources else withResources))
     -- Isolation wraps the tool execution that progressive disclosure
     -- installs, so that nothing set before it can leave a covered call
     -- in-process.
     let isolated =
             disclosed
                 { toolCall = isolateToolCalls deps.adToolIsolation readTools disclosed.toolCall
+                , toolPortal = guardPortal disclosed.ctxToolCallPolicy disclosed.toolPortal
                 }
     pure $ agentPersistSession deps.adSessionSink labels convId isolated
   where
+    isHelper = case role of
+        SubAgent{} -> True
+        RootAgent -> deps.adHelperSession
+
     sinkBackend :: SessionSink -> Maybe SessionBackend
     sinkBackend (SinkBackend backend) = Just backend
     sinkBackend _ = Nothing

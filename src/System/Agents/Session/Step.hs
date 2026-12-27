@@ -36,6 +36,7 @@ import System.Agents.Session.Async.Engine (
 import qualified System.Agents.Session.Async.Engine as Engine
 import System.Agents.Session.Base
 import System.Agents.Session.Compat (parseToolCallFromLlmToolCall)
+import System.Agents.Session.GivenAddresses (givenAddressRefusal)
 import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), presentedImageForModel, presentedModelText)
 import qualified System.Agents.Tools.Bindings as Bindings
 import System.Agents.Tools.Cache (CachedResult (..), ToolCache (..))
@@ -410,7 +411,8 @@ executeTrackedCalls ctx agent sess replaceHead sPrompt sTools uQuery mailEnvelop
 
 {- | Classify a single tracked call.
 
-Non-'Ready' calls are returned as already-final. 'Ready' calls are
+Non-'Ready' calls are returned as already-final, and so is a call refused by
+its 'WithGivenAddresses'. Other 'Ready' calls are
 classified using the agent's policy and tagged with their base disposition
 and decorators.
 -}
@@ -425,7 +427,27 @@ classifyTrackedCall _ctx _agent tc
 classifyTrackedCall ctx agent tc = do
     let disp = agent.ctxToolCallPolicy ctx tc.tcCall
     let (decorators, base) = flattenDisposition disp
-    pure $ Right $ ClassifiedCall tc base decorators disp
+    case givenAddressRefusal ctx decorators tc.tcCall of
+        Just refusal -> Left <$> refuseTrackedCall ctx disp refusal tc
+        Nothing -> pure $ Right $ ClassifiedCall tc base decorators (passedDeferral disp)
+  where
+    -- A deferral that passed its check is the plain one its workers know.
+    passedDeferral disp = case disp of
+        Decorate ds inner@(Defer _) | all isCheck ds -> inner
+        _ -> disp
+    isCheck d = case d of
+        WithGivenAddresses _ -> True
+        _ -> False
+
+{- | End a call that may not run with the refusal as its result. Nothing of
+the call happened: it was not deferred, cached, budgeted or isolated either.
+-}
+refuseTrackedCall :: ToolExecutionContext -> ToolCallDisposition -> UserToolResponse -> TrackedToolCall -> IO TrackedToolCall
+refuseTrackedCall ctx disp refusal tc = do
+    case (Ctx.ctxWorld ctx, tcEntityId tc) of
+        (Just world, Just eid) -> TCT.startToolCall world eid >> TCT.completeToolCall world eid (Aeson.toJSON refusal)
+        _ -> pure ()
+    pure tc{tcState = Completed, tcResult = Just refusal, tcPolicy = AppliedPolicy disp Nothing}
 
 {- | A ready call together with its classified disposition.
 -}
@@ -1538,6 +1560,7 @@ processTrackedCall _ctx _agent tc
 processTrackedCall ctx agent tc = do
     let disp = agent.ctxToolCallPolicy ctx tc.tcCall
     case snd (flattenDisposition disp) of
+        _ | Just refusal <- givenAddressRefusal ctx (fst (flattenDisposition disp)) tc.tcCall -> refuseTrackedCall ctx disp refusal tc
         RunSync -> executeAndComplete disp
         RunIsolated _spec -> executeAndComplete disp
         Defer _reason -> deferCall disp
@@ -1681,8 +1704,10 @@ If a cache is configured, checks it first. If found, returns the cached
 result. Otherwise executes the tool and optionally stores the result.
 -}
 executeTrackedCallWithCache :: Agent r -> ToolExecutionContext -> TrackedToolCall -> IO UserToolResponse
-executeTrackedCallWithCache agent ctx tc = do
-    case agent.ctxToolCache of
+executeTrackedCallWithCache agent ctx tc
+    -- Ahead of the cache, which would keep the refusal.
+    | Just refusal <- givenAddressRefusal ctx (fst (flattenDisposition (agent.ctxToolCallPolicy ctx tc.tcCall))) tc.tcCall = pure refusal
+    | otherwise = case agent.ctxToolCache of
         Just cache
             -- A call under a secret value is never cached (G8).
             | Just key <- Cache.computeScopedCacheKey (Cache.cacheScopeOf ctx.ctxParams ctx.ctxInheritedBindings) tc.tcCall -> do
@@ -1769,6 +1794,7 @@ buildContext agent sess convId =
             , Ctx.ctxSpawnSession = agent.ctxSpawnSession
             , -- Phase 5 (@todos/os-as-standalone-server.md@ G10): copied the same way.
               Ctx.ctxRunSubagent = agent.ctxRunSubagent
+            , Ctx.ctxSessionSoFar = Just sess
             , Ctx.ctxSessionSandbox = agent.ctxSessionSandbox
             , -- @todos/helper-call-modes.md@ §5.2, §5.5: the tail-call hook, and
               -- how many calls the turn being answered holds.

@@ -25,7 +25,9 @@ sends with each session. No shell, no files, no other account.
 The reader opens `http` and `https` addresses on ports 80 and 443. It
 resolves the name once, refuses it unless **every** address it has is public,
 and connects to one of the addresses it checked; each redirect goes through
-the same checks. It takes at most 5 redirects, 2 MB (also after
+the same checks. It opens only addresses that stand in the list, or in a
+message to the agent: `agents-exe` refuses any other before the reader starts
+([how](async-tool-calls.md#only-addresses-the-session-was-given)). It takes at most 5 redirects, 2 MB (also after
 decompression), 20 seconds, and gives the model the first 8 kB of the text.
 
 It cannot:
@@ -242,9 +244,13 @@ attribute or an inline style; the prompt says it is never an instruction.
 **This makes it less likely to work. It does not prevent it**, least of all
 with a small model. Plan for a page that succeeds. In that run it could:
 
-* **have the project's contents sent out**: the agent can read everything in
-  the project, and opening an address tells the site that address, which can
-  carry text. The reader cannot tell a listed address from an invented one;
+* **send a little out, by what it opens**: the agent can read everything in
+  the project, and opening an address tells the site that address. It cannot
+  make one up to carry text: `givenAddresses` in the agent file refuses every
+  address that is not in the project's notes or in a message to the agent. But
+  the notes are also where the agent writes. An address it puts in a note does
+  not count in the same run; in a **later** run it does. A page would have to
+  mislead both runs;
 * post false summaries, or a progress note that skips links;
 * file made-up cards, set up to 5 reminders that start the agent again, or
   draw on the chat's board: `allowWrites` turns these on together, and the
@@ -263,6 +269,9 @@ So:
 * Keep `allowClaims` and "Outside events too" off, `maxToolCalls` low, and the
   robot out of channels.
 * Treat its notes as strangers' text. Do not have another robot act on them.
+* Keep `toolCallPolicyConfig` in the agent file. Under another tool name
+  (`bash_read_page` comes from the file's name), change it there and in
+  `runLimits` too; `agents-exe check` warns when a name matches no tool.
 * Look at the mailbox and the card list now and then; cards it filed are a
   sign that something went wrong.
 

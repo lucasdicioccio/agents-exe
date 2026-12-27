@@ -50,6 +50,7 @@ module System.Agents.Session.Base (
     IsolationSpec (..),
     Reason (..),
     Decorator (..),
+    GivenAddresses (..),
     AppliedPolicy (..),
     TrackedToolCall (..),
 

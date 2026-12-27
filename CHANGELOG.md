@@ -38,6 +38,15 @@
 - See documentation/binary-tool.md (Argument Values)
 - Library: `ScriptTypes.collectArguments`, `scriptArgumentText`; `Bash.runScriptErrorText`
 
+#### A tool may be held to the addresses its session was given
+- New decorator for `toolCallPolicyConfig.wrappers`: `{"tag": "givenAddresses", "argument": "url", "from": ["notes_list"]}`. The tool opens only an address that stands, as it is, in a user message or in a result of a tool named in `from`. Any other is refused before the tool starts, with a sentence for the model. It keeps a page that misleads the model from having text of the session sent out in an address
+- Not given: addresses the model wrote itself (also when a tool shows them back), the checked tool's own results, mail from other sessions, a tail call's or a compaction's prompt, and, for an agent called by another, its user messages
+- Calls through a Lua script's `tools.call` and calls to tools a client declares are checked too. `agents-exe check` warns about a rule that matches no tool
+- The web-summarizer example uses it
+- documentation/binary-tool.md says that `agents-exe` never sets `AGENT_SESSION_JSON`
+- See documentation/async-tool-calls.md (Only addresses the session was given)
+- Library: `Session.GivenAddresses`, `Decorator.WithGivenAddresses`, `ToolExecutionContext.ctxSessionSoFar`, `AgentDeps.adHelperSession`
+
 #### Lua toolbox: a script is stopped at its time limit, whatever it does
 - **Fixed:** `while true do end` never ended: in `agents-server` it held its session and a core for good. `time.sleep`, `http`, `fs` and `tools.call` gave the timeout error only once they returned. A script is now stopped at `MaxExecutionTimeSeconds`, in `pcall`, `xpcall`, coroutines and long pattern searches too, and a tool it called is cancelled. The error comes at most 2 seconds after the limit
 - Cancelling a Lua tool call stops the script; it used to run on to its end

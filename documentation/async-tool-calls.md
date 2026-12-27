@@ -102,6 +102,74 @@ Three things to know when a wrapper guards a tool:
 * A predicate that cannot be read (a misspelt operator, two operators in one
   object) is a loading error for the agent, not a rule that never matches.
 
+### Only addresses the session was given
+
+A tool that opens an address the model chooses can be used to send text out:
+opening an address tells its site that address. A page that misleads the
+model can have it open `https://their.site/?q=` with text of the session
+after it. The `givenAddresses` decorator lets the tool open only an address
+that the session was given:
+
+```json
+"toolCallPolicyConfig": {
+  "default": {"tag": "runSync"},
+  "rules": [],
+  "wrappers": [
+    {"match": {"tool": "bash_read_page"},
+     "decorators": [{"tag": "givenAddresses", "argument": "url", "from": ["notes_list"]}]}
+  ]
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `argument` | The argument with the address, or with a list of addresses; a path as above. A call without it is refused. |
+| `from` | The tools whose results give addresses, by the full name the model calls them (no `*`). Default none. |
+| `userMessages` | `false` when user messages give none. Default `true`. |
+
+It works for any tool, not only bash tools. `agents-exe` checks the call
+before the tool, a hook, a cache, a budget or a deferral sees it, wherever
+the decorator stands in the list. A refused call does not run; the model gets
+a sentence saying where an address may come from.
+
+An address is given when it stands in one of these places **as it is, as a
+whole**, from `http://` or `https://` on:
+
+* a message the user wrote;
+* a result of a tool in `from`, never of the checked tool itself. A result
+  does not count for an address the model wrote before, in a call to another
+  tool: a note it posts and reads back gives nothing.
+
+So a part of an address, an address with something added, one found in the
+query of another, or one the user wrote without `https://` is refused. So is
+one in mail from another session, in a tail call's prompt, or in a summary
+made by a compaction: after one, the agent has to read its list again.
+
+What to know when you rely on it:
+
+* **Put the check on the agent people talk to.** For an agent that another
+  agent called, user messages give nothing, as a model wrote them: only `from`
+  does. And the check is per agent: a helper with a reading tool needs its own.
+* **Name in `from` only tools whose results strangers do not write.** A search
+  or another page reader in `from` gives every address a page shows.
+  A tool that returns what an earlier session of the agent wrote gives that
+  too, and so does one that puts together an address the model wrote in
+  pieces.
+* It checks one argument. A tool that sends its other arguments somewhere
+  still does.
+* It decides which address is opened, not where that leads: the tool may
+  follow a redirect.
+* The choice itself tells something: which of the given addresses is opened,
+  and when.
+* A Lua script's `tools.call` is checked too, against the session: an address
+  the script itself got from a list is not in the session yet.
+* With [`runLimits`](budgets.md#limits-of-one-run-without-buckette-runlimits), a
+  refused call of the model counts among the tool's `toolCalls`; one a Lua script
+  makes does not.
+* `agents-exe tool-call` runs a tool for you, without a session: no check.
+* `agents-exe check` warns when no tool matches the rule, or `from` names an
+  unknown one.
+
 ## What the LLM sees
 
 A call that has not finished when the LLM is asked for its next completion
