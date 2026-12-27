@@ -154,6 +154,7 @@ main :: IO ()
 main = do
     -- The Landlock tests run tools through this binary as the launcher.
     Landlock.landlockLauncherHook
+    ToolPortalTests.portalStdoutProbeHook
     threads <- Env.lookupEnv "TASTY_NUM_THREADS"
     case threads of
         Nothing -> Env.setEnv "TASTY_NUM_THREADS" "1"

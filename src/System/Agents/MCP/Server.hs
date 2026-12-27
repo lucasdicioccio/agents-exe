@@ -100,7 +100,7 @@ multiAgentsServer tracer config xs = multiAgentsServer' tracer config 0 xs []
 
 multiAgentsServer' :: Tracer IO Trace -> McpServerConfig -> Int -> [AgentTree.Props] -> MappedTools -> IO ()
 multiAgentsServer' _ _ _ [] [] = do
-    print ("no agent definitions" :: Text)
+    Text.hPutStrLn stderr "no agent definitions"
 multiAgentsServer' tracer config _ [] mtools = do
     rt <- initRuntime mtools
     -- Store the callback in the runtime for access during tool calls

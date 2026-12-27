@@ -46,8 +46,11 @@ tests =
                 "agents-exe init --agent-file agent.json" `isInfixOf` missingAgentFileMessage
         , testCase "--agent-file: writes the agent, which check accepts" $
             withInstallation $ \home project -> do
-                (code, _, err) <- agentsExe home project ["init", "--agent-file", "agent.json"]
-                (code, err) @?= (ExitSuccess, "")
+                (code, out0, err) <- agentsExe home project ["init", "--agent-file", "agent.json"]
+                code @?= ExitSuccess
+                -- The config directory made at first start is told on stderr.
+                assertBool err ("Created API keys template at: " `isInfixOf` err)
+                assertBool out0 (not ("Created " `isInfixOf` out0))
                 doesFileExist (project </> "agent.json") >>= assertBool "agent.json"
                 doesDirectoryExist (project </> "tools") >>= assertBool "tools"
                 (checked, out, err') <- agentsExe home project ["check", "--agent-file", "agent.json"]
@@ -55,8 +58,8 @@ tests =
         , testCase "agents-exe.cfg.json names the agent: written, then left as it is" $
             withInstallation $ \home project -> do
                 writeConfig project ["mine.json"]
-                (code, _, err) <- agentsExe home project ["init"]
-                (code, err) @?= (ExitSuccess, "")
+                (code, _, _) <- agentsExe home project ["init"]
+                code @?= ExitSuccess
                 doesFileExist (project </> "mine.json") >>= assertBool "mine.json"
                 writeFile (project </> "mine.json") "edited"
                 (again, out, _) <- agentsExe home project ["init"]
