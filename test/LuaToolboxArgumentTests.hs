@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -11,6 +12,7 @@ import Control.Monad (forM_)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
+import Data.Foldable (toList)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -105,6 +107,10 @@ fsTests =
             vals <- run ("local ok, err = fs.patch(" <> path dir "a.txt" <> ", 'ttl = 300', 'ttl = 900') return {ok, err}")
             vals @?= [json "[true, \"\"]"]
             BS.readFile (dir </> "a.txt") >>= (@?= "ttl = 900\nmax = 5\n")
+        , testCase "read, list and the checks ignore extra arguments" $ inDir $ \dir run -> do
+            BS.writeFile (dir </> "a.txt") "abc"
+            run ("return {fs.read(" <> path dir "a.txt" <> ", 'r'), fs.isfile(" <> path dir "a.txt" <> ", 1), fs.exists(" <> path dir "a.txt" <> ", 1), fs.isdir(" <> path dir "" <> ", 1), fs.list(" <> path dir "" <> ", '*')}")
+                >>= (@?= [json "[\"abc\",true,true,true,[\"a.txt\"]]"])
         , testCase "patch refuses an empty search text and a file that is not UTF-8" $ inDir $ \dir run -> do
             BS.writeFile (dir </> "a.txt") "abc"
             BS.writeFile (dir </> "a.bin") (BS.pack [255, 97])
@@ -131,6 +137,7 @@ textTests =
         , returns "select(2, text.split('abc', ''))" (Aeson.String "text.split: the separator must not be empty")
         , returns "select(2, text.find('abc', ''))" (Aeson.String "text.find: the text to find must not be empty")
         , returns "select(2, text.gsub('abc', '', 'x'))" (Aeson.String "text.gsub: the text to replace must not be empty")
+        , returns "{text.trim(' a ', 'x'), text.upper('a', 'x'), text.lower('A', 'X'), text.len('abc', 'x')}" (json "[\"a\",\"A\",\"a\",3]")
         , returns "text.trim(' ' .. string.char(255) .. ' ')" (Aeson.String "\xFFFD")
         ]
 
@@ -145,12 +152,33 @@ httpTests =
         , request "post with headers" "http.post(URL, 'the body', {headers = {['X-Key'] = 'k'}})" ("POST", Just "k", "the body")
         , request "request" "http.request({method = 'PUT', url = URL, body = 'the body', headers = {['X-Key'] = 'k'}})" ("PUT", Just "k", "the body")
         , request "request without a method is a GET" "http.request({url = URL})" ("GET", Nothing, "")
+        , refused "headers next to the headers option" "http.post(URL, '{}', {['Content-Type'] = 'application/json'})" "unknown option 'Content-Type', the options are: headers."
+        , refused "get with headers next to the headers option" "http.get(URL, {['X-Key'] = 'k'})" "unknown option 'X-Key', the options are: headers."
+        , refused "request with an unknown option" "http.request({method = 'POST', url = URL, data = 'x'})" "unknown option 'data', the options are: method, url, body, headers."
+        , refused "options that are not a table" "http.post(URL, '{}', 'Content-Type: application/json')" "the options must be a table"
+        , refused "headers as a list" "http.post(URL, '{}', {headers = {'Content-Type: application/json'}})" "headers is a list"
+        , refused "headers that are not a table" "http.get(URL, {headers = 'X-Key: k'})" "headers must be a table"
+        , refused "post with a table as the body" "http.post(URL, {a = 1})" "use json.encode(body)"
+        , refused "request with a table as the body" "http.request({method = 'POST', url = URL, body = {a = 1}})" "use json.encode(body)"
         , testCase "request without a table says how to call it" $
             runScript (mkDesc [] []) echoPortal "return (select(2, http.request('http://127.0.0.1/')))" >>= \vals -> case vals of
                 [Aeson.String msg] -> assertBool (Text.unpack msg) ("Usage: http.request({" `Text.isPrefixOf` msg)
                 _ -> assertFailure (show vals)
         ]
   where
+    -- nothing reaches the server, and the message says why and how to call it
+    refused name call reason = testCase name $ do
+        seen <- newIORef (0 :: Int)
+        let app _ respond = atomicModifyIORef' seen (\n -> (n + 1, ())) >> respond (Wai.responseLBS status200 [] "ok")
+        Warp.testWithApplication (pure app) $ \port -> do
+            let url = "'http://127.0.0.1:" <> Text.pack (show port) <> "/x'"
+            runScript (mkDesc [] []) echoPortal ("local r, err = " <> Text.replace "URL" url call <> " return {r == nil, err}") >>= \case
+                [Aeson.Array vals] | [Aeson.Bool True, Aeson.String msg] <- toList vals -> do
+                    assertBool (Text.unpack msg) ("Nothing was sent: " `Text.isPrefixOf` msg)
+                    assertBool (Text.unpack msg) (reason `Text.isInfixOf` msg)
+                    assertBool (Text.unpack msg) ("Usage: http." `Text.isInfixOf` msg)
+                vals -> assertFailure (show vals)
+        readIORef seen >>= (@?= 0)
     -- the request the server gets, and the response the script gets
     request name call expected = testCase name $ do
         seen <- newIORef []
@@ -232,6 +260,10 @@ valueTests =
         [ testCase "a float is written with its shortest digits" $ do
             vals <- runScript (mkDesc [] []) echoPortal "return {0.1, 6.5, 2, -1.25}"
             Aeson.encode vals @?= "[[0.1,6.5,2,-1.25]]"
+        , returns "json.encode({a = 1}, {indent = true})" (Aeson.String "{\"a\":1}")
+        , returns "json.encode({a = 1}, 2)" (Aeson.String "{\"a\":1}")
+        , returns "json.decode('[1]', 2)" (json "[1]")
+        , returns "{time.diff(5, 3, 1), time.format(0, '%Y', 'x'), time.sleep(0, 'x')}" (json "[2,\"1970\",true]")
         , returns "string.char(255)" (Aeson.String "\xFFFD")
         , returns "json.decode(json.encode({string.char(255)}))" (json "[\"\xEF\xBF\xBD\"]")
         ]
@@ -252,6 +284,16 @@ descriptionTests =
             txt <- describe (mkDesc [] [])
             assertBool "no tools.call" (not ("tools.call(" `Text.isInfixOf` txt))
             has txt "tools (disabled"
+        , testCase "the example reads the output of the kinds of tools it can call" $
+            forM_
+                [ (["sqlite_db_query"], "[[1,2]]")
+                , (["bash_cost"], "[{\"cost\":6.5}]")
+                , (["other", "bash_cost", "sqlite_db_query"], "[{\"firsts\":[1,2],\"output\":{\"cost\":6.5}}]")
+                ]
+                $ \(tools, expected) -> do
+                    txt <- describe (mkDesc [] tools)
+                    vals <- runScript (mkDesc [] tools) kindsPortal (snd (Text.breakOnEnd "EXAMPLE SCRIPT:\n" txt))
+                    Aeson.toJSON vals @?= json expected
         , testCase "each example script runs" $ withSystemTempDirectory "lua-args" $ \dir ->
             forM_ [mkDesc [] ["echo"], mkDesc [dir] [], mkDesc [] []] $ \desc -> do
                 txt <- describe desc
@@ -259,6 +301,13 @@ descriptionTests =
                 length vals @?= 1
         ]
   where
+    -- results in the shape of a SQLite query's and of a script tool's
+    kindsPortal :: ToolPortal
+    kindsPortal _ call =
+        let output
+                | call.callToolName == "bash_cost" = json "{\"data\":\"{\\\"cost\\\": 6.50}\\n\",\"type\":\"blob\"}"
+                | otherwise = json "{\"data\":{\"columns\":[\"id\",\"name\"],\"rows\":[[1,\"a\"],[2,\"b\"]]}}"
+         in pure ToolResult{resultData = output, resultDuration = 0.1, resultTraceId = "t"}
     json' = maybe (error "test JSON") id . Aeson.decode
     describe desc = do
         box <- mkBox desc

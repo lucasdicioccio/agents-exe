@@ -13,7 +13,7 @@ import qualified Data.Text.Encoding as Text
 import qualified HsLua as Lua
 import Prod.Tracer (Tracer (..), runTracer)
 
-import System.Agents.Tools.LuaToolbox.Utils (argText, pushModuleFunction)
+import System.Agents.Tools.LuaToolbox.Utils (argText, onlyArgument, pushModuleFunction)
 
 stackIdxToInt :: Lua.StackIndex -> Int
 stackIdxToInt (Lua.StackIndex n) = fromIntegral n
@@ -162,6 +162,7 @@ luaGsub tracer = do
 -- | Trim whitespace from both ends.
 luaTrim :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
 luaTrim tracer = do
+    onlyArgument
     str <- getTextArg (Lua.nthTop 1)
     Lua.pop 1
     let result = Text.strip str
@@ -194,6 +195,7 @@ luaEndswith tracer = do
 -- | Convert to lowercase.
 luaLower :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
 luaLower tracer = do
+    onlyArgument
     str <- getTextArg (Lua.nthTop 1)
     Lua.pop 1
     let result = Text.toLower str
@@ -204,6 +206,7 @@ luaLower tracer = do
 -- | Convert to uppercase.
 luaUpper :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
 luaUpper tracer = do
+    onlyArgument
     str <- getTextArg (Lua.nthTop 1)
     Lua.pop 1
     let result = Text.toUpper str
@@ -214,6 +217,7 @@ luaUpper tracer = do
 -- | Get string length.
 luaLen :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
 luaLen tracer = do
+    onlyArgument
     str <- getTextArg (Lua.nthTop 1)
     Lua.pop 1
     let len = Text.length str

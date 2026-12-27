@@ -1,5 +1,7 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TupleSections #-}
 
 {- | HTTP client module for LuaToolbox with host filtering.
 
@@ -251,26 +253,21 @@ luaGet tracer stop config manager = do
             pure 2
         else do
             url <- argText (Lua.nthBottom 1)
-            mOptions <-
+            parsed <-
                 if nargs >= 2
-                    then do
-                        ltype <- Lua.ltype (Lua.nthBottom 2)
-                        if ltype == Lua.TypeTable
-                            then parseOptions (Lua.nthBottom 2)
-                            else pure (Just defaultOptions)
-                    else pure (Just defaultOptions)
+                    then parseOptions getUsage [] (Lua.nthBottom 2)
+                    else pure (Right defaultOptions)
             Lua.pop (getStackInt top)
 
             -- Validate host
-            checked <- liftIO $ bounded stop $ checkUrl config url
+            checked <- either (pure . Left . (400,)) (\opts -> (opts <$) <$> liftIO (bounded stop (checkUrl config url))) parsed
             case checked of
                 Left (code, err) -> do
                     liftIO $ runTracer tracer (HttpGetTrace url code (Just err) Nothing)
                     Lua.pushnil
                     Lua.pushstring (Text.encodeUtf8 err)
                     pure 2
-                Right () -> do
-                    let opts = fromMaybe defaultOptions mOptions
+                Right opts ->
                     performRequest tracer stop config manager "GET" url opts (RequestBodyLBS LBS.empty)
 
 -- | HTTP POST request with host validation: @http.post(url, body, [options])@.
@@ -288,26 +285,23 @@ luaPost tracer stop config manager = do
         else do
             url <- argText (Lua.nthBottom 1)
             bodyBs <- argBytes (Lua.nthBottom 2)
-            mOptions <-
-                if nargs >= 3
-                    then do
-                        ltype <- Lua.ltype (Lua.nthBottom 3)
-                        if ltype == Lua.TypeTable
-                            then parseOptions (Lua.nthBottom 3)
-                            else pure (Just defaultOptions)
-                    else pure (Just defaultOptions)
+            parsed <-
+                refuseTableBody postUsage (Lua.nthBottom 2) >>= \case
+                    Just err -> pure (Left err)
+                    Nothing
+                        | nargs >= 3 -> parseOptions postUsage [] (Lua.nthBottom 3)
+                        | otherwise -> pure (Right defaultOptions)
             Lua.pop (getStackInt top)
 
             -- Validate host
-            checked <- liftIO $ bounded stop $ checkUrl config url
+            checked <- either (pure . Left . (400,)) (\opts -> (opts <$) <$> liftIO (bounded stop (checkUrl config url))) parsed
             case checked of
                 Left (code, err) -> do
                     liftIO $ runTracer tracer (HttpPostTrace url code (Just err) Nothing)
                     Lua.pushnil
                     Lua.pushstring (Text.encodeUtf8 err)
                     pure 2
-                Right () -> do
-                    let opts = fromMaybe defaultOptions mOptions
+                Right opts ->
                     performRequest tracer stop config manager "POST" url opts (RequestBodyBS bodyBs)
 
 -- | Generic HTTP request with host validation.
@@ -339,20 +333,23 @@ luaRequest tracer stop config manager = do
             url <- maybe "" decodeLenient <$> stringField "url"
             mBodyBs <- stringField "body"
 
-            mOptions <- parseOptions optsIdx
+            Lua.pushstring "body"
+            _ <- Lua.gettable optsIdx
+            tableBody <- refuseTableBody requestUsage (Lua.nthTop 1)
+            Lua.pop 1
+            parsed <- maybe (parseOptions requestUsage ["method", "url", "body"] optsIdx) (pure . Left) tableBody
 
             Lua.pop (getStackInt top)
 
             -- Validate host
-            checked <- liftIO $ bounded stop $ checkUrl config url
+            checked <- either (pure . Left . (400,)) (\opts -> (opts <$) <$> liftIO (bounded stop (checkUrl config url))) parsed
             case checked of
                 Left (code, err) -> do
                     liftIO $ runTracer tracer (HttpRequestTrace reqMethod url code (Just err) Nothing)
                     Lua.pushnil
                     Lua.pushstring (Text.encodeUtf8 err)
                     pure 2
-                Right () -> do
-                    let opts = fromMaybe defaultOptions mOptions
+                Right opts -> do
                     let reqBody = case mBodyBs of
                             Just bs -> RequestBodyBS bs
                             Nothing -> RequestBodyLBS LBS.empty
@@ -367,75 +364,76 @@ data RequestOptions = RequestOptions
 defaultOptions :: RequestOptions
 defaultOptions = RequestOptions []
 
-{- | Parse options table from Lua.
+-- | How to call each function, as the errors show it.
+getUsage, postUsage, requestUsage :: Text
+getUsage = "http.get(url, {headers = {['Accept'] = 'application/json'}})"
+postUsage = "http.post(url, body, {headers = {['Content-Type'] = 'application/json'}})"
+requestUsage = "http.request({method = 'POST', url = url, body = body, headers = {['Content-Type'] = 'application/json'}})"
 
-This function extracts HTTP request options from a Lua table.
-Currently supports parsing the "headers" key which should contain
-a table of header name-value pairs.
+{- | Read the options table at an index: its @headers@.
 
-Returns 'Nothing' if the value at the given index is not a table.
-Returns 'Just RequestOptions' with parsed headers otherwise.
+Anything else in it would be ignored, and what a script writes there matters
+to it: headers placed next to @headers@ instead of inside, say. So an option
+that is neither @headers@ nor one of the given names is refused, with a
+message that shows the right call, before anything is sent. @nil@ is no
+options.
 
-Note: This function does NOT pop the input table from the stack.
-The caller is responsible for stack cleanup.
+Leaves the stack as it was.
 -}
-parseOptions :: Lua.StackIndex -> Lua.LuaE Lua.Exception (Maybe RequestOptions)
-parseOptions idx = do
+parseOptions :: Text -> [Text] -> Lua.StackIndex -> Lua.LuaE Lua.Exception (Either Text RequestOptions)
+parseOptions usage otherNames idx = do
+    absIdx <- Lua.absindex idx
+    Lua.ltype absIdx >>= \case
+        Lua.TypeNil -> pure (Right defaultOptions)
+        Lua.TypeTable -> do
+            names <- map (decodeLenient . fst) <$> tablePairs absIdx
+            case filter (`notElem` ("headers" : otherNames)) names of
+                (name : _) -> refuse ("unknown option '" <> name <> "', the options are: " <> Text.intercalate ", " (otherNames <> ["headers"]) <> ". Headers go inside headers")
+                [] -> do
+                    Lua.pushstring "headers"
+                    _ <- Lua.gettable absIdx
+                    headersType <- Lua.ltype (Lua.nthTop 1)
+                    headers <- case headersType of
+                        Lua.TypeNil -> pure (Right defaultOptions)
+                        Lua.TypeTable -> do
+                            listed <- (/= Lua.TypeNil) <$> Lua.rawgeti (Lua.nthTop 1) 1
+                            Lua.pop 1
+                            if listed
+                                then refuse "headers is a list, it must have the header names as keys"
+                                else Right . RequestOptions <$> tablePairs (Lua.nthTop 1)
+                        _ -> refuse "headers must be a table"
+                    Lua.pop 1
+                    pure headers
+        _ -> refuse "the options must be a table"
+  where
+    refuse why = pure (Left (refusal usage why))
+
+-- | Refuse a table as the body: it has no text to send.
+refuseTableBody :: Text -> Lua.StackIndex -> Lua.LuaE Lua.Exception (Maybe Text)
+refuseTableBody usage idx = do
     ltype <- Lua.ltype idx
-    if ltype /= Lua.TypeTable
-        then pure Nothing
-        else do
-            -- Convert to absolute index immediately, before any stack modifications
-            absIdx <- Lua.absindex idx
-            -- Try to get the "headers" field directly
-            Lua.pushstring "headers"
-            _ <- Lua.gettable absIdx
-            -- Check if the result is a table
-            headersType <- Lua.ltype (Lua.nthTop 1)
-            headers <-
-                if headersType == Lua.TypeTable
-                    then do
-                        -- Parse the headers table
-                        hdrs <- parseHeadersTable (Lua.nthTop 1)
-                        Lua.pop 1 -- pop the headers table
-                        pure hdrs
-                    else do
-                        Lua.pop 1 -- pop the non-table value (likely nil)
-                        pure []
-            pure $ Just $ RequestOptions headers
+    pure $
+        if ltype == Lua.TypeTable
+            then Just (refusal usage "the body must be a string, not a table: use json.encode(body)")
+            else Nothing
 
-{- | Parse a headers table into a list of key-value pairs.
-The headers table is at the given index (relative to current top).
-This function does NOT pop the headers table.
--}
-parseHeadersTable :: Lua.StackIndex -> Lua.LuaE Lua.Exception [(ByteString, ByteString)]
-parseHeadersTable _idx = do
-    -- Use Lua.next to iterate over the table.
-    -- Push nil as the first key.
+refusal :: Text -> Text -> Text
+refusal usage why = "Nothing was sent: " <> why <> ". Usage: " <> usage
+
+-- | The keys and values of the table at an index, leaving the stack as it was.
+tablePairs :: Lua.StackIndex -> Lua.LuaE Lua.Exception [(ByteString, ByteString)]
+tablePairs idx = do
+    tableIdx <- Lua.absindex idx
+    let go acc = do
+            hasNext <- Lua.next tableIdx
+            if not hasNext
+                then pure acc
+                else do
+                    pair <- (,) <$> argBytes (Lua.nthTop 2) <*> argBytes (Lua.nthTop 1)
+                    Lua.pop 1 -- the value; the key is for the next step
+                    go (pair : acc)
     Lua.pushnil
     go []
-  where
-    -- Note: We use nthTop 2 to reference the table because:
-    -- - After pushing nil, the table is at nthTop 2
-    -- - The nil key is at nthTop 1
-    tableIdx = Lua.nthTop 2
-
-    go :: [(ByteString, ByteString)] -> Lua.LuaE Lua.Exception [(ByteString, ByteString)]
-    go acc = do
-        hasNext <- Lua.next tableIdx
-        if not hasNext
-            then do
-                -- Lua.next popped the nil when returning False
-                pure acc
-            else do
-                -- After successful Lua.next:
-                -- - The table is at nthTop 3 (below key and value)
-                -- - The key is at nthTop 2
-                -- - The value is at nthTop 1 (top of stack)
-                keyBs <- argBytes (Lua.nthTop 2)
-                valBs <- argBytes (Lua.nthTop 1)
-                Lua.pop 1 -- pop value, keep key for next iteration
-                go ((keyBs, valBs) : acc)
 
 {- | Perform HTTP request.
 

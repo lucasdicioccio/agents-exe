@@ -38,7 +38,7 @@ import System.Agents.FileSandbox (
     AccessResult (..),
     FileSandbox (..),
  )
-import System.Agents.Tools.LuaToolbox.Utils (argBytes, argText, pushModuleFunction)
+import System.Agents.Tools.LuaToolbox.Utils (argBytes, argText, onlyArgument, pushModuleFunction)
 import System.Agents.Tools.ToolFs (FsError, ToolFs (..), fsDirExists, fsErrorText, fsFileExists, fsReadOrThrow, fsValidateAccess, fsValidateRead, fsValidateWrite)
 
 stackIdxToInt :: Lua.StackIndex -> Int
@@ -139,6 +139,7 @@ createSandbox config =
 luaRead :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
 luaRead tracer fs config = do
     -- Get path from top of stack
+    onlyArgument
     path <- Text.unpack <$> argText (Lua.nthTop 1)
     Lua.pop 1
 
@@ -221,6 +222,7 @@ luaWrite tracer fs config = do
 luaExists :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
 luaExists tracer fs config = do
     -- Get path from top of stack
+    onlyArgument
     path <- Text.unpack <$> argText (Lua.nthTop 1)
     Lua.pop 1
 
@@ -245,6 +247,7 @@ luaExists tracer fs config = do
 luaList :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
 luaList tracer fs config = do
     -- Get path from top of stack
+    onlyArgument
     path <- Text.unpack <$> argText (Lua.nthTop 1)
     Lua.pop 1
 
@@ -284,6 +287,7 @@ luaList tracer fs config = do
 luaMkdir :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
 luaMkdir tracer fs config = do
     -- Get path from top of stack
+    onlyArgument
     path <- Text.unpack <$> argText (Lua.nthTop 1)
     Lua.pop 1
 
@@ -315,6 +319,7 @@ luaMkdir tracer fs config = do
 luaIsDir :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
 luaIsDir tracer fs config = do
     -- Get path from top of stack
+    onlyArgument
     path <- Text.unpack <$> argText (Lua.nthTop 1)
     Lua.pop 1
 
@@ -337,6 +342,7 @@ luaIsDir tracer fs config = do
 luaIsFile :: Tracer IO FsTrace -> ToolFs -> FileSandboxConfig -> Lua.LuaE Lua.Exception Lua.NumResults
 luaIsFile tracer fs config = do
     -- Get path from top of stack
+    onlyArgument
     path <- Text.unpack <$> argText (Lua.nthTop 1)
     Lua.pop 1
 
