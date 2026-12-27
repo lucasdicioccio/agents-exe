@@ -662,6 +662,7 @@ test-suite agents-tests
                     , FileSandboxPredicateTests
                     , FileSandboxRefTests
                     , LuaToolboxJsonValueTests
+                    , SqliteRealTests
                     , SqliteRestoreFromTests
                     , LuaToolboxHttpTests
                     , LuaToolboxHttpDenylistTests
@@ -740,6 +741,7 @@ test-suite agents-tests
                       mtl,
                       prodapi,
                       process,
+                      scientific,
                       stm,
                       text,
                       tramaj-hs,

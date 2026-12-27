@@ -79,6 +79,7 @@ import qualified LuaToolboxTests
 -- Import official feature-test agent validation
 import qualified OfficialAgentsTests
 import qualified LuaToolboxJsonValueTests
+import qualified SqliteRealTests
 import qualified SqliteRestoreFromTests
 -- Import LuaToolbox HTTP module tests
 import qualified LuaToolboxHttpTests
@@ -212,6 +213,7 @@ tests =
         , LuaToolboxSecurityTests.tests
         , LuaToolboxTests.luaToolboxTests
         , LuaToolboxJsonValueTests.luaToJsonValueTests
+        , SqliteRealTests.tests
         , SqliteRestoreFromTests.tests
         , LuaToolboxHttpTests.luaToolboxHttpTests
         , LuaToolboxHttpDenylistTests.luaToolboxHttpDenylistTests

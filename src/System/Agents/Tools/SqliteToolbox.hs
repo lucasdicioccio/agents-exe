@@ -15,6 +15,7 @@ import Data.List (sortBy)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Ord (Down (..), comparing)
+import Data.Scientific (Scientific, fromFloatDigits, scientific)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEnc
@@ -471,7 +472,7 @@ sqlColumnToJson stmt colIdx = do
             pure $ Aeson.Number (fromIntegral val)
         Direct.FloatColumn -> do
             val <- Direct.columnDouble stmt colIdx
-            pure $ Aeson.Number (fromRational (toRational val))
+            pure $ Aeson.Number (realToScientific val)
         Direct.TextColumn -> do
             val <- Direct.columnText stmt colIdx
             pure $ Aeson.String val
@@ -479,6 +480,18 @@ sqlColumnToJson stmt colIdx = do
             val <- Direct.columnBlob stmt colIdx
             pure $ Aeson.String (TextEnc.decodeUtf8 val)
         Direct.NullColumn -> pure Aeson.Null
+
+{- | The number a REAL is written as: the shortest digits that read back as the
+same double (@2.35@, not its whole binary expansion).
+
+JSON has no infinity: an infinite REAL is written as @1.0e9999@ (or
+@-1.0e9999@), too large for a double, so that it reads back as infinity. There
+is no case for NaN, which SQLite stores as NULL. Negative zero becomes @0@.
+-}
+realToScientific :: Double -> Scientific
+realToScientific val
+    | isInfinite val = scientific (if val > 0 then 1 else -1) 9999
+    | otherwise = fromFloatDigits val
 
 -- | Promote a snapshot (or the current head) to basePath, making it the new baseline.
 promoteSnapshot :: Toolbox -> ToolExecutionContext -> PromoteInput -> IO (Either QueryError PromoteResult)

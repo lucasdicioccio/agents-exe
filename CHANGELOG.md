@@ -47,6 +47,10 @@
 - See documentation/async-tool-calls.md (Only addresses the session was given)
 - Library: `Session.GivenAddresses`, `Decorator.WithGivenAddresses`, `ToolExecutionContext.ctxSessionSoFar`, `AgentDeps.adHelperSession`
 
+#### SQLite toolbox: a REAL is written with its shortest digits
+- `SELECT 2.35` answers `2.35`; it answered `2.350000000000000088817841970012523233890533447265625`. The value is the same double, to the model and through `tools.call`
+- An infinite value is written as `1.0e9999` or `-1.0e9999` (it was the 309 digits of 2^1024); a reader of doubles takes them as infinity
+
 #### Lua toolbox: a script is stopped at its time limit, whatever it does
 - **Fixed:** `while true do end` never ended: in `agents-server` it held its session and a core for good. `time.sleep`, `http`, `fs` and `tools.call` gave the timeout error only once they returned. A script is now stopped at `MaxExecutionTimeSeconds`, in `pcall`, `xpcall`, coroutines and long pattern searches too, and a tool it called is cancelled. The error comes at most 2 seconds after the limit
 - Cancelling a Lua tool call stops the script; it used to run on to its end
