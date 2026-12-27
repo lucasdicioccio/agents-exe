@@ -103,6 +103,7 @@ import qualified Data.HashMap.Strict as HashMap
 import Data.List (sortBy)
 import Data.Ord (comparing)
 import Data.Time (getCurrentTime)
+import System.IO (hPutStrLn, stderr)
 
 import System.Agents.OS.Core.Types (
     ResourceId (..),
@@ -226,7 +227,7 @@ cleanupScope registry scopeLevel = do
                     Left (e :: SomeException) -> do
                         -- Log error but continue with other resources
                         -- In a real implementation, we'd use a tracer here
-                        putStrLn $ "Error cleaning up resource " ++ show (resourceId info) ++ ": " ++ show e
+                        hPutStrLn stderr $ "Error cleaning up resource " ++ show (resourceId info) ++ ": " ++ show e
                     Right () -> pure ()
 
                 -- Remove from registry regardless of cleanup success

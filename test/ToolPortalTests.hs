@@ -5,6 +5,7 @@ Description : Tests for ToolPortal's callToolViaPortal function
 This module contains tests for verifying the ToolPortal functionality,
 including portal execution, error handling, tracing, and the makeToolPortal function.
 -}
+{-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 module ToolPortalTests where
@@ -14,12 +15,15 @@ import qualified Data.Aeson.KeyMap as KeyMap
 import Data.IORef (newIORef, readIORef, modifyIORef')
 import Data.Text (Text)
 import qualified Data.Text as Text
+import System.Environment (getArgs, getExecutablePath)
+import System.Exit (ExitCode (..), exitFailure, exitSuccess)
+import System.Process (readProcessWithExitCode)
 import Test.Tasty
 import Test.Tasty.HUnit
 
 import Prod.Tracer (Tracer(..), contramap, runTracer, silent)
 
-import System.Agents.ToolPortal (PortalError(..), callToolViaPortal)
+import System.Agents.ToolPortal (PortalError(..), callToolViaPortal, makeToolPortal)
 import System.Agents.ToolRegistration (ToolRegistration(..), Trace(..))
 import System.Agents.Tools.Base (CallResult(..), Tool(..), ToolDef(..), mapToolResult)
 import System.Agents.Tools.Context (ToolCall(..), ToolResult(..))
@@ -35,6 +39,7 @@ toolPortalTestSuite =
         "ToolPortal Tests"
         [ portalErrorTests
         , portalExecutionTests
+        , portalStdoutTests
         -- , makeToolPortalTests
         -- , portalTracingTests
         -- , collectTracesTests
@@ -115,6 +120,39 @@ portalExecutionTests =
                         BlobToolSuccess _toolCall output _ -> output @?= "mock output"
                         other -> assertFailure $ "Expected BlobToolSuccess, got: " ++ show other
         ]
+
+-------------------------------------------------------------------------------
+-- Standard output
+-------------------------------------------------------------------------------
+
+{- | The portal writes nothing to stdout, which carries the protocol under
+@mcp-server@. The call is made in a child process (this same test binary, see
+'portalStdoutProbeHook') so that stdout can be read whole, without the test
+reporter's own output.
+-}
+portalStdoutTests :: TestTree
+portalStdoutTests =
+    testCase "a portal call writes nothing to stdout" $ do
+        exe <- getExecutablePath
+        (code, out, err) <- readProcessWithExitCode exe [portalStdoutProbeArg] ""
+        assertEqual ("probe failed: " ++ err) ExitSuccess code
+        out @?= ""
+
+portalStdoutProbeArg :: String
+portalStdoutProbeArg = "--tool-portal-stdout-probe"
+
+-- | To run first in the test binary's @main@: makes one portal call and exits.
+portalStdoutProbeHook :: IO ()
+portalStdoutProbeHook = do
+    args <- getArgs
+    if args /= [portalStdoutProbeArg]
+        then pure ()
+        else do
+            let portal = makeToolPortal silent (pure [makeMockRegistration "mock-tool"])
+            result <- portal Nothing (ToolCall "io_mock-tool" (object ["secret" .= ("s3cret" :: Text)]))
+            case result.resultData of
+                Object o | KeyMap.lookup "type" o == Just (String "blob") -> exitSuccess
+                _ -> exitFailure
 
 -------------------------------------------------------------------------------
 -- makeToolPortal Tests

@@ -279,6 +279,8 @@ orchestratorAgent =
 -- | Ensure the config directory structure exists with default files
 ensureConfigStructure :: FilePath -> FilePath -> IO ()
 ensureConfigStructure cfgDir secretKeysPath = do
+    -- What is created is said on stderr: stdout belongs to the command, and
+    -- under 'mcp-server' to the protocol.
     -- Create config directory
     createDirectoryIfMissing True cfgDir
 
@@ -290,14 +292,14 @@ ensureConfigStructure cfgDir secretKeysPath = do
     keysExist <- doesFileExist secretKeysPath
     unless keysExist $ do
         LByteString.writeFile secretKeysPath defaultApiKeysContent
-        putStrLn $ "Created API keys template at: " ++ secretKeysPath
-        putStrLn "Please edit this file and add your actual API keys."
+        hPutStrLn stderr $ "Created API keys template at: " ++ secretKeysPath
+        hPutStrLn stderr "Please edit this file and add your actual API keys."
 
     -- Create example agent files if the default directory is empty
     defaultDirContents <- FileLoader.listAgentDirectory defaultAgentsDir
     when (null defaultDirContents) $ do
         createExampleAgents defaultAgentsDir
-        putStrLn $ "Created example agent configurations in: " ++ defaultAgentsDir
+        hPutStrLn stderr $ "Created example agent configurations in: " ++ defaultAgentsDir
 
 -- | Create example agent configuration files
 createExampleAgents :: FilePath -> IO ()

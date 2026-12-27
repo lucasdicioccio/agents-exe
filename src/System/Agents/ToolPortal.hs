@@ -147,8 +147,9 @@ makeToolPortal ::
 makeToolPortal tracer registrations = portal
   where
     portal :: ToolPortal
+    -- Nothing is written to stdout here: under @mcp-server@ it carries the
+    -- protocol, and the arguments of a call can hold secrets.
     portal mParentCtx toolCall = do
-        print toolCall
         startTime <- getCurrentTime
         result <- callToolViaPortal (contramap (PortalCall toolCall) tracer) portal registrations mParentCtx toolCall -- TODO(lucas): clarify stack recursion here
         endTime <- getCurrentTime
