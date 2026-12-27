@@ -161,6 +161,7 @@ library agents-lib
                     , System.Agents.Tools.IO
                     , System.Agents.Tools.Isolated
                     , System.Agents.Tools.LuaToolbox
+                    , System.Agents.Tools.LuaToolbox.Output
                     , System.Agents.Tools.LuaToolbox.Stop
                     , System.Agents.Tools.LuaToolbox.Utils
                     , System.Agents.Tools.LuaToolbox.Modules.Fs
@@ -664,6 +665,7 @@ test-suite agents-tests
                     , LuaToolboxHttpDenylistTests
                     , LuaToolboxArgumentTests
                     , LuaToolboxTimeLimitTests
+                    , LuaToolboxOutputTests
                     , MailboxTests
                     , McpImplementationTests
                     , ModelCatalogTests

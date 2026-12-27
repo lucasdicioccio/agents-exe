@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TupleSections #-}
 {-# LANGUAGE TypeApplications #-}
 
 {- | Provides a sandboxed Lua interpreter for agent-scriptable tool orchestration with security hardening.
@@ -118,6 +119,7 @@ module System.Agents.Tools.LuaToolbox (
     -- * Script execution
     executeScriptWithPortal,
     executeScriptWithin,
+    maxPrintedBytes,
 
     -- * Sandbox configuration
     configureSandbox,
@@ -161,6 +163,7 @@ import qualified System.Agents.Tools.LuaToolbox.Modules.Json as JsonMod
 import qualified System.Agents.Tools.LuaToolbox.Modules.Text as TextMod
 import qualified System.Agents.Tools.LuaToolbox.Modules.Time as TimeMod
 import qualified System.Agents.Tools.LuaToolbox.Modules.Tools as ToolsMod
+import System.Agents.Tools.LuaToolbox.Output (Output, maxPrintedBytes, newOutput, readOutput, registerOutput)
 import System.Agents.Tools.LuaToolbox.Stop (Stop, boundedFs, hardenState, newStop, requestStop, withStopInstalled)
 import System.Agents.Tools.LuaToolbox.Utils (luaToJsonValue, toName)
 
@@ -289,7 +292,7 @@ data ScriptError
 {- | Result of executing a Lua script.
 
 Contains:
-* The return value as JSON
+* The values the script returned as JSON, in its order
 * Execution time
 * Optional trace information
 -}
@@ -531,7 +534,8 @@ The safe subset includes:
 * Math functions (math library)
 * Coroutine support (coroutine library)
 * Error handling (pcall, xpcall)
-* Basic io (print, io.write, tostring, tonumber, etc.)
+* Basic io (print, io.write, tostring, tonumber, etc.); when a script runs,
+  what these print is kept for the result ('registerOutput')
 
 'hardenState' then replaces the functions that could outlast the time limit.
 
@@ -765,6 +769,8 @@ This function provides maximum isolation:
 
 Note: Modules (json, text, time, fs, http, tools) are available as
 global variables and through @require@ (e.g., @require('tools')@).
+
+What the script printed is dropped: 'executeScriptWithin' gives it.
 -}
 executeScriptWithPortal ::
     Tracer IO Trace ->
@@ -776,10 +782,12 @@ executeScriptWithPortal ::
     -- | Tool portal for calling other tools
     ToolPortal ->
     IO (Either ScriptError ExecutionResult)
-executeScriptWithPortal tracer toolbox = executeScriptWithin tracer toolbox Nothing
+executeScriptWithPortal tracer toolbox script parentCtx portal =
+    fst <$> executeScriptWithin tracer toolbox Nothing script parentCtx portal
 
 {- | 'executeScriptWithPortal' with a time limit for this call, in seconds. It
-can only lower the toolbox's own.
+can only lower the toolbox's own. Also gives what the script printed, if
+anything, whether it failed or not (see 'maxPrintedBytes').
 
 The script runs in a thread of its own, which this one waits for. At the limit,
 or when this thread is cancelled, the script is stopped: see
@@ -796,7 +804,7 @@ executeScriptWithin ::
     Text.Text ->
     ToolExecutionContext ->
     ToolPortal ->
-    IO (Either ScriptError ExecutionResult)
+    IO (Either ScriptError ExecutionResult, Maybe Text.Text)
 executeScriptWithin tracer toolbox callLimit script parentCtx portal = do
     startTime <- getCurrentTime
     let desc = toolboxConfig toolbox
@@ -817,11 +825,12 @@ executeScriptWithin tracer toolbox callLimit script parentCtx portal = do
 
     -- Execute with a fresh Lua state, in a thread this one can give up on
     stop <- newStop
+    output <- newOutput
     done <- newEmptyMVar
     let runScript =
             withStopInstalled stop $ \newState ->
                 bracket
-                    (createFreshState tracer desc portalCtx portal stop newState)
+                    (createFreshState tracer desc portalCtx portal stop output newState)
                     (destroyState tracer)
                     (\lstate -> executeScriptInternal lstate script maxMemory)
         stopScript = do
@@ -838,10 +847,11 @@ executeScriptWithin tracer toolbox callLimit script parentCtx portal = do
             runTracer tracer (ScriptTimeoutTrace maxTime)
             pure $ Right $ Left $ TimeoutError maxTime
 
+    printed <- readOutput output
     endTime <- getCurrentTime
     let execTime = diffUTCTime endTime startTime
 
-    case result of
+    fmap (,printed) $ case result of
         Left (e :: SomeException) -> do
             let errMsg = "Execution failed: " <> Text.pack (show e)
             runTracer tracer (LuaErrorTrace errMsg)
@@ -882,15 +892,18 @@ createFreshState ::
     ToolPortal ->
     -- | What stops the script
     Stop ->
+    -- | Where it prints
+    Output ->
     -- | Makes a state that obeys it
     IO Lua.State ->
     IO Lua.State
-createFreshState tracer desc parentCtx portal stop newState = do
+createFreshState tracer desc parentCtx portal stop output newState = do
     -- Create fresh Lua state
     lstate <- newState
 
     -- Configure sandbox
     configureSandbox lstate
+    registerOutput output lstate
 
     -- Set up memory limit if configured
     when (desc.luaToolboxMaxMemoryMB > 0) $
@@ -944,11 +957,11 @@ executeScriptInternal lstate script maxMemory =
                                     then MemoryError maxMemory
                                     else LuaRuntimeError values
   where
-    -- Everything on the stack, as JSON
+    -- Everything on the stack, as JSON. The last value is on top
     popValues :: Lua.Lua [Aeson.Value]
     popValues = do
         nrets <- Lua.gettop
-        replicateM (stackIndexToInt nrets) luaToJsonValue
+        reverse <$> replicateM (stackIndexToInt nrets) luaToJsonValue
 
     -- Lua's own memory error, possibly re-raised by the script with a position
     isMemoryMessage :: Aeson.Value -> Bool
