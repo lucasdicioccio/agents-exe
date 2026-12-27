@@ -74,13 +74,15 @@ import System.Agents.Tools.Context (ToolCall (..))
 {- | Fold over a session to compute the current activation state.
 
 This function walks through all turns in the session, extracting
-meta-tool calls and computing the resulting activation state.
+meta-tool calls and computing the resulting activation state: the last call
+about a toolgroup decides. A session holds its newest turn first, so the
+turns are applied from the end of the list.
 -}
 foldSession :: Session -> ToolboxSessionState
-foldSession session = foldl' applyTurn mempty session.turns
+foldSession session = foldr applyTurn mempty session.turns
   where
-    applyTurn :: ToolboxSessionState -> Turn -> ToolboxSessionState
-    applyTurn state turn = state <> extractFromTurn turn
+    applyTurn :: Turn -> ToolboxSessionState -> ToolboxSessionState
+    applyTurn turn state = state <> extractFromTurn turn
 
 {- | Extract state changes from a single turn.
 

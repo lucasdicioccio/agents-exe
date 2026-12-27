@@ -2487,6 +2487,27 @@ Configuration:
 }
 ```
 
+### Turning Toolgroups On and Off
+
+A tool with an on-demand `activation` belongs to a toolgroup, and each skill
+is one (`skill:{name}`). The model gets a toolgroup's tools only while the
+group is on. An agent that has toolgroups gets these meta tools:
+
+| Tool | Result | Offered |
+|------|--------|---------|
+| `meta_activate_tool` | `Toolgroup '...' activated` | while a group is off |
+| `meta_deactivate_tool` | `Toolgroup '...' deactivated` | while a group is on |
+| `meta_discover_tools` | the names of all toolgroups | always |
+
+- The state comes from the session's own calls: the last call about a group
+  decides. A new session starts with every group off
+- The tools the model is offered change with its next request
+- A call is answered also when the tool is no longer offered after it, as
+  when it turns on the only group. Turning on a group that is on, or off one
+  that is off, succeeds and changes nothing
+- In one reply the model can call a group's tools next to the call that turns
+  the group on or off; the order of the calls does not matter
+
 ### Progressive Disclosure Benefits
 
 1. **Reduced context window**: Only relevant tools visible

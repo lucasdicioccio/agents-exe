@@ -109,6 +109,7 @@ import qualified DeveloperToolboxWriteRangeTests
 -- Import DeveloperToolbox patch-file specific tests
 import qualified DeveloperToolboxPatchTests
 -- Import durable workflow (Phase 2) tests
+import qualified ActivationStepTests
 import qualified AgentFactoryTests
 import qualified GivenAddressesTests
 import qualified SessionMetadataTests
@@ -206,6 +207,7 @@ tests =
         , FileSandboxPredicateTests.tests
         , FileSandboxRefTests.tests
         , ActivationSessionTests.activationSessionTestSuite
+        , ActivationStepTests.tests
         , ModelCatalogTests.tests
         , NewAgentTests.tests
         , McpImplementationTests.mcpImplementationTestSuite
