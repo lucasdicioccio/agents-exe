@@ -34,6 +34,11 @@ module System.Agents.Tools.ScriptTypes (
     translateArguments,
     scriptArgumentText,
     argEnvVarName,
+
+    -- * How each value reaches the script, by calling mode
+    flattenArguments,
+    flattenInput,
+    flattenEnv,
 ) where
 
 import Data.Aeson (FromJSON, ToJSON, (.!=), (.=))
@@ -586,6 +591,50 @@ argEnvVarName = Text.map dash . Text.toUpper
   where
     dash '-' = '_'
     dash c = c
+
+{- | The command line arguments for the values of a call, in the order the
+script declares them. 'Stdin' and 'Env'-mode values are not on the command line.
+-}
+flattenArguments :: [(ScriptArg, Maybe Text)] -> [Text]
+flattenArguments = mconcat . fmap flatten1
+  where
+    flatten1 :: (ScriptArg, Maybe Text) -> [Text]
+    flatten1 (_, Nothing) = []
+    flatten1 (arg, Just txt) =
+        case arg.argCallingMode of
+            Stdin -> []
+            Env -> []
+            Positional -> [txt]
+            DashDashEqual -> [mconcat ["--", arg.argName, "=", txt]]
+            DashDashSpace -> [mconcat ["--", arg.argName], txt]
+
+-- | The standard input of the script: the 'Stdin'-mode values, one per line.
+flattenInput :: [(ScriptArg, Maybe Text)] -> Text
+flattenInput = Text.unlines . mconcat . fmap flatten1
+  where
+    flatten1 :: (ScriptArg, Maybe Text) -> [Text]
+    flatten1 (_, Nothing) = []
+    flatten1 (arg, Just txt) =
+        case arg.argCallingMode of
+            Stdin -> [txt]
+            Env -> []
+            Positional -> []
+            DashDashEqual -> []
+            DashDashSpace -> []
+
+{- | Flattens 'Env'-mode arguments into environment variable pairs. The
+variable name is the argument name, upper-cased with @-@ turned into @_@
+(see 'argEnvVarName').
+-}
+flattenEnv :: [(ScriptArg, Maybe Text)] -> [(String, String)]
+flattenEnv = mconcat . fmap flatten1
+  where
+    flatten1 :: (ScriptArg, Maybe Text) -> [(String, String)]
+    flatten1 (_, Nothing) = []
+    flatten1 (arg, Just txt) =
+        case arg.argCallingMode of
+            Env -> [(Text.unpack (argEnvVarName arg.argName), Text.unpack txt)]
+            _ -> []
 
 data ScriptDescription
     = ScriptDescription

@@ -105,7 +105,9 @@ import System.Agents.Tools.ScriptTypes (
     ScriptDescription (..),
     ScriptEmptyResultBehavior (..),
     ScriptInfo (..),
-    argEnvVarName,
+    flattenArguments,
+    flattenEnv,
+    flattenInput,
     collectArguments,
     expandScriptCommands,
     scriptProcessOf,
@@ -517,47 +519,6 @@ runScriptErrorText err = case err of
     ScriptBackendError capability backend inner@(SerializeArgumentErrors _ _ _) ->
         mconcat [capability, " (backend ", backend, "): ", runScriptErrorText inner]
     _ -> Text.pack (Prelude.show err)
-
--- | Flattens arguments associated with textual values into an array suitable to run as executable.
-flattenArguments :: [(ScriptArg, Maybe Text)] -> [Text]
-flattenArguments = mconcat . fmap flatten1
-  where
-    flatten1 :: (ScriptArg, Maybe Text) -> [Text]
-    flatten1 (_, Nothing) = []
-    flatten1 (arg, Just txt) =
-        case arg.argCallingMode of
-            Stdin -> []
-            Env -> []
-            Positional -> [txt]
-            DashDashEqual -> [mconcat ["--", arg.argName, "=", txt]]
-            DashDashSpace -> [mconcat ["--", arg.argName], txt]
-
-flattenInput :: [(ScriptArg, Maybe Text)] -> Text
-flattenInput = Text.unlines . mconcat . fmap flatten1
-  where
-    flatten1 :: (ScriptArg, Maybe Text) -> [Text]
-    flatten1 (_, Nothing) = []
-    flatten1 (arg, Just txt) =
-        case arg.argCallingMode of
-            Stdin -> [txt]
-            Env -> []
-            Positional -> []
-            DashDashEqual -> []
-            DashDashSpace -> []
-
-{- | Flattens 'Env'-mode arguments into environment variable pairs. The
-variable name is the argument name, upper-cased with @-@ turned into @_@
-(see 'argEnvVarName').
--}
-flattenEnv :: [(ScriptArg, Maybe Text)] -> [(String, String)]
-flattenEnv = mconcat . fmap flatten1
-  where
-    flatten1 :: (ScriptArg, Maybe Text) -> [(String, String)]
-    flatten1 (_, Nothing) = []
-    flatten1 (arg, Just txt) =
-        case arg.argCallingMode of
-            Env -> [(Text.unpack (argEnvVarName arg.argName), Text.unpack txt)]
-            _ -> []
 
 -- | Tries parsing command line arguments from an opaque JSON object.
 parseArgsForValue :: ScriptDescription -> Aeson.Value -> Either String ([Text], Text)

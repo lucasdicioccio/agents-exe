@@ -32,6 +32,12 @@
 
 ### New Features
 
+#### Skills' scripts get their `env` arguments
+- **Fixed:** a skill's script that declared an argument with `"mode": "env"` never received it: the model gave a value, and the script ran without the variable and without an error. It now gets it, named as for bash tools (the name in upper case, `-` turned into `_`)
+- Skills' scripts also get `AGENT_SESSION_ID`, `AGENT_CONVERSATION_ID`, `AGENT_TURN_ID` and `AGENT_AGENT_ID`, as bash tools do; not `AGENT_SESSION_JSON`. They still inherit the environment of `agents-exe`
+- See documentation/binary-tool.md (Argument Modes, Session Context)
+- Library: `ScriptTypes.flattenArguments`, `flattenInput`, `flattenEnv`
+
 #### Script tools: numbers and booleans are accepted as arguments
 - **Fixed:** a script tool that declares an argument as `number`, `integer` or `boolean` refused every call that followed its schema (`parsing Text failed, expected String, but encountered Number`). A JSON number or boolean is now passed to the script as plain text (`1.5`, `3`, `true`; `3.0` is `3`), in every `mode` and whatever `type` and `backing_type` say. Strings are passed as they are. The same goes for the scripts of skills, and for `tools.call` from a Lua script
 - Arrays and objects are still refused. The message names the argument and what it takes, instead of showing a Haskell value: `invalid arguments: argument 'weight_kg': expected a string, a number or a boolean (declared type: number), but got an array`
