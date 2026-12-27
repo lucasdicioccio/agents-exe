@@ -845,7 +845,7 @@ oneShotSpawnSession env ownSid node slug narrowing text =
                     let toolBindings = [Binding (sbTool sb) (sbArg sb) (Literal (sbValue sb)) Omit | sb <- narrowing.snHere]
                     wrapped <- newTVarIO (map (Bindings.applyBindings toolBindings) rawTools)
                     pure declared{osNodeTools = wrapped}
-        let deps = (fileAgentDeps env.seStore env.seApiKeys){adSessionTools = [Helpers.messageParentTool]}
+        let deps = (fileAgentDeps env.seStore env.seApiKeys){adSessionTools = [Helpers.messageParentTool], adHelperSession = True}
         -- @todos/buckette-integration.md@ §7, D7: the share its caller took
         -- is the detached helper's, for each of its runs.
         Delegation.claimToken narrowing.snBudget (budgetSessionKey childConvId)

@@ -230,6 +230,7 @@ library agents-lib
                     , System.Agents.Session.Compat
                     , System.Agents.Session.OpenAI
                     , System.Agents.Session.Continue
+                    , System.Agents.Session.GivenAddresses
                     , System.Agents.Session.Loop
                     , System.Agents.Session.Step
                     , System.Agents.Session.Wake
@@ -633,6 +634,7 @@ test-suite agents-tests
     build-tool-depends: agents:agents-exe
     other-modules:    ActivationSessionTests
                     , AgentFactoryTests
+                    , GivenAddressesTests
                     , OwnerIsolationTests
                     , BashSubcommandsTests
                     , ScriptArgumentTests

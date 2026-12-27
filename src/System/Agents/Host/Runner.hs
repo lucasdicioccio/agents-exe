@@ -1017,6 +1017,7 @@ newAgent runner live owner sessionTools relation node = do
     atomically $ writeTVar live.lsNode (Just node)
     let host = runner.srHost
         sid = live.lsSessionId
+    parent <- (>>= (.smParent) . snd) <$> host.hostBackend.sbLoadMeta sid
     let deps0
             | host.hostStreamTokens = host.hostDeps{adOnTextDelta = Just (emit runner sid . TextDelta)}
             | otherwise = host.hostDeps
@@ -1027,6 +1028,7 @@ newAgent runner live owner sessionTools relation node = do
                 deps0
                     { adLiveParams = readTVarIO live.lsParams
                     , adBudgetOwner = owner
+                    , adHelperSession = isJust relation || isJust parent
                     , adTypedKey = sessionKeySource runner live <$> agentKeySlot node.osNodeConfig
                     , adSessionTools =
                         map (registerDeclaredTool sessionToolboxName) sessionTools

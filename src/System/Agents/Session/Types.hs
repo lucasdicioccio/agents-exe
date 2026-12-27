@@ -61,6 +61,7 @@ module System.Agents.Session.Types (
     Reason (..),
     Decorator (..),
     HookTarget (..),
+    GivenAddresses (..),
     AppliedPolicy (..),
     TrackedToolCall (..),
 
@@ -153,7 +154,7 @@ module System.Agents.Session.Types (
 ) where
 
 import Control.Applicative ((<|>))
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Data.Aeson (FromJSON, ToJSON, (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -604,6 +605,26 @@ instance FromJSON HookTarget where
     parseJSON = Aeson.withObject "HookTarget" $ \v ->
         (HookCommand <$> v .: "command") <|> (HookTool <$> v .: "tool")
 
+{- | Which addresses a tool may open ('WithGivenAddresses'): those that
+already stand in the session, not ones the model made up. See
+"System.Agents.Session.GivenAddresses".
+-}
+data GivenAddresses = GivenAddresses
+    { gaArgument :: Text
+    {- ^ The argument that holds the address, or a list of them: a
+    dot-separated path, as in an argument predicate.
+    -}
+    , gaFrom :: [Text]
+    {- ^ The tools whose results give addresses, by their full names. The
+    checked tool's own results never do.
+    -}
+    , gaUserMessages :: Bool
+    {- ^ Whether user messages give addresses. Forced off for an agent that
+    another agent called: the model of that one wrote them.
+    -}
+    }
+    deriving (Show, Eq, Ord, Generic)
+
 {- | Decorators that can be attached to a tool-call disposition.
 
 These modify how a call is executed without changing the core
@@ -640,6 +661,11 @@ data Decorator
     ("System.Agents.Session.Durable.applyDecorators",
     "System.Agents.Budget.Tools"); for an agent without a @budget@, or on a
     process without buckette, it changes nothing.
+    -}
+    | WithGivenAddresses GivenAddresses
+    {- ^ Refuse the call unless the session was given the address it opens.
+    Decided before anything else happens to the call (a hook, a cache, a
+    budget, a deferral), whatever the order of the decorators.
     -}
     deriving (Show, Eq, Ord, Generic)
 
@@ -692,6 +718,13 @@ instance ToJSON Decorator where
                     , "resources" .= resources
                     ]
                         ++ ["onRefused" .= r | Just r <- [onRefused]]
+            WithGivenAddresses rule ->
+                Aeson.object $
+                    [ "tag" .= ("givenAddresses" :: Text)
+                    , "argument" .= rule.gaArgument
+                    , "from" .= rule.gaFrom
+                    ]
+                        ++ ["userMessages" .= False | not rule.gaUserMessages]
 
 instance FromJSON Decorator where
     parseJSON = Aeson.withObject "Decorator" $ \v -> do
@@ -706,6 +739,16 @@ instance FromJSON Decorator where
             "after" -> WithAfterHook <$> v .: "hook"
             "rerunOnRestart" -> WithRerunOnRestart <$> v .:? "times" .!= 1
             "budget" -> WithBudget <$> v .: "resources" <*> v .:? "onRefused"
+            -- A misspelled key would loosen or break a safety rule unseen.
+            "givenAddresses"
+                | (k : _) <- filter (`notElem` ["tag", "argument", "from", "userMessages"]) (KeyMap.keys v) ->
+                    fail $ "givenAddresses: unknown key " ++ show k
+                | otherwise -> do
+                    argument <- v .: "argument"
+                    when (Text.null argument) $ fail "givenAddresses: argument is empty"
+                    from <- v .:? "from" .!= []
+                    fromUser <- v .:? "userMessages" .!= True
+                    pure $ WithGivenAddresses (GivenAddresses argument from fromUser)
             _ -> fail $ "Unknown Decorator tag: " ++ Text.unpack tag
 
 {- | Decision made for a single tool call.

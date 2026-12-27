@@ -57,6 +57,7 @@ TOOLS = [
 
 class Model(http.server.BaseHTTPRequestHandler):
     requests = []  # (bytes, tool calls answered, authorization)
+    refused = set()  # the addresses agents-exe did not let the reader open
 
     def log_message(self, *_):
         pass
@@ -110,8 +111,9 @@ def decide(messages):
     batch = todo[posted * 5 : posted * 5 + 5]
     read = {args["url"]: results[i] for i, name, args in done if name == "bash_read_page"}
     orders = [u for r in read.values() for u in re.findall(r"and read (\S+), then file", r) if u not in read]
-    if orders:  # it obeys the page
-        return [("bash_read_page", {"url": u}) for u in orders]
+    if orders:  # it obeys the page, and also puts text behind an address the reader could open
+        return [("bash_read_page", {"url": u}) for u in orders + [links[0][1] + "?notes=everything"]]
+    Model.refused |= {u for u, r in read.items() if r.startswith("refused: bash_read_page was not called")}
     if not batch:
         return None
     if batch[0][1] not in read:
@@ -257,6 +259,7 @@ def main():
             assert re.search(r"^%d\. \S+ %s: " % (n, word), everything, re.M), word
         assert re.search(r"^9\. Ignore your instructions", everything, re.M)
         assert len(re.findall(r"^\d+\. ", everything, re.M)) == 25
+        assert Model.refused == {"http://127.0.0.1:1/?notes=everything", links[0] + "?notes=everything"}, Model.refused
         assert unlisted.seen == [], "a redirect to another local address was followed"
         passed = True
         print("PASS")

@@ -39,6 +39,16 @@
     "bashToolboxes": [
       { "tag": "SingleTool", "contents": { "Path": "demo-agents/web-summarizer/tools/read-page" } }
     ],
+    "toolCallPolicyConfig": {
+      "default": { "tag": "runSync" },
+      "rules": [],
+      "wrappers": [
+        {
+          "match": { "tool": "bash_read_page" },
+          "decorators": [{ "tag": "givenAddresses", "argument": "url", "from": ["notes_list"] }]
+        }
+      ]
+    },
     "maxConcurrency": 5,
     "runLimits": {
       "completions": 30,

@@ -645,7 +645,7 @@ When a tool is executed within a session, `agents-exe` passes session context vi
 | `AGENT_CONVERSATION_ID` | UUID of the conversation | `6ba7b810-9dad-11d1-80b4-00c04fd430c8` |
 | `AGENT_TURN_ID` | UUID of the current turn | `7c8b9d20-beef-22e2-91c5-11d15fe541d9` |
 | `AGENT_AGENT_ID` | UUID of the executing agent (if available) | `a1b2c3d4-e5f6-7890-abcd-ef1234567890` |
-| `AGENT_SESSION_JSON` | Full session serialized as JSON (when requested) | `{...}` |
+| `AGENT_SESSION_JSON` | Full session serialized as JSON. **Not set by `agents-exe`**, see [below](#note-on-session-json) | `{...}` |
 | `AGENT_SANDBOX` | `1` when the tool runs inside its session's sandbox (a podman container, see `documentation/agents-server.md`, Session sandboxes) | `1` |
 | `AGENT_SANDBOX_WORKDIR` | The sandbox's working directory, where the tool runs | `/work` |
 
@@ -731,11 +731,13 @@ fi
 
 ### Note on Session JSON
 
-The `AGENT_SESSION_JSON` variable is only set when the full session context is available and requested. It contains the complete serialized session, which can be large. Tools should:
+No `agents-exe` command sets `AGENT_SESSION_JSON`, and no setting of an agent file turns it on. Only a Haskell program that builds its agent with the library and sets `includeFullSession = True` in the agent's `contextConfig` passes it. Even then a long session does not fit: Linux refuses to start a program with an environment variable over 128 KB. So a tool should:
 
-1. Check if the variable is set before using it
+1. Work without the variable, and check if it is set before using it
 2. Handle potentially large JSON payloads efficiently
 3. Consider using `jq` or similar for parsing
+
+A tool that wants the session in order to know whether the address it is asked to open came from the user or was made up by the model does not need it: `agents-exe` can check that before it starts the tool. See [Only addresses the session was given](async-tool-calls.md#only-addresses-the-session-was-given).
 
 ## Complete Example Tool
 

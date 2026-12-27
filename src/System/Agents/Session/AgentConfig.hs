@@ -16,6 +16,7 @@ module System.Agents.Session.AgentConfig (
     buildToolCallPolicyWith,
     withDeclaredDispositions,
     withForcedDeferrals,
+    withoutUserAddresses,
     llmToolCallName,
     matchGlob,
     wrapperMatchHolds,
@@ -197,7 +198,8 @@ applyAgentDurableConfigWith declared jsonAgent =
 declared by schema only ('Base.DeclaredToolbox'), which nothing here can
 run. The deferral's reason is 'Base.declaredToolDeferReason'. Every other
 call keeps the agent's current policy; an empty set leaves the agent
-unchanged.
+unchanged. The one thing kept of the policy is its check of the addresses
+('WithGivenAddresses'), which stands before the deferral.
 
 Applied last, after 'applyAgentDurableConfigWith', so that nothing in the
 agent file can take it back.
@@ -209,9 +211,26 @@ withForcedDeferrals forced agent
         agent
             { ctxToolCallPolicy = \ctx call ->
                 if llmToolCallName call `Set.member` forced
-                    then Defer (Reason Base.declaredToolDeferReason)
+                    then case [d | d@(WithGivenAddresses _) <- fst (flattenDisposition (ctxToolCallPolicy agent ctx call))] of
+                        [] -> Defer (Reason Base.declaredToolDeferReason)
+                        checks -> Decorate checks (Defer (Reason Base.declaredToolDeferReason))
                     else ctxToolCallPolicy agent ctx call
             }
+
+{- | For an agent that another agent called: what its session holds as user
+messages is the calling model's writing, so they give no address
+('WithGivenAddresses').
+-}
+withoutUserAddresses :: Agent r -> Agent r
+withoutUserAddresses agent =
+    agent{ctxToolCallPolicy = \ctx call -> strict (ctxToolCallPolicy agent ctx call)}
+  where
+    strict disp = case disp of
+        Decorate decorators inner -> Decorate (map strictly decorators) (strict inner)
+        _ -> disp
+    strictly d = case d of
+        WithGivenAddresses rule -> WithGivenAddresses rule{gaUserMessages = False}
+        _ -> d
 
 {- | Give the calls of each declaring tool its declared disposition, and
 leave every other call to the agent's current policy. An empty map leaves

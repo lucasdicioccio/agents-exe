@@ -288,6 +288,8 @@ interpretDecorator env dec next ctx call = case dec of
     -- all of a call's 'WithBudget' decorators merged: 'applyDecorators'
     -- places them. Alone, or without a budget configured, it changes nothing.
     WithBudget _ _ -> next ctx call
+    -- Decided before the call gets here ('System.Agents.Session.Step').
+    WithGivenAddresses _ -> next ctx call
     WithTimeout seconds -> do
         result <- timeout (max 0 seconds * 1000000) (next ctx call)
         pure $ case result of

@@ -54,6 +54,8 @@ import qualified System.Agents.AgentTree as AgentTree
 import qualified System.Agents.AgentFactory as AgentFactory
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import qualified System.Agents.FileLoader as FileLoader
+import System.Agents.Session.AgentConfig (matchGlob)
+import System.Agents.Session.Types (Decorator (..), GivenAddresses (..))
 import qualified System.Agents.SessionStore as SessionStore
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
@@ -152,7 +154,8 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
                     -- cannot work on this process is a load error.
                     budgetErrors <- checkBudgetNeeds (AgentTree.osTreeRoot tree)
                     mapM_ (\e -> loadError agentFile ("budget: " <> e)) budgetErrors
-                    unmatched <- unmatchedRunLimits (AgentTree.osTreeRoot tree)
+                    let root = AgentTree.osTreeRoot tree
+                    unmatched <- (<>) <$> unmatchedRunLimits root <*> unmatchedAddressRules root
                     forM_ unmatched $ \w -> say (Text.pack agentFile <> ": warning: " <> w)
                     -- Print agent check information
                     unless quiet $ printAgentCheckOS opts tree
@@ -326,6 +329,27 @@ unmatchedRunLimits node = do
         limited = maybe [] (Map.keys . (.rlToolCalls)) (Base.runLimits cfg)
         own = ["agent " <> cfg.slug <> ": runLimits.toolCalls." <> name <> ": the agent has no tool of that name (fine when a client declares it for its sessions)" | name <- limited, name `notElem` known]
     (own <>) . concat <$> mapM unmatchedRunLimits (AgentTree.osNodeChildren node)
+
+{- | The @givenAddresses@ rules that match no tool of their agent, or name a
+source it does not have: a misspelled name guards nothing, or refuses all. A
+tool that a client declares for its session is not known here, so this is no
+error.
+-}
+unmatchedAddressRules :: AgentTree.OSAgentNode -> IO [Text.Text]
+unmatchedAddressRules node = do
+    tools <- readTVarIO (AgentTree.osNodeTools node)
+    let cfg = AgentTree.osNodeConfig node
+        known = [name | t <- tools, let ToolName name = (declareTool t).toolDescriptionName]
+        warn what = "agent " <> Base.slug cfg <> ": givenAddresses: " <> what <> " (fine when a client declares it for its sessions)"
+        own =
+            concat
+                [ [warn ("no tool of the agent matches \"" <> glob <> "\"") | Just glob <- [Base.wmTool (Base.twrMatch w)], not (any (matchGlob glob) known)]
+                    <> [warn ("\"from\" names " <> name <> ", which the agent does not have") | name <- gaFrom rule, name `notElem` known]
+                | Just policy <- [Base.toolCallPolicyConfig cfg]
+                , w <- Base.tpcWrappers policy
+                , WithGivenAddresses rule <- Base.twrDecorators w
+                ]
+    (own <>) . concat <$> mapM unmatchedAddressRules (AgentTree.osNodeChildren node)
 
 -- | Print agent check information using OS-native structures
 printAgentCheckOS :: CheckOptions -> AgentTree.OSAgentTree -> IO ()

@@ -108,6 +108,7 @@ import qualified DeveloperToolboxWriteRangeTests
 import qualified DeveloperToolboxPatchTests
 -- Import durable workflow (Phase 2) tests
 import qualified AgentFactoryTests
+import qualified GivenAddressesTests
 import qualified SessionMetadataTests
 import qualified ContinuationConsistencyTests
 import qualified MediaContentPartTests
@@ -224,6 +225,7 @@ tests =
         , DurableWorkflowDeterminismTests.tests
         , DurableWorkflowTests.tests
         , AgentFactoryTests.tests
+        , GivenAddressesTests.tests
         , SessionMetadataTests.tests
         , ContinuationConsistencyTests.tests
         , MediaContentPartTests.tests

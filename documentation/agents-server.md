@@ -285,7 +285,8 @@ to the model and never runs them. Its `contents`:
 
 Every call to a declared tool is **deferred**, whatever the agent's
 `toolCallPolicyConfig` says: its rules and wrappers do not apply to these
-tools. The call shows up like any deferred call: the session stops in
+tools, but for the [`givenAddresses`](async-tool-calls.md#only-addresses-the-session-was-given)
+check, which refuses a call before it is deferred. The call shows up like any deferred call: the session stops in
 `waiting_external`, a `calls.deferred` event carries it, and `pending` lists
 it with its `continuation_token`. Its `disposition` is
 `{"tag": "defer", "reason": "declared"}`, so a worker can tell declared

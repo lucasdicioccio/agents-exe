@@ -213,7 +213,7 @@ When a bash tool runs, it receives context via environment variables:
 | `AGENT_CONVERSATION_ID` | Conversation UUID |
 | `AGENT_TURN_ID` | Current turn UUID |
 | `AGENT_AGENT_ID` | Agent UUID (if available) |
-| `AGENT_SESSION_JSON` | Full session as JSON |
+| `AGENT_SESSION_JSON` | Full session as JSON; not set by `agents-exe` ([when it is](binary-tool.md#note-on-session-json)) |
 
 A `FileSystemDirectory`/`SingleTool` toolbox description can also carry a
 `Bindings` list, tying an argument to a fixed value or to an agent
