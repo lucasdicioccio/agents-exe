@@ -99,7 +99,7 @@ decodeLenient = Text.decodeUtf8With Text.lenientDecode
 Handles:
 * nil -> Null
 * boolean -> Bool
-* number -> Number (integer if whole number)
+* number -> Number (integer if whole number; see 'floatToJson')
 * string -> String
 * table -> Object or Array (detected by keys)
 
@@ -129,16 +129,15 @@ valueAtDepth depth = do
             Lua.pop 1
             pure $ Aeson.Bool b
         Lua.TypeNumber -> do
+            -- Exact for a Lua integer, and for a float that is a 64-bit
+            -- whole number. A double cannot hold every 64-bit integer.
+            mInt <- Lua.tointeger (Lua.nthTop 1)
             mNum <- Lua.tonumber (Lua.nthTop 1)
             Lua.pop 1
-            case mNum of
-                Nothing -> pure Aeson.Null
-                Just n -> do
-                    -- Check if it's an integer
-                    let intVal = round n :: Integer
-                    if fromIntegral intVal == n
-                        then pure $ Aeson.Number (fromIntegral intVal)
-                        else pure $ Aeson.Number (Scientific.fromFloatDigits (realToFrac n :: Double))
+            case (mInt, mNum) of
+                (Just (Lua.Integer i), _) -> pure $ Aeson.Number (fromIntegral i)
+                (Nothing, Nothing) -> pure Aeson.Null
+                (Nothing, Just (Lua.Number n)) -> floatToJson n
         Lua.TypeString -> do
             s <- Lua.tostring' (Lua.nthTop 1)
             Lua.pop 2 -- tostring' actually pushes the converted string
@@ -151,6 +150,20 @@ valueAtDepth depth = do
             s <- Lua.tostring' (Lua.nthTop 1)
             Lua.pop 2 -- the value, and the string tostring' pushed
             pure $ Aeson.String (decodeLenient s)
+
+{- | A float outside the 64-bit integers, or with a fraction. JSON has no
+infinity: it is written @1.0e9999@ or @-1.0e9999@, which a reader of doubles
+takes as one, as the SQLite toolbox does. A NaN has no such form and is an
+error.
+-}
+floatToJson :: Double -> Lua.Lua Aeson.Value
+floatToJson n
+    | isNaN n = Lua.failLua "a number that is not a number (NaN) has no JSON form"
+    | isInfinite n = pure $ Aeson.Number (Scientific.scientific (if n > 0 then 1 else -1) 9999)
+    | fromIntegral whole == n = pure $ Aeson.Number (fromIntegral whole)
+    | otherwise = pure $ Aeson.Number (Scientific.fromFloatDigits n)
+  where
+    whole = round n :: Integer
 
 -- | Convert a Lua table to JSON (object or array)
 convertTable :: Int -> Lua.Lua Aeson.Value

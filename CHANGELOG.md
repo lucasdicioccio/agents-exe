@@ -90,6 +90,11 @@
 - The description the model reads gives each function's arguments and results, the real shape of a script's result (a JSON array of what it returns), what is in `result_txt`, and an example that calls a tool of `AllowedTools`. It used to describe a `{"values", "executionTime"}` object and call a tool that does not exist. A `not-allowed` answer lists the tools that can be called
 - See documentation/tools.md (Lua Tools)
 
+#### Lua toolbox: large numbers and infinities are no longer wrong values
+- **Fixed:** `json.decode` wrapped a whole number outside the 64-bit integers (`10000000000000000000000` gave `1864712049423024128`, `1.0e9999` gave `0`), and a huge exponent such as `1e1000000000` took all the memory. Such a number is now a float, `math.huge` or `-math.huge` when too large for a double. An exponent of 19 digits or more, which wrapped too, is refused
+- **Fixed:** `json.encode`, `tools.call` arguments and a script's result wrote a 64-bit integer through a double (`math.maxinteger` as `9223372036854775808`), an infinity as 309 digits and a NaN as a number of as many. Integers are now exact, an infinity is `1.0e9999` or `-1.0e9999`, and a NaN is an error
+- See documentation/tools.md (Lua toolbox, Numbers)
+
 #### Serve: an agent can ask each person for their own LLM key
 - An agent file's new `apiKeyParam` names a `secret`, `session`-scope parameter whose value is the key the agent calls its model with (with `"apiKeyId": ""`). The web UI shows a password box naming the endpoint; the API and MCP take the key among `params`. Agents without it are unchanged
 - The key is kept in the server's memory only: never in the database, a file, a log, a trace, an event or an answer, and tools, bindings and helpers' `with` cannot read it. It is blanked when the model's server quotes it back
