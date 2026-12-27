@@ -161,6 +161,10 @@ luaList config = do
 {- | Lua function to call a tool through the portal.
 Usage: tools.call(toolName, payload) -> result table
 
+The payload is the tool's arguments, so an empty table is sent as @{}@, and so
+is no payload at all ('toolArguments'). An explicit @nil@ is sent as @null@: it
+is more often a misspelled variable than a wish to pass nothing.
+
 The parent context is passed to the portal, enabling OS integration fields
 (World, EventQueue) to propagate to nested tool calls for TUI visibility.
 
@@ -178,7 +182,7 @@ luaCall tracer stop config parentCtx portal = do
     top <- Lua.gettop
     let topInt = getStackInt top
 
-    if topInt < 2
+    if topInt < 1
         then do
             Lua.pop topInt
             pushErrorResult "error" "Usage: tools.call(toolName, payload)" Nothing Nothing
@@ -186,8 +190,11 @@ luaCall tracer stop config parentCtx portal = do
         else do
             -- Get tool name from first argument
             toolName <- argText (Lua.nthBottom 1)
-            -- Get payload table from second argument
-            payloadValue <- luaTableToAeson (Lua.nthBottom 2)
+            -- Get payload table from second argument, if there is one
+            payloadValue <-
+                if topInt < 2
+                    then pure (Aeson.object [])
+                    else toolArguments <$> luaTableToAeson (Lua.nthBottom 2)
             Lua.pop topInt
 
             -- Check whitelist (empty list = no tools allowed)
@@ -203,6 +210,14 @@ luaCall tracer stop config parentCtx portal = do
                     liftIO $ runTracer tracer (ToolsResultTrace toolName (resultStatus result) (resultData result))
                     pushToolResult result
                     pure 1
+
+{- | A tool's arguments are an object. An empty Lua table says nothing of
+being a list or an object, and becomes @[]@ elsewhere; as the arguments it is
+@{}@. Tables inside it, and lists with elements, are left as they are.
+-}
+toolArguments :: Aeson.Value -> Aeson.Value
+toolArguments (Aeson.Array items) | null items = Aeson.object []
+toolArguments value = value
 
 -- | Why a tool cannot be called, with the names that can.
 notAllowedMessage :: ToolsConfig -> Text -> Text
