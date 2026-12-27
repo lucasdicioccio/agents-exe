@@ -16,6 +16,7 @@ import qualified Data.Text.Encoding as Text
 import qualified Data.UUID as UUID
 import Prod.Tracer (Tracer (..))
 import System.Directory (getPermissions, setOwnerExecutable, setPermissions)
+import System.Environment (getEnv)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -58,9 +59,26 @@ tests =
                 withTool (describeWith "number" "string" mode) $ \tool -> do
                     r <- runSkillScript tool (payload json)
                     r @?= seen mode text
-            | mode <- ["positional", "dashdashspace", "dashdashequal", "stdin"]
+            | mode <- ["positional", "dashdashspace", "dashdashequal", "env", "stdin"]
             , (json, text) <- samples
             ]
+        , testCase "a skill's script inherits the environment and gets the session's identifiers" $
+            withScript (describeWith "string" "string" "env") environmentLines $ \tool -> do
+                inherited <- getEnv "PATH"
+                r <- runSkillScript tool (payload "\"v\"")
+                let nil = UUID.toText UUID.nil
+                Text.lines r
+                    @?= [ "path=" <> Text.pack inherited
+                        , "arg=v"
+                        , "session=" <> nil
+                        , "conversation=" <> nil
+                        , "turn=" <> nil
+                        , "json=unset"
+                        ]
+        , testCase "an absent env argument sets no variable for a skill's script" $
+            withScript (describeWith "string" "string" "env") ["echo \"arg=${THE_ARG-unset}\""] $ \tool -> do
+                r <- runSkillScript tool (payload "null")
+                r @?= "arg=unset\n"
         , testCase "the declared type and backing_type do not matter" $
             sequence_
                 [ withTool (describeWith ty backing "positional") $ \tool -> do
@@ -153,21 +171,39 @@ describeWith ty backing mode =
 
 -- | A script that prints its arguments, @THE_ARG@ and its standard input.
 withTool :: String -> (Bash.ScriptDescription -> IO a) -> IO a
-withTool describe k =
+withTool describe =
+    withScript
+        describe
+        [ "(IFS='|'; echo \"argv=$*\")"
+        , "echo \"env=$THE_ARG\""
+        , "echo \"stdin=$(cat)\""
+        ]
+
+environmentLines :: [String]
+environmentLines =
+    [ "echo \"path=$PATH\""
+    , "echo \"arg=$THE_ARG\""
+    , "echo \"session=$AGENT_SESSION_ID\""
+    , "echo \"conversation=$AGENT_CONVERSATION_ID\""
+    , "echo \"turn=$AGENT_TURN_ID\""
+    , "echo \"json=${AGENT_SESSION_JSON-unset}\""
+    ]
+
+-- | A script that answers @describe@ and runs these lines on @run@.
+withScript :: String -> [String] -> (Bash.ScriptDescription -> IO a) -> IO a
+withScript describe body k =
     withSystemTempDirectory "script-arguments" $ \dir -> do
         let path = dir <> "/t"
         writeFile path $
-            unlines
+            unlines $
                 [ "#!/usr/bin/env bash"
                 , "if [[ \"$1\" == \"describe\" ]]; then"
                 , "  echo '" <> describe <> "'"
                 , "  exit 0"
                 , "fi"
                 , "shift"
-                , "(IFS='|'; echo \"argv=$*\")"
-                , "echo \"env=$THE_ARG\""
-                , "echo \"stdin=$(cat)\""
                 ]
+                    <> body
         perms <- getPermissions path
         setPermissions path (setOwnerExecutable True perms)
         r <- Bash.loadScript nullTracer path

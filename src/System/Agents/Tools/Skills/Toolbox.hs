@@ -53,9 +53,10 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import Data.Text.Encoding.Error (lenientDecode)
 import Prod.Tracer (Tracer)
+import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeBaseName)
-import System.Process (proc)
+import System.Process (CreateProcess (..), proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 
 import qualified System.Agents.LLMs.OpenAI as OpenAI
@@ -65,7 +66,8 @@ import System.Agents.ToolSchema (ParamProperty (..), ParamType (..), ToolDescrip
 import System.Agents.Tools.Activation (Activation (..))
 import System.Agents.Tools.Base (CallResult (..), ToolDef (..), mapToolResult)
 import qualified System.Agents.Tools.Base as ToolBase
-import System.Agents.Tools.Context (ToolCall (..), ToolExecutionContext)
+import System.Agents.Tools.Bash (buildToolEnvironment)
+import System.Agents.Tools.Context (ToolCall (..), ToolExecutionContext (..))
 import qualified System.Agents.Tools.ScriptTypes as ST
 import System.Agents.Tools.Skills.Source (loadSkillsFromSources)
 import System.Agents.Tools.Skills.Types
@@ -217,15 +219,16 @@ makeScriptTool skill script =
 {- | Execute a skill script with the provided arguments.
 
 Implements the describe/run protocol:
-1. Parse arguments from the tool call using the script's argument metadata (siArgs from describe)
-2. Execute the script with those arguments
+
+1. Pair the script's declared arguments (siArgs from describe) with the values
+   of the call, as 'System.Agents.Tools.Bash.runValue' does
+2. Run @script run@ with the command line arguments, standard input and
+   @env@-mode variables these make
 3. Return the result
 
-Arguments are parsed from the JSON object using the ScriptArg metadata,
-similar to how Bash.runValue handles arguments. This ensures that:
-- Arguments are matched by name from the JSON object
-- Only provided arguments are passed to the script
-- Arguments are passed as positional parameters in order
+The script inherits this process's environment. Its @env@-mode arguments and
+the session's identifiers are added to it as for a bash tool
+('buildToolEnvironment'), except @AGENT_SESSION_JSON@, which is left out.
 -}
 runScriptTool ::
     ST.ScriptDescription ->
@@ -233,19 +236,19 @@ runScriptTool ::
     ToolExecutionContext ->
     Aeson.Value ->
     IO (CallResult ())
-runScriptTool script _tracer _ctx args = do
-    -- Parse arguments using the script's argument metadata from describe (like Bash.runValue)
-    case parseArgsForScript script args of
+runScriptTool script _tracer ctx args = do
+    case ST.collectArguments script.scriptInfo args of
         Left err ->
             return $ BlobToolSuccess () (Text.encodeUtf8 $ "Argument parsing error: " <> Text.pack err) Nothing
-        Right (argz, stdin) -> do
-            let cmdArgs = "run" : [Text.unpack arg | arg <- argz]
-            -- Execute the script with parsed arguments
-            {-
+        Right values -> do
+            let cmdArgs = "run" : map Text.unpack (ST.flattenArguments values)
+            let stdin = ST.flattenInput values
             baseEnv <- getEnvironment
-            let toolEnv = buildToolEnvironment mCtx baseEnv
-            -}
-            let process = (proc script.scriptPath cmdArgs)
+            -- Skills' scripts never got the whole session, which can be too
+            -- large for an environment variable and stop the script starting.
+            let sessionIds = ctx{ctxFullSession = Nothing}
+            let toolEnv = ST.flattenEnv values ++ buildToolEnvironment (Just sessionIds) baseEnv
+            let process = (proc script.scriptPath cmdArgs){env = Just toolEnv}
             result <- try $ readCreateProcessWithExitCode process (Text.encodeUtf8 stdin)
             case result of
                 Left (e :: IOError) ->
@@ -262,42 +265,6 @@ runScriptTool script _tracer _ctx args = do
                                         , "stderr: " <> Text.decodeUtf8With lenientDecode stderr
                                         ]
                          in return $ BlobToolSuccess () errorOutput Nothing
-
--------------------------------------------------------------------------------
--- Argument Parsing (reuses collectArguments from ScriptTypes)
--------------------------------------------------------------------------------
-
-flattenArguments :: [(ScriptArg, Maybe Text)] -> [Text]
-flattenArguments = mconcat . fmap flatten1
-  where
-    flatten1 :: (ScriptArg, Maybe Text) -> [Text]
-    flatten1 (_, Nothing) = []
-    flatten1 (arg, Just txt) =
-        case arg.argCallingMode of
-            Stdin -> []
-            ST.Env -> []
-            Positional -> [txt]
-            DashDashEqual -> [mconcat ["--", arg.argName, "=", txt]]
-            DashDashSpace -> [mconcat ["--", arg.argName], txt]
-
-flattenInput :: [(ScriptArg, Maybe Text)] -> Text
-flattenInput = Text.unlines . mconcat . fmap flatten1
-  where
-    flatten1 :: (ScriptArg, Maybe Text) -> [Text]
-    flatten1 (_, Nothing) = []
-    flatten1 (arg, Just txt) =
-        case arg.argCallingMode of
-            Stdin -> [txt]
-            ST.Env -> []
-            Positional -> []
-            DashDashEqual -> []
-            DashDashSpace -> []
-
--- | Parse arguments from JSON value using script argument metadata.
-parseArgsForScript :: ST.ScriptDescription -> Aeson.Value -> Either String ([Text], Text)
-parseArgsForScript script val = do
-    args <- ST.collectArguments script.scriptInfo val
-    pure (flattenArguments args, flattenInput args)
 
 -------------------------------------------------------------------------------
 -- Helper Functions

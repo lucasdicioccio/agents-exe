@@ -75,7 +75,7 @@ The `mode` field determines how arguments are passed to the script:
 | `positional` | Added as consecutive arguments | `script run value` |
 | `dashdashspace` | Added as `--name value` (two args) | `script run --name value` |
 | `dashdashequal` | Added as `--name=value` (one arg) | `script run --name=value` |
-| `env` | Set as an environment variable: the name in upper case, `-` turned into `_` (bash tools only) | `NAME=value script run` |
+| `env` | Set as an environment variable: the name in upper case, `-` turned into `_` | `NAME=value script run` |
 | `stdin` | Concatenated to stdin with blank separators | `echo "value" \| script run` |
 
 ### Argument Values
@@ -648,6 +648,12 @@ When a tool is executed within a session, `agents-exe` passes session context vi
 | `AGENT_SESSION_JSON` | Full session serialized as JSON. **Not set by `agents-exe`**, see [below](#note-on-session-json) | `{...}` |
 | `AGENT_SANDBOX` | `1` when the tool runs inside its session's sandbox (a podman container, see `documentation/agents-server.md`, Session sandboxes) | `1` |
 | `AGENT_SANDBOX_WORKDIR` | The sandbox's working directory, where the tool runs | `/work` |
+
+The scripts of skills get `AGENT_SESSION_ID`, `AGENT_CONVERSATION_ID`,
+`AGENT_TURN_ID` and `AGENT_AGENT_ID` too, next to the environment of
+`agents-exe` and their `env`-mode arguments. They do not get
+`AGENT_SESSION_JSON`, and they run on the host, also when the session has a
+sandbox.
 
 Inside a session sandbox the tool runs through `podman exec` in the
 session's container, at the same path (its directory is mounted
