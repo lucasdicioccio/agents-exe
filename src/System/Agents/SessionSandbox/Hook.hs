@@ -23,9 +23,9 @@ data SessionSandboxHook = SessionSandboxHook
     -}
     , sshWrap :: Launch -> IO (Either Text Launch)
     {- ^ Make sure the instance runs, then give the host command that runs
-    this launch inside it: its command and arguments, the variables it sets
-    on top of the host's environment, and its working directory (the
-    sandbox's @workdir@ when it has none). Fails closed: a 'Left' is the
+    this launch inside it: its command and arguments, its variables (all
+    of them, so only those the call sets, none of the host's), and its working
+    directory (the sandbox's @workdir@ when it has none). Fails closed: a 'Left' is the
     tool's error, the tool never runs on the host instead.
     -}
     , sshExec :: ExecRequest -> IO (Either Text Launch)

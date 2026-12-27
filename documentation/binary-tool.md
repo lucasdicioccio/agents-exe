@@ -78,6 +78,22 @@ The `mode` field determines how arguments are passed to the script:
 | `env` | Set as an environment variable: the name in upper case, `-` turned into `_` | `NAME=value script run` |
 | `stdin` | Concatenated to stdin with blank separators | `echo "value" \| script run` |
 
+### When Names Collide
+
+An `env`-mode argument **replaces** a variable of the same name that
+`agents-exe` was started with, in every kind of tool: bash tools (with or
+without `runtime`, `oneshot`, `stream` and `service`, on the host and in a
+session sandbox) and skills' scripts. The script gets one entry per name, so
+what it reads does not depend on the language it is written in. An optional
+argument that the call leaves out leaves the inherited variable as it is. Of
+two arguments that make the same name (`my-arg` and `my_arg`), the last one
+declared wins.
+
+So don't name an `env` argument `path`, `home` or `lang` unless you mean to
+replace that variable: with `path`, the value takes the place of `PATH`, and a
+script that starts with `#!/usr/bin/env bash` no longer finds `bash`. Name it
+`file-path`, or use another mode.
+
 ### Argument Values
 
 A script receives text. In every mode, for bash tools and for the scripts of
@@ -407,7 +423,8 @@ as the wrong user, by silence.
 
 The environment a tool sees, from lowest to highest precedence: the
 `agents-exe` environment, the session context variables, the envdir,
-`environment`, then the tool's own `env`-mode arguments.
+`environment`, then the tool's own `env`-mode arguments. See
+[When Names Collide](#when-names-collide).
 
 **run_as.** `setpriv` and `runuser` need `agents-exe` to run as root (or
 with `CAP_SETUID`/`CAP_SETGID`); `sudo` runs `sudo -n --preserve-env -u
@@ -648,6 +665,11 @@ When a tool is executed within a session, `agents-exe` passes session context vi
 | `AGENT_SESSION_JSON` | Full session serialized as JSON. **Not set by `agents-exe`**, see [below](#note-on-session-json) | `{...}` |
 | `AGENT_SANDBOX` | `1` when the tool runs inside its session's sandbox (a podman container, see `documentation/agents-server.md`, Session sandboxes) | `1` |
 | `AGENT_SANDBOX_WORKDIR` | The sandbox's working directory, where the tool runs | `/work` |
+
+These variables replace those `agents-exe` was itself started with. When a
+tool of one session starts another `agents-exe`, the inner session's tools
+get the inner session's identifiers; a variable the inner session has no value
+for (`AGENT_AGENT_ID`, `AGENT_SESSION_JSON`) is unset, not inherited.
 
 The scripts of skills get `AGENT_SESSION_ID`, `AGENT_CONVERSATION_ID`,
 `AGENT_TURN_ID` and `AGENT_AGENT_ID` too, next to the environment of

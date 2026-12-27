@@ -67,6 +67,7 @@ import System.Agents.Tools.Activation (Activation (..))
 import System.Agents.Tools.Base (CallResult (..), ToolDef (..), mapToolResult)
 import qualified System.Agents.Tools.Base as ToolBase
 import System.Agents.Tools.Bash (buildToolEnvironment)
+import System.Agents.Tools.ScriptRuntime (setVariables)
 import System.Agents.Tools.Context (ToolCall (..), ToolExecutionContext (..))
 import qualified System.Agents.Tools.ScriptTypes as ST
 import System.Agents.Tools.Skills.Source (loadSkillsFromSources)
@@ -227,8 +228,8 @@ Implements the describe/run protocol:
 3. Return the result
 
 The script inherits this process's environment. Its @env@-mode arguments and
-the session's identifiers are added to it as for a bash tool
-('buildToolEnvironment'), except @AGENT_SESSION_JSON@, which is left out.
+the session's identifiers replace what it holds under the same names, as for a
+bash tool ('buildToolEnvironment'); @AGENT_SESSION_JSON@ is left out.
 -}
 runScriptTool ::
     ST.ScriptDescription ->
@@ -247,7 +248,7 @@ runScriptTool script _tracer ctx args = do
             -- Skills' scripts never got the whole session, which can be too
             -- large for an environment variable and stop the script starting.
             let sessionIds = ctx{ctxFullSession = Nothing}
-            let toolEnv = ST.flattenEnv values ++ buildToolEnvironment (Just sessionIds) baseEnv
+            let toolEnv = setVariables (buildToolEnvironment (Just sessionIds) baseEnv) (ST.flattenEnv values)
             let process = (proc script.scriptPath cmdArgs){env = Just toolEnv}
             result <- try $ readCreateProcessWithExitCode process (Text.encodeUtf8 stdin)
             case result of

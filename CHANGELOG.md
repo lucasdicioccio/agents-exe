@@ -32,6 +32,14 @@
 
 ### New Features
 
+#### Scripts get one entry per environment variable
+- **Fixed:** an `env`-mode argument named like a variable `agents-exe` was started with (`home`, `path`, `lang`...) was added next to it, so the script got both: a shell read the inherited one and lost the argument, Python read the argument. The argument now replaces the inherited variable, for every script, as it already did for tools with a `runtime`. An argument the call leaves out leaves the inherited variable as it is
+- **What to check:** a shell tool with an `env` argument named `path` or `home` now really runs with that value as its `PATH` or `HOME`. Rename the argument if that is not meant
+- **Fixed:** the session's variables (`AGENT_SESSION_ID`...) replace those of an outer session when a tool starts `agents-exe`; Python scripts read the outer session's. `AGENT_AGENT_ID` and `AGENT_SESSION_JSON` are unset when the session has none, not inherited
+- **Fixed:** in a session sandbox, a variable the call set to the value it has on the host did not reach the tool. An argument, envdir or `environment` that sets `AGENT_SANDBOX` or `AGENT_SANDBOX_WORKDIR` now wins there too
+- Applies to bash tools in every mode, on the host and in sandboxes, and to skills' scripts. See documentation/binary-tool.md (When Names Collide, Session Context)
+- Library: `Bash.prepareToolLaunch` replaces `prepareSandboxedLaunch` and `inSessionSandbox`; `ScriptRuntime.setVariables`; `SessionSandbox.Manager.insideLaunch` takes no host environment, and `sshWrap` passes all the variables of its launch
+
 #### Skills' scripts get their `env` arguments
 - **Fixed:** a skill's script that declared an argument with `"mode": "env"` never received it: the model gave a value, and the script ran without the variable and without an error. It now gets it, named as for bash tools (the name in upper case, `-` turned into `_`)
 - Skills' scripts also get `AGENT_SESSION_ID`, `AGENT_CONVERSATION_ID`, `AGENT_TURN_ID` and `AGENT_AGENT_ID`, as bash tools do; not `AGENT_SESSION_JSON`. They still inherit the environment of `agents-exe`
