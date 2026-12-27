@@ -78,7 +78,6 @@ import Data.Text.Encoding.Error (lenientDecode)
 import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUID
-import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
 import System.IO (Handle, hClose, hFlush)
 import System.IO.Unsafe (unsafePerformIO)
@@ -93,11 +92,9 @@ import System.Agents.Tools.Bash (
     RunScriptError (..),
     ScriptDescription (..),
     ScriptInfo (..),
-    buildToolEnvironment,
-    inSessionSandbox,
     parseArgsForValue,
     parseEnvForValue,
-    prepareSandboxedLaunch,
+    prepareToolLaunch,
  )
 import System.Agents.Tools.Context (ToolExecutionContext (..))
 import System.Agents.Tools.ScriptProcess (
@@ -305,14 +302,9 @@ startService opts cfg registry@(ProcessRegistry regVar) toolName script ctx val 
                 args = "run" : [Text.unpack a | a <- subcommand <> argz]
                 envArgs = either (const []) id (parseEnvForValue script val)
                 mRuntime = scriptRuntimeOf script.scriptInfo
-            baseEnv <- buildToolEnvironment (Just ctx) <$> getEnvironment
             let toProcess :: Launch -> CreateProcess
                 toProcess l = (proc l.launchCommand l.launchArgs){env = Just l.launchEnv, cwd = l.launchCwd}
-            prepared <- case mRuntime of
-                Nothing -> do
-                    wrapped <- inSessionSandbox (Just ctx) path (Launch path args (envArgs ++ baseEnv) Nothing)
-                    pure (toProcess <$> wrapped)
-                Just rt -> fmap toProcess <$> prepareSandboxedLaunch cfg (Just ctx) path rt args baseEnv envArgs
+            prepared <- fmap toProcess <$> prepareToolLaunch cfg (Just ctx) path mRuntime args [] envArgs
             case prepared of
                 Left err -> pure (Left err)
                 Right process -> do

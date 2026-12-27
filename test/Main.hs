@@ -46,6 +46,7 @@ import qualified EndpointPredicateTests
 import qualified BindingsTests
 import qualified BashSubcommandsTests
 import qualified ScriptArgumentTests
+import qualified ScriptEnvironmentTests
 import qualified BashToolsV2Tests
 import qualified BashToolsServiceTests
 import qualified BashToolsRuntimeTests
@@ -190,6 +191,7 @@ tests =
         , BindingsTests.tests
         , BashSubcommandsTests.tests
         , ScriptArgumentTests.tests
+        , ScriptEnvironmentTests.tests
         , BashToolsV2Tests.tests
         , BashToolsServiceTests.tests
         , BashToolsRuntimeTests.tests

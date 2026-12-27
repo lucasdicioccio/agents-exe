@@ -115,7 +115,7 @@ import System.Agents.SessionSandbox.Mcp (stopSessionMcp)
 import System.Agents.SessionSandbox.Podman (labelBwrap, labelSession)
 import System.Agents.SessionSandbox.Spec
 import System.Agents.SessionSandbox.Store
-import System.Agents.Tools.ScriptRuntime (Launch (..))
+import System.Agents.Tools.ScriptRuntime (Launch (..), setVariables)
 import System.Agents.Tools.ScriptService (finalizeSessionProcesses, globalProcessRegistry)
 
 -------------------------------------------------------------------------------
@@ -1599,8 +1599,8 @@ hookFor mgr turnCount sid =
         , sshSnapshot = \label -> do
             n <- turnCount
             either (Left . sandboxErrorText) (Right . Aeson.toJSON) <$> snapshotNow mgr sid ReasonManual label n
-        , sshWrap = \l -> withInstance (\hostEnv workdir ctxVars b inst -> insideLaunch b inst hostEnv workdir ctxVars l)
-        , sshExec = \req -> withInstance (\_ workdir ctxVars b inst -> b.sbExec inst req{erEnv = ctxVars <> req.erEnv, erWorkdir = maybe (Just workdir) Just req.erWorkdir})
+        , sshWrap = \l -> withInstance (\workdir ctxVars b inst -> insideLaunch b inst workdir ctxVars l)
+        , sshExec = \req -> withInstance (\workdir ctxVars b inst -> b.sbExec inst req{erEnv = ctxVars <> req.erEnv, erWorkdir = maybe (Just workdir) Just req.erWorkdir})
         , sshReadFile = \path ->
             ownerOf mgr sid >>= \case
                 Nothing -> pure (Left "this session has no sandbox")
@@ -1614,7 +1614,7 @@ hookFor mgr turnCount sid =
                                     <$> SandboxFiles.readSandboxFile (b.sbExec inst) r.recSpec.specWorkdir mgr.smConfig.scFileMaxBytes path
         }
   where
-    withInstance :: ([(String, String)] -> FilePath -> [(String, String)] -> SandboxBackend -> InstanceRef -> Launch) -> IO (Either Text Launch)
+    withInstance :: (FilePath -> [(String, String)] -> SandboxBackend -> InstanceRef -> Launch) -> IO (Either Text Launch)
     withInstance k =
         ownerOf mgr sid >>= \case
             Nothing -> pure (Left "this session has no sandbox")
@@ -1627,7 +1627,7 @@ hookFor mgr turnCount sid =
                     Right inst -> case mgr.smHosts.shBackend inst.irHost of
                         Nothing -> pure (Left (sandboxErrorText (SandboxElsewhere inst.irHost)))
                         -- the backend's own command runs with the host's environment
-                        Just b -> pure (Right (k hostEnv workdir ctxVars b inst){launchEnv = hostEnv})
+                        Just b -> pure (Right (k workdir ctxVars b inst){launchEnv = hostEnv})
 
 -- | Why 'withRunningInstance' did not run its action.
 data InstanceAccess
@@ -1658,18 +1658,18 @@ withRunningInstance mgr sid act =
                     Elsewhere h -> pure (Left (AccessFailed (SandboxElsewhere h)))
                     Movable _ -> pure (Left (AccessFailed (SandboxElsewhere r.recHost)))
 
-{- | A host 'Launch' as one that runs inside an instance. Only the
-variables the launch sets on top of the host's environment are passed (the
-host's own @PATH@ or @HOME@ mean nothing inside), through the exec, never
-the create.
+{- | A host 'Launch' as one that runs inside an instance. All of the launch's
+variables are passed, so it must hold only those the call sets, not the
+host's own (its @PATH@ or @HOME@ mean nothing inside). They go through the
+exec, never the create, and win over the given context variables.
 -}
-insideLaunch :: SandboxBackend -> InstanceRef -> [(String, String)] -> FilePath -> [(String, String)] -> Launch -> Launch
-insideLaunch b inst hostEnv workdir ctxVars (Launch cmd args env cwd) =
+insideLaunch :: SandboxBackend -> InstanceRef -> FilePath -> [(String, String)] -> Launch -> Launch
+insideLaunch b inst workdir ctxVars (Launch cmd args env cwd) =
     b.sbExec
         inst
         ExecRequest
             { erArgv = cmd : args
-            , erEnv = ctxVars <> [(k, v) | (k, v) <- env, lookup k hostEnv /= Just v, k `notElem` map fst ctxVars]
+            , erEnv = setVariables ctxVars env
             , erWorkdir = Just (fromMaybe workdir cwd)
             , erUser = Nothing
             , erInteractive = True

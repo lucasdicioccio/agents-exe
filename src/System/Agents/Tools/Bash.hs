@@ -4,8 +4,7 @@
 -- | Defines tools as bash script (or programs) according to a simple convention.
 module System.Agents.Tools.Bash (
     -- * Session sandboxes
-    inSessionSandbox,
-    prepareSandboxedLaunch,
+    prepareToolLaunch,
 
     -- * Re-exports from ScriptTypes
     ScriptArg (..),
@@ -144,8 +143,10 @@ import System.Agents.Tools.ScriptRuntime (
     ToolRuntimeConfig,
     cancelSignal,
     getToolRuntimeConfig,
+    overrideEnvironment,
     prepareLaunch,
     resolveSandbox,
+    setVariables,
     startTimeoutMicros,
     stopGraceMicros,
  )
@@ -583,21 +584,24 @@ turnIdToString (TurnId uuid) = toString uuid
 agentIdToString :: AgentId -> String
 agentIdToString (AgentId uuid) = toString uuid
 
-{- | Build the environment variable list for a tool execution context.
-This adds session context variables to the base environment.
+{- | The environment of a script called in this context, before the call's own
+variables: the given (inherited) one, with the session context variables
+replacing any it holds. A context variable this call has no value for is
+removed rather than inherited: under a nested run (a tool that starts
+agents-exe) it would name the outer session's agent or session.
 -}
 buildToolEnvironment :: Maybe ToolExecutionContext -> [(String, String)] -> [(String, String)]
-buildToolEnvironment Nothing baseEnv = baseEnv
-buildToolEnvironment (Just ctx) baseEnv =
-    baseEnv ++ contextVars
+buildToolEnvironment mCtx baseEnv =
+    overrideEnvironment baseEnv (maybe [] contextVars mCtx)
   where
-    contextVars =
-        [ (sessionIdEnvVar, sessionIdToString ctx.ctxSessionId)
-        , (conversationIdEnvVar, conversationIdToString ctx.ctxConversationId)
-        , (turnIdEnvVar, turnIdToString ctx.ctxTurnId)
+    contextVars :: ToolExecutionContext -> [(String, Maybe String)]
+    contextVars ctx =
+        [ (sessionIdEnvVar, Just (sessionIdToString ctx.ctxSessionId))
+        , (conversationIdEnvVar, Just (conversationIdToString ctx.ctxConversationId))
+        , (turnIdEnvVar, Just (turnIdToString ctx.ctxTurnId))
+        , (agentIdEnvVar, agentIdToString <$> ctx.ctxAgentId)
+        , (sessionJsonEnvVar, Text.unpack . Text.decodeUtf8With lenientDecode . LByteString.toStrict . Aeson.encode <$> ctx.ctxFullSession)
         ]
-            ++ maybeToList (fmap (\aid -> (agentIdEnvVar, agentIdToString aid)) ctx.ctxAgentId)
-            ++ maybeToList (fmap (\sess -> (sessionJsonEnvVar, Text.unpack $ Text.decodeUtf8With lenientDecode $ LByteString.toStrict $ Aeson.encode sess)) ctx.ctxFullSession)
 
 {- | Executes a script given an opaque JSON object containing parameter values.
 
@@ -673,21 +677,17 @@ runValueWithOptions opts cfg tracer script mCtx val = do
             let envArgs = either (const []) id (parseEnvForValue script val)
             runTracer tracer (RunCommandStart path args)
 
-            -- Get the current environment and add session context
-            baseEnv <- getEnvironment
             let input = Text.encodeUtf8 stdin
             let mProcess = scriptProcessOf script.scriptInfo
             case mProcess of
               Just p | p.processMode == ModeService ->
                 pure (Left (ScriptServiceError path "a service tool is started through its tool registration (System.Agents.Tools.ScriptService.startService), not run to completion"))
               Just p | p.processMode == ModeStream ->
-                runStreamValue opts cfg tracer script mCtx p path args (buildToolEnvironment mCtx baseEnv) envArgs input
+                runStreamValue opts cfg tracer script mCtx p path args envArgs input
               _ -> withResourceReportFile (isJust (scriptRuntimeOf script.scriptInfo >>= runtimeRunAs)) mCtx $ \reportEnv -> do
                ran <- case scriptRuntimeOf script.scriptInfo of
                    Nothing -> do
-                       -- Create the process with the modified environment
-                       let toolEnv = envArgs ++ buildToolEnvironment mCtx baseEnv ++ reportEnv
-                       wrapped <- inSessionSandbox mCtx path (Launch path args toolEnv Nothing)
+                       wrapped <- prepareToolLaunch cfg mCtx path Nothing args reportEnv envArgs
                        case wrapped of
                          Left problem -> pure (Left problem)
                          Right launch -> do
@@ -704,7 +704,7 @@ runValueWithOptions opts cfg tracer script mCtx val = do
                                        let onLine = reportEventLine report counter p.processOutput
                                        runProcessReportingEvents report (Just onLine) process input
                    Just rt -> do
-                       prepared <- prepareSandboxedLaunch cfg mCtx path rt args (buildToolEnvironment mCtx baseEnv ++ reportEnv) envArgs
+                       prepared <- prepareToolLaunch cfg mCtx path (Just rt) args reportEnv envArgs
                        case prepared of
                            Left problem -> pure (Left problem)
                            Right launch -> do
@@ -820,42 +820,51 @@ withResourceReportFile otherUser mCtx k = case mCtx >>= ctxResourceReporter of
                     Right _ -> Nothing
                     Left (_ :: IOException) -> Nothing
 
-{- | A launch as the session's sandbox runs it (@todos/session-sandbox.md@
-§9), when the call's session has one; unchanged otherwise. Fails closed: a
-sandbox that cannot run the tool is the call's error.
--}
-inSessionSandbox :: Maybe ToolExecutionContext -> FilePath -> Launch -> IO (Either RunScriptError Launch)
-inSessionSandbox mCtx path launch = case mCtx >>= ctxSessionSandbox of
-    Nothing -> pure (Right launch)
-    Just hook -> do
-        active <- hook.sshActive
-        if not active
-            then pure (Right launch)
-            else either (Left . ScriptRuntimeError path . Text.unpack) Right <$> hook.sshWrap launch
+{- | What to start for one call of a bash tool, in every @process.mode@, with
+or without a @runtime@, on the host or in the session's sandbox
+(@todos/session-sandbox.md@ §9). Fails closed: a sandbox that cannot run the
+tool is the call's error.
 
-{- | 'prepareLaunch', then 'inSessionSandbox'. Inside a sandbox,
-@runtime.sandbox@ is enforced by bwrap in the instance, and Landlock is
-refused (§9.1).
+The environment has one entry per name. From lowest to highest precedence:
+the environment of agents-exe, the session context variables
+('buildToolEnvironment'), the given extra variables, the runtime's envdir and
+@environment@ ('prepareLaunch'), then the tool's @env@-mode arguments. In a
+sandbox nothing is inherited from the host, so all of the launch's
+environment is what the call sets.
+
+Inside a sandbox, @runtime.sandbox@ is enforced by bwrap in the instance, and
+Landlock is refused (§9.1).
 -}
-prepareSandboxedLaunch ::
+prepareToolLaunch ::
     ToolRuntimeConfig ->
     Maybe ToolExecutionContext ->
+    -- | The tool's path.
     FilePath ->
-    ScriptRuntime ->
+    Maybe ScriptRuntime ->
+    -- | Arguments after the tool's path (@run ...@).
     [String] ->
+    -- | Extra variables of the call (the resource report's).
     [(String, String)] ->
+    -- | The tool's @env@-mode arguments.
     [(String, String)] ->
     IO (Either RunScriptError Launch)
-prepareSandboxedLaunch cfg0 mCtx path rt args baseEnv argEnv = do
-    active <- maybe (pure False) (.sshActive) (mCtx >>= ctxSessionSandbox)
-    let cfgE = if active then insideRuntimeConfig cfg0 else Right cfg0
-    case cfgE of
-        Left problem -> pure (Left (ScriptRuntimeError path (Text.unpack problem)))
-        Right cfg -> do
-            prepared <- prepareLaunch cfg path rt args baseEnv argEnv
-            case prepared of
-                Left problem -> pure (Left (ScriptRuntimeError path problem))
-                Right launch -> inSessionSandbox mCtx path launch
+prepareToolLaunch cfg0 mCtx path mRuntime args extraEnv argEnv = do
+    -- Asked once: a launch made for the host must not be wrapped, or the
+    -- host's environment would be passed inside.
+    mHook <- case mCtx >>= ctxSessionSandbox of
+        Nothing -> pure Nothing
+        Just hook -> (\active -> if active then Just hook else Nothing) <$> hook.sshActive
+    inherited <- maybe getEnvironment (const (pure [])) mHook
+    let baseEnv = setVariables (buildToolEnvironment mCtx inherited) extraEnv
+    prepared <- case mRuntime of
+        Nothing -> pure (Right (Launch path args (setVariables baseEnv argEnv) Nothing))
+        Just rt -> case maybe (Right cfg0) (const (insideRuntimeConfig cfg0)) mHook of
+            Left problem -> pure (Left (Text.unpack problem))
+            Right cfg -> prepareLaunch cfg path rt args baseEnv argEnv
+    case (prepared, mHook) of
+        (Left problem, _) -> pure (Left (ScriptRuntimeError path problem))
+        (Right launch, Nothing) -> pure (Right launch)
+        (Right launch, Just hook) -> either (Left . ScriptRuntimeError path . Text.unpack) Right <$> hook.sshWrap launch
 
 {- | Reports one stdout line of a v2 tool as a progress payload
 @{"stream": "stdout", "event": <event>, "events": n}@ (an invalid event is
@@ -899,18 +908,17 @@ runStreamValue ::
     FilePath ->
     [String] ->
     [(String, String)] ->
-    [(String, String)] ->
     ByteString ->
     IO (Either RunScriptError ByteString)
-runStreamValue opts cfg tracer script mCtx p path args toolEnv envArgs input = do
+runStreamValue opts cfg tracer script mCtx p path args envArgs input = do
     prepared <- case scriptRuntimeOf script.scriptInfo of
         Nothing -> do
-            wrapped <- inSessionSandbox mCtx path (Launch path args (envArgs ++ toolEnv) Nothing)
+            wrapped <- prepareToolLaunch cfg mCtx path Nothing args [] envArgs
             pure $ case wrapped of
                 Left problem -> Left problem
                 Right launch -> Right ((proc launch.launchCommand launch.launchArgs){env = Just launch.launchEnv, cwd = launch.launchCwd}, (sigTERM, killGraceMicros), Nothing)
         Just rt -> do
-            launched <- prepareSandboxedLaunch cfg mCtx path rt args toolEnv envArgs
+            launched <- prepareToolLaunch cfg mCtx path (Just rt) args [] envArgs
             pure $ case launched of
                 Left problem -> Left problem
                 Right launch ->

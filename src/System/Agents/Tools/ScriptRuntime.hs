@@ -61,6 +61,7 @@ module System.Agents.Tools.ScriptRuntime (
     prepareLaunch,
     readEnvdir,
     overrideEnvironment,
+    setVariables,
     runAsPrefix,
     bwrapArgs,
     cancelSignal,
@@ -77,6 +78,7 @@ import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Aeson.Types as Aeson (Parser)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as ByteStringChar8
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Char (isAlphaNum, isAsciiLower, isAsciiUpper, isDigit)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import qualified Data.List as List
@@ -707,13 +709,19 @@ prepareLaunch cfg path r args baseEnv argEnv = do
         pure (Launch cmd cmdArgs env rundir)
 
 {- | Applies overrides to an environment, later ones winning: @Just v@ sets
-a variable, @Nothing@ removes it.
+a variable, @Nothing@ removes it. The result has one entry per name. (Of two
+entries for one name, @getenv@ and Python read the first and a shell the
+last.) Of a name the base holds twice, the first is kept, as @getenv@ does.
 -}
 overrideEnvironment :: [(String, String)] -> [(String, Maybe String)] -> [(String, String)]
 overrideEnvironment base overrides =
-    [(k, v) | (k, v) <- base, k `Map.notMember` final] <> [(k, v) | (k, Just v) <- Map.toList final]
+    [(k, v) | (k, v) <- nubOrdOn fst base, k `Map.notMember` final] <> [(k, v) | (k, Just v) <- Map.toList final]
   where
     final = Map.fromList overrides
+
+-- | 'overrideEnvironment' with variables that are all set.
+setVariables :: [(String, String)] -> [(String, String)] -> [(String, String)]
+setVariables base = overrideEnvironment base . fmap (fmap Just)
 
 {- | Reads an envdir the daemontools way: one file per variable, the file
 name is the name. A non-empty file's first line, with trailing spaces and
