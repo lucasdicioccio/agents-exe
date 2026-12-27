@@ -4,6 +4,14 @@
 
 ### Breaking Changes
 
+#### Lua toolbox: values in the order the script returns them, and what it prints in the result
+- **Breaking:** `return 1, 2, 3` gives `[1, 2, 3]`; it gave `[3, 2, 1]`. So `return http.get(url)` on a refused host gives `[null, "Host not in allowed list: ..."]`, as Lua has it. Same for `tools.call` on a Lua tool. A script that returns one value, or a caller of such a script, has nothing to change
+- **Breaking:** when a script prints, the result is `{"values": [...], "printed": "..."}` instead of the array alone. A script that prints nothing gives the array, as before. After an error, the message is followed by what the script had printed. At most 16 KiB are kept, from the start and the end
+- **Fixed:** `print`, `io.write`, `io.stdout`, `io.stderr` and `warn` wrote to the process's own output, which under `mcp-server` is the protocol's stream, and `io.close()` closed it for the whole process. They no longer reach it
+- **Fixed:** returning a function gave the text of another value, and garbled the values and table fields next to it
+- See documentation/tools.md (Lua toolbox, Tool Naming)
+- Library: `LuaToolbox.executeScriptWithin` also returns what the script printed; `LuaToolbox.maxPrintedBytes`
+
 #### `init` without an agent file to write refuses, and asks for `--agent-file`
 - **Breaking:** `agents-exe init` without `--agent-file` exits 1 when no `agents-exe.cfg.json` applies, or when it names no agent. The message shows the command to run, `agents-exe init --agent-file agent.json`, and nothing is written: no config directory, keys file or example agents. It used to pick one of the example agents in `~/.config/agents-exe/default`, print `Note: AgentFilePreExists` and exit 0 without writing an agent
 - With an `agents-exe.cfg.json` that names agents, `init` still takes the first one, and leaves a file that exists as it is

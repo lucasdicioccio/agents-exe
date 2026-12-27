@@ -252,7 +252,7 @@ assertOk vals = case vals of
 
 assertRefused :: Text -> [Aeson.Value] -> Assertion
 assertRefused needle vals = case vals of
-    (Aeson.String msg : Aeson.Null : _) ->
+    [Aeson.Null, Aeson.String msg] ->
         assertBool ("expected " <> show needle <> " in " <> show msg) (needle `Text.isInfixOf` msg)
     _ -> assertFailure ("expected (nil, error), got " <> show vals)
 

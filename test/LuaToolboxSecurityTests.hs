@@ -222,7 +222,7 @@ hostValidationTests =
 -- When access is blocked, the function returns either nil or an error string.
 isAccessBlocked :: [Aeson.Value] -> Bool
 isAccessBlocked [] = True
-isAccessBlocked ((Aeson.String s) : Aeson.Null : []) =
+isAccessBlocked [Aeson.Null, Aeson.String s] =
     -- Check if the string contains an access-related error message
     Text.isInfixOf "PathNotAllowed" s
         || Text.isInfixOf "No hosts allowed" s

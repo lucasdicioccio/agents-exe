@@ -151,12 +151,12 @@ testHttpGetBlockedHost = withTestToolboxNoHttp $ \box -> do
             -- The HTTP module returns (nil, error) on failure
             -- After luaToJsonValue conversion, this becomes [error_string, Null]
             case execResult.resultValues of
-                (Aeson.String errMsg : Aeson.Null : _) -> do
+                [Aeson.Null, Aeson.String errMsg] -> do
                     assertBool "Error should mention 'No hosts allowed' or 'Host not in allowed list'" $
                         "No hosts allowed" `Text.isInfixOf` errMsg ||
                         "Host not in allowed list" `Text.isInfixOf` errMsg ||
                         "not in allowed" `Text.isInfixOf` errMsg
-                vals -> assertFailure $ "Expected error_string, nil but got: " ++ show vals
+                vals -> assertFailure $ "Expected nil, error_string but got: " ++ show vals
 
 -- | Test that http.get validates host correctly
 testHttpGetHostValidation :: Assertion
@@ -169,12 +169,12 @@ testHttpGetHostValidation = withTestToolboxHttp $ \box -> do
         Right execResult -> do
             -- Should get error and nil (connection error since no server is running)
             case execResult.resultValues of
-                (Aeson.String errMsg : Aeson.Null : _) -> do
+                [Aeson.Null, Aeson.String errMsg] -> do
                     -- The error should be a connection error, not a "blocked" error
                     assertBool "Error should be a connection error, not 'Host not in allowed list'" $
                         not ("Host not in allowed list" `Text.isInfixOf` errMsg) &&
                         not ("No hosts allowed" `Text.isInfixOf` errMsg)
-                vals -> assertFailure $ "Expected error_string, nil but got: " ++ show vals
+                vals -> assertFailure $ "Expected nil, error_string but got: " ++ show vals
 
 -------------------------------------------------------------------------------
 -- HTTP POST Tests
@@ -214,7 +214,7 @@ testHttpPostArgumentOrder = withTestToolboxHttp $ \box -> do
             -- 2. Be error, nil (connection refused)
             -- It should NOT be a "Host not in allowed list" error for "this is not a url"
             case execResult.resultValues of
-                (Aeson.String errMsg : Aeson.Null : _) -> do
+                [Aeson.Null, Aeson.String errMsg] -> do
                     -- If the arguments are swapped, we'd get:
                     -- "Host not in allowed list: this is not a url" or "Invalid URL"
                     let isHostValidationError = 
@@ -241,7 +241,7 @@ testHttpPostHostValidation = withTestToolboxHttp $ \box -> do
         Right execResult -> do
             -- localhost is allowed, but no server running - should get connection error
             case execResult.resultValues of
-                (Aeson.String errMsg : Aeson.Null : _) -> do
+                [Aeson.Null, Aeson.String errMsg] -> do
                     assertBool "Error should be connection error, not host validation" $
                         not ("Host not in allowed list" `Text.isInfixOf` errMsg)
                 _ -> pure () -- OK, might get other error formats
@@ -265,7 +265,7 @@ testHttpPostWithOptions = withTestToolboxHttp $ \box -> do
             -- Should not crash - options parsing should work
             -- We expect a connection error since no server is running
             case execResult.resultValues of
-                (Aeson.String errMsg : Aeson.Null : _) -> do
+                [Aeson.Null, Aeson.String errMsg] -> do
                     assertBool "Should get connection error, not argument error" $
                         not ("Usage:" `Text.isInfixOf` errMsg)
                 _ -> pure () -- OK
@@ -280,11 +280,11 @@ testHttpPostBlocksNonWhitelisted = withTestToolboxHttp $ \box -> do
         Right execResult -> do
             -- example.com is not in allowedHosts (only localhost is)
             case execResult.resultValues of
-                (Aeson.String errMsg : Aeson.Null : _) -> do
+                [Aeson.Null, Aeson.String errMsg] -> do
                     assertBool "Should get 'Host not in allowed list' error" $
                         "Host not in allowed list" `Text.isInfixOf` errMsg ||
                         "example.com" `Text.isInfixOf` errMsg
-                vals -> assertFailure $ "Expected error_string, nil but got: " ++ show vals
+                vals -> assertFailure $ "Expected nil, error_string but got: " ++ show vals
 
 -------------------------------------------------------------------------------
 -- HTTP Request Tests (generic request function)
@@ -314,7 +314,7 @@ testHttpRequestWithBody = withTestToolboxHttp $ \box -> do
         Right execResult -> do
             -- Should not crash - request should be attempted
             case execResult.resultValues of
-                (Aeson.String errMsg : Aeson.Null : _) -> do
+                [Aeson.Null, Aeson.String errMsg] -> do
                     assertBool "Should get connection error, not parsing error" $
                         not ("Usage:" `Text.isInfixOf` errMsg)
                 _ -> pure () -- OK
@@ -334,7 +334,7 @@ testHttpRequestValidatesHost = withTestToolboxHttp $ \box -> do
         Right execResult -> do
             -- evil.com is not in allowedHosts
             case execResult.resultValues of
-                (Aeson.String errMsg : Aeson.Null : _) -> do
+                [Aeson.Null, Aeson.String errMsg] -> do
                     -- Check that it's a host validation error (not a connection error)
                     assertBool ("Should get host validation error, got: " ++ Text.unpack errMsg) $
                         "Host not in allowed list" `Text.isInfixOf` errMsg ||
@@ -342,7 +342,7 @@ testHttpRequestValidatesHost = withTestToolboxHttp $ \box -> do
                         -- Also accept if it's not a connection-related error
                         (not ("Connection" `Text.isInfixOf` errMsg) &&
                          not ("connect" `Text.isInfixOf` errMsg))
-                vals -> assertFailure $ "Expected error_string, nil but got: " ++ show vals
+                vals -> assertFailure $ "Expected nil, error_string but got: " ++ show vals
 
 -------------------------------------------------------------------------------
 -- Host Validation Error Tests
@@ -365,11 +365,11 @@ testInvalidUrlError = withTestToolboxHttp $ \box -> do
         Left err -> assertFailure $ "Script failed: " ++ show err
         Right execResult -> do
             case execResult.resultValues of
-                (Aeson.String errMsg : Aeson.Null : _) -> do
+                [Aeson.Null, Aeson.String errMsg] -> do
                     assertBool "Error should mention invalid URL" $
                         "Invalid URL" `Text.isInfixOf` errMsg ||
                         "No host" `Text.isInfixOf` errMsg
-                vals -> assertFailure $ "Expected error_string, nil but got: " ++ show vals
+                vals -> assertFailure $ "Expected nil, error_string but got: " ++ show vals
 
 -- | Test error for URL without host (like file://)
 testUrlWithoutHost :: Assertion
@@ -380,9 +380,9 @@ testUrlWithoutHost = withTestToolboxHttp $ \box -> do
         Left err -> assertFailure $ "Script failed: " ++ show err
         Right execResult -> do
             case execResult.resultValues of
-                (Aeson.String errMsg : Aeson.Null : _) -> do
+                [Aeson.Null, Aeson.String errMsg] -> do
                     assertBool "Error should mention no host" $
                         "No host" `Text.isInfixOf` errMsg ||
                         "Invalid URL" `Text.isInfixOf` errMsg
-                vals -> assertFailure $ "Expected error_string, nil but got: " ++ show vals
+                vals -> assertFailure $ "Expected nil, error_string but got: " ++ show vals
 

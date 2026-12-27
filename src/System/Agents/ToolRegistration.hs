@@ -2331,9 +2331,9 @@ buildLuaToolDescription config =
             <> "\n\nRuns the Lua source code in 'script', from a clean state each time, for at most "
             <> Text.pack (show config.luaToolboxMaxExecutionTimeSeconds)
             <> " seconds. A script that takes longer is stopped and returns nothing; what it did until then (files, tool calls) stays.\n\n"
-            <> "RESULT: a JSON array of what the script returns, so return one value: a table for several results. "
+            <> "RESULT: a JSON array of the values the script returns, in order. "
             <> "Example: return {status='ok', data=123} -> [{\"status\":\"ok\",\"data\":123}]. "
-            <> "What the script prints is not shown to you.\n\n"
+            <> "When the script prints (print, io.write), the result is {\"values\": that array, \"printed\": the text}; an error also shows what was printed before it.\n\n"
             <> "MODULES (globals, no require needed). A function that fails returns nil or false, then the error message:\n-"
             <> moduleList
             <> "\n\nEXAMPLE SCRIPT:\n"
@@ -2429,7 +2429,7 @@ The tool execution:
 3. Executes the script with portal access, passing the parent context for
    OS integration field propagation (World, EventQueue) to enable TUI
    visibility for nested subcalls
-4. Returns the result as JSON
+4. Returns the values as a JSON array; next to what the script printed, if it did
 
 Errors are properly caught and returned as LuaToolError.
 -}
@@ -2450,7 +2450,7 @@ luaTool box =
                 -- Execute script with portal, passing the parent context and tracer
                 -- The parent context enables OS integration fields to propagate
                 -- to nested subcalls for TUI visibility
-                result <-
+                (result, printed) <-
                     LuaTools.executeScriptWithin
                         (contramap LuaToolsTrace tracer)
                         box
@@ -2460,8 +2460,19 @@ luaTool box =
                         (Context.ctxToolPortal ctx)
 
                 case result of
-                    Left err -> pure $ LuaToolError call (LuaTools.scriptErrorMessage err)
-                    Right execResult -> pure $ LuaToolResult call (Aeson.toJSON (LuaTools.resultValues execResult))
+                    Left err ->
+                        pure $
+                            LuaToolError call $
+                                LuaTools.scriptErrorMessage err
+                                    <> maybe "" ("\n\nPrinted before the error:\n" <>) printed
+                    Right execResult ->
+                        pure $
+                            LuaToolResult call $
+                                case printed of
+                                    Nothing -> Aeson.toJSON values
+                                    Just txt -> Aeson.object ["values" Aeson..= values, "printed" Aeson..= txt]
+                      where
+                        values = LuaTools.resultValues execResult
             _ ->
                 pure $ LuaToolError call "Missing 'script' parameter or invalid type"
     run _tracer _ctx _ =

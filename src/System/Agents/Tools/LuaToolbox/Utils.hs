@@ -147,14 +147,9 @@ valueAtDepth depth = do
             convertTable (depth + 1)
         _ -> do
             -- For other types (function, userdata, thread, lightuserdata),
-            -- convert to string representation using tostring
-            Lua.pushglobaltable
-            Lua.pushName (toName "tostring")
-            _ <- Lua.gettable (Lua.nthTop 2)
-            Lua.insert (Lua.nthTop 2) -- move tostring before value
-            _ <- Lua.pcall 1 1 Nothing
+            -- convert to string representation, as tostring does
             s <- Lua.tostring' (Lua.nthTop 1)
-            Lua.pop 1
+            Lua.pop 2 -- the value, and the string tostring' pushed
             pure $ Aeson.String (decodeLenient s)
 
 -- | Convert a Lua table to JSON (object or array)

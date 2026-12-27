@@ -2241,10 +2241,19 @@ The Lua toolbox exposes a single tool named `lua_{name}_execute`:
 
 Note: Modules (`json`, `text`, `time`, `fs`, `http`, `tools`) are available as pre-loaded global variables.
 
-The result is a JSON array of what the script returns: `return {status='ok'}`
-gives `[{"status": "ok"}]`. Return one value, a table for several results:
-`return a, b` comes back last first, as `[b, a]`. What a script prints is not
-part of the result.
+The result is a JSON array of the values the script returns, in its order:
+`return {status='ok'}` gives `[{"status": "ok"}]`, and `return http.get(url)` on
+a refused host gives `[null, "Host not in allowed list: ..."]`.
+
+A script that prints gets an object instead, with that array and the text:
+`print('n is', 3) return 3` gives `{"values": [3], "printed": "n is\t3\n"}`. This
+covers `print`, `io.write`, `io.stdout`, `io.stderr` and `warn`; none of them
+writes to the output of the `agents-exe` process. When the script fails, what it
+printed follows the error message. Past 16 KiB, only the first and the last
+8 KiB are kept, with the number of bytes left out in between.
+
+A script that calls another Lua tool finds the same in `data`: the array, or the
+object when that tool's script printed.
 
 `timeout` is optional: the time limit of this call, in seconds (a fraction is
 rounded up). It can only lower the toolbox's `MaxExecutionTimeSeconds`; a larger

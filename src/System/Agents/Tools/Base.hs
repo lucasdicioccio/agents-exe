@@ -129,7 +129,7 @@ data CallResult call
     | -- | Developer tool execution failed
       DeveloperToolError call DeveloperTools.DeveloperToolError
     | -- | Lua tool executed successfully with result
-      LuaToolResult call Aeson.Value -- NOTE: the Aeson.Value is an array of results
+      LuaToolResult call Aeson.Value -- NOTE: the Aeson.Value is an array of results, or when the script printed, an object with that array in @values@ and the text in @printed@
     | -- | Lua tool execution failed
       LuaToolError call Text
     deriving (Show)
