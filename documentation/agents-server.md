@@ -44,6 +44,13 @@ cabal run agents-server -- \
 | `--cors-origin ORIGIN` | (none) | Allow this origin to call the server cross-origin (a browser page on another host or port). Repeatable, or `*` for any origin — refused at startup together with `--auth-tokens`. See [Authentication](#authentication). |
 | `--socket PATH` | (none) | Also listen on this Unix domain socket, in addition to `--bind`/`--port` (or alone, with `--no-tcp`). A stale file at the path is removed at start; the socket is created with mode `0600`. Requests over it need no bearer token beyond what `--auth-tokens` imposes elsewhere: the socket, and who can reach it on the filesystem, is the trust boundary. A request that carries an `Origin` gets the same [origin check](#authentication) as over TCP. Closed and unlinked on shutdown. |
 | `--no-tcp` | off | Listen on `--socket` only: no TCP port is opened, and `--bind`/`--port` are not used. Refused at startup without `--socket`. See [On a Unix socket only](#on-a-unix-socket-only). |
+| `--acme-domain DOMAIN` | (none) | Serve HTTPS on `--bind`/`--port`, with a certificate for this domain that the server gets and renews itself. Repeatable. Needs the next three. See [HTTPS with its own certificate](#https-with-its-own-certificate). |
+| `--acme-contact EMAIL` | (none) | Contact given to the ACME server for the account. Repeatable. |
+| `--acme-directory NAME\|URL` | (none) | The ACME server: `letsencrypt`, `letsencrypt-staging` (untrusted certificates, for trying things out), or the URL of a directory. |
+| `--acme-state-dir DIR` | (none) | Where the account key, the private keys and the certificates are kept. Created `0700`; refused when other users can access it. |
+| `--acme-challenge tls-alpn-01\|http-01` | `tls-alpn-01` | How the ACME server checks the domains: on port 443, or on port 80. |
+| `--acme-http-port PORT` | `80` with `http-01`, else none | Port, on `--bind`, of a plain HTTP listener that answers `http-01` challenges and redirects to HTTPS, and does nothing else. |
+| `--acme-public-port PORT` | `443` | Port on which clients reach the HTTPS server, named in the redirects and in `/openapi.json`. |
 | `--owner-api-keys OWNER=FILE` | (none) | This owner's sessions call the LLM with the keys in `FILE` instead of the ones in `--api-keys`. Repeatable. Needs `--auth-tokens`. See [API keys per owner](#api-keys-per-owner). |
 | `--isolate-tools docker:IMAGE\|process:PATH` | (none) | Run bash and MCP tool calls outside the server process. See [Isolating tool calls](#isolating-tool-calls). |
 | `--sandbox bwrap\|landlock\|auto` | (none) | How bash tools declaring `runtime.sandbox` are confined. Without it such a tool fails its agent's load. See [Sandboxing bash tools](#sandboxing-bash-tools). |
@@ -86,7 +93,7 @@ shares agents-exe's global `--api-keys`, `--set`/`--pin`/`--set-json`/
 `--pin-json` and `--params-file`. Its own flags are the rest of this table
 (`--db`, `--bind`, `--port`, `--live-session-ttl`, `--shutdown-grace`,
 `--auth-tokens`, `--stream-tokens`, `--admin-owners`, `--no-ui`,
-`--cors-origin`, `--socket`, `--no-tcp`, `--owner-api-keys`, `--isolate-tools`); `--db`
+`--cors-origin`, `--socket`, `--no-tcp`, `--acme-*`, `--owner-api-keys`, `--isolate-tools`); `--db`
 defaults next to the resolved sessions
 directory instead of `./agents-server.db`. The bash-tool runtime options
 (`--sandbox`, `--envdir-root`, `--run-as-mechanism`, `--backend`) are
@@ -2205,7 +2212,8 @@ sudo systemctl enable --now agents-server
 ```
 
 * `--bind 127.0.0.1` keeps the service off the network; put a reverse proxy
-  (for TLS, or to publish it beyond this machine) in front of it, or add
+  (for TLS, or to publish it beyond this machine) in front of it, let the
+  server [get its own certificate](#https-with-its-own-certificate), or add
   `--cors-origin` if a browser page on another origin on this machine needs
   to reach it directly (see [Authentication](#authentication)). Any program
   on this machine still reaches a loopback port; `--socket PATH --no-tcp`
@@ -2251,6 +2259,77 @@ curl --unix-socket /run/agents/agents.sock http://localhost/healthz
 * `/openapi.json` names no server address. A client reads that as the address
   it fetched the document from.
 
+### HTTPS with its own certificate
+
+With the `--acme-*` options the server gets a TLS certificate from an ACME
+server such as Let's Encrypt, renews it, and serves HTTPS without a proxy in
+front. Without them nothing changes.
+
+```bash
+agents-exe serve \
+    --bind 0.0.0.0 --port 443 \
+    --auth-tokens /etc/agents-server/tokens.json \
+    --acme-domain agents.example.com \
+    --acme-contact admin@example.com \
+    --acme-directory letsencrypt-staging \
+    --acme-state-dir /var/lib/agents-server/acme
+```
+
+What you need first:
+
+* **DNS.** An `A` (and/or `AAAA`) record of each `--acme-domain` leads to this
+  machine. If there is an `AAAA` record, the server must answer over IPv6 too.
+  Wildcards are not supported.
+* **A port the ACME server can reach from the Internet.** It always connects
+  to port 443 (`tls-alpn-01`) or port 80 (`http-01`) of the domain. Listen on
+  that port, or forward it to `--port` or `--acme-http-port`, without anything
+  ending TLS on the way for `tls-alpn-01`. `--bind` is `127.0.0.1` unless you
+  change it, which only suits a forward on the same machine.
+* **The right to listen there.** Ports below 1024 need a privilege. In a
+  systemd unit, `AmbientCapabilities=CAP_NET_BIND_SERVICE` gives it without
+  running as root (the programs the agents run inherit it too); forwarding the
+  port gives none.
+* **A private state directory.** `--acme-state-dir` belongs to the server's
+  user, mode `0700`: created so when missing, refused at startup when other
+  users can access it. With systemd, `StateDirectory=agents-server` is
+  `0755`, so name a directory below it, as above. It holds `account.jwk` (the
+  account key) and, per domain, `key.pem` and `certificate.pem`; the keys are
+  `0600`. Keep it across restarts: without it each start orders new
+  certificates, and Let's Encrypt limits how many you get.
+* **`--auth-tokens`.** The server is on the Internet: without tokens anyone
+  can run the agents. The chat page is then not served, even on a loopback
+  `--bind`.
+
+Start with `--acme-directory letsencrypt-staging`: it tries the whole setup
+without using up the limits of the real one, but **browsers and clients do not
+trust its certificates**. Once `certificate.obtained` is in the log, change to
+`letsencrypt` **and to another state directory**: a stored certificate is
+served until it is due for renewal, whichever server it came from. There is no
+default, so that neither happens by accident. Using an ACME server means
+agreeing to its terms of service. Servers that ask for an external account
+binding are not supported.
+
+How it behaves:
+
+* `--port` speaks HTTPS only. Before the first certificate (a few seconds,
+  when all goes well) TLS handshakes fail, and plain HTTP gets an error: the
+  server never falls back to it.
+* An order that fails or hangs does not stop the server. The log says why
+  (`certificate.failed`) and when it is tried again: after 2 minutes, then
+  twice as long each time, up to 6 hours. Until then the certificate it has
+  stays in use.
+* A certificate is renewed after two thirds of its lifetime, without a
+  restart. Each domain has its own; a client that asks for another name gets
+  the first domain's.
+* The plain HTTP listener (`--acme-http-port`) answers the challenges of the
+  current order, redirects requests for the `--acme-domain`s to HTTPS
+  (`308`), and answers `404` to everything else. No route of the server is
+  reachable there, with or without a token. If the port cannot be opened, the
+  server does not start. With `tls-alpn-01` it is optional.
+* `--socket` stays plain HTTP, next to HTTPS. `--no-tcp` cannot be used with
+  these options.
+* `tls-alpn-01` needs TLS 1.3, which Let's Encrypt uses.
+
 ---
 
 ## Logs
@@ -2260,7 +2339,9 @@ and, when known, `session_id`:
 
 | `kind` | Fields |
 |---|---|
-| `server.started` | `bind` and `port` (`null` with `--no-tcp`), `socket`, `agents`, `admin_owners`, `database`, `authentication` (`bearer` or `none`), `ui`, and `warning` when authentication is off |
+| `server.started` | `bind` and `port` (`null` with `--no-tcp`), `socket`, `agents`, `admin_owners`, `database`, `authentication` (`bearer` or `none`), `ui`, `warning` when authentication is off, and `acme` (`domains`, `directory`, `challenge`, `http_port`) with `--acme-domain` |
+| `certificate.requested`, `certificate.obtained`, `certificate.loaded`, `certificate.unusable`, `certificate.failed` | `domain`, and `valid_until` (obtained, loaded), `reason` (unusable, failed), `next_attempt` (failed). See [HTTPS with its own certificate](#https-with-its-own-certificate) |
+| `connection.failed` | `reason`: with `--acme-domain`, a TLS handshake that failed or plain HTTP sent to the HTTPS port (common on a public address) |
 | `http.request` | `method`, `path`, `status`, `ms` (when the response starts) |
 | `session.failed` | `session_id`, `reason`, `category` (see below) |
 | `run.started`, `session.updated`, `calls.deferred`, `run.stopped`, `tool.started`, `tool.completed`, `tool.progressed`, `subcall.started`, `subcall.completed`, `subcall.failed`, `session.created`, `session.deleted`, `hook.failed` | `session_id` |

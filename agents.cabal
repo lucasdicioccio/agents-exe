@@ -535,7 +535,8 @@ executable durable-workflow-demo
 library agents-server-internal
     import:           warnings
     hs-source-dirs:   examples/agents-server/src
-    exposed-modules:  AgentsServer.Api
+    exposed-modules:  AgentsServer.Acme
+                    , AgentsServer.Api
                     , AgentsServer.Auth
                     , AgentsServer.Log
                     , AgentsServer.Mcp
@@ -547,6 +548,9 @@ library agents-server-internal
     build-depends:    base >=4.20,
                       agents-lib,
                       agents-postgres,
+                      acme-not-a-joke >=0.3.0.1 && <0.4,
+                      acme-not-a-joke-wai >=0.1.0.2 && <0.2,
+                      acme-not-a-joke-warp >=0.1.0.1 && <0.2,
                       aeson,
                       async,
                       bytestring,
@@ -555,6 +559,7 @@ library agents-server-internal
                       crypton,
                       directory,
                       file-embed,
+                      filepath,
                       http-api-data,
                       http-client,
                       http-types,
@@ -568,13 +573,15 @@ library agents-server-internal
                       servant-openapi3,
                       servant-server,
                       stm,
+                      streaming-commons,
                       text,
                       time,
                       unix,
                       uuid,
                       vector,
                       wai,
-                      warp
+                      warp,
+                      warp-tls
     default-language: Haskell2010
     default-extensions: OverloadedStrings, OverloadedRecordDot
 
@@ -596,17 +603,21 @@ test-suite agents-server-tests
     type:             exitcode-stdio-1.0
     hs-source-dirs:   examples/agents-server/test
     main-is:          Main.hs
-    other-modules:    MarkdownTests
+    other-modules:    AcmeTests
+                      MarkdownTests
                       TemplateFormTests
                       TypedKeyServerTests
     ghc-options:      -threaded
     build-depends:    base >=4.20,
                       agents-lib,
                       agents-server-internal,
+                      acme-not-a-joke,
                       aeson,
                       async,
+                      base64-bytestring,
                       bytestring,
                       containers,
+                      crypton-x509,
                       directory,
                       filepath,
                       http-client,
@@ -619,6 +630,8 @@ test-suite agents-server-tests
                       temporary,
                       prodapi,
                       text,
+                      time,
+                      tls,
                       unix,
                       vector,
                       wai,
