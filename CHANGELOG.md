@@ -39,6 +39,14 @@
 
 ### New Features
 
+#### Turning toolgroups on and off answers with its own result, and turning off works
+- **Fixed:** `meta_activate_tool` answered `Tool not found: meta_activate_tool. Did you mean meta_deactivate_tool?` when it turned on the last group that was off (so always with one skill or toolgroup), although it had worked. With more groups it answered `Error: Unknown toolgroup '...'`. `meta_deactivate_tool` had the same two wrong answers. They now answer `Toolgroup '...' activated` and `Toolgroup '...' deactivated`
+- **Fixed:** a toolgroup turned on in an earlier reply of the model could not be turned off: the session's first call about a group decided, not its last. `meta_deactivate_tool` now hides the group's tools, until the group is turned on again. The tool list of `serve` (`active`) follows
+- **What to check:** a stored session in which the model turned a group off continues without that group's tools; it kept them before
+- A group's tool called in the same reply as the `meta_deactivate_tool` for its group still runs. Turning on a group that is on, or off one that is off, succeeds
+- Applies to `run`, server sessions and helpers. See documentation/tools.md (Turning Toolgroups On and Off)
+- Library: `ProgressiveDisclosure.callableTools`
+
 #### Scripts get one entry per environment variable
 - **Fixed:** an `env`-mode argument named like a variable `agents-exe` was started with (`home`, `path`, `lang`...) was added next to it, so the script got both: a shell read the inherited one and lost the argument, Python read the argument. The argument now replaces the inherited variable, for every script, as it already did for tools with a `runtime`. An argument the call leaves out leaves the inherited variable as it is
 - **What to check:** a shell tool with an `env` argument named `path` or `home` now really runs with that value as its `PATH` or `HOME`. Rename the argument if that is not meant

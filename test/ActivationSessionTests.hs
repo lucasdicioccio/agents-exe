@@ -226,6 +226,12 @@ sessionFoldingTests =
                     ]
                 state = foldSession session
             isToolgroupActive state "test-group" @?= True
+        , testCase "the newest turn about a group decides (a session holds it first)" $ do
+            let activation = createSessionWithToolCalls [("meta_activate_tool", "test-group")]
+                deactivation = createSessionWithToolCalls [("meta_deactivate_tool", "test-group")]
+                newestFirst a b = createEmptySession{turns = turns a <> turns b}
+            isToolgroupActive (foldSession (newestFirst deactivation activation)) "test-group" @?= False
+            isToolgroupActive (foldSession (newestFirst activation deactivation)) "test-group" @?= True
         , testCase "user turns don't affect state" $ do
             let sessionId = SessionId (UUID.nil)
                 turnId = TurnId (UUID.nil)

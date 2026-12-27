@@ -17,6 +17,7 @@ module System.Agents.Combinators.ProgressiveDisclosure (
     Disclosure (..),
     discloseTools,
     visibleTools,
+    callableTools,
 
     -- * Tool conversion
     toolRegistrationToSystemTool,
@@ -35,7 +36,7 @@ import qualified System.Agents.ToolPortal as ToolPortal
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import qualified System.Agents.ToolRegistration as ToolRegistration
 import System.Agents.ToolSchema (ParamProperty (..), ParamType (..), ToolDescription (..), ToolName (..))
-import System.Agents.Tools.Activation (Activation (..), ToolgroupName)
+import System.Agents.Tools.Activation (Activation (..), ToolboxSessionState, ToolgroupName)
 import System.Agents.Tools.Activation.Session (
     extractToolgroups,
     foldSession,
@@ -88,6 +89,9 @@ on each access, allowing runtime changes to the available tools.
 Tools with 'OnDemandActivated' activation are only visible when their toolgroup
 is active. Tools with 'AlwaysActivated' or no activation are always visible.
 
+A call is looked up in 'callableTools', not in the tools the next request
+offers: the session it runs in already holds the call itself.
+
 Also re-hides every @whenUnbound: "expose"@ argument (§7,
 @todos/tool-partial-application.md@) whose parameter happens to be bound,
 against a fresh read of @liveParams@ each time the tool list is built: the
@@ -114,7 +118,7 @@ agentEvaluateActiveTools tracer liveParams exposeBindings readTools agent = do
     let emptySession = Session [] emptySessionId Nothing emptyTurnId (Just 1) Nothing 0 Nothing
     sessionRef <- newIORef emptySession
 
-    let rTools = filterTools sessionRef readTools
+    let rTools = filterTools sessionRef
     -- Create the decorated agent
     pure $
         agent
@@ -123,7 +127,7 @@ agentEvaluateActiveTools tracer liveParams exposeBindings readTools agent = do
             , toolCall =
                 executeLlmToolCall
                     (contramap ToolRegistrationTrace tracer)
-                    rTools
+                    (callableTools <$> readIORef sessionRef <*> readTools)
                     (SessionCompat.parseToolCallFromLlmToolCall, SessionCompat.callResultToUserToolResponse)
             }
   where
@@ -136,10 +140,10 @@ agentEvaluateActiveTools tracer liveParams exposeBindings readTools agent = do
         stepFn sess
 
     -- \| Filters tools based on the current session activation state
-    filterTools :: IORef Session -> IO [ToolRegistration] -> IO [ToolRegistration]
-    filterTools sessionRef readRegs = do
+    filterTools :: IORef Session -> IO [ToolRegistration]
+    filterTools sessionRef = do
         currentSession <- readIORef sessionRef
-        rawToolRegs <- readRegs
+        rawToolRegs <- readTools
         -- liveParams is only read when some argument may need re-hiding.
         params <- if null exposeBindings then pure mempty else liveParams
         pure $ visibleTools (discloseTools currentSession params exposeBindings rawToolRegs)
@@ -166,7 +170,7 @@ discloseTools :: Session -> Params -> [Binding] -> [ToolRegistration] -> Disclos
 discloseTools session params exposeBindings rawToolRegs =
     Disclosure
         { disclosedMeta = metaTools
-        , disclosedTools = [(r, isToolRegActive r) | r <- allToolRegs]
+        , disclosedTools = [(r, isRegistrationActive activationState r) | r <- allToolRegs]
         }
   where
     -- Compute the activation state from session history
@@ -196,19 +200,44 @@ discloseTools session params exposeBindings rawToolRegs =
             , [makeDiscoverTools allToolgroups | not (Set.null allToolgroups)]
             ]
 
-    -- \| Check if a ToolRegistration is active based on the activation state
-    isToolRegActive :: ToolRegistration -> Bool
-    isToolRegActive toolReg =
-        case toolReg.toolActivation of
-            Nothing -> True -- No activation control = always visible
-            Just AlwaysActivated -> True -- Always activated
-            Just (OnDemandActivated toolgroup) ->
-                -- Check if the toolgroup is active in the session state
-                isToolgroupActive activationState toolgroup
+-- | Check if a ToolRegistration is active based on the activation state
+isRegistrationActive :: ToolboxSessionState -> ToolRegistration -> Bool
+isRegistrationActive activationState toolReg =
+    case toolReg.toolActivation of
+        Nothing -> True -- No activation control = always visible
+        Just AlwaysActivated -> True -- Always activated
+        Just (OnDemandActivated toolgroup) ->
+            -- Check if the toolgroup is active in the session state
+            isToolgroupActive activationState toolgroup
 
 -- | The tools the LLM is given: the meta tools, then the active registrations.
 visibleTools :: Disclosure -> [ToolRegistration]
 visibleTools d = d.disclosedMeta ++ [r | (r, True) <- d.disclosedTools]
+
+{- | The tools a call of the session's last LLM turn is looked up in.
+
+The session holds that turn already, so its activation state is the one
+after the calls: the group a pending @meta_activate_tool@ names is active,
+and one a pending @meta_deactivate_tool@ names is not. 'visibleTools' would
+leave out the very tool, or the very group, the call is about. So:
+
+* the meta tools are always there, and know every toolgroup. Turning on a
+  group that is on, or off one that is off, changes nothing and succeeds;
+* a toolgroup's tools are there when it was active before the turn (the
+  model was offered them) or is after it (the turn turned it on).
+-}
+callableTools :: Session -> [ToolRegistration] -> [ToolRegistration]
+callableTools session regs =
+    concat [[makeActivateTool toolgroups, makeDeactivateTool toolgroups, makeDiscoverTools toolgroups] | not (Set.null toolgroups)]
+        ++ filter (\r -> isRegistrationActive before r || isRegistrationActive after r) regs
+  where
+    toolgroups = extractToolgroups regs
+    after = foldSession session
+    before = foldSession session{turns = drop 1 (dropWhile (not . isLlmTurn) session.turns)}
+
+    isLlmTurn :: Turn -> Bool
+    isLlmTurn LlmTurn{} = True
+    isLlmTurn _ = False
 
 -- | Convert a ToolRegistration to a SystemTool for the Session agent.
 toolRegistrationToSystemTool :: ToolRegistration -> SystemTool

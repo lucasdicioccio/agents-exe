@@ -646,6 +646,7 @@ test-suite agents-tests
     ghc-options:      -threaded
     build-tool-depends: agents:agents-exe
     other-modules:    ActivationSessionTests
+                    , ActivationStepTests
                     , AgentFactoryTests
                     , GivenAddressesTests
                     , OwnerIsolationTests
