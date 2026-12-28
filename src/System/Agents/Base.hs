@@ -1434,7 +1434,7 @@ Six standard library modules are pre-registered and available via @require()@:
     * @json.decode(str)@ - Decode JSON to Lua value
 
 * __text__: UTF-8 string utilities
-    * @text.split(str, delim)@, @text.find(str, pattern)@, @text.gsub(str, pat, repl)@
+    * @text.split(str, delim)@, @text.find(str, sub)@, @text.gsub(str, old, new)@: exact text, not patterns
     * @text.trim(str)@, @text.startswith(str, prefix)@, @text.endswith(str, suffix)@
     * @text.lower(str)@, @text.upper(str)@, @text.len(str)@, @text.sub(str, start, end)@
 

@@ -1,12 +1,20 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
--- | UTF-8 text utilities module for LuaToolbox.
+{- | UTF-8 text utilities module for LuaToolbox.
+
+@text.find@ and @text.gsub@ have the names of Lua's functions but take exact
+text. They answer when Lua's own function would give the same, and are an
+error when it would not (see 'patternGuard'): a pattern passed to them used to
+replace nothing, without a word. Their last argument, @plain@, asks for exact text.
+-}
 module System.Agents.Tools.LuaToolbox.Modules.Text (
     TextTrace (..),
     registerTextModule,
 ) where
 
+import Control.Monad (when)
+import Data.ByteString (ByteString)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -58,14 +66,6 @@ registerTextModule tracer lstate = Lua.runWith lstate $ do
     pushModuleFunction (luaSplit tracer)
     Lua.settable (Lua.nthTop 3)
 
-    Lua.pushName "find"
-    pushModuleFunction (luaFind tracer)
-    Lua.settable (Lua.nthTop 3)
-
-    Lua.pushName "gsub"
-    pushModuleFunction (luaGsub tracer)
-    Lua.settable (Lua.nthTop 3)
-
     Lua.pushName "trim"
     pushModuleFunction (luaTrim tracer)
     Lua.settable (Lua.nthTop 3)
@@ -94,7 +94,124 @@ registerTextModule tracer lstate = Lua.runWith lstate $ do
     pushModuleFunction (luaSub tracer)
     Lua.settable (Lua.nthTop 3)
 
+    -- patternGuard(text, exactFind, exactReplace, decode)
+    loaded <- Lua.loadbuffer patternGuard "=text"
+    when (loaded /= Lua.OK) Lua.throwErrorAsException
+    Lua.pushvalue (Lua.nthTop 2)
+    pushModuleFunction (luaExactFind tracer)
+    pushModuleFunction (luaExactReplace tracer)
+    pushModuleFunction luaDecode
+    Lua.call 4 0
+
     Lua.setglobal (Lua.Name "text")
+
+{- | Defines @text.find@ and @text.gsub@.
+
+Unless @plain@ is given, a search text with characters that are special in a
+pattern (or a replacement with a @%@) is also tried as one, with Lua's own
+functions. When both readings give the same result, that is the result; when
+they differ, the call is an error that shows the two calls to choose from. So
+a script written for exact text goes on working, unless Lua would have done
+something else with it.
+
+A search text that is not a valid pattern (@'('@) can only be exact text, and
+a function or a table as the replacement can only be meant for Lua's @gsub@.
+
+It is Lua, not Haskell, so that the pattern functions are the ones that stop
+at the time limit, and an error has the line of the script.
+-}
+patternGuard :: ByteString
+patternGuard =
+    Text.encodeUtf8 $
+        Text.unlines
+            [ "local text, exactFind, exactReplace, decode = ..."
+            , "local find, gsub, format = string.find, string.gsub, string.format"
+            , "local ulen, uoffset, toint, max = utf8.len, utf8.offset, math.tointeger, math.max"
+            , "local type, pcall, error, tostring, select = type, pcall, error, tostring, select"
+            , ""
+            , "local SPECIAL = '[%^%$%*%+%?%.%(%[%%%-]'"
+            , ""
+            , "local function str(fn, i, v)"
+            , "  local t = type(v)"
+            , "  if t == 'string' then return ulen(v) and v or decode(v) end"
+            , "  if t == 'number' or t == 'boolean' then return tostring(v) end"
+            , "  error('text.' .. fn .. ': argument ' .. i .. ' must be a string, not ' .. t, 3)"
+            , "end"
+            , ""
+            , "local function int(fn, i, v, default)"
+            , "  if v == nil then return default end"
+            , "  return toint(v) or error('text.' .. fn .. ': argument ' .. i .. ' must be a whole number', 3)"
+            , "end"
+            , ""
+            , "local function quote(s)"
+            , "  if #s > 60 then return '...' end"
+            , "  return \"'\" .. gsub(gsub(gsub(s, '\\\\', '\\\\\\\\'), \"'\", \"\\\\'\"), '\\n', '\\\\n') .. \"'\""
+            , "end"
+            , ""
+            , "-- Lua finds these errors only when a match gets to them"
+            , "local function notAPattern(e)"
+            , "  return find(e, 'malformed pattern', 1, true) or find(e, 'unfinished capture', 1, true)"
+            , "    or find(e, 'invalid pattern capture', 1, true) or find(e, 'after \\'%f\\' in pattern', 1, true)"
+            , "    or find(e, 'invalid capture index', 1, true)"
+            , "end"
+            , ""
+            , "local function mustBeExact(s, old)"
+            , "  -- string.gsub takes '(' for a capture that never ends, string.find does not"
+            , "  local ok, e = pcall(find, s, old)"
+            , "  return not ok and (notAPattern(e) or error(e, 0))"
+            , "end"
+            , ""
+            , "local function refuse(fn, what, pattern, exact)"
+            , "  error(format(\"text.%s takes exact text, and as a Lua pattern %s gives another result. Use %s for the pattern, or %s for the exact text\", fn, what, pattern, exact), 3)"
+            , "end"
+            , ""
+            , "local function same(first, last, ok, pfirst, plast, ...)"
+            , "  if not ok then return notAPattern(pfirst) or error(pfirst, 0) end"
+            , "  return pfirst == first and plast == last and select('#', ...) == 0"
+            , "end"
+            , ""
+            , "function text.find(s, old, init, plain)"
+            , "  s, old, init = str('find', 1, s), str('find', 2, old), int('find', 3, init, 1)"
+            , "  if old == '' then return nil, 'text.find: the text to find must not be empty' end"
+            , "  -- positions count characters here, bytes in string.find"
+            , "  if init < 0 then init = ulen(s) + init + 1 end"
+            , "  init = max(init, 1)"
+            , "  local first, last = exactFind(s, old, init)"
+            , "  if not plain and find(old, SPECIAL) then"
+            , "    local from = uoffset(s, init)"
+            , "    local bfirst = first and uoffset(s, first)"
+            , "    local blast = first and uoffset(s, last + 1) - 1"
+            , "    if from and not same(bfirst, blast, pcall(find, s, old, from)) then"
+            , "      local q = quote(old)"
+            , "      refuse('find', q, 'string.find(s, ' .. q .. ')', 'text.find(s, ' .. q .. ', 1, true)')"
+            , "    end"
+            , "  end"
+            , "  if first then return first, last end"
+            , "  return nil"
+            , "end"
+            , ""
+            , "function text.gsub(s, old, new, n, plain)"
+            , "  s, old, n = str('gsub', 1, s), str('gsub', 2, old), int('gsub', 4, n)"
+            , "  if old == '' then return nil, 'text.gsub: the text to replace must not be empty' end"
+            , "  if not plain and (type(new) == 'function' or type(new) == 'table') then return gsub(s, old, new, n) end"
+            , "  new = str('gsub', 3, new)"
+            , "  local result, count = exactReplace(s, old, new, n)"
+            , "  if not plain and (find(old, SPECIAL) or find(new, '%', 1, true)) and not mustBeExact(s, old) then"
+            , "    local ok, presult, pcount = pcall(gsub, s, old, new, n)"
+            , "    if not ok and find(new, '%', 1, true) then"
+            , "      -- '50%' and '%20' are no replacements for Lua: only what is matched counts"
+            , "      ok, presult, pcount = pcall(gsub, s, old, (gsub(new, '%%', '%%%%')), n)"
+            , "    end"
+            , "    if not ok then"
+            , "      if not notAPattern(presult) then error(presult, 0) end"
+            , "    elseif presult ~= result or pcount ~= count then"
+            , "      local args = 'gsub(s, ' .. quote(old) .. ', ' .. quote(new)"
+            , "      refuse('gsub', quote(old), 'string.' .. args .. ')', 'text.' .. args .. ', nil, true)')"
+            , "    end"
+            , "  end"
+            , "  return result, count"
+            , "end"
+            ]
 
 -- | Split a string by a delimiter.
 luaSplit :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
@@ -113,51 +230,52 @@ luaSplit tracer = do
             pushTextList parts
             pure 1
 
--- | Find substring position.
-luaFind :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
-luaFind tracer = do
+-- | The first place of a text, from a character on: 'patternGuard' checks the arguments.
+luaExactFind :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
+luaExactFind tracer = do
     str <- getTextArg (Lua.nthBottom 1)
-    pattern <- getTextArg (Lua.nthBottom 2)
+    needle <- getTextArg (Lua.nthBottom 2)
+    skipped <- maybe 0 (subtract 1 . fromIntegral) <$> Lua.tointeger (Lua.nthBottom 3)
     Lua.settop 0
-    if Text.null pattern
+    let (before, found) = Text.breakOn needle (Text.drop skipped str)
+        startPos = skipped + Text.length before + 1
+        endPos = startPos + Text.length needle - 1
+    if Text.null found
         then do
+            Lua.liftIO $ runTracer tracer (TextFindTrace str needle Nothing)
             Lua.pushnil
-            Lua.pushstring "text.find: the text to find must not be empty"
-            pure 2
+            pure 1
         else do
-            case Text.breakOn pattern str of
-                (_, "") -> do
-                    Lua.liftIO $ runTracer tracer (TextFindTrace str pattern Nothing)
-                    Lua.pushnil
-                    pure 1
-                (before, _) -> do
-                    let startPos = Text.length before + 1
-                    let endPos = startPos + Text.length pattern - 1
-                    Lua.liftIO $ runTracer tracer (TextFindTrace str pattern (Just (startPos, endPos)))
-                    Lua.pushinteger (fromIntegral startPos)
-                    Lua.pushinteger (fromIntegral endPos)
-                    pure 2
+            Lua.liftIO $ runTracer tracer (TextFindTrace str needle (Just (startPos, endPos)))
+            Lua.pushinteger (fromIntegral startPos)
+            Lua.pushinteger (fromIntegral endPos)
+            pure 2
 
--- | Global substitution.
-luaGsub :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
-luaGsub tracer = do
+-- | Replaces a text, at most as often as the 4th argument says.
+luaExactReplace :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
+luaExactReplace tracer = do
     str <- getTextArg (Lua.nthBottom 1)
-    pattern <- getTextArg (Lua.nthBottom 2)
+    needle <- getTextArg (Lua.nthBottom 2)
     replacement <- getTextArg (Lua.nthBottom 3)
+    limit <- Lua.tointeger (Lua.nthBottom 4)
     Lua.settop 0
-    if Text.null pattern
-        then do
-            Lua.pushnil
-            Lua.pushstring "text.gsub: the text to replace must not be empty"
-            pure 2
-        else do
-            let parts = Text.splitOn pattern str
-            let count = length parts - 1
-            let result = Text.intercalate replacement parts
-            Lua.liftIO $ runTracer tracer (TextGsubTrace str pattern replacement result count)
-            Lua.pushstring (Text.encodeUtf8 result)
-            Lua.pushinteger (fromIntegral count)
-            pure 2
+    let parts = Text.splitOn needle str
+        found = length parts - 1
+        count = maybe found (fromIntegral . max 0 . min (fromIntegral found)) limit
+        (replaced, kept) = splitAt count parts
+        result = Text.concat (concatMap (\part -> [part, replacement]) replaced) <> Text.intercalate needle kept
+    Lua.liftIO $ runTracer tracer (TextGsubTrace str needle replacement result count)
+    Lua.pushstring (Text.encodeUtf8 result)
+    Lua.pushinteger (fromIntegral count)
+    pure 2
+
+-- | The text with U+FFFD for the bytes that are not UTF-8.
+luaDecode :: Lua.LuaE Lua.Exception Lua.NumResults
+luaDecode = do
+    str <- getTextArg (Lua.nthBottom 1)
+    Lua.settop 0
+    Lua.pushstring (Text.encodeUtf8 str)
+    pure 1
 
 -- | Trim whitespace from both ends.
 luaTrim :: Tracer IO TextTrace -> Lua.LuaE Lua.Exception Lua.NumResults
@@ -243,10 +361,14 @@ luaSub tracer = do
         Just startIdx' -> do
             let len = Text.length str
             let start = fromIntegral startIdx' - 1
-            let actualStart = if start < 0 then len + start + 1 else start
+            -- a start before the text is its beginning, as in string.sub
+            let actualStart
+                    | startIdx' == 0 = 0
+                    | start < 0 = max 0 (len + start + 1)
+                    | otherwise = start
             let endPos = maybe len (fromIntegral) mEnd
             let actualEnd = if endPos < 0 then len + endPos + 1 else endPos
-            if actualStart < 0 || actualStart >= len
+            if actualStart >= len
                 then do
                     Lua.liftIO $ runTracer tracer (TextSubTrace str (fromIntegral startIdx') (maybe (-1) fromIntegral mEnd) "")
                     Lua.pushstring ""

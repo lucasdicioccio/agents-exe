@@ -2230,6 +2230,33 @@ exactly, and so is a whole float (`2.0` is `2`). JSON has no infinity:
 `json.decode` and most readers of doubles take as infinity (some refuse them).
 A NaN, such as `0/0`, has no JSON form: the same three fail.
 
+#### Exact text and patterns
+
+The `text` functions take exact text and count characters; Lua's `string`
+functions take patterns and count bytes. Both are there in every script.
+
+| To | Exact text | Lua pattern |
+|----|------------|-------------|
+| replace all, or the first `n` | `text.gsub(s, old, new, n, true)` | `string.gsub(s, pattern, new, n)` |
+| find | `text.find(s, sub, init, true)` | `string.find(s, pattern, init)`, `string.match` |
+
+With `true` as the last argument (`plain`), the text is exact whatever it holds.
+Without it, `text.gsub` and `text.find` answer only when both readings give the
+same result. When they differ, the script gets an error with the two calls to
+choose from:
+
+```lua
+text.gsub("a-b", "-", "+")             -- "a+b", 1
+text.gsub("search-1.log", "-.*$", "")
+-- text.gsub takes exact text, and as a Lua pattern '-.*$' gives another result.
+-- Use string.gsub(s, '-.*$', '') for the pattern, or text.gsub(s, '-.*$', '', nil, true) for the exact text
+```
+
+So whether a text such as `a.b` is accepted depends on the text it is looked
+for in: `text.find("a.b", "a.b")` is, `text.find("axb a.b", "a.b")` is not. Use
+the calls of the table when the text can hold any of `^$*+?.([%-`. A function or
+a table as the replacement goes to `string.gsub`, and takes a pattern as there.
+
 ### fs Module and Sandbox
 
 The `fs` module respects the file sandbox configuration:
