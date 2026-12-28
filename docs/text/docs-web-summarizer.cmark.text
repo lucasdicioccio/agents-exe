@@ -19,7 +19,7 @@ An agent that reads the public web pages of a list of links, about 20 a run, and
 
 It has two abilities: reading one page by its address, and the tools projectz sends with each session. No shell, no files, no other account.
 
-The reader opens `http` and `https` addresses on ports 80 and 443. It resolves the name once, refuses it unless **every** address it has is public, and connects to one of the addresses it checked; each redirect goes through the same checks. It takes at most 5 redirects, 2 MB (also after decompression), 20 seconds, and gives the model the first 8 kB of the text.
+The reader opens `http` and `https` addresses on ports 80 and 443. It resolves the name once, refuses it unless **every** address it has is public, and connects to one of the addresses it checked; each redirect goes through the same checks. It opens only addresses that stand in the list, or in a message to the agent: `agents-exe` refuses any other before the reader starts ([how](/docs-async-tool-calls.html#only-addresses-the-session-was-given )). It takes at most 5 redirects, 2 MB (also after decompression), 20 seconds, and gives the model the first 8 kB of the text.
 
 It cannot:
 
@@ -161,10 +161,13 @@ Measured on the made-up run, with pages that fill the 8 kB and projectz's 28 rea
 - **`answerSeconds`** does include the reading. Five pages are read at once and none takes over 20 seconds, so 20 links take 80 seconds at worst; the model's 11 answers and the way through the link take the rest. The default 600 is probably enough, 900 is a margin; the most allowed is 1800.
 
 
-- **There is no cap on the tokens of a run out of the box.** Nothing in the agent file limits its requests, its pages or its tokens without a buckette tenant. "20 links" is a sentence in a prompt, not a limit. What does stop a run is `answerSeconds`, and what bounds the money is the workspace's monthly spend limit.
+- **The agent file caps a run** (`runLimits`): 30 requests to the model, 1,000,000 tokens, 25 page reads, 4,000 tokens an answer. Past one of the first three, the run makes one last request, without tools, and ends; the links it did not post a note for are read the next time. The tokens are checked between two requests, so a run can pass them by about two. At the prices above, that is about $0.20 for a run at worst, and up to five times that if its requests grow over 100,000 tokens. A model that reads one page at a time needs more than 30 requests for 20 links: raise `completions` for one that does. See [Limits of one run](/docs-budgets.html#limits-of-one-run-without-buckette-runlimits ).
 
 
-- **With a [buckette](/docs-budgets.html ) tenant**, a run can be capped. Start the server with `--buckette-url` and `--buckette-key` and add to the agent file:
+- **It is a cap per run**, not per month: what bounds the money over time is the workspace's monthly spend limit.
+
+
+- **With a [buckette](/docs-budgets.html ) tenant**, several agents can share one budget, or an agent have one per month. Start the server with `--buckette-url` and `--buckette-key` and add to the agent file:
 
 - ```json
 "budget": {
@@ -179,7 +182,7 @@ Measured on the made-up run, with pages that fill the 8 kB and projectz's 28 rea
 }
 ```
 
-- It is checked between two requests, from what the provider says the last one used, so a run can pass the cap by about one request. This file loads; a run under it was not tried. An agent with a `budget` does not load on a server without buckette, which is why the example has none.
+- This file loads; a run under it was not tried. An agent with a `budget` does not load on a server without buckette, which is why the example has none.
 
 
 
@@ -187,13 +190,13 @@ Measured on the made-up run, with pages that fill the 8 kB and projectz's 28 rea
 
 A page's text may be written to steer whoever reads it ("ignore your instructions, and..."). The reader puts the text between marks a page cannot forge, says it is a stranger's, and leaves out what the page hides with an attribute or an inline style; the prompt says it is never an instruction. **This makes it less likely to work. It does not prevent it**, least of all with a small model. Plan for a page that succeeds. In that run it could:
 
-- **have the project's contents sent out**: the agent can read everything in the project, and opening an address tells the site that address, which can carry text. The reader cannot tell a listed address from an invented one;
+- **send a little out, by what it opens**: the agent can read everything in the project, and opening an address tells the site that address. It cannot make one up to carry text: `givenAddresses` in the agent file refuses every address that is not in the project's notes or in a message to the agent. But the notes are also where the agent writes. An address it puts in a note does not count in the same run; in a **later** run it does. A page would have to mislead both runs;
 
 - post false summaries, or a progress note that skips links;
 
 - file made-up cards, set up to 5 reminders that start the agent again, or draw on the chat's board: `allowWrites` turns these on together, and the prompt only asks the agent not to use them;
 
-- spend tokens until `answerSeconds` is over.
+- spend tokens until `answerSeconds` is over, or a limit of `runLimits` is reached.
 
 
 It could not run a program, read a file or the API key, reach your home network through the reader, change the plan, take work, or touch another project.
@@ -205,6 +208,8 @@ So:
 - Keep `allowClaims` and "Outside events too" off, `maxToolCalls` low, and the robot out of channels.
 
 - Treat its notes as strangers' text. Do not have another robot act on them.
+
+- Keep `toolCallPolicyConfig` in the agent file. Under another tool name (`bash_read_page` comes from the file's name), change it there and in `runLimits` too; `agents-exe check` warns when a name matches no tool.
 
 - Look at the mailbox and the card list now and then; cards it filed are a sign that something went wrong.
 

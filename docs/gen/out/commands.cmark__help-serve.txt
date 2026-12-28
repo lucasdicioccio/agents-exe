@@ -3,6 +3,11 @@ Usage: agents-exe serve [--db FILE|URL] [--bind HOST] [--port PORT]
                         [--auth-tokens FILE] [--stream-tokens] 
                         [--admin-owners OWNER,…] [--no-ui] 
                         [--cors-origin ORIGIN] [--socket PATH] [--no-tcp] 
+                        [--acme-domain DOMAIN] [--acme-contact EMAIL] 
+                        [--acme-directory letsencrypt|letsencrypt-staging|URL] 
+                        [--acme-state-dir DIR] 
+                        [--acme-challenge tls-alpn-01|http-01] 
+                        [--acme-http-port PORT] [--acme-public-port PORT] 
                         [--owner-api-keys OWNER=FILE] 
                         [--isolate-tools docker:IMAGE|process:PATH] 
                         [--session-sandbox podman] 
@@ -51,6 +56,30 @@ Available options:
                            --auth-tokens
   --no-tcp                 Listen on the --socket only: no TCP port is opened,
                            --bind and --port are not used (needs --socket)
+  --acme-domain DOMAIN     Serve HTTPS on --bind/--port, with a certificate for
+                           this domain obtained and renewed from an ACME server;
+                           repeat for several (needs --acme-contact,
+                           --acme-directory and --acme-state-dir)
+  --acme-contact EMAIL     Contact given to the ACME server for the account;
+                           repeat for several
+  --acme-directory letsencrypt|letsencrypt-staging|URL
+                           The ACME server, by name or by the URL of its
+                           directory. No default. Using it means agreeing to its
+                           terms of service. letsencrypt-staging is for trying
+                           things out: its certificates are not trusted
+  --acme-state-dir DIR     Where the account key, the private keys and the
+                           certificates are kept; created 0700, refused when
+                           others can access it
+  --acme-challenge tls-alpn-01|http-01
+                           How the ACME server checks the domains: it connects
+                           to port 443 (tls-alpn-01) or to port 80 (http-01) of
+                           each domain (default: tls-alpn-01)
+  --acme-http-port PORT    Port, on --bind, of the plain HTTP listener that
+                           answers http-01 challenges and redirects to HTTPS,
+                           and does nothing else (default: 80 with http-01, no
+                           such listener with tls-alpn-01)
+  --acme-public-port PORT  Port on which clients reach the HTTPS server, named
+                           in redirects, when it is not 443 (default: 443)
   --owner-api-keys OWNER=FILE
                            This owner's sessions call the LLM with the keys in
                            FILE (same format as --api-keys) instead of the

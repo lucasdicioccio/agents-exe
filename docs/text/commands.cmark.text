@@ -17,7 +17,6 @@ These options apply to all commands:
 <tr><td><code>--log-file LOGFILE</code></td><td><code>agents-logfile</code></td><td>Raw log file for debugging</td></tr>
 <tr><td><code>--log-http URL</code></td><td>(none)</td><td>HTTP endpoint for JSON log sink</td></tr>
 <tr><td><code>--log-json-file FILE</code></td><td>(none)</td><td>Local JSON file log sink</td></tr>
-<tr><td><code>--session-json-file-prefix PREFIX</code></td><td>(none)</td><td>Prefix for session JSON files</td></tr>
 <tr><td><code>--agent-file AGENTFILE</code></td><td>(auto-discovered)</td><td>Root agent description file(s). Can be specified multiple times. Defaults to the agents of <code>agents-exe.cfg.json</code>, or without one to those in <code>~/.config/agents-exe/default</code></td></tr>
 </table>
 ```
@@ -66,7 +65,7 @@ Runs a single prompt through an agent and outputs the result.
 <tr><td><code>--shell CMD</code></td><td></td><td>Include stdout of a shell command in the prompt</td></tr>
 <tr><td><code>--sep4 SEP</code></td><td><code>-s</code></td><td>Add a short separator (4 repetitions)</td></tr>
 <tr><td><code>--sep40 SEP</code></td><td><code>-S</code></td><td>Add a long separator (40 repetitions)</td></tr>
-<tr><td><code>--session-file FILE</code></td><td></td><td>Resume from or save to a session file</td></tr>
+<tr><td><code>--session-file FILE</code></td><td></td><td>Keep the conversation in this file, and go on from it when it exists (see [Resuming a Session](/docs-sessions.html#resuming-a-session))</td></tr>
 <tr><td><code>--session-sandbox podman</code></td><td></td><td>Give the run's session the podman container its agent declares in <code>sessionSandbox</code> (see [Session Sandboxes](/docs-session-sandboxes.html))</td></tr>
 </table>
 ```
@@ -86,8 +85,8 @@ agents-exe run -p "Explain this diff:" -s "---" --shell "git diff"
 # Multiple prompts (concatenated with newlines)
 agents-exe run -p "First part" -p "Second part"
 
-# Resume a session
-agents-exe run --session-file previous.json -p "Continue where we left off"
+# Ask the next question of a stored conversation
+agents-exe run --session-file previous.json -p "And what about the second point?"
 ```
 
 #### `echo-prompt`

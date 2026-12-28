@@ -206,17 +206,18 @@ data ScriptInfo = ScriptInfo
     { scriptArgs :: [ScriptArg]
     , scriptSlug :: Text
     , scriptDescription :: Text
-    , scriptEmptyResultBehavior :: Maybe EmptyResultBehavior
-    , scriptOutputMediaType :: Maybe Text  -- NEW: Media type for binary output
+    , scriptEmptyResultBehavior :: Maybe ScriptEmptyResultBehavior
+    , scriptOutputMediaType :: Maybe Text  -- Media type for binary output
+    -- and the fields for subcommands and protocol 2, see binary-tool.md
     }
 
 data ScriptArg = ScriptArg
     { argName :: Text
     , argDescription :: Text
-    , argType :: Text
-    , argBackingType :: Text
-    , argArity :: Text  -- "single", "optional", "multiple"
-    , argMode :: Text   -- "dashdashspace", "space", etc.
+    , argTypeString :: Text
+    , argBackingTypeString :: Text
+    , argTypeArity :: ScriptArgArity          -- "single" or "optional"
+    , argCallingMode :: ScriptArgCallingMode  -- "dashdashspace", "dashdashequal", "positional", "stdin" or "env"
     }
 ```
 
@@ -231,7 +232,7 @@ When a bash tool runs, it receives context via environment variables:
 <tr><td><code>AGENT_CONVERSATION_ID</code></td><td>Conversation UUID</td></tr>
 <tr><td><code>AGENT_TURN_ID</code></td><td>Current turn UUID</td></tr>
 <tr><td><code>AGENT_AGENT_ID</code></td><td>Agent UUID (if available)</td></tr>
-<tr><td><code>AGENT_SESSION_JSON</code></td><td>Full session as JSON</td></tr>
+<tr><td><code>AGENT_SESSION_JSON</code></td><td>Full session as JSON; not set by <code>agents-exe</code> ([when it is](/docs-binary-tool.html#note-on-session-json))</td></tr>
 </table>
 ```
 
@@ -303,6 +304,35 @@ data Runtime = Runtime
    b. Wait for response
    c. Return result to LLM
 ```
+
+The model reads the result as JSON, with `isError` when the tool failed. The base64 data of audio and files is left out, and `structuredContent` is there only when the result has no text.
+
+#### Images in an MCP result
+
+A screenshot or a chart an MCP tool answers with (`{"type": "image", "data", "mimeType"}`) is kept as an image, as a bash tool's image output is:
+
+- **The model** gets the image, between the texts of the result, in the order the server sent them. A text stays as it is; a link or another item is JSON. `isError` (when true), `_meta` and `structuredContent` (when there is no text) come first, as one JSON object. A result without an image is JSON, as above.
+
+- **The person** sees it in the agent's turn of the web UI, with a Download button. The terminal UI and `session-print` can't draw it: they name its type and size, `[attached image/png, 34 KB]`.
+
+- **A Lua script** gets the whole MCP result, with the base64 `data`, in `output.content`. What the script returns is text: a script can't hand an image on to the model.
+
+
+What is kept as an image is decided by its bytes: PNG, JPEG, GIF or WebP, with the type they show, whatever `mimeType` says. Anything else called an image (an SVG, a page) is never drawn; the model reads why, as it does for an image over 5 MB, or past 20 MB of images in one result: `[image left out: declared image/png, over 5 MB]`. Audio, and files (`resource.blob`) even when they hold an image, are given by their type and size only.
+
+The session keeps the image, and every later request carries it, until a compaction. It counts for at most 6000 bytes in the session's size (`compaction.trigger.contextBytes`), not for its base64.
+
+##### A model that takes no images
+
+Nothing has to be set. When the provider refuses a request that holds an image (400, 413, 415 or 422, or another error that speaks of images), the request is made once more with a line in place of each image, `[an image you can't see: image/png, 34 KB; this model did not take it]`, and these images are not sent again while the session stays loaded. When that fails too, the first error is the one reported. `agents-server` logs `llm.images_refused`.
+
+To never send an image, which saves the refused request, set it in the agent file:
+
+```json
+{ "sendImages": false }
+```
+
+Both apply to every image of a request, those of bash tools, `attach-file` and the user included. Only an image the user attaches before any tool was called is still an error when the model refuses it.
 
 ### MCP Protocol Messages
 
@@ -521,6 +551,8 @@ Each SQLite toolbox exposes a `sqlite_{name}_query` tool:
 
 
 It answers `{"columns": [...], "rows": [[...]], "rowCount": N, "executionTime": ...}`; on a versioned toolbox a write also returns the `versionHandle` of the snapshot it made.
+
+A `REAL` value is written with the shortest digits that read back as the same double: `2.35`, `0.1`, `1.0e-7`, and `2` for `2.0`. A very large one is written out with zeros (`1e22` as `10000000000000000000000`), negative zero as `0`, and an infinity as `1.0e9999` or `-1.0e9999`, which a reader of doubles, Lua's `json.decode` included, takes as infinity.
 
 ### Versioned toolboxes
 
@@ -2158,23 +2190,89 @@ All modules are pre-registered as **global variables** - no `require()` needed. 
 <table>
 <tr><th>Module</th><th>Functions</th><th>Description</th></tr>
 <tr><td><code>json</code></td><td><code>json.encode</code>, <code>json.decode</code></td><td>JSON manipulation</td></tr>
-<tr><td><code>http</code></td><td><code>http.get(url, {headers = {...}})</code>, <code>http.post(url, body, {headers = {...}})</code>, <code>http.request({method = ..., url = ..., headers = {...}, body = ...})</code></td><td>HTTP requests (host-restricted). They return <code>{status, headers, body}</code>, with the header names in lowercase</td></tr>
+<tr><td><code>http</code></td><td><code>http.get(url, {headers = {...}})</code>, <code>http.post(url, body, {headers = {...}})</code>, <code>http.request({method = ..., url = ..., headers = {...}, body = ...})</code></td><td>HTTP requests (host-restricted). They return <code>{status, headers, body}</code>, with the header names in lowercase. The body is a string. Headers go inside <code>headers</code>; any other option, or a table as the body, is refused before anything is sent</td></tr>
 <tr><td><code>time</code></td><td><code>time.now</code>, <code>time.sleep</code>, <code>time.format</code>, <code>time.diff</code></td><td>Time utilities</td></tr>
-<tr><td><code>fs</code></td><td><code>fs.read(path)</code>, <code>fs.write(path, content)</code>, <code>fs.patch(path, old, new)</code>, <code>fs.list(dir)</code>, <code>fs.exists</code>, <code>fs.isdir</code>, <code>fs.isfile</code>, <code>fs.mkdir</code></td><td>File system (sandboxed)</td></tr>
-<tr><td><code>text</code></td><td><code>text.split</code>, <code>text.trim</code>, <code>text.upper</code>, <code>text.lower</code>, <code>text.find</code>, <code>text.gsub</code>, <code>text.startswith</code>, <code>text.endswith</code>, <code>text.len</code>, <code>text.sub</code></td><td>String utilities, on plain text (not Lua patterns)</td></tr>
+<tr><td><code>fs</code></td><td><code>fs.search(path, text, around)</code>, <code>fs.read(path)</code>, <code>fs.read(path, first, last)</code>, <code>fs.write(path, content)</code>, <code>fs.patch(path, old, new)</code>, <code>fs.list(dir)</code>, <code>fs.exists</code>, <code>fs.isdir</code>, <code>fs.isfile</code>, <code>fs.mkdir</code></td><td>File system (sandboxed)</td></tr>
+<tr><td><code>text</code></td><td><code>text.split</code>, <code>text.trim</code>, <code>text.upper</code>, <code>text.lower</code>, <code>text.find</code>, <code>text.gsub</code>, <code>text.startswith</code>, <code>text.endswith</code>, <code>text.len</code>, <code>text.sub</code></td><td>String utilities, on exact text. For a pattern use Lua's own <code>string.gsub</code>, <code>string.match</code></td></tr>
 <tr><td><code>tools</code></td><td><code>tools.call(name, arguments)</code>, <code>tools.list()</code></td><td>Tool portal integration</td></tr>
 </table>
 ```
 
 A function that fails returns `nil` (`false` for `fs.write`, `fs.mkdir` and `fs.patch`), then an error message: `local content, err = fs.read(path)`. `text.split`, `text.find` and `text.gsub` refuse an empty separator or search text that way. Bytes that are not UTF-8 are replaced by U+FFFD in the `text` module and in a script's result; `fs.read`, `fs.write` and the `http` bodies keep them, and `fs.patch` refuses a file that is not UTF-8.
 
-`tools.call` returns `{status, result_txt, duration, trace_id}`. `status` is `ok`, `error`, `not-found` or `not-allowed`. With `ok`, `result_txt` is a JSON string whose `data` is the tool's output (a string for script tools, `{columns, rows, rowCount}` for SQLite):
+The arguments of `tools.call` are the tool's, as a table with their names. For a tool that takes none, pass an empty table or nothing: `tools.call(name, {})` and `tools.call(name)` both send `{}`. An explicit `nil`, as in `tools.call(name, nil)` or with a variable that was never set, sends `null`, which a script tool refuses.
+
+An empty table is `{}` only as the whole arguments. Lua does not tell an empty list from an empty object, and everywhere else it is a list: `json.encode({})` is `[]`, `return {}` gives `[[]]`, and `tools.call(name, {tags = {}})` sends `{"tags": []}`.
+
+`tools.call` returns a table:
+
+```html
+<table>
+<tr><th>Field</th><th>When</th><th>Value</th></tr>
+<tr><td><code>status</code></td><td>always</td><td><code>ok</code>, <code>error</code>, <code>not-found</code> or <code>not-allowed</code></td></tr>
+<tr><td><code>output</code></td><td><code>ok</code> only</td><td>What the tool gave, ready to use (below)</td></tr>
+<tr><td><code>error</code></td><td>any other status</td><td>The error message, a string</td></tr>
+<tr><td><code>result_txt</code></td><td>always</td><td>The whole result as a JSON string, with the output in <code>data</code> or the message in <code>error</code>; the plain message when the tool was not called</td></tr>
+<tr><td><code>duration</code>, <code>trace_id</code></td><td>the tool was called</td><td>Seconds, and an identifier</td></tr>
+</table>
+```
 
 ```lua
-local result = tools.call("sqlite_db_query", {sql = "SELECT 1"})
-if result.status ~= "ok" then return {error = result.result_txt} end
-return json.decode(result.result_txt).data.rows
+local found = tools.call("sqlite_db_query", {sql = "SELECT zone, weight FROM parcels"})
+if found.status ~= "ok" then return {error = found.error} end
+local total = 0
+for _, row in ipairs(found.output.rows) do
+    local cost = tools.call("bash_shipping-cost", {zone = row[1], weight_kg = tostring(row[2])})
+    if cost.status ~= "ok" then return {error = cost.error} end
+    total = total + cost.output.cost_eur  -- the script tool prints {"cost_eur": 6.5}
+end
+return total
 ```
+
+What `output` is depends on the tool:
+
+```html
+<table>
+<tr><th>Tool</th><th><code>output</code></th></tr>
+<tr><td>SQLite query</td><td><code>{columns, rows, rowCount}</code>, each row an array in the order of <code>columns</code></td></tr>
+<tr><td>Script tool, helper agent (any tool that gives text)</td><td>A table when the text is a JSON object or array, else the text</td></tr>
+<tr><td>Lua tool</td><td>The array of the values its script returned, or <code>{values, printed}</code> when it printed</td></tr>
+<tr><td>MCP tool</td><td>Its structured content when the server sends some; else its text, read as above, several texts being joined by line breaks; else, with an image or a resource in it, the whole MCP result: <code>output.content</code> is the list of items</td></tr>
+</table>
+```
+
+An MCP tool that says it failed (`isError`) has the status `error`, with its text in `error`. So has a call the server refused or did not answer. The whole MCP result, of a success or a failure, is in `json.decode(result.result_txt).data`. Some servers wrap a structured value that is not an object: the output is then `{result = ...}`.
+
+A text that is not one JSON object or array is left alone, last newline included: `1.10`, `007`, `true`, `null` and several JSON objects one after the other (JSON Lines) all stay text. For the exact text of a tool that prints an object or array, such as to copy it to a file unchanged, use `json.decode(result.result_txt).data`. A tool that prints JSON on some calls and text on others gives a table or a string: check `type(result.output)`.
+
+#### Numbers
+
+`json.decode` gives a whole number as a Lua integer when it fits in 64 bits (-9223372036854775808 to 9223372036854775807), however it is written (`2.0` and `1.5e3` too). Any other number is a float, the nearest double: `9223372036854775808` becomes `9.2233720368548e+18`, and a number too large for a double becomes `math.huge` or `-math.huge`; a text with an exponent of 19 digits or more is refused (`nil` and a message). An integer outside 64 bits therefore loses its last digits; ask the tool for it as a string when they matter.
+
+In `json.encode`, `tools.call` and a script's result, a Lua integer is written exactly, and so is a whole float (`2.0` is `2`). JSON has no infinity: `math.huge` is written `1.0e9999` and `-math.huge` `-1.0e9999`, which `json.decode` and most readers of doubles take as infinity (some refuse them). A NaN, such as `0/0`, has no JSON form: the same three fail.
+
+#### Exact text and patterns
+
+The `text` functions take exact text and count characters; Lua's `string` functions take patterns and count bytes. Both are there in every script.
+
+```html
+<table>
+<tr><th>To</th><th>Exact text</th><th>Lua pattern</th></tr>
+<tr><td>replace all, or the first <code>n</code></td><td><code>text.gsub(s, old, new, n, true)</code></td><td><code>string.gsub(s, pattern, new, n)</code></td></tr>
+<tr><td>find</td><td><code>text.find(s, sub, init, true)</code></td><td><code>string.find(s, pattern, init)</code>, <code>string.match</code></td></tr>
+</table>
+```
+
+With `true` as the last argument (`plain`), the text is exact whatever it holds. Without it, `text.gsub` and `text.find` answer only when both readings give the same result. When they differ, the script gets an error with the two calls to choose from:
+
+```lua
+text.gsub("a-b", "-", "+")             -- "a+b", 1
+text.gsub("search-1.log", "-.*$", "")
+-- text.gsub takes exact text, and as a Lua pattern '-.*$' gives another result.
+-- Use string.gsub(s, '-.*$', '') for the pattern, or text.gsub(s, '-.*$', '', nil, true) for the exact text
+```
+
+So whether a text such as `a.b` is accepted depends on the text it is looked for in: `text.find("a.b", "a.b")` is, `text.find("axb a.b", "a.b")` is not. Use the calls of the table when the text can hold any of `^$*+?.([%-`. A function or a table as the replacement goes to `string.gsub`, and takes a pattern as there.
 
 ### fs Module and Sandbox
 
@@ -2188,9 +2286,39 @@ local files = fs.list("./scripts")               -- Must be in sandbox
 local exists = fs.exists("./README.md")          -- Must be in sandbox
 ```
 
+**Find lines, and read a part of a file:**
+
+What a script returns goes into the conversation, so return the lines that are needed rather than a whole file:
+
+```lua
+local found, err = fs.search("app.conf", "ttl", 2)  -- 2 more lines on each side
+if not found then return {error = err} end
+return found
+-- [{line = 203, text = "ttl = 300", around = "[cache]\n# seconds\nttl = 300\nmax_entries = 1000\n"}]
+```
+
+```html
+<table>
+<tr><th>Call</th><th>Result</th></tr>
+<tr><td><code>fs.search(file, text)</code></td><td>Array of <code>{line, text}</code>, one for each line that contains <code>text</code>, in order; <code>{}</code> when none does</td></tr>
+<tr><td><code>fs.search(directory, text)</code></td><td>The same for every file under the directory, each match with its <code>path</code> too</td></tr>
+<tr><td><code>fs.search(path, text, n)</code></td><td>Each match also has <code>around</code>: its line with up to <code>n</code> lines (0 to 100) before and after it</td></tr>
+<tr><td><code>fs.read(path, first, last)</code></td><td>Lines <code>first</code> to <code>last</code>, counted from 1, both included. Without <code>last</code>, up to the end; a <code>last</code> past the end stops there</td></tr>
+</table>
+```
+
+- `text` is exact text, case included, and never a pattern. It must be part of one line. When nothing was found and `text` looks like a pattern, a message that says so follows the empty array. For a pattern, search for a word of the line, then use `string.match` on each `text`.
+
+- `text`, `around` and the lines `fs.read` gives are the file's own bytes, so they can be the `old` of `fs.patch`. The line break after the last line is not included.
+
+- A search in a directory leaves out hidden files, binary files, files the sandbox refuses, and what `.gitignore` ignores (outside a git work tree: build and vendor directories), as search-files of the developer toolbox does. When nothing was found and files were left out as ignored, refused or too large, a message after the empty array says so. To search an ignored file or directory, give its path.
+
+- These give `nil` and a message: a file that is missing, binary (search) or too large (256 MiB without an `fsbMaxFileSize`), a directory given to `fs.read`, a `first` past the end of the file, a `last` before `first`, and a search whose result would take more than 64 MiB.
+
+
 **Sandbox Validation:**
 
-- `fs.read`: Validates read permission via `validateFileRead`
+- `fs.read`, `fs.search`: Validates read permission via `validateFileRead`, and the size against `fsbMaxFileSize`. A search in a directory checks each file
 
 - `fs.write`: Validates write permission via `validateFileWrite`
 
@@ -2219,7 +2347,9 @@ local reasoning_result = tools.call("io_prompt_agent_local_lrmlua", {
 
 -- Process the result
 if reasoning_result.status == "ok" then
-    local analysis = json.decode(reasoning_result.result_txt).data
+    local analysis = reasoning_result.output
+    -- a table when the agent answered with a JSON object or array
+    if type(analysis) == "table" then analysis = json.encode(analysis) end
     
     -- Query the shared working memory
     local db_result = tools.call("sqlite_shared_working_memory_query", {
@@ -2237,7 +2367,7 @@ if reasoning_result.status == "ok" then
 else
     return {
         success = false,
-        error = reasoning_result.result_txt
+        error = reasoning_result.error
     }
 end
 ```
@@ -2255,7 +2385,19 @@ The Lua toolbox exposes a single tool named `lua_{name}_execute`:
 
 Note: Modules (`json`, `text`, `time`, `fs`, `http`, `tools`) are available as pre-loaded global variables.
 
-The result is a JSON array of what the script returns: `return {status='ok'}` gives `[{"status": "ok"}]`. Return one value, a table for several results: `return a, b` comes back last first, as `[b, a]`. What a script prints is not part of the result.
+The modules are not tools of their own. A model that calls one as a tool, alone or with a function (`fs`, `fs.read`, `fs_read`), is told what to do instead:
+
+```
+Tool not found: fs_read. fs is a module of the Lua toolbox. Call lua_lua_execute with a script: return fs.read('path')
+```
+
+This is said only for modules the toolbox has enabled: `fs` needs a `FileSandbox`, `http` an allowed host or the denylist mode, `tools` an allowed tool.
+
+The result is a JSON array of the values the script returns, in its order: `return {status='ok'}` gives `[{"status": "ok"}]`, and `return http.get(url)` on a refused host gives `[null, "Host not in allowed list: ..."]`.
+
+A script that prints gets an object instead, with that array and the text: `print('n is', 3) return 3` gives `{"values": [3], "printed": "n is\t3\n"}`. This covers `print`, `io.write`, `io.stdout`, `io.stderr` and `warn`; none of them writes to the output of the `agents-exe` process. When the script fails, what it printed follows the error message. Past 16 KiB, only the first and the last 8 KiB are kept, with the number of bytes left out in between.
+
+A script that calls another Lua tool finds the same in `data`: the array, or the object when that tool's script printed.
 
 `timeout` is optional: the time limit of this call, in seconds (a fraction is rounded up). It can only lower the toolbox's `MaxExecutionTimeSeconds`; a larger value has no effect, and one that is not a number above 0 is an error.
 
@@ -2279,31 +2421,14 @@ The Skills system provides procedural knowledge and executable capabilities via 
 
 ### Overview
 
-Skills are packages of related functionality that can be dynamically enabled/disabled during a session. They implement progressive disclosure:
+A skill is a directory with instructions and scripts. Unless `autoEnableSkills` names it, it gives the model nothing until the model turns it on:
 
-- .1 **Initially**: Only metadata tools are visible (describe, enable, disable, list)
+- .1 **At first** the model sees only the meta tools `meta_activate_tool`, whose description lists the names of the skills that are off, and `meta_discover_tools`.
 
-- .1 **After enable**: Script tools become available for execution
+- .1 **After** `meta_activate_tool` with `{"toolgroup": "skill:pdf-processing"}`, its next request also has the skill's describe tool and its script tools.
 
 
-```
-Session Start
-      │
-      ▼
-┌─────────────┐
-│ skill_list  │  ← Always available
-│ skill_desc  │  ← Always available
-│ skill_enable│  ← Always available
-└──────┬──────┘
-       │
-       ▼ (user calls skill_enable_pdf-processing)
-┌─────────────┐
-│ skill_list  │
-│ skill_desc  │
-│ skill_enable│
-│ skill_pdf_* │  ← NEW: Script tools now visible
-└─────────────┘
-```
+Each skill is a toolgroup, `skill:{name}`, like the one a tool with an on-demand `activation` belongs to. See [Turning Toolgroups On and Off](#turning-toolgroups-on-and-off ).
 
 ### Skill Structure
 
@@ -2318,6 +2443,8 @@ skill-directory/
 └── references/       # Documentation (optional)
     └── api-docs.md
 ```
+
+In a session with a [sandbox](/docs-session-sandboxes.html#what-runs-inside-what-stays-on-the-host ) the scripts run inside it, with this directory mounted read-only; without one they run on the host.
 
 ### SKILL.md Format
 
@@ -2338,7 +2465,7 @@ This skill provides tools for working with PDF documents.
 
 ## Usage
 
-Enable the skill, then use the available script tools...
+Extract the text first, then...
 ```
 
 ### Skill Types (`System.Agents.Tools.Skills.Types`)
@@ -2352,7 +2479,7 @@ data Skill = Skill
     { skillMetadata :: SkillMetadata
     , skillInstructions :: Text
     , skillPath :: FilePath
-    , skillScripts :: [ScriptInfo]
+    , skillScripts :: [ScriptDescription]  -- path, and what `describe` answered
     , skillReferences :: [ReferenceInfo]
     }
 
@@ -2364,70 +2491,26 @@ data SkillMetadata = SkillMetadata
     , smCompatibility :: Maybe Text
     , smMetadata :: Map Text Text
     }
-
--- | Script following the describe/run protocol
-data ScriptInfo = ScriptInfo
-    { siName :: ScriptName
-    , siPath :: FilePath
-    , siDescription :: Maybe Text
-    , siArgs :: [ScriptArgInfo]
-    }
-```
-
-### Skill State
-
-```haskell
--- | Session state tracking which skills and scripts are enabled
-newtype SkillsSessionState = SkillsSessionState
-    { sssActiveSkills :: Map SkillName SkillScriptsState
-    }
-
--- | Script state within a skill
-type SkillScriptsState = Map ScriptName ScriptState
-data ScriptState = Enabled | Disabled
-
--- | Monoid instance for folding over session turns
-instance Monoid SkillsSessionState where
-    mempty = SkillsSessionState Map.empty
-    -- Later state overrides earlier state
-```
-
-### Toolbox Integration (`System.Agents.Tools.Skills.Toolbox`)
-
-```haskell
--- | Compute all available skill tools from session state
-computeSkillTools :: SkillsStore -> Session -> [ToolRegistration]
-computeSkillTools store session =
-    let state = foldSession session
-        -- Always available
-        metaTools = concatMap makeMetaTools (allSkills store)
-        -- Available only when enabled
-        scriptTools = 
-            concatMap (makeScriptToolsForSkill state store) 
-                      (sssActiveSkills state)
-     in listTool ++ metaTools ++ scriptTools
-
--- Tool naming convention
-skill2LLMName :: Text -> SkillName -> ToolName
--- skill_describe_pdf-processing
--- skill_enable_pdf-processing
--- skill_pdf-processing_extract-text
 ```
 
 ### Generated Tools
 
-For each skill, these tools are generated:
+For each skill, these tools exist while `skill:{name}` is on:
 
 ```html
 <table>
-<tr><th>Tool</th><th>Purpose</th><th>Always Available</th></tr>
-<tr><td><code>skill_list</code></td><td>List all skills</td><td>Yes</td></tr>
-<tr><td><code>skill_describe_{name}</code></td><td>Get skill metadata</td><td>Yes</td></tr>
-<tr><td><code>skill_enable_{name}</code></td><td>Enable skill scripts</td><td>Yes</td></tr>
-<tr><td><code>skill_disable_{name}</code></td><td>Disable skill scripts</td><td>Yes</td></tr>
-<tr><td><code>skill_{name}_{script}</code></td><td>Execute script</td><td>No (requires enable)</td></tr>
+<tr><th>Tool</th><th>Purpose</th></tr>
+<tr><td><code>skill_describe_{name}</code></td><td>The skill's metadata, its instructions (the text of <code>SKILL.md</code>), and the names of its scripts and references. No arguments</td></tr>
+<tr><td><code>skill_{name}_{script}</code></td><td>Runs a script; <code>{script}</code> is its file name without the extension</td></tr>
 </table>
 ```
+
+- A script answers `describe` and `run` as a [bash tool](/docs-binary-tool.html ) does. It is a v1 tool: subcommands and protocol 2 do not apply. A script whose `describe` fails is left out.
+
+- References are listed by name; no tool reads them.
+
+
+`System.Agents.Tools.Skills.Toolbox` makes these tools (`skillToToolRegistrations`). Which groups are on is read from the session's own calls (`System.Agents.Tools.Activation.Session`). Sessions stored before skills became toolgroups still work: their `skill_enable_{name}` and `skill_disable_{name}` calls count as turning the group on and off.
 
 ### Skill Sources
 
@@ -2439,22 +2522,60 @@ data SkillSource
     | SkillGitRepo GitUrl (Maybe Subdirectory)  -- Git repository
 ```
 
+A directory is searched for `SKILL.md` files, at any depth. A relative one starts from the directory `agents-exe` runs in, not from the agent file's. When two sources have a skill of the same name, the later source wins.
+
+**Skills that are on from the start.** The skills named in `autoEnableSkills` are on from a session's first request, without a call of `meta_activate_tool`. The model can turn one off, and on again. A name that no source has is an error, and the agent does not load.
+
+**Git repositories.** `url` is an `https://`, `ssh://` or `file://` address, `user@host:path`, or the path of a local repository; `subdir`, a directory inside the repository, limits the search to it. The skills are those of the latest commit of the default branch.
+
+- **Trust.** Loading the agent runs every script of these skills once (`describe`), with the account and environment of `agents-exe`, and a new commit is used without a question. Name only repositories whose authors you trust. To stay at one commit, clone the repository yourself and name its directory in a `SkillDirectory`.
+
+- **When it is read.** Each time an agent loads: at the start of a command or a server, and for a template agent also when a session is created. So a server gets a new commit when it restarts.
+
+- **Where it is kept.** In `$XDG_CACHE_HOME/agents-exe/skills` (`~/.cache/agents-exe/skills`), a directory per repository and commit. Old commits are not deleted, because a running agent or a session's sandbox can still use them. Delete the directory when no agent runs, and the next load clones again.
+
+- **Offline.** When the repository cannot be reached within 30 seconds (or cloned within 5 minutes), the files of the last load are used, with a warning. If there are none, the agent does not load, and the message has what `git` said.
+
+- **Private repositories.** `git` runs with your configuration, credential helpers and ssh agent, but cannot ask for a password or to confirm a host key: it fails instead. An address with a password in it works; messages show it as `***`.
+
+- **Refused:** `http://` and `git://`, where anybody on the way could replace the scripts, transports that run a command (`ext::`), an address that starts with a dash, a `subdir` that leaves the repository, and a repository with a symbolic link that leads out of it.
+
+- **Not fetched:** submodules. The user's git hooks do not run.
+
+- **With a session sandbox** whose host mounts are limited (`--session-sandbox-allow-mount`), allow the cache directory too: an agent whose skills have scripts outside the allowed directories does not load.
+
+
 Configuration:
 
 ```json
 {
   "skillSources": [
-    { "tag": "SkillDirectory", "contents": "./skills" },
-    { "tag": "SkillGitRepo", 
-      "contents": { 
-        "url": "https://github.com/org/skills-repo",
-        "subdir": "pdf-tools"
-      }
-    }
-  ],
-  "autoEnableSkills": ["core-utils"]
+    { "tag": "SkillDirectory", "contents": "./skills" }
+  ]
 }
 ```
+
+### Turning Toolgroups On and Off
+
+A tool with an on-demand `activation` belongs to a toolgroup, and each skill is one (`skill:{name}`). The model gets a toolgroup's tools only while the group is on. An agent that has toolgroups gets these meta tools:
+
+```html
+<table>
+<tr><th>Tool</th><th>Result</th><th>Offered</th></tr>
+<tr><td><code>meta_activate_tool</code></td><td><code>Toolgroup '...' activated</code></td><td>while a group is off</td></tr>
+<tr><td><code>meta_deactivate_tool</code></td><td><code>Toolgroup '...' deactivated</code></td><td>while a group is on</td></tr>
+<tr><td><code>meta_discover_tools</code></td><td>the names of all toolgroups</td><td>always</td></tr>
+</table>
+```
+
+- The state comes from the session's own calls: the last call about a group decides. A new session starts with every group off but those of `autoEnableSkills`
+
+- The tools the model is offered change with its next request
+
+- A call is answered also when the tool is no longer offered after it, as when it turns on the only group. Turning on a group that is on, or off one that is off, succeeds and changes nothing
+
+- In one reply the model can call a group's tools next to the call that turns the group on or off; the order of the calls does not matter
+
 
 ### Progressive Disclosure Benefits
 
@@ -2599,9 +2720,9 @@ local result = tools.call("read_file", {
     filepath = "/path/to/file"
 })
 
--- result.result_txt is a JSON string, result.duration is in seconds
-if result.status ~= "ok" then return {error = result.result_txt} end
-return json.decode(result.result_txt).data
+-- result.duration is in seconds
+if result.status ~= "ok" then return {error = result.error} end
+return result.output
 ```
 
 ### Security
@@ -2850,7 +2971,7 @@ Tools are named according to their type and toolbox:
 <tr><td>Lua</td><td><code>lua_{toolbox}_execute</code></td><td><code>lua_utils_execute</code></td></tr>
 <tr><td>IO</td><td><code>io_{slug}</code></td><td><code>io_calculator</code></td></tr>
 <tr><td>IO (Agent)</td><td><code>io_prompt_agent_{slug}</code></td><td><code>io_prompt_agent_helper</code></td></tr>
-<tr><td>Skill (meta)</td><td><code>skill_{action}_{name}</code></td><td><code>skill_describe_pdf-processing</code></td></tr>
+<tr><td>Skill (describe)</td><td><code>skill_describe_{name}</code></td><td><code>skill_describe_pdf-processing</code></td></tr>
 <tr><td>Skill (script)</td><td><code>skill_{name}_{script}</code></td><td><code>skill_pdf-processing_extract-text</code></td></tr>
 </table>
 ```
@@ -2891,7 +3012,7 @@ newRuntime ... = do
     
     -- Skills tools from skill sources
     skillsStore <- loadSkillsFromSources skillSources
-    let skillsTools = computeSkillTools skillsStore session
+    let skillsTools = concatMap skillToToolRegistrations (allSkills skillsStore)
     
     -- Combine all
     let allTools = ioTools ++ bashTools ++ mcpTools ++ openApiTools ++ 
@@ -2900,6 +3021,29 @@ newRuntime ... = do
 ```
 
 ## Error Handling
+
+### Wrong Arguments
+
+A built-in tool answers a call with wrong arguments with one sentence: which argument, what the tool expects there, and what kind of value came. The model and a Lua script (`tools.call`) read the same sentence:
+
+```
+invalid arguments: missing argument 'what' (a string)
+invalid arguments: argument 'limit': expected a whole number, but got a string: send the number without quotes
+invalid arguments: argument 'with.topic': expected an object, {"tag": "Literal", "contents": <the value>} or {"tag": "Param", "contents": "<parameter name>"}
+invalid arguments: there is no argument 'max_result', did you mean 'max_results'?
+invalid arguments: the arguments are not valid JSON: they stop before the end, after 812 characters. Send them again, whole; shorter if they were long
+```
+
+- The value itself is never repeated: it can be long, or a secret.
+
+- An argument the tool does not have is refused when it is a misspelling of one that is missing from the call. Any other is ignored, except by PostgREST tools, where an ignored filter would widen the request.
+
+- `null` counts as leaving an optional argument out.
+
+- Scripts (bash tools, skills) and MCP servers check their own arguments. See binary-tool.md (Argument Values).
+
+
+A tool added to the library declares its arguments with `System.Agents.Tools.Arguments` (`required`, `optional`, `checkArguments`), or gets the check from its `ParamProperty` list with `registerIOScriptInLLM`.
 
 ### Bash Tool Errors
 
@@ -3167,7 +3311,6 @@ data PortalError
   "skillSources": [
     { "tag": "SkillDirectory", "contents": "./skills" }
   ],
-  "autoEnableSkills": ["core-utils"],
   "extraAgents": [
     {"slug": "helper", "path": "./helper.json"}
   ]

@@ -48,9 +48,9 @@ Dated articles on the design of a part, and what was left open. [All log article
 
 - [**Agents, the framework overview**](/docs-README.html ): the `documentation/` directory's own index.
 
-- [**AI context**](/docs-AI-CONTEXT.html ) and [**AI assistant guidelines**](/docs-ai-assistant-guidelines.html ): what an assistant should load before changing the code.
+- [**AI context**](/docs-AI-CONTEXT.html ): what an assistant should load before changing the code.
 
-- [**Migration guides**](/docs-MIGRATION-GUIDE.html ), the [**OS model migration**](/docs-MIGRATION-OS.html ) and its [**changelog**](/docs-CHANGELOG-OS-MIGRATION.html ).
+- [**Migration guide**](/docs-MIGRATION-GUIDE.html ): a note on the finished move to the OS model.
 
 - [**SQQ agent flow**](/docs-sqq-flow.html ) and [**issue dependencies as a DAG**](/docs-sqq-dag.html ): notes from the issue-processing agent.
 

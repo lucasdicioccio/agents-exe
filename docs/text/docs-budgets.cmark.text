@@ -4,7 +4,53 @@ _Generated from [`documentation/budgets.md`](https://github.com/lucasdicioccio/a
 
 A fleet of agents can spend from one budget held by [buckette](https://buckette.co ): every LLM completion is reported to a bucket, and a run can be made to **reserve** what it may spend before it starts, so a fleet is paced by its allowance instead of finding out at the end of the month.
 
-Everything here is **optional and off by default**. Without a `buckette` configuration no budget code runs, and nothing changes for agents without a `budget` field. The design is `todos/buckette-integration.md`; this page is how to use what is built (delivery 1: configuration, reporting, run reservations, waiting, `ask` and `degrade`, `check --probe`; delivery 2: tool budgets). Sub-agent delegation and the `budget` command are later deliveries.
+To cap what one run of an agent may spend, no buckette is needed: see [Limits of one run](#limits-of-one-run-without-buckette-runlimits ).
+
+Everything here is **optional and off by default**. Without a `buckette` configuration no budget code runs, and nothing changes for agents without a `budget` field. The design is `todos/buckette-integration.md`; this page is how to use it.
+
+## Limits of one run, without buckette: `runLimits`
+
+An agent file can say what one run may do at most:
+
+```json
+{
+  "runLimits": {
+    "completions": 30,
+    "tokens": 1000000,
+    "toolCalls": {"bash_read_page": 25},
+    "maxOutputTokens": 4000,
+    "onLimit": "degrade"
+  }
+}
+```
+
+```html
+<table>
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>completions</code></td><td>Requests to the model.</td></tr>
+<tr><td><code>tokens</code></td><td>Tokens of those requests and their answers: the total the provider reports, cached ones included, or an estimate (four bytes to a token) when it reports none.</td></tr>
+<tr><td><code>toolCalls</code></td><td>Calls per tool, by the name the model calls it by. Tools that are not named have no limit. <code>0</code> allows none.</td></tr>
+<tr><td><code>maxOutputTokens</code></td><td>What one answer may hold. Sent with every request, as <code>max_tokens</code> (<code>max_completion_tokens</code> to <code>api.openai.com</code>); the provider applies it, and cuts a longer answer off. With the <code>claude-v1</code> flavor it must be over 10000, the thinking that flavor asks for.</td></tr>
+<tr><td><code>onLimit</code></td><td>What a run past one of the first three does: <code>stop</code> (the default), or <code>degrade</code>: one last completion, without tools, to answer from what it has.</td></tr>
+</table>
+```
+
+Every field is optional; an agent without the block runs as before. The process counts by itself, whatever the buckette flags say (`--no-budget` included). An agent may have a `budget` too: both apply, `runLimits` first.
+
+**At a limit** the run ends as one that buckette refuses does (see [When the budget says no](#when-the-budget-says-no )): the session is `paused` with the reason as its status detail, such as `budget_run_limit: the run reached a limit of its agent file (runLimits.completions: 30)`, with a `budget.refused` event; `run` and the `session` commands print it on stderr and exit 75; a helper's caller gets what the helper produced, and the reason.
+
+- **`completions` and `tokens` are checked before each request.** So a run can pass `tokens` by about one request, and `degrade` adds one more to both.
+
+- **A tool call over its limit does not run**: the model gets a refusal as its result, and the run ends at its next request. The calls a Lua script makes (`tools.call`) count, and so do calls that a client answers.
+
+- **A run** goes from a message to the final answer. It goes on, with its count, while it waits for a deferred call, after a pause or a cancel, over a tail call (whose agent's own limits then hold as well) and over a compaction. After a restart of the process, the count is rebuilt from the session's turns since its last final answer; what a compaction or a tail call archived is not in it.
+
+- **Resuming a session that a limit paused starts a new run**, with a new count. The `session` commands keep no such state: there, the count goes on until the limit is raised.
+
+- **A helper is not counted in its caller.** Its runs have the limits of its own file. To bound how often it is called, limit the tool that calls it (`"io_prompt_agent_<slug>": 3`).
+
+
+`agents-exe check` warns about a name in `toolCalls` that the agent has no tool for. This is a limit per run, not per day: a schedule that fires every minute spends a run's worth every minute.
 
 ## Setting up (once per fleet)
 

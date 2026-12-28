@@ -253,7 +253,7 @@ Priority is set by the sender and checked on accept: the user and `Control` may 
 <table>
 <tr><th><code>Interrupt</code> mail arrives while the step is…</th><th>effect</th></tr>
 <tr><td>attached to engine calls (R3a)</td><td>all attached calls are detached; the LLM is asked at once, with the mail and placeholders. This is <code>^Z</code> then talk.</td></tr>
-<tr><td>in the <code>wait</code> tool (R3b)</td><td><code>wait</code> returns <code>{"woken_by": "mail"}</code>; any priority does this</td></tr>
+<tr><td>in the <code>wait</code> tool (R3b)</td><td><code>wait</code> returns <code>{"woken_by": "mail"}</code>; any priority does this. The mail is in the same user turn</td></tr>
 <tr><td>in an inline call (no entity, no engine)</td><td>nothing until it returns; <code>StopRun</code> cancels the thread</td></tr>
 <tr><td>in an LLM completion (R4), <code>interruptCompletions: true</code></td><td>the completion is cancelled; the head <code>UserTurn</code> is <strong>amended</strong> with the mail (the LLM never answered it, so no turn is lost) and asked again</td></tr>
 <tr><td>in an LLM completion, default</td><td>delivered at the next R1/R2</td></tr>

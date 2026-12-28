@@ -6,14 +6,12 @@ https://lucasdicioccio.github.io/agents-exe/article-architecture.html
 https://lucasdicioccio.github.io/agents-exe/docs-tui.html
 https://lucasdicioccio.github.io/agents-exe/docs-architecture.html
 https://lucasdicioccio.github.io/agents-exe/docs-OS-API.html
-https://lucasdicioccio.github.io/agents-exe/docs-CHANGELOG-OS-MIGRATION.html
 https://lucasdicioccio.github.io/agents-exe/docs-sessions.html
 https://lucasdicioccio.github.io/agents-exe/specs-tramaj-serve-ui.html
 https://lucasdicioccio.github.io/agents-exe/docs-sqq-flow.html
 https://lucasdicioccio.github.io/agents-exe/specs-session-sandbox.html
 https://lucasdicioccio.github.io/agents-exe/specs-session-mailbox.html
 https://lucasdicioccio.github.io/agents-exe/docs-session-sandboxes.html
-https://lucasdicioccio.github.io/agents-exe/docs-ai-assistant-guidelines.html
 https://lucasdicioccio.github.io/agents-exe/specs-durable-workflows-cli-start-plan.html
 https://lucasdicioccio.github.io/agents-exe/commands.html
 https://lucasdicioccio.github.io/agents-exe/docs-web-summarizer.html
@@ -33,7 +31,6 @@ https://lucasdicioccio.github.io/agents-exe/docs-parameters-and-bindings.html
 https://lucasdicioccio.github.io/agents-exe/agent-harnesses.html
 https://lucasdicioccio.github.io/agents-exe/docs-README.html
 https://lucasdicioccio.github.io/agents-exe/docs-mcp.html
-https://lucasdicioccio.github.io/agents-exe/docs-MIGRATION-OS.html
 https://lucasdicioccio.github.io/agents-exe/specs-os-as-standalone-server.html
 https://lucasdicioccio.github.io/agents-exe/docs-agent-templates.html
 https://lucasdicioccio.github.io/agents-exe/docs-cli-commands.html

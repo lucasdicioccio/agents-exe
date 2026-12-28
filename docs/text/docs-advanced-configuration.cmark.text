@@ -119,6 +119,8 @@ Use cases:
 
 A reference can also say what a call to the helper may mean, with `"call-modes"` (`return`, `detached`, `tail`; the first is the default) and `"report"`; the agent-level `helperCallModes` covers helpers found through `toolDirectory`, and `maxDetachedHelpers` bounds a session's detached helpers. See [Detached helpers](/docs-agents-server.html#detached-helpers ).
 
+`"narrowable": false` in a reference, or `"narrowableHelpers": false` in the agent for all its helpers, takes `bindings`, `with`, `as`, `describe_agent` and `derive_agent` out of what the model is offered. This makes each request shorter. See [Switching narrowing off](/docs-parameters-and-bindings.html#switching-narrowing-off ).
+
 `tail` in `"call-modes"` lets the agent hand its session over to the helper (a tail call), and the agent-level `compaction` option makes the runner replace a long conversation by a summary:
 
 ```json
@@ -130,6 +132,18 @@ A reference can also say what a call to the helper may mean, with `"call-modes"`
 The System Toolbox capability `compact` lets the model do it itself. See [Tail calls and compaction](/docs-agents-server.html#tail-calls-and-compaction ).
 
 Compaction can't help when one tool result alone is too big for the model. The agent-level `toolResultMaxBytes` (default `32768`, `0` for no cap) caps the text of each tool result sent to the LLM: a longer one goes as its head and tail around a line saying what was left out. The session keeps the whole result; the cut is made when the request is built. See [One tool result's size](/docs-agents-server.html#one-tool-results-size-toolresultmaxbytes ).
+
+The agent-level `sendImages` (default `true`) says whether requests to the LLM carry images. With `false`, for a model that takes none, each image is replaced by a line. Unset, a request the provider refuses over its images is made once more without them. See [A model that takes no images](/docs-tools.html#a-model-that-takes-no-images ).
+
+The agent-level `runLimits` caps what one run may do: requests to the model, tokens, calls of a tool, tokens of one answer. Off unless set:
+
+```json
+{ "runLimits": { "completions": 30, "tokens": 1000000,
+                 "toolCalls": { "bash_read_page": 25 },
+                 "maxOutputTokens": 4000, "onLimit": "degrade" } }
+```
+
+See [Limits of one run](/docs-budgets.html#limits-of-one-run-without-buckette-runlimits ).
 
 The `extraAgents` field in an agent's JSON configuration declares references to agents outside the `toolDirectory` hierarchy.
 

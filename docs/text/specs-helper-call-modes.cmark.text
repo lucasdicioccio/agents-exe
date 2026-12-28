@@ -130,9 +130,9 @@ The child's first user message is `what`, preceded by a fixed header (closes G4)
 
 ```
 [detached helper session 9c1e... of session 41aa... (agent "lead").
- Your final answers are sent to that session as mail. To write to it before
- you are done, or to ask it a question, use message_parent. It may write to
- you, and interrupt you, at any time.]
+ Your final answers are sent to that session as mail: to reply to its mail, just
+ answer. To write to it before you are done, or to ask it a question, use
+ message_parent. It may write to you, and interrupt you, at any time.]
 ```
 
 ### 4.3 The tools each side gets
@@ -170,7 +170,7 @@ The envelope is always accepted and durable first; what differs is when the reci
 <table>
 <tr><th>the recipient is...</th><th><code>Normal</code> mail</th><th><code>Interrupt</code> mail</th></tr>
 <tr><td>running, in an LLM completion</td><td>folded into the next user turn (R1)</td><td>the same, or the completion is cancelled and re-asked when the agent sets <code>interruptCompletions</code> (R4)</td></tr>
-<tr><td>running, waiting on attached tool calls</td><td>at the next R1, after the calls</td><td>the calls are detached and the LLM is asked at once (R3a)</td></tr>
+<tr><td>running, waiting on attached tool calls</td><td>with the calls' results</td><td>the calls are detached and the LLM is asked at once (R3a)</td></tr>
 <tr><td>running, inside <code>wait</code></td><td><code>wait</code> returns <code>woken_by: mail</code></td><td>the same</td></tr>
 <tr><td>idle or ready, no run</td><td><strong>new: a run is started (<code>UntilBlocked</code>) when the sender's kind is in the recipient's <code>wakeOn</code></strong>; otherwise queued until something else starts a run</td><td>as <code>Normal</code></td></tr>
 <tr><td>paused</td><td>as today: woken only with <code>resumeOnAnyMail</code> and a matching <code>wakeOn</code></td><td>as <code>Normal</code></td></tr>

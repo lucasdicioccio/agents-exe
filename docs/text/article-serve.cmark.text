@@ -140,6 +140,8 @@ The client does not have to host the agent, and the operator does not have to wr
 
 - Authentication is off unless `--auth-tokens` is given. The server binds to `127.0.0.1` by default, which any local program can reach; `--socket PATH --no-tcp` leaves a Unix socket as the only way in.
 
+- HTTPS without a proxy (`--acme-domain`, certificates from an ACME server) has been tried against a test server only.
+
 
 ## Read next
 

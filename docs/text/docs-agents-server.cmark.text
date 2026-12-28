@@ -41,14 +41,23 @@ cabal run agents-server -- \
 <tr><td><code>--cors-origin ORIGIN</code></td><td>(none)</td><td>Allow this origin to call the server cross-origin (a browser page on another host or port). Repeatable, or <code>*</code> for any origin — refused at startup together with <code>--auth-tokens</code>. See [Authentication](#authentication).</td></tr>
 <tr><td><code>--socket PATH</code></td><td>(none)</td><td>Also listen on this Unix domain socket, in addition to <code>--bind</code>/<code>--port</code> (or alone, with <code>--no-tcp</code>). A stale file at the path is removed at start; the socket is created with mode <code>0600</code>. Requests over it need no bearer token beyond what <code>--auth-tokens</code> imposes elsewhere: the socket, and who can reach it on the filesystem, is the trust boundary. A request that carries an <code>Origin</code> gets the same [origin check](#authentication) as over TCP. Closed and unlinked on shutdown.</td></tr>
 <tr><td><code>--no-tcp</code></td><td>off</td><td>Listen on <code>--socket</code> only: no TCP port is opened, and <code>--bind</code>/<code>--port</code> are not used. Refused at startup without <code>--socket</code>. See [On a Unix socket only](#on-a-unix-socket-only).</td></tr>
+<tr><td><code>--acme-domain DOMAIN</code></td><td>(none)</td><td>Serve HTTPS on <code>--bind</code>/<code>--port</code>, with a certificate for this domain that the server gets and renews itself. Repeatable. Needs the next three. See [HTTPS with its own certificate](#https-with-its-own-certificate).</td></tr>
+<tr><td><code>--acme-contact EMAIL</code></td><td>(none)</td><td>Contact given to the ACME server for the account. Repeatable.</td></tr>
+<tr><td><code>--acme-directory NAME\|URL</code></td><td>(none)</td><td>The ACME server: <code>letsencrypt</code>, <code>letsencrypt-staging</code> (untrusted certificates, for trying things out), or the URL of a directory.</td></tr>
+<tr><td><code>--acme-state-dir DIR</code></td><td>(none)</td><td>Where the account key, the private keys and the certificates are kept. Created <code>0700</code>; refused when other users can access it.</td></tr>
+<tr><td><code>--acme-challenge tls-alpn-01\|http-01</code></td><td><code>tls-alpn-01</code></td><td>How the ACME server checks the domains: on port 443, or on port 80.</td></tr>
+<tr><td><code>--acme-http-port PORT</code></td><td><code>80</code> with <code>http-01</code>, else none</td><td>Port, on <code>--bind</code>, of a plain HTTP listener that answers <code>http-01</code> challenges and redirects to HTTPS, and does nothing else.</td></tr>
+<tr><td><code>--acme-public-port PORT</code></td><td><code>443</code></td><td>Port on which clients reach the HTTPS server, named in the redirects and in <code>/openapi.json</code>.</td></tr>
 <tr><td><code>--owner-api-keys OWNER=FILE</code></td><td>(none)</td><td>This owner's sessions call the LLM with the keys in <code>FILE</code> instead of the ones in <code>--api-keys</code>. Repeatable. Needs <code>--auth-tokens</code>. See [API keys per owner](#api-keys-per-owner).</td></tr>
 <tr><td><code>--isolate-tools docker:IMAGE\|process:PATH</code></td><td>(none)</td><td>Run bash and MCP tool calls outside the server process. See [Isolating tool calls](#isolating-tool-calls).</td></tr>
+<tr><td><code>--session-sandbox podman</code> and <code>--session-sandbox-*</code></td><td>(none)</td><td>Give each session of an agent that declares <code>sessionSandbox</code> its own podman container, and limit these containers. See [Session sandboxes](#session-sandboxes).</td></tr>
 <tr><td><code>--sandbox bwrap\|landlock\|auto</code></td><td>(none)</td><td>How bash tools declaring <code>runtime.sandbox</code> are confined. Without it such a tool fails its agent's load. See [Sandboxing bash tools](#sandboxing-bash-tools).</td></tr>
 <tr><td><code>--envdir-root DIR</code></td><td>(none)</td><td>Directory of the envdirs bash tools may declare (<code>runtime.envdir</code>). See [Sandboxing bash tools](#sandboxing-bash-tools).</td></tr>
 <tr><td><code>--run-as-mechanism setpriv\|sudo\|runuser</code></td><td>(none)</td><td>How bash tools declaring <code>runtime.run_as</code> are run as their user. See [Sandboxing bash tools](#sandboxing-bash-tools).</td></tr>
 <tr><td><code>--backend CAPABILITY=BACKEND</code></td><td>(none)</td><td>Try this backend of a capability first. Repeatable. See [Sandboxing bash tools](#sandboxing-bash-tools).</td></tr>
 <tr><td><code>--set NAME=VALUE</code>, <code>--set-json NAME=JSON</code></td><td>(none)</td><td>Set a process-scope parameter value, shared by every session. Repeatable. See [Parameters](#parameters).</td></tr>
 <tr><td><code>--pin NAME=VALUE</code>, <code>--pin-json NAME=JSON</code></td><td>(none)</td><td>Like <code>--set</code>, but sessions cannot override it. Repeatable. See [Parameters](#parameters).</td></tr>
+<tr><td><code>--buckette-url URL</code>, <code>--buckette-key KEY-ID</code>, <code>--budget-*</code>, <code>--no-budget</code>, <code>--agent-class SLUG=CLASS</code>, <code>--owner-budget OWNER=BUCKET[:CLASS]</code></td><td>(none)</td><td>Spend from a buckette budget. See [budgets.md](/docs-budgets.html).</td></tr>
 </table>
 ```
 
@@ -58,7 +67,7 @@ Sub-agents (`prompt_agent_<slug>` calls) run as real sessions of their own: the 
 
 ### Configuration
 
-`agents-server` itself only ever takes agent files from `--agent-file`: it has no config file of its own. `agents-exe serve` is the same code (see [Embedding the runner in your own program](#embedding-the-runner-in-your-own-program )) behind agents-exe's own config loading: it reads `agents-exe.cfg.json` and resolves agent files the way the TUI and every other `agents-exe` command do (`agentsFiles`, `agentsDirectories`, the `~/.config/agents-exe/default` fallback, `--agent-file`, `--agent SLUG` to pick one agent by name), and shares agents-exe's global `--api-keys`, `--set`/`--pin`/`--set-json`/ `--pin-json` and `--params-file`. Its own flags are the rest of this table (`--db`, `--bind`, `--port`, `--live-session-ttl`, `--shutdown-grace`, `--auth-tokens`, `--stream-tokens`, `--admin-owners`, `--no-ui`, `--cors-origin`, `--socket`, `--no-tcp`, `--owner-api-keys`, `--isolate-tools`); `--db` defaults next to the resolved sessions directory instead of `./agents-server.db`. The bash-tool runtime options (`--sandbox`, `--envdir-root`, `--run-as-mechanism`, `--backend`) are agents-exe global options there, given before `serve` (`agents-exe --sandbox bwrap serve …`):
+`agents-server` itself only ever takes agent files from `--agent-file`: it has no config file of its own. `agents-exe serve` is the same code (see [Embedding the runner in your own program](#embedding-the-runner-in-your-own-program )) behind agents-exe's own config loading: it reads `agents-exe.cfg.json` and resolves agent files the way the TUI and every other `agents-exe` command do (`agentsFiles`, `agentsDirectories`, the `~/.config/agents-exe/default` fallback, `--agent-file`, `--agent SLUG` to pick one agent by name), and shares agents-exe's global `--api-keys`, `--set`/`--pin`/`--set-json`/ `--pin-json` and `--params-file`. Its own flags are the rest of this table (`--db`, `--bind`, `--port`, `--live-session-ttl`, `--shutdown-grace`, `--auth-tokens`, `--stream-tokens`, `--admin-owners`, `--no-ui`, `--cors-origin`, `--socket`, `--no-tcp`, `--acme-*`, `--owner-api-keys`, `--isolate-tools`, `--session-sandbox` and its options); `--db` defaults next to the resolved sessions directory instead of `./agents-server.db`. The bash-tool runtime options (`--sandbox`, `--envdir-root`, `--run-as-mechanism`, `--backend`) are agents-exe global options there, given before `serve` (`agents-exe --sandbox bwrap serve …`):
 
 ```bash
 agents-exe --agent-file ./weather.json serve --port 8080
@@ -181,7 +190,7 @@ A `DeclaredToolbox` declares tools by schema only: the server gives them to the 
 - `inputSchema` is a JSON Schema with `"type": "object"`. Each entry of `properties` reaches the model as written (nested objects, arrays and enums included), and `required` names the properties the model must send. Without `inputSchema` the tool takes no arguments.
 
 
-Every call to a declared tool is **deferred**, whatever the agent's `toolCallPolicyConfig` says: its rules and wrappers do not apply to these tools. The call shows up like any deferred call: the session stops in `waiting_external`, a `calls.deferred` event carries it, and `pending` lists it with its `continuation_token`. Its `disposition` is `{"tag": "defer", "reason": "declared"}`, so a worker can tell declared tools from calls the policy deferred.
+Every call to a declared tool is **deferred**, whatever the agent's `toolCallPolicyConfig` says: its rules and wrappers do not apply to these tools, but for the [`givenAddresses`](/docs-async-tool-calls.html#only-addresses-the-session-was-given ) check, which refuses a call before it is deferred. The call shows up like any deferred call: the session stops in `waiting_external`, a `calls.deferred` event carries it, and `pending` lists it with its `continuation_token`. Its `disposition` is `{"tag": "defer", "reason": "declared"}`, so a worker can tell declared tools from calls the policy deferred.
 
 Each pending call has a `tool_call_id`, set when the model made the call and stored with the session: it stays the same in the `calls.deferred` event, in `GET /v1/sessions/:id/pending`, in the session view, and across server restarts. A worker that may run a call twice (it crashed after running it, but before posting the result) can use it as an idempotency key. Posting a second result to the same token answers `409 token_already_completed`.
 
@@ -396,14 +405,16 @@ A call to a helper agent (`prompt_agent_<slug>`) has a **call mode**. The agent 
 
 With nothing set, every helper allows `["return"]` and its tool schema is exactly what it was. With more than one mode the tool gains an optional `mode` argument; with exactly one there is nothing to choose and no argument. `tail` is parsed and refused when called: it comes with tail calls and compaction (`todos/helper-call-modes.md`, Delivery 2).
 
-- **`return`**: the helper runs to its final answer, which is the tool result. The child session has `"relation": "call"`. This is the sub-agent call described above, under any `toolCallPolicyConfig` disposition.
+The tool's description names the helper and gives its `announce`: write there what the helper is for, in a sentence, since that is what the caller's model chooses by. The helper sees only the call's `what`, not the caller's conversation.
+
+- **`return`**: the helper runs to its final answer, which is the tool result. When its run fails, the call fails and the caller's model reads why. The child session has `"relation": "call"`. This is the sub-agent call described above, under any `toolCallPolicyConfig` disposition.
 
 
 - **`detached`**: the helper runs in a session of its own next to the caller's. The call returns at once:
 
 - ```json
 { "mode": "detached", "session_id": "9c1e...", "agent": "reviewer",
-  "status": "running", "note": "This helper runs alongside you. ..." }
+  "status": "running", "note": "This helper is at work on your request, alongside you. ..." }
 ```
 
 - The child session has `"relation": "detached"`. There are no `subcall.*` events for it (they are a started/completed pair around a call that returns); it is announced by `session.created`. Its first message is the call's `what`, after a header saying whose helper it is and how its answers travel.
@@ -424,7 +435,7 @@ The mode brings two tools, added by the runtime and not listed in an agent file.
 <tr><td><code>send</code></td><td><code>session</code>, <code>text</code>, <code>expects_reply</code>?, <code>interrupt</code>?</td><td>a receipt and the helper's status; the text is the helper's next message. <code>interrupt</code> follows the parent's <code>interruptScope</code> (default <code>children</code>, so it is allowed)</td></tr>
 <tr><td><code>status</code></td><td><code>session</code></td><td>status, turn count, the start of its last answer</td></tr>
 <tr><td><code>stop</code></td><td><code>session</code></td><td>cancels the helper's run; the session stays</td></tr>
-<tr><td><code>wait</code></td><td><code>timeout_seconds</code>?</td><td>waits for mail, such as a helper's answer (the <code>wait</code> capability, for agents that do not list it)</td></tr>
+<tr><td><code>wait</code></td><td><code>timeout_seconds</code>?</td><td>waits for mail, such as a helper's answer (the <code>wait</code> capability, for agents that do not list it): <code>{"woken_by": "mail"}</code> or <code>{"woken_by": "timeout"}</code>. The mail follows in the same turn</td></tr>
 </table>
 ```
 
@@ -586,7 +597,7 @@ A result whose text is longer than that many UTF-8 bytes is sent as its first an
 
 - It applies to the text of every tool message of the request, earlier turns included: a text or JSON response, a media response or part that goes as text (a text attachment, mostly-text bytes). An image or a PDF goes as it is. The text parts of a mixed response share the budget (each gets its share, at least 1 KiB).
 
-- `sessionTotalBytes` still counts the whole results, so the compaction threshold sees more bytes than the model does and triggers a little early, not late.
+- `sessionTotalBytes` still counts the whole results (an image for at most 6000 bytes), so the compaction threshold sees more bytes than the model does and triggers a little early, not late.
 
 
 ### Events
@@ -980,7 +991,7 @@ jq --rawfile greet tools/greet.sh '. + {files: {"tools/greet.sh": $greet}}' gree
 
 ### Helpers of a stored agent
 
-`extraAgents` of a stored agent name other stored agents by slug, without a `path`; `with` and `narrowable` work as in agent files.
+`extraAgents` of a stored agent name other stored agents by slug, without a `path`; `with`, `narrowable` and the agent's `narrowableHelpers` work as in agent files.
 
 ```json
 {"extraAgents": [{"slug": "greeter"}]}
@@ -1258,7 +1269,7 @@ agents-server --agent-file ./workbench.json --session-sandbox podman \
 <tr><td><code>image</code></td><td>the OCI image a new instance starts from</td><td>required</td></tr>
 <tr><td><code>workdir</code></td><td>where tools run (created if missing)</td><td><code>/work</code></td></tr>
 <tr><td><code>net</code></td><td><code>host</code>, <code>none</code>, <code>private</code> (podman's own network, outgoing only)</td><td><code>private</code></td></tr>
-<tr><td><code>resources</code></td><td><code>cpus</code>, <code>memoryMb</code></td><td>none</td></tr>
+<tr><td><code>resources</code></td><td><code>cpus</code>, <code>memoryMb</code>; <code>diskMb</code>, enforced only when the operator sets <code>--session-sandbox-disk-mb</code>, and at most that</td><td>none</td></tr>
 <tr><td><code>mounts</code></td><td>host directories (relative to the agent file), read-only unless <code>"mode": "rw"</code>; a <code>rw</code> mount is outside every snapshot</td><td>none</td></tr>
 <tr><td><code>start</code></td><td><code>create</code> (with the session), <code>first-run</code>, <code>first-call</code></td><td><code>first-run</code></td></tr>
 <tr><td><code>idle.afterSeconds</code>, <code>idle.then</code></td><td>how long after a run stops, then <code>snapshot</code> (snapshot and remove the instance), <code>stop</code> (stop it, its disk kept) or <code>keep</code></td><td>the operator's default, <code>snapshot</code></td></tr>
@@ -1270,9 +1281,9 @@ agents-server --agent-file ./workbench.json --session-sandbox podman \
 
 **What follows the session.** A run starts the instance (from the image, a stopped instance, or the newest snapshot) before its first step; a run that cannot get it fails with `503 sandbox_failed`, and its tools never run on the host instead. When a run stops, the idle timer starts; when it fires and nothing holds the sandbox (a run of the session or of a helper sharing it, a background call, a live `service` process), `idle.then` applies. A compaction, a tail call and a client's `continue` keep the instance, and record a snapshot taken at the swap on the archive, so forking the archive brings back the files of that moment. A fork starts from a snapshot of its source: taken now for a fork at the head, the newest one at or before the turn for a fork of a prefix. A helper session shares its caller's instance. Deleting a session removes its instance and its snapshots. When a run starts on an instance other than the one the last run ended on, the model is told: the line leads the message that starts the run (`[sandbox restored from a filesystem snapshot taken after turn 41. ...]`), or comes as mail from `sandbox` when the run has no new message.
 
-**Helpers.** A helper reference in `extraAgents` takes `"sandbox"`: `share` (the default: the helper's session uses its caller's instance), `fork` (its own instance, from a snapshot of the caller's taken at the call; its writes do not reach the caller), `fresh` (its own instance from its own `sessionSandbox`, or the caller's spec) or `none` (no sandbox; refused at load for a helper with bash tools or a `sessionSandbox` of its own, when the tree has any). A tail call or a continue into another agent keeps the session's sandbox; when that agent declares a different one, the server logs `sandbox.declaration_ignored`.
+**Helpers.** A helper reference in `extraAgents` takes `"sandbox"`: `share` (the default: the helper's session uses its caller's instance), `fork` (its own instance, from a snapshot of the caller's taken at the call; its writes do not reach the caller), `fresh` (its own instance from its own `sessionSandbox`, or the caller's spec) or `none` (no sandbox; refused at load for a helper with bash tools, skills with scripts or a `sessionSandbox` of its own, when the tree has any). A tail call or a continue into another agent keeps the session's sandbox; when that agent declares a different one, the server logs `sandbox.declaration_ignored`.
 
-**What runs inside.** Bash tools (v1 and v2 `oneshot`, `stream` and `service`) run through `podman exec` in the instance, in `workdir`. The directories of the agent's bash tools are mounted read-only at the same paths. Only the variables a tool's call sets on top of the server's environment (its envdir, `environment`, arguments, the session variables) are passed, through the exec, never at create: a snapshot keeps the container's configuration, and no secret is in it. Two variables are added: `AGENT_SANDBOX=1` and `AGENT_SANDBOX_WORKDIR`. A tool with `runtime.sandbox` is confined by bwrap inside the instance: the image has to provide `bwrap`, the container gets `CAP_SYS_ADMIN` and `CAP_NET_ADMIN` in its own user namespace so that bwrap can build its namespaces, and a missing `bwrap` fails the run. `--sandbox landlock` cannot confine a tool inside an instance and fails such an agent's load. The developer toolbox (read, write, patch, search, directory, the build command) and the Lua `fs` module work on the instance's files through `podman exec`. MCP servers of an agent with a sandbox run one per session inside the instance (`"runs": "sandbox"`, the default): their tool list is read at load from a short-lived probe container of the same image, the server starts at the session's first call to it, stops with the instance and starts again after. `"runs": "host"` on an MCP server or a bash tools entry keeps it on the host (an MCP server then shared by every session, as without a sandbox). System, SQLite, OpenAPI and PostgREST tools run on the host.
+**What runs inside.** Bash tools (v1 and v2 `oneshot`, `stream` and `service`) run through `podman exec` in the instance, in `workdir`. The directories of the agent's bash tools are mounted read-only at the same paths. The scripts of skills run the same way, and the directory of each skill that has scripts is mounted too. Only the variables a tool's call sets on top of the server's environment (its envdir, `environment`, arguments, the session variables) are passed, through the exec, never at create: a snapshot keeps the container's configuration, and no secret is in it. Two variables are added: `AGENT_SANDBOX=1` and `AGENT_SANDBOX_WORKDIR`. A tool with `runtime.sandbox` is confined by bwrap inside the instance: the image has to provide `bwrap`, the container gets `CAP_SYS_ADMIN` and `CAP_NET_ADMIN` in its own user namespace so that bwrap can build its namespaces, and a missing `bwrap` fails the run. `--sandbox landlock` cannot confine a tool inside an instance and fails such an agent's load. The developer toolbox (read, write, patch, search, directory, the build command) and the Lua `fs` module work on the instance's files through `podman exec`. MCP servers of an agent with a sandbox run one per session inside the instance (`"runs": "sandbox"`, the default): their tool list is read at load from a short-lived probe container of the same image, the server starts at the session's first call to it, stops with the instance and starts again after. `"runs": "host"` on an MCP server or a bash tools entry keeps it on the host (an MCP server then shared by every session, as without a sandbox). System, SQLite, OpenAPI and PostgREST tools run on the host.
 
 **For the model.** The System Toolbox capability `sandbox` gives `status` (the record, snapshots and limits) and `snapshot` with a `label`, a restore point before a risky step; forking the session is the undo.
 
@@ -1294,7 +1305,7 @@ agents-server --agent-file ./workbench.json --session-sandbox podman \
 <tr><td><code>--session-sandbox-max-running N</code></td><td>instances running at once on this host; a start beyond is refused</td><td>8</td></tr>
 <tr><td><code>--session-sandbox-disk-quota-mb N</code></td><td>disk all snapshots add to the images their sessions started from; a snapshot beyond fails and leaves the instance</td><td>reported, not limited</td></tr>
 <tr><td><code>--session-sandbox-file-max-mb N</code></td><td>the largest file <code>GET .../sandbox/file</code> (the web UI's file browser) reads from a sandbox; a larger one is <code>413</code></td><td>20</td></tr>
-<tr><td><code>--session-sandbox-host-id ID</code></td><td>this machine's sandbox host id, stable across restarts</td><td>the hostname</td></tr>
+<tr><td><code>--session-sandbox-host-id ID</code></td><td>this machine's sandbox host id, stable across restarts; [when to set it](/docs-session-sandboxes.html#several-servers-on-one-machine)</td><td>the hostname</td></tr>
 </table>
 ```
 
@@ -1304,11 +1315,11 @@ What the mount, network and disk options refuse, and what they cannot, is in [se
 
 **Processes.** A cancelled tool call (a timeout, a stop, a cancelled run) stops the process inside the instance and its children: `podman exec` does not forward a signal to the process it started, so each exec runs under a small host shell that, when signalled, kills the exec's process group inside. The image needs `/bin/sh`. `service` processes die when their instance stops or is snapshotted: their handles become final with `stopped: sandbox stopped` (or `sandbox snapshotted`), `processes list` says so, and the next restore line names them (`2 service processes stopped (bash_dev_server p_3f2a, ...)`).
 
-**Restarts.** A container does not die with the server. At start the server compares its records with the containers labelled with its host id: a running one is adopted, a stopped one marked `stopped`, a missing one `lost` (the next run restores from the newest snapshot, or the image, and tells the model), and a container no record knows is removed. Containers of another host id are never touched; a run taken over by a server with another host id fails with `409 sandbox_elsewhere`. At shutdown, running instances are treated as idle, within 30 seconds.
+**Restarts.** A container does not die with the server. At start the server compares its records with the containers its database made: a running one is adopted, a stopped one marked `stopped`, a missing one `lost` (the next run restores from the newest snapshot, or the image, and tells the model). A container its database made and has no record of is removed, 10 minutes after it was made at the earliest. What another server's database made is never touched, on the same machine and host id included; what an earlier version made and this database does not know is kept, and named in a `sandbox.kept` line with the command that removes it ([several servers on one machine](/docs-session-sandboxes.html#several-servers-on-one-machine )). A run taken over by a server with another host id fails with `409 sandbox_elsewhere`. At shutdown, running instances are treated as idle, within 30 seconds.
 
 **API.** `GET /v1/sessions/:id/sandbox` answers the record (without host paths), its snapshots, the disk they use and the limits in force (404 `no_sandbox` when the session has none). `POST /v1/sessions/:id/sandbox/stop` applies the idle step now; `POST /v1/sessions/:id/sandbox/snapshot {"label"?}` takes a snapshot (`reason: manual`). `GET /v1/sessions/:id/sandbox/recover` says what recovering a stuck sandbox would do (its state, last error, last good snapshot, and what `keep` and `discard` each keep and lose), and `POST /v1/sessions/:id/sandbox/recover {"choice": "keep" | "discard", "resume"?}` does it, never deleting a snapshot (`session-sandboxes.md`, "Recovering a stuck sandbox"). `GET /v1/sessions/:id/sandbox/files?path=` lists a directory of the running container and `GET /v1/sessions/:id/sandbox/file?path=[&download=1]` serves one file (`nosniff`, a sandbox CSP, `Content-Disposition`; `413` past `--session-sandbox-file-max-mb`), both read with an exec inside and `409 sandbox_not_running` when it is not running. A delete's plan counts `sandbox_instances` and `sandbox_snapshots`. Events on the session's feed: `sandbox.started` (`from`: `image`, `stopped` or a snapshot id), `sandbox.snapshotted` (`snapshot`, `kind`, `reason`, `size_bytes`, `seconds`), `sandbox.stopped`, `sandbox.removed`, `sandbox.failed` (`step`, `detail`), `sandbox.recovered` (`choice`, `started_from`, ...), each with `host`. The TUI shows them in its status bar and as a `[sandbox running]` (stopped, snapshotted, failed) badge on the conversation; the serve web UI shows the state as a badge in the header and, in the history view, the snapshot each archive holds. The badge opens the recovery panel (TUI: `Meta+R`); the `files` button next to it browses the running sandbox's files, shows images (SVG as an `<img>`), CSV and TSV as a table, text, and HTML in an `<iframe sandbox>` without same-origin, and downloads any file. `agents-exe tui --session-sandbox podman` (and the same options) gives the TUI's embedded runner the backend. `agents-exe check --probe` reports whether podman is usable and each declared image is in the local store (exit 2 when not).
 
-**`agents-exe run`.** `agents-exe run --session-sandbox podman` (and the same options) gives the root session of a run its own instance; without the flag, an agent with a `sessionSandbox` fails to load, as under the server. Helpers run in-tool under `run` and share the root's instance (their reference's `sandbox` mode applies under the server only). With `--session-file`, the records of the session and of its archives, and their snapshot rows, are kept in the file under a `sandbox` key; at the end of the run, `idle.then` applies at once (a snapshot and the instance removed, by default; `stop` and `keep` stop it), and the next `run --session-file` on that file restores the instance, the restore line going with the run's prompt. Without `--session-file` nothing can resume the session, so its instance and snapshots are removed at the end of the run. The containers of a run carry the store label `agents-exe-run`, which a server's reconciliation never takes for its own. `agents-exe session-print` prints a file's sandbox state and snapshot chain, and those of its archives with `--with-archives`.
+**`agents-exe run`.** `agents-exe run --session-sandbox podman` (and the same options) gives the root session of a run its own instance; without the flag, an agent with a `sessionSandbox` fails to load, as under the server. Helpers run in-tool under `run` and share the root's instance (their reference's `sandbox` mode applies under the server only). With `--session-file`, the records of the session and of its archives, and their snapshot rows, are kept in the file under a `sandbox` key; at the end of the run, `idle.then` applies at once (a snapshot and the instance removed, by default; `stop` and `keep` stop it), and the next `run --session-file` on that file restores the instance, the restore line going with the run's prompt. Without `--session-file` nothing can resume the session, so its instance and snapshots are removed at the end of the run. The containers of a run carry a store id kept in the session file, so no server and no run of another file takes them for its own. `agents-exe session-print` prints a file's sandbox state and snapshot chain, and those of its archives with `--with-archives`.
 
 -----------------------------
 
@@ -1406,7 +1417,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now agents-server
 ```
 
-- `--bind 127.0.0.1` keeps the service off the network; put a reverse proxy (for TLS, or to publish it beyond this machine) in front of it, or add `--cors-origin` if a browser page on another origin on this machine needs to reach it directly (see [Authentication](#authentication )). Any program on this machine still reaches a loopback port; `--socket PATH --no-tcp` opens none (see [On a Unix socket only](#on-a-unix-socket-only )).
+- `--bind 127.0.0.1` keeps the service off the network; put a reverse proxy (for TLS, or to publish it beyond this machine) in front of it, let the server [get its own certificate](#https-with-its-own-certificate ), or add `--cors-origin` if a browser page on another origin on this machine needs to reach it directly (see [Authentication](#authentication )). Any program on this machine still reaches a loopback port; `--socket PATH --no-tcp` opens none (see [On a Unix socket only](#on-a-unix-socket-only )).
 
 - `--auth-tokens` is strongly recommended for anything not strictly loopback-only: see the warning at the top of this document.
 
@@ -1435,6 +1446,50 @@ curl --unix-socket /run/agents/agents.sock http://localhost/healthz
 - `/openapi.json` names no server address. A client reads that as the address it fetched the document from.
 
 
+### HTTPS with its own certificate
+
+With the `--acme-*` options the server gets a TLS certificate from an ACME server such as Let's Encrypt, renews it, and serves HTTPS without a proxy in front. Without them nothing changes.
+
+```bash
+agents-exe serve \
+    --bind 0.0.0.0 --port 443 \
+    --auth-tokens /etc/agents-server/tokens.json \
+    --acme-domain agents.example.com \
+    --acme-contact admin@example.com \
+    --acme-directory letsencrypt-staging \
+    --acme-state-dir /var/lib/agents-server/acme
+```
+
+What you need first:
+
+- **DNS.** An `A` (and/or `AAAA`) record of each `--acme-domain` leads to this machine. If there is an `AAAA` record, the server must answer over IPv6 too. Wildcards are not supported.
+
+- **A port the ACME server can reach from the Internet.** It always connects to port 443 (`tls-alpn-01`) or port 80 (`http-01`) of the domain. Listen on that port, or forward it to `--port` or `--acme-http-port`, without anything ending TLS on the way for `tls-alpn-01`. `--bind` is `127.0.0.1` unless you change it, which only suits a forward on the same machine.
+
+- **The right to listen there.** Ports below 1024 need a privilege. In a systemd unit, `AmbientCapabilities=CAP_NET_BIND_SERVICE` gives it without running as root (the programs the agents run inherit it too); forwarding the port gives none.
+
+- **A private state directory.** `--acme-state-dir` belongs to the server's user, mode `0700`: created so when missing, refused at startup when other users can access it. With systemd, `StateDirectory=agents-server` is `0755`, so name a directory below it, as above. It holds `account.jwk` (the account key) and, per domain, `key.pem` and `certificate.pem`; the keys are `0600`. Keep it across restarts: without it each start orders new certificates, and Let's Encrypt limits how many you get.
+
+- **`--auth-tokens`.** The server is on the Internet: without tokens anyone can run the agents. The chat page is then not served, even on a loopback `--bind`.
+
+
+Start with `--acme-directory letsencrypt-staging`: it tries the whole setup without using up the limits of the real one, but **browsers and clients do not trust its certificates**. Once `certificate.obtained` is in the log, change to `letsencrypt` **and to another state directory**: a stored certificate is served until it is due for renewal, whichever server it came from. There is no default, so that neither happens by accident. Using an ACME server means agreeing to its terms of service. Servers that ask for an external account binding are not supported.
+
+How it behaves:
+
+- `--port` speaks HTTPS only. Before the first certificate (a few seconds, when all goes well) TLS handshakes fail, and plain HTTP gets an error: the server never falls back to it.
+
+- An order that fails or hangs does not stop the server. The log says why (`certificate.failed`) and when it is tried again: after 2 minutes, then twice as long each time, up to 6 hours. Until then the certificate it has stays in use.
+
+- A certificate is renewed after two thirds of its lifetime, without a restart. Each domain has its own; a client that asks for another name gets the first domain's.
+
+- The plain HTTP listener (`--acme-http-port`) answers the challenges of the current order, redirects requests for the `--acme-domain`s to HTTPS (`308`), and answers `404` to everything else. No route of the server is reachable there, with or without a token. If the port cannot be opened, the server does not start. With `tls-alpn-01` it is optional.
+
+- `--socket` stays plain HTTP, next to HTTPS. `--no-tcp` cannot be used with these options.
+
+- `tls-alpn-01` needs TLS 1.3, which Let's Encrypt uses.
+
+
 -----------------------------
 
 ## Logs
@@ -1444,7 +1499,9 @@ The server writes one JSON object per line on stderr, with `ts`, `kind`, and, wh
 ```html
 <table>
 <tr><th><code>kind</code></th><th>Fields</th></tr>
-<tr><td><code>server.started</code></td><td><code>bind</code> and <code>port</code> (<code>null</code> with <code>--no-tcp</code>), <code>socket</code>, <code>agents</code>, <code>admin_owners</code>, <code>database</code>, <code>authentication</code> (<code>bearer</code> or <code>none</code>), <code>ui</code>, and <code>warning</code> when authentication is off</td></tr>
+<tr><td><code>server.started</code></td><td><code>bind</code> and <code>port</code> (<code>null</code> with <code>--no-tcp</code>), <code>socket</code>, <code>agents</code>, <code>admin_owners</code>, <code>database</code>, <code>authentication</code> (<code>bearer</code> or <code>none</code>), <code>ui</code>, <code>warning</code> when authentication is off, and <code>acme</code> (<code>domains</code>, <code>directory</code>, <code>challenge</code>, <code>http_port</code>) with <code>--acme-domain</code></td></tr>
+<tr><td><code>certificate.requested</code>, <code>certificate.obtained</code>, <code>certificate.loaded</code>, <code>certificate.unusable</code>, <code>certificate.failed</code></td><td><code>domain</code>, and <code>valid_until</code> (obtained, loaded), <code>reason</code> (unusable, failed), <code>next_attempt</code> (failed). See [HTTPS with its own certificate](#https-with-its-own-certificate)</td></tr>
+<tr><td><code>connection.failed</code></td><td><code>reason</code>: with <code>--acme-domain</code>, a TLS handshake that failed or plain HTTP sent to the HTTPS port (common on a public address)</td></tr>
 <tr><td><code>http.request</code></td><td><code>method</code>, <code>path</code>, <code>status</code>, <code>ms</code> (when the response starts)</td></tr>
 <tr><td><code>session.failed</code></td><td><code>session_id</code>, <code>reason</code>, <code>category</code> (see below)</td></tr>
 <tr><td><code>run.started</code>, <code>session.updated</code>, <code>calls.deferred</code>, <code>run.stopped</code>, <code>tool.started</code>, <code>tool.completed</code>, <code>tool.progressed</code>, <code>subcall.started</code>, <code>subcall.completed</code>, <code>subcall.failed</code>, <code>session.created</code>, <code>session.deleted</code>, <code>hook.failed</code></td><td><code>session_id</code></td></tr>
@@ -1453,7 +1510,9 @@ The server writes one JSON object per line on stderr, with `ts`, `kind`, and, wh
 <tr><td><code>sessions.recovered</code></td><td><code>session_ids</code></td></tr>
 <tr><td><code>sessions.params_required</code></td><td><code>session_id</code>, <code>params</code>: a recovered session whose running calls were failed because these required parameters are no longer bound</td></tr>
 <tr><td><code>agents.stored_skipped</code></td><td><code>slug</code>, <code>reason</code>: a stored agent hidden by an agent file</td></tr>
+<tr><td><code>agent_tree.warning</code></td><td><code>message</code>: an agent loaded, but not as its file asks, such as skills from a git repository that is out of reach</td></tr>
 <tr><td><code>agent_tree</code>, <code>tool</code>, <code>tool.portal</code></td><td><code>event</code>: what the agent loader and the tools reported</td></tr>
+<tr><td><code>llm.images_refused</code></td><td><code>images</code>, <code>error</code>: the provider refused a request with that many images; it is made once more without them</td></tr>
 <tr><td><code>llm.backoff</code></td><td><code>attempt</code>, <code>delay_seconds</code></td></tr>
 <tr><td><code>tool_call.queued</code>, <code>tool_call.started</code>, <code>tool_call.progressed</code>, <code>tool_call.completed</code>, <code>tool_call.failed</code>, <code>tool_call.timed_out</code>, <code>tool_call.cancelled</code></td><td><code>session_id</code>, <code>conversation_id</code>, <code>tool_call_id</code>, <code>tool</code>, <code>provider_call_id</code>, and per step <code>queued_ms</code>, <code>elapsed_ms</code>, <code>error</code>, <code>timeout_seconds</code>, <code>payload_bytes</code>; <code>sub_agent</code> for a sub-agent's call. The lifecycle of a background tool call, see [async-tool-calls.md](/docs-async-tool-calls.html) (Logs)</td></tr>
 <tr><td><code>server.signal</code>, <code>server.stopping</code>, <code>server.stopped</code>, <code>server.failed</code></td><td></td></tr>
@@ -1509,10 +1568,10 @@ import System.Agents.SessionStore (SessionMeta (..))
 
 main :: IO ()
 main = do
-    let cfg = defaultHostConfig ["weather.json"] "keys.json" "agents.db"
+    let cfg = defaultHostConfig ["weather.json"] (Just "keys.json") "agents.db"
     withHost cfg silent $ \host ->
         withSessionRunner host $ \runner -> do
-            Right meta <- createSession runner "weather" (NewMessage "Weather in Paris?" []) (Just UntilBlocked)
+            Right meta <- createSession runner "weather" (NewMessage "Weather in Paris?" [] False) (Just UntilBlocked)
             Right (stopped, _) <- awaitRun runner meta.smSessionId 120
             print stopped.smStatus
 ```
