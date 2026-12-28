@@ -553,17 +553,36 @@ Each SQLite toolbox exposes a `sqlite_{name}_query` tool:
 ```
 
 **Parameters:**
-- `sql` (string, required): one SQL statement. Of several statements only the
-  first is run; the others are dropped without an error. Don't send `BEGIN`: it
-  opens a transaction that no `COMMIT` of the same call closes
+- `sql` (string, required): one or more SQL statements, separated by semicolons
 - `restore_from` (object, versioned toolboxes only): a `versionHandle`; the
-  query runs on that snapshot instead of the current head
+  call runs on that snapshot instead of the current head
 
 It answers `{"columns": [...], "rows": [[...]], "rowCount": N,
 "executionTime": ...}`; on a versioned toolbox a write also returns the
 `versionHandle` of the snapshot it made. `rowCount` is the number of rows
 returned, so it is 0 after a write that worked. End a write with `RETURNING` to
 get the rows it wrote: `INSERT INTO t (a) VALUES (1) RETURNING id`.
+
+**Several statements.** All statements of a call run, in order, or none does
+and the call is an error:
+
+- They are one transaction. When a statement fails, those before it are undone,
+  those after it don't run, and the error names the one that failed
+- `columns`, `rows` and `rowCount` are those of the last statement that returns
+  rows. `statementsRun` counts the statements, and `earlierResults` has the rows
+  of the others that return some:
+  `[{"statement": 1, "columns": [...], "rows": [[...]], "rowCount": N}]`. Both
+  keys are there only when they have something to say
+- `BEGIN`, `COMMIT` and `ROLLBACK` work within a call and aren't needed. A call
+  that would leave a transaction open is an error, and nothing of it is kept: a
+  transaction can't go on into the next call. A `SAVEPOINT` that is not released
+  is saved with its call
+- `VACUUM`, and other statements that SQLite refuses in a transaction, need a
+  call of their own
+
+Foreign keys are enforced, and `PRAGMA foreign_keys = OFF` is refused: the
+connection is shared by all sessions. To write rows in any order, start the call
+with `PRAGMA defer_foreign_keys = ON`: the check then comes at its end.
 
 After the `Description` of the agent file, the tool's description tells the
 model this, how to see all tables and columns in one call
@@ -580,9 +599,10 @@ an infinity as `1.0e9999` or `-1.0e9999`, which a reader of doubles, Lua's
 ### Versioned toolboxes
 
 A `SqliteVersioned` toolbox never modifies its database in place. Each write
-(any statement other than `SELECT` or `WITH`) copies the database it starts
-from into a new snapshot file, runs on that copy, and returns a handle naming
-it. Reads run on the current database and make no snapshot. The original
+(a call with any statement other than `SELECT` or `WITH`) copies the database it
+starts from into a new snapshot file, runs on that copy, and returns a handle
+naming it: one snapshot per call, however many statements it holds. A call that
+fails leaves no snapshot, and the head stays where it was. Reads run on the current database and make no snapshot. The original
 database, `basePath`, changes only when a snapshot is promoted.
 
 ```json
@@ -731,8 +751,8 @@ snapshot's `versionHandle` no longer resolves, and the base database is never
 touched.
 
 **Security:**
-- A `SqliteReadOnly` toolbox refuses every statement that does not start with
-  `SELECT` or `WITH`, also `PRAGMA`, `EXPLAIN` and a statement after a comment.
+- A `SqliteReadOnly` toolbox refuses a call when any of its statements does not
+  start with `SELECT` or `WITH`, also `PRAGMA`, `EXPLAIN` and a statement after a comment.
   It does not see that `WITH ... DELETE` writes, and runs it
 - A `SqliteVersioned` toolbox only writes to snapshots; `basePath` changes
   only through the promote tool
@@ -2282,7 +2302,7 @@ What `output` is depends on the tool:
 
 | Tool | `output` |
 |------|----------|
-| SQLite query | `{columns, rows, rowCount}`, each row an array in the order of `columns` |
+| SQLite query | `{columns, rows, rowCount}`, each row an array in the order of `columns`; after several statements also `statementsRun` and `earlierResults` (see [SQLite Tools](#sqlite-tools)) |
 | Script tool, helper agent (any tool that gives text) | A table when the text is a JSON object or array, else the text |
 | Lua tool | The array of the values its script returned, or `{values, printed}` when it printed |
 | MCP tool | Its structured content when the server sends some; else its text, read as above, several texts being joined by line breaks; else, with an image or a resource in it, the whole MCP result: `output.content` is the list of items |

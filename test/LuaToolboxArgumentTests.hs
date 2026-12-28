@@ -379,6 +379,10 @@ outputTests =
                 >>= (@?= [json "[[\"id\",\"txt\"],[[1,\"[2]\"],[3,\"x\"]],2]"])
             vals <- run "local r = tools.call('sqlite_db_query', {sql = 'select nope'}) return {r.status, r.output == nil, r.error:find('nope') ~= nil}"
             vals @?= [json "[\"error\",true,true]"]
+            run "local r = tools.call('sqlite_db_query', {sql = 'create table u (b); insert into u values (1), (2); select 7; select sum(b) from u'}) return {r.output.rows[1][1], r.output.statementsRun, r.output.earlierResults[1].rows[1][1]}"
+                >>= (@?= [json "[3,4,7]"])
+            run "local r = tools.call('sqlite_db_query', {sql = 'delete from u; select nope'}) return {r.status, tools.call('sqlite_db_query', {sql = 'select count(*) from u'}).output.rows[1][1]}"
+                >>= (@?= [json "[\"error\",2]"])
         , called "a Lua tool, its values as an array" [("lua_inner_execute", const luaTool)] $ \run -> do
             run "local r = tools.call('lua_inner_execute', {script = 'return {n = 2}, \"[1]\"'}) return {r.output[1].n, r.output[2]}"
                 >>= (@?= [json "[2,\"[1]\"]"])

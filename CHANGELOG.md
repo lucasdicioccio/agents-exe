@@ -162,8 +162,20 @@
 - See documentation/async-tool-calls.md (Only addresses the session was given)
 - Library: `Session.GivenAddresses`, `Decorator.WithGivenAddresses`, `ToolExecutionContext.ctxSessionSoFar`, `AgentDeps.adHelperSession`
 
+#### SQLite toolbox: every statement of a call runs, or none does and the call says so
+- **Fixed:** `sqlite_{name}_query` ran only the first statement of its `sql` and dropped the others without an error. After `BEGIN; ...; COMMIT` the transaction stayed open: all later writes of the toolbox were lost when the process ended, and other processes got "database is locked"
+- The statements of a call now run in order, as one transaction. When one fails, the call is an error that names it, and nothing of the call is kept. `BEGIN` and `COMMIT` work and aren't needed; a call that leaves a transaction open is an error, and nothing of it is kept
+- `columns`, `rows` and `rowCount` are those of the last statement that returns rows. The rows of earlier ones are in the new `earlierResults`, and `statementsRun` counts the statements. The answer to a single statement is as before
+- Versioned toolbox: one version per call. A call that failed makes no version any more, and leaves the current one where it was
+- `PRAGMA foreign_keys = OFF` is refused: it switched the check off for every session until the process ended. `PRAGMA defer_foreign_keys = ON` at the start of a call moves the check to its end
+- A read-only toolbox checks every statement of a call. `VACUUM` needs a call of its own
+- SQL with a zero character is refused: what followed it was dropped
+- The tool's description says so in about 230 more characters on a writable toolbox, 90 on a read-only one
+- See documentation/tools.md (SQLite Tools)
+- Library: `SqliteToolbox.QueryResult` has `resultStatementsRun` and `resultEarlier`; `executeWithDb` is replaced by `runCall`
+
 #### SQLite toolbox: the model is told how the query tool answers
-- The description of `sqlite_{name}_query` was the agent file's `Description` alone. It now goes on with what a 35B model got wrong: one statement per call (of several, only the first is run, as before), `SELECT sql FROM sqlite_master` for all tables with their columns, `rowCount` is 0 after a write that worked, `RETURNING` gives the new ids, foreign keys are enforced. On a versioned toolbox it also says what `restore_from` does for a read and for a write, and how to go back to the state before the first write. On a read-only one it says that `PRAGMA` is refused
+- The description of `sqlite_{name}_query` was the agent file's `Description` alone. It now goes on with what a 35B model got wrong: `SELECT sql FROM sqlite_master` for all tables with their columns, `rowCount` is 0 after a write that worked, `RETURNING` gives the new ids, foreign keys are enforced. On a versioned toolbox it also says what `restore_from` does for a read and for a write, and how to go back to the state before the first write. On a read-only one it says that `PRAGMA` is refused
 - A statement refused on a read-only database is answered with the statement that shows the tables. It said `Write operation not allowed in read-only mode`, also for `PRAGMA table_info`
 - The longer description is in every request: about 75 more prompt tokens for a read-only database, 340 for a writable one and 570 for a versioned one, counted by the server of that model
 - From upkeep sweep #5, with a 35B model

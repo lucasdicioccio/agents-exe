@@ -7,13 +7,14 @@ module System.Agents.Tools.SqliteToolbox where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO)
-import Control.Exception (SomeException, try)
-import Control.Monad (filterM, unless, when)
+import Control.Exception (Exception, SomeAsyncException, SomeException, bracket, catch, displayException, fromException, onException, throwIO, try)
+import Control.Monad (filterM, unless, void, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
 import Data.List (sortBy)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
 import Data.Ord (Down (..), comparing)
 import Data.Scientific (Scientific, fromFloatDigits, scientific)
 import Data.Text (Text)
@@ -22,6 +23,7 @@ import qualified Data.Text.Encoding as TextEnc
 import Data.Time (NominalDiffTime, UTCTime, defaultTimeLocale, diffUTCTime, formatTime, getCurrentTime)
 import qualified Data.UUID as UUID
 import qualified Database.SQLite3 as Direct
+import qualified Database.SQLite3.Direct as Raw
 import Prod.Tracer (Tracer (..), runTracer)
 import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getModificationTime, listDirectory, removeDirectory, removeFile)
 import System.Environment (lookupEnv)
@@ -39,6 +41,7 @@ import System.Agents.Base (
  )
 import System.Agents.Session.Types (SessionId (..), TurnId (..))
 import System.Agents.Tools.Context (ToolExecutionContext (..))
+import System.Agents.Tools.SqliteToolbox.Statements
 
 -- Types
 data Trace
@@ -132,14 +135,39 @@ instance ToJSON ListVersionsResult where
             , "total" .= listedTotal r
             ]
 
+{- | What a call answers: the rows of its last statement that returns any. When
+it holds several such statements, the rows of the others are in
+'resultEarlier'.
+-}
 data QueryResult = QueryResult
     { resultColumns :: [Text]
     , resultRows :: [[Aeson.Value]]
     , resultRowCount :: Int
     , resultExecutionTime :: NominalDiffTime
     , resultVersionHandle :: Maybe SqliteVersionHandle
+    , resultStatementsRun :: Int
+    -- ^ How many statements the call held; written out when more than one
+    , resultEarlier :: [StatementRows]
     }
     deriving (Show)
+
+-- | The rows of one statement of a call.
+data StatementRows = StatementRows
+    { statementNumber :: Int
+    -- ^ Its place in the call, from 1
+    , statementColumns :: [Text]
+    , statementRows :: [[Aeson.Value]]
+    }
+    deriving (Show)
+
+instance ToJSON StatementRows where
+    toJSON s =
+        Aeson.object
+            [ "statement" .= statementNumber s
+            , "columns" .= statementColumns s
+            , "rows" .= statementRows s
+            , "rowCount" .= length (statementRows s)
+            ]
 
 instance ToJSON QueryResult where
     toJSON result =
@@ -150,6 +178,8 @@ instance ToJSON QueryResult where
             , "executionTime" .= resultExecutionTime result
             ]
                 ++ ["versionHandle" .= h | Just h <- [resultVersionHandle result]]
+                ++ ["statementsRun" .= resultStatementsRun result | resultStatementsRun result > 1]
+                ++ ["earlierResults" .= resultEarlier result | not (null (resultEarlier result))]
 
 data QueryError = SqlError Text | ConnectionError Text | RestoreError Text
     deriving (Show, Eq)
@@ -339,19 +369,17 @@ executeQuery tracer toolbox ctx input =
             SqliteVersioned sharing _ basePath _ -> executeVersionedQuery tracer toolbox ctx sharing basePath input
 
 executeDirectQuery :: Tracer IO Trace -> Toolbox -> Bool -> SqliteQueryInput -> IO (Either QueryError QueryResult)
-executeDirectQuery tracer toolbox allowWrites input = do
-    let op = classifyQuery (inputSql input)
-    if not allowWrites && isWriteOperation op
-        then pure $ Left $ SqlError ("this database is read-only: only a statement that starts with SELECT or WITH runs, so no PRAGMA and no comment before it. " <> schemaHint)
-        else case toolboxDirectDb toolbox of
-            Nothing -> pure $ Left $ ConnectionError "No persistent connection for direct-access toolbox"
-            Just db -> do
-                runTracer tracer (QueryStartedTrace (inputSql input))
-                startTime <- getCurrentTime
-                result <- try @SomeException $ executeWithDb db (inputSql input) startTime
-                pure $ case result of
-                    Left e  -> Left $ SqlError $ Text.pack $ show e
-                    Right r -> Right r
+executeDirectQuery tracer toolbox allowWrites input =
+    case toolboxDirectDb toolbox of
+        Nothing -> pure $ Left $ ConnectionError "No persistent connection for direct-access toolbox"
+        Just db -> do
+            runTracer tracer (QueryStartedTrace (inputSql input))
+            startTime <- getCurrentTime
+            toQueryError <$> try (runCall onWrite db (inputSql input) startTime)
+  where
+    onWrite
+        | allowWrites = Nothing
+        | otherwise = Just (Refused ("this database is read-only: only a statement that starts with SELECT or WITH runs, so no PRAGMA and no comment before it. " <> schemaHint))
 
 executeVersionedQuery :: Tracer IO Trace -> Toolbox -> ToolExecutionContext -> SqliteSharing -> FilePath -> SqliteQueryInput -> IO (Either QueryError QueryResult)
 executeVersionedQuery tracer toolbox ctx sharing basePath input = do
@@ -382,100 +410,224 @@ resolveSourcePath toolbox config headKey basePath restoreFrom =
 
 executeVersionedOnSource :: Tracer IO Trace -> Toolbox -> ToolExecutionContext -> SqliteVersioningConfig -> Maybe HeadKey -> FilePath -> SqliteQueryInput -> UTCTime -> IO (Either QueryError QueryResult)
 executeVersionedOnSource tracer toolbox ctx config headKey sourcePath input startTime = do
-    let operation = classifyQuery (inputSql input)
-
-    if isWriteOperation operation
-        then do
-            -- Allocate a unique snapshot index
-            callIdx <- atomically $ do
-                idx <- readTVar (toolboxWriteCounter toolbox)
-                modifyTVar' (toolboxWriteCounter toolbox) (+ 1)
-                pure idx
-
-            root <- getStorageRoot config
-            let snapshotPath = buildSnapshotPath root (ctxSessionId ctx) (ctxTurnId ctx) callIdx (toolboxName toolbox)
-
-            -- Copy source → snapshot, run write on snapshot
-            copyDatabaseWithWAL sourcePath snapshotPath
-            result <- executeOnPath tracer snapshotPath (inputSql input) startTime
-
-            -- Advance head for this sharing scope
-            case headKey of
-                Nothing  -> pure ()
-                Just key -> atomically $ modifyTVar' (toolboxVersionedHeads toolbox) (Map.insert key snapshotPath)
-
-            -- Apply the retention policy; a failure here does not fail the write
-            let retention = case config of
-                    SqliteVersioned _ _ _ r -> r
-                    _ -> keepAllSnapshots
-            unless (retention == keepAllSnapshots) $ do
-                heads <- Map.elems <$> readTVarIO (toolboxVersionedHeads toolbox)
-                now <- getCurrentTime
-                pruned <- try @SomeException $ pruneSnapshots retention root (toolboxName toolbox) now (snapshotPath : heads)
-                runTracer tracer $ case pruned of
-                    Left e -> SnapshotPruneFailedTrace (Text.pack (show e))
-                    Right paths -> SnapshotsPrunedTrace (length paths)
-
-            -- Build version handle so the LLM can reference this snapshot
-            timestamp <- formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" <$> getCurrentTime
-            let handle = SqliteVersionHandle
-                    { vhSessionId      = Text.pack $ sessionIdToPath (ctxSessionId ctx)
-                    , vhTurnId         = Text.pack $ turnIdToPath (ctxTurnId ctx)
-                    , vhToolCallIndex  = callIdx
-                    , vhToolboxName    = toolboxName toolbox
-                    , vhTimestamp      = Text.pack timestamp
-                    }
-
-            pure $ case result of
-                Left err -> Left err
-                Right r  -> Right $ r{resultVersionHandle = Just handle}
+    -- A call that only reads runs on the source: no snapshot, no head update.
+    -- At the first statement that is no read, all of the call is undone there
+    -- and run again on a snapshot.
+    if startsWithWrite
+        then executeOnSnapshot
         else do
-            -- Read: run on current source, no snapshot, no head update
-            executeOnPath tracer sourcePath (inputSql input) startTime
+            onSource <- try $ executeOnPath tracer (Just WriteFound) sourcePath (inputSql input) startTime
+            case onSource of
+                Left e
+                    | Just WriteFound <- fromException e -> executeOnSnapshot
+                _ -> pure (toQueryError onSource)
+  where
+    startsWithWrite = maybe True (isWriteOperation . classifyQuery . statementStart) (withSqlText (inputSql input))
 
-executeWithDb :: Direct.Database -> Text -> UTCTime -> IO QueryResult
-executeWithDb db query startTime = do
-    stmt <- Direct.prepare db query
-    colCount <- Direct.columnCount stmt
-    columnNames <-
-        mapM
-            ( \i -> do
-                mName <- Direct.columnName stmt i
-                pure $ maybe (Text.pack $ "column_" ++ show i) id mName
-            )
-            [0 .. fromIntegral colCount - 1]
-    rows <- collectRows stmt colCount
-    Direct.finalize stmt
+    executeOnSnapshot = do
+        -- Allocate a unique snapshot index
+        callIdx <- atomically $ do
+            idx <- readTVar (toolboxWriteCounter toolbox)
+            modifyTVar' (toolboxWriteCounter toolbox) (+ 1)
+            pure idx
+
+        root <- getStorageRoot config
+        let snapshotPath = buildSnapshotPath root (ctxSessionId ctx) (ctxTurnId ctx) callIdx (toolboxName toolbox)
+
+        -- Copy source → snapshot, run the whole call on the snapshot
+        copyDatabaseWithWAL sourcePath snapshotPath
+        result <- try $ executeOnPath tracer (Nothing :: Maybe WriteFound) snapshotPath (inputSql input) startTime
+        case result of
+            Left _ -> do
+                -- A failed call changed nothing: it is no version, and the head stays
+                void $ try @SomeException $ deleteSnapshot snapshotPath
+                pure (toQueryError result)
+            Right r -> do
+                -- Advance head for this sharing scope
+                case headKey of
+                    Nothing -> pure ()
+                    Just key -> atomically $ modifyTVar' (toolboxVersionedHeads toolbox) (Map.insert key snapshotPath)
+                applyRetention root snapshotPath
+
+                -- Build version handle so the LLM can reference this snapshot
+                timestamp <- formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ" <$> getCurrentTime
+                let handle =
+                        SqliteVersionHandle
+                            { vhSessionId = Text.pack $ sessionIdToPath (ctxSessionId ctx)
+                            , vhTurnId = Text.pack $ turnIdToPath (ctxTurnId ctx)
+                            , vhToolCallIndex = callIdx
+                            , vhToolboxName = toolboxName toolbox
+                            , vhTimestamp = Text.pack timestamp
+                            }
+                pure $ Right r{resultVersionHandle = Just handle}
+
+    -- Apply the retention policy; a failure here does not fail the write
+    applyRetention root snapshotPath = do
+        let retention = case config of
+                SqliteVersioned _ _ _ r -> r
+                _ -> keepAllSnapshots
+        unless (retention == keepAllSnapshots) $ do
+            heads <- Map.elems <$> readTVarIO (toolboxVersionedHeads toolbox)
+            now <- getCurrentTime
+            pruned <- try @SomeException $ pruneSnapshots retention root (toolboxName toolbox) now (snapshotPath : heads)
+            runTracer tracer $ case pruned of
+                Left e -> SnapshotPruneFailedTrace (Text.pack (show e))
+                Right paths -> SnapshotsPrunedTrace (length paths)
+
+-- | A call was refused, or one of its statements failed; the text is for the caller.
+newtype Refused = Refused Text
+    deriving (Show)
+
+instance Exception Refused where
+    displayException (Refused why) = Text.unpack why
+
+-- | A call that was to read only holds a statement that may write.
+data WriteFound = WriteFound
+    deriving (Show)
+
+instance Exception WriteFound
+
+toQueryError :: Either SomeException a -> Either QueryError a
+toQueryError = either (Left . SqlError . exceptionText) Right
+
+exceptionText :: SomeException -> Text
+exceptionText e = case fromException e of
+    Just (Refused why) -> why
+    Nothing -> Text.pack (show e)
+
+{- | Run every statement of a call, in order, or none: throws when one fails, and
+then nothing of the call is kept.
+
+Several statements run in one transaction. A single one runs without, as SQLite
+does it, because some can't run in one (@VACUUM@, a change of the journal mode).
+A @BEGIN@ of the caller becomes a savepoint in that transaction and has to be
+closed in the same call: the connection is shared by all calls, and what a later
+call wrote in a transaction left open would be lost with the process.
+
+@onWrite@ is thrown at the first statement that is not a read, before SQLite
+sees it (it runs some pragmas when it prepares them).
+-}
+runCall :: (Exception e) => Maybe e -> Direct.Database -> Text -> UTCTime -> IO QueryResult
+runCall onWrite db sql startTime = do
+    text <- maybe (refuse "the SQL holds a zero character (\\u0000), so nothing was run") pure (withSqlText sql)
+    when (isBlank text) $ refuse "there is no SQL statement in this call"
+    -- whatever an earlier call did to this connection
+    Direct.exec db "PRAGMA foreign_keys = ON"
+    (count, results) <- statements (1 :: Int) Outside text `onException` undo
     endTime <- getCurrentTime
-    let execTime = diffUTCTime endTime startTime
+    let (earlier, StatementRows _ columns rows) = case reverse results of
+            [] -> ([], StatementRows count [] [])
+            final : before -> (reverse before, final)
     pure $
         QueryResult
-            { resultColumns = columnNames
+            { resultColumns = columns
             , resultRows = rows
             , resultRowCount = length rows
-            , resultExecutionTime = execTime
+            , resultExecutionTime = diffUTCTime endTime startTime
             , resultVersionHandle = Nothing
+            , resultStatementsRun = count
+            , resultEarlier = earlier
             }
   where
-    collectRows stmt colCount = do
-        stepResult <- Direct.step stmt
+    refuse :: Text -> IO a
+    refuse = throwIO . Refused
+
+    -- SQLite ends the transaction by itself after some errors
+    undo = do
+        closed <- Raw.getAutoCommit db
+        unless closed $ void $ try @SomeException $ Direct.exec db "ROLLBACK"
+
+    -- Gives the number of statements, and the rows of those that return any.
+    statements n scope text
+        | isBlank text = do
+            finish scope
+            pure (n - 1, [])
+        | otherwise = do
+            (ran, scope', rest, rows) <- named n text $ do
+                case onWrite of
+                    Just e | isWriteOperation (classifyQuery (statementStart text)) -> throwIO e
+                    _ -> pure ()
+                when (switchesForeignKeysOff text) $
+                    refuse "foreign keys can't be switched off. To delete or insert rows in any order, start the call with PRAGMA defer_foreign_keys = ON: they are then checked at the end of the call"
+                withNextStatement db text $ \(Next mStatement rest) -> case mStatement of
+                    Nothing -> pure (False, scope, rest, [])
+                    Just statement -> do
+                        scope1 <-
+                            if scope == Outside && not (isBlank rest)
+                                then InCall <$ Direct.exec db "BEGIN"
+                                else pure scope
+                        (scope2, rows) <- one n scope1 text statement
+                        pure (True, scope2, rest, rows)
+            (count, more) <- statements (if ran then n + 1 else n) scope' rest
+            pure (count, rows <> more)
+
+    one n scope text statement = case (transactionStep text, scope) of
+        (Nothing, _) -> do
+            rows <- rowsOf n statement
+            when (scope == Outside) $ do
+                closed <- Raw.getAutoCommit db
+                unless closed $ refuse leftOpen
+            pure (scope, rows)
+        (Just Begin, Outside) -> refuse leftOpen
+        (Just Begin, InCall) -> (InBegin, []) <$ Direct.exec db "SAVEPOINT agents_exe_begin"
+        (Just Begin, InBegin) -> refuse "a transaction is open already"
+        (Just Commit, InBegin) -> (InCall, []) <$ Direct.exec db "RELEASE agents_exe_begin"
+        (Just Rollback, InBegin) -> (InCall, []) <$ Direct.exec db "ROLLBACK TO agents_exe_begin; RELEASE agents_exe_begin"
+        (Just _, _) -> refuse "no transaction is open. What earlier calls wrote is saved already: each call is one transaction, which ends with it"
+
+    finish scope = case scope of
+        Outside -> pure ()
+        InCall ->
+            Direct.exec db "COMMIT"
+                `catch` \e -> refuse ("nothing of this call was kept, because saving it failed: " <> Text.pack (show (e :: Direct.SQLError)))
+        InBegin -> refuse ("nothing of this call was kept: " <> leftOpen)
+
+    leftOpen = "a transaction can't stay open after the call. Send all its statements in one call, which is one transaction even without BEGIN and COMMIT"
+
+    rowsOf n statement = do
+        columnCount <- Direct.columnCount statement
+        columns <-
+            mapM
+                (\i -> maybe (Text.pack ("column_" ++ show i)) id <$> Direct.columnName statement i)
+                [0 .. fromIntegral columnCount - 1]
+        rows <- collectRows statement columnCount
+        pure [StatementRows n columns rows | columnCount > 0]
+
+    collectRows statement columnCount = do
+        stepResult <- Direct.step statement
         case stepResult of
             Direct.Row -> do
-                row <- mapM (\i -> sqlColumnToJson stmt (fromIntegral i)) [0 .. colCount - 1]
-                rest <- collectRows stmt colCount
+                row <- mapM (sqlColumnToJson statement . fromIntegral) [0 .. columnCount - 1]
+                rest <- collectRows statement columnCount
                 pure (row : rest)
             Direct.Done -> pure []
 
-executeOnPath :: Tracer IO Trace -> FilePath -> Text -> UTCTime -> IO (Either QueryError QueryResult)
-executeOnPath tracer path query startTime = do
-    result <- try @SomeException $ do
-        db <- openDirectDb tracer path
-        r <- executeWithDb db query startTime
-        Direct.close db
-        pure r
-    pure $ case result of
-        Left e  -> Left $ SqlError $ Text.pack $ show e
-        Right r -> Right r
+    -- Of several statements, an error names the one it comes from.
+    named :: Int -> SqlText -> IO a -> IO a
+    named n text act =
+        act `catch` \e ->
+            if isJust (fromException e :: Maybe WriteFound) || isJust (fromException e :: Maybe SomeAsyncException)
+                then throwIO e
+                else case fromException e of
+                    Just sqlError
+                        | not (n > 1 || hasSeveral text) -> throwIO (sqlError :: Direct.SQLError){Direct.sqlErrorContext = alone (Direct.sqlErrorContext sqlError)}
+                    _
+                        | n > 1 || hasSeveral text ->
+                            refuse ("nothing of this call was kept, because statement " <> Text.pack (show n) <> " failed (" <> excerpt text <> "): " <> exceptionText e)
+                        | otherwise -> throwIO e
+
+    alone context
+        | context == "prepare" = "prepare " <> Text.pack (show sql)
+        | otherwise = context
+
+-- | Where a call stands: 'InBegin' is between a @BEGIN@ and a @COMMIT@ of its own.
+data Scope = Outside | InCall | InBegin
+    deriving (Show, Eq)
+
+-- | 'runCall' on a connection of its own.
+executeOnPath :: (Exception e) => Tracer IO Trace -> Maybe e -> FilePath -> Text -> UTCTime -> IO QueryResult
+executeOnPath tracer onWrite path query startTime =
+    bracket (openDirectDb tracer path) Direct.close $ \db -> runCall onWrite db query startTime
 
 sqlColumnToJson :: Direct.Statement -> Direct.ColumnIndex -> IO Aeson.Value
 sqlColumnToJson stmt colIdx = do
@@ -641,15 +793,17 @@ pruneSnapshots retention root name now keep
                 ]
         mapM_ deleteSnapshot doomed
         pure doomed
-  where
-    deleteSnapshot path = do
-        mapM_ removeFileIfExists [path, path ++ "-wal", path ++ "-shm"]
-        -- snap-N, then the turn, then the session directory, when empty
-        let snapDir = takeDirectory path
-            turnDir = takeDirectory snapDir
-            sessionDir = takeDirectory turnDir
-        mapM_ removeDirIfEmpty [snapDir, turnDir, sessionDir]
 
+-- | Delete a snapshot with its @-wal@/@-shm@ files, and the directories left empty.
+deleteSnapshot :: FilePath -> IO ()
+deleteSnapshot path = do
+    mapM_ removeFileIfExists [path, path ++ "-wal", path ++ "-shm"]
+    -- snap-N, then the turn, then the session directory, when empty
+    let snapDir = takeDirectory path
+        turnDir = takeDirectory snapDir
+        sessionDir = takeDirectory turnDir
+    mapM_ removeDirIfEmpty [snapDir, turnDir, sessionDir]
+  where
     removeFileIfExists p = do
         exists <- doesFileExist p
         when exists $ removeFile p
@@ -663,10 +817,9 @@ pruneSnapshots retention root name now keep
 {- | What the model reads about the query tool: the toolbox's own description,
 then how this kind of database answers.
 
-Each sentence is there because a 35B model got it wrong without it: it sent
-several statements at once and believed all had run, asked for the columns
-with one @PRAGMA@ per table (refused on a read-only database), read the
-@rowCount@ of a write as the rows changed, and took a read with
+Most sentences are there because a 35B model got it wrong without them: it asked
+for the columns with one @PRAGMA@ per table (refused on a read-only database),
+read the @rowCount@ of a write as the rows changed, and took a read with
 @restore_from@ for going back to that version, or the handle of a write for the
 state before it.
 -}
@@ -674,13 +827,14 @@ queryToolDescription :: SqliteVersioningConfig -> Text -> Text
 queryToolDescription versioning description =
     Text.intercalate "\n\n" $
         description : case versioning of
-            SqliteReadOnly{} -> ["Read-only SQLite database: one SELECT, or WITH ... SELECT, per call, and no PRAGMA. " <> schemaHint]
-            SqliteReadWrite{} -> ["SQLite database. " <> oneStatement <> " " <> schemaHint, returningHint]
-            SqliteVersioned{} -> ["SQLite database with versions. " <> oneStatement <> " " <> schemaHint, returningHint, versionsHint]
+            SqliteReadOnly{} -> ["Read-only SQLite database: only SELECT, or WITH ... SELECT, and no PRAGMA. " <> earlierHint <> " " <> schemaHint]
+            SqliteReadWrite{} -> ["SQLite database. " <> severalStatements <> " " <> schemaHint, returningHint]
+            SqliteVersioned{} -> ["SQLite database with versions. " <> severalStatements <> " " <> schemaHint, returningHint, versionsHint]
   where
-    oneStatement = "One statement per call: of several, only the first is run and the others are dropped without an error. So no BEGIN and COMMIT: each statement is saved by itself. To copy a table: CREATE TABLE b AS SELECT * FROM a (SQLite has no CREATE TABLE ... LIKE). Foreign keys are enforced: delete the rows that point to a row before that row."
+    severalStatements = "A call may hold several statements, separated by semicolons. They run in order as one transaction, without BEGIN and COMMIT: when one fails, the call is an error and nothing of it is kept. No transaction goes on into the next call. " <> earlierHint <> " To copy a table: CREATE TABLE b AS SELECT * FROM a (SQLite has no CREATE TABLE ... LIKE). Foreign keys are enforced: delete the rows that point to a row before that row."
+    earlierHint = "Of several statements, rows has those of the last one that returns any, and earlierResults those of the others."
     returningHint = "rowCount counts the rows returned: it is 0 after a write that worked, unless the write ends with RETURNING, which returns the rows it wrote. So for the new ids or to see what changed: INSERT INTO t (a) VALUES (1), (2) RETURNING id or UPDATE t SET a = 3 WHERE a = 1 RETURNING id, a"
-    versionsHint = "A write leaves the database file as it is: it makes a new version, which becomes the current one, and answers with its versionHandle, which names the state after that write. With restore_from, a statement runs on the version of that handle. A SELECT only looks at it: the current version stays. A write continues from it, without what was written since. The state before your first write has no handle, so to try something and go back: first run PRAGMA user_version, which changes nothing and answers with a versionHandle, then write, then give the next write that versionHandle as restore_from. The promote tool saves a version to the database file."
+    versionsHint = "A write leaves the database file as it is: a call that writes makes one new version, which becomes the current one, and answers with its versionHandle, which names the state after that call. With restore_from, a call runs on the version of that handle. A SELECT only looks at it: the current version stays. A write continues from it, without what was written since. The state before your first write has no handle, so to try something and go back: first run PRAGMA user_version, which changes nothing and answers with a versionHandle, then write, then give the next write that versionHandle as restore_from. The promote tool saves a version to the database file."
 
 -- | How to see the tables and their columns in one call.
 schemaHint :: Text

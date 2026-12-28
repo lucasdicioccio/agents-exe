@@ -55,14 +55,26 @@ tests =
             withBox readOnly $ \box -> described box >>= \t -> mapM_ (t `omits`) ["RETURNING", "versionHandle"]
             withBox readWrite $ \box -> described box >>= \t -> t `says` "RETURNING" >> t `omits` "versionHandle"
             withBox versioned $ \box -> described box >>= \t -> mapM_ (t `says`) ["RETURNING", "versionHandle"]
-        , testCase "of several statements only the first is run" $
+        , testCase "of several statements all run or none does, and the rows are those of the last that returns any" $ do
             mapM_
                 ( \kind -> withBox kind $ \box -> do
-                    described box >>= (`says` "only the first is run")
-                    _ <- right =<< query box "INSERT INTO t (a) VALUES (7); DELETE FROM t"
-                    values box >>= (@?= [1, 2, 7])
+                    text <- described box
+                    text `says` "when one fails, the call is an error and nothing of it is kept"
+                    _ <- right =<< query box "INSERT INTO t (a) VALUES (7); DELETE FROM t WHERE a = 1"
+                    values box >>= (@?= [2, 7])
+                    failed <- query box "DELETE FROM t; SELECT nope"
+                    either (const (pure ())) (assertFailure . show) failed
+                    values box >>= (@?= [2, 7])
                 )
                 [readWrite, versioned]
+            mapM_
+                ( \kind -> withBox kind $ \box -> do
+                    described box >>= (`says` "rows has those of the last one that returns any, and earlierResults those of the others")
+                    r <- right =<< query box "SELECT 1; SELECT 2"
+                    resultRows r @?= [[Aeson.Number 2]]
+                    map statementRows (resultEarlier r) @?= [[[Aeson.Number 1]]]
+                )
+                [readOnly, readWrite, versioned]
         , testCase "foreign keys are enforced, and a table is copied with CREATE TABLE ... AS" $
             mapM_
                 ( \kind -> withBox kind $ \box -> do
