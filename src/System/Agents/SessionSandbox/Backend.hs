@@ -21,6 +21,7 @@ module System.Agents.SessionSandbox.Backend (
     SnapshotName,
     InstanceStatus (..),
     InstanceLabels (..),
+    LabelsFound (..),
 
     -- * The interface
     SandboxBackend (..),
@@ -111,6 +112,15 @@ data InstanceLabels = InstanceLabels
     }
     deriving (Show, Eq)
 
+-- | The labels of one instance or snapshot, asked for by name.
+data LabelsFound
+    = -- | The backend says it has no such thing.
+      LabelsGone
+    | LabelsFound InstanceLabels
+    | -- | The backend did not answer, and why: the thing may exist.
+      LabelsUnknown Text
+    deriving (Show, Eq)
+
 -- | What a backend can do here, and why not when something is missing.
 data BackendSupport = BackendSupport
     { bsAvailable :: Either Text ()
@@ -155,6 +165,10 @@ data SandboxError
       SandboxQuotaReached Int
     | -- | The session's container wrote more than the operator's limit: bytes, limit in MB.
       SandboxDiskExceeded Integer Int
+    | {- | The container or snapshot is not provably this store's, so it is
+      left as it is: its name, and why ("System.Agents.SessionSandbox.Ownership").
+      -}
+      SandboxNotOurs Text Text
     deriving (Show, Eq)
 
 sandboxErrorText :: SandboxError -> Text
@@ -163,6 +177,7 @@ sandboxErrorText = \case
     SandboxCapReached n -> "sandbox_failed: the cap of " <> Text.pack (show n) <> " running session sandboxes on this host is reached (--session-sandbox-max-running)"
     SandboxElsewhere h -> "sandbox_elsewhere: this session's sandbox lives on host " <> hostIdText h
     SandboxQuotaReached n -> "sandbox_failed: snapshot: the disk quota of " <> Text.pack (show n) <> " MB for snapshots is reached (--session-sandbox-disk-quota-mb)"
+    SandboxNotOurs name why -> "sandbox_failed: " <> name <> " is left as it is: " <> why
     SandboxDiskExceeded used n ->
         "sandbox_failed: disk: this session has written "
             <> Text.pack (show (used `div` (1024 * 1024)))
@@ -186,15 +201,17 @@ data SandboxBackend = SandboxBackend
     , sbRemove :: InstanceRef -> IO (Either SandboxError ())
     , sbStatus :: InstanceRef -> IO InstanceStatus
     , sbList :: IO [(InstanceRef, InstanceLabels)]
-    -- ^ Every instance this host created, for reconciliation (§8).
-    , sbSnapshot :: InstanceRef -> SnapshotKind -> SnapshotName -> IO (Either SandboxError (SnapshotRef, Maybe Integer))
-    -- ^ The snapshot and its size in bytes, when known.
+    -- ^ Every instance with this host's label, whichever store made it (§8).
+    , sbInstanceLabels :: InstanceRef -> IO LabelsFound
+    , sbSnapshot :: InstanceRef -> SnapshotKind -> SnapshotName -> [(Text, Text)] -> IO (Either SandboxError (SnapshotRef, Maybe Integer))
+    -- ^ With these extra labels. The snapshot and its size in bytes, when known.
     , sbDropSnapshot :: SnapshotRef -> IO (Either SandboxError ())
-    , sbListSnapshots :: IO [SnapshotRef]
-    {- ^ Every snapshot this host took for this store, for reconciliation.
-    A snapshot it cannot tell is this store's is not listed, so that
-    reconciliation never drops it.
+    {- ^ An error while an instance still uses the snapshot: whoever made that
+    instance, it is never removed for this.
     -}
+    , sbListSnapshots :: IO [(SnapshotRef, InstanceLabels)]
+    -- ^ Every snapshot with this host's label, whichever store took it (§8).
+    , sbSnapshotLabels :: SnapshotRef -> IO LabelsFound
     , sbSnapshotExists :: SnapshotRef -> IO Bool
     {- ^ Whether the backend still has this snapshot (checked before a
     restore, and by a recovery, §8). 'False' only when it says it has not.

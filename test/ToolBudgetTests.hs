@@ -612,7 +612,7 @@ podmanReportTest = do
         then putStrLn "  (skipped: no podman, or no debian:bookworm-slim)"
         else withSystemTempDirectory "tool-budget" $ \dir -> do
             store <- Text.pack . show <$> UUID.nextRandom
-            let b = podmanBackend (defaultPodmanConfig (SandboxHostId ("test-" <> store)) store)
+            let b = podmanBackend (defaultPodmanConfig (SandboxHostId ("test-" <> store)))
             st <- mkMemorySandboxStore
             mgr <- newSandboxManager defaultSandboxConfig{scStoreId = store} (singleHost b) st
             sid <- SessionId <$> UUID.nextRandom

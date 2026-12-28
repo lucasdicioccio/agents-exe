@@ -318,7 +318,9 @@ data SandboxBackend = SandboxBackend
     , sbStatus :: InstanceRef -> IO InstanceStatus
     , sbList :: IO [(InstanceRef, InstanceLabels)]
     -- ^ Every instance this host created, for reconciliation (§8).
-    , sbSnapshot :: InstanceRef -> SnapshotKind -> SnapshotName -> IO (Either SandboxError SnapshotRef)
+    , sbInstanceLabels :: InstanceRef -> IO LabelsFound
+    -- ^ Whose it is (§8, "Whose a container is"); also for snapshots.
+    , sbSnapshot :: InstanceRef -> SnapshotKind -> SnapshotName -> [(Text, Text)] -> IO (Either SandboxError SnapshotRef)
     , sbDropSnapshot :: SnapshotRef -> IO (Either SandboxError ())
     , sbExec :: InstanceRef -> ExecRequest -> Launch
     -- ^ The host command that runs this argv inside, with the given
@@ -665,7 +667,23 @@ it does not stop someone else's instance.
 | `running` | running | adopted; the idle timer is armed |
 | `running` or `stopped` | stopped | state `stopped` (the disk is intact; processes are not) |
 | `running` or `stopped` | unknown | `lost`: the next run restores from the newest snapshot and tells the model (§6.3); with no snapshot, it starts from the image and says so. A snapshot the record names and the backend no longer has fails the run (nothing is pulled, nothing else is started): `discard` is the way on |
-| nothing (no session) | an instance with this store's label | removed, and traced. Snapshots with no row are dropped the same way, but only when they carry this store's label and their session has no record here: an image of a session that still has a record is kept (`kept` in the report) |
+| nothing (no session) | an instance this store made at least 10 minutes ago | removed, and traced, at start and every 10 minutes. Snapshots with no row are dropped the same way, but only when this store made them and their session has no record here: an image of a session that still has a record is kept (`kept` in the report) |
+
+**Whose a container is.** Host and session ids do not say which server made a
+container: until the store id was the database's own, a second server with
+another database removed the first one's sandboxes at start as strays. Each
+store now has an id (`StoreIdentity`: a row of the database, or of the session
+file under `run`, whose `agents-exe-run` label is gone), written as the label
+`agents-exe.store`, and notes each name before making it (`sandbox_made`). `SessionSandbox.Ownership.guarded`
+wraps every backend the manager uses, and refuses to start, stop, commit or
+remove what is not provably the store's: its label is another's, or is the
+`default` of earlier versions and no record names it. A sweep removes only what
+has the store's label **and** is noted **and** has no record: the note is what
+keeps the containers a restored backup does not know. A copy of a database is
+told by where it is (path and inode, or cluster and database oid) and gets a
+new id. Snapshots are dropped with `podman rmi`, never `-f`, which removes the
+containers that use the image. `documentation/session-sandboxes.md`, "Several
+servers on one machine", is the user's view.
 
 **Recovering a stuck sandbox** (built after the core delivery). A session
 stuck in `failed` or `ready` on its sandbox is recovered by an operator
@@ -688,8 +706,9 @@ server that takes over a run (`takeOverExpired`) asks `sandboxPlacement`
 naming the host, and the session waits for it: this server cannot use the
 instance, and cannot restore it either, since the only snapshot store is
 local. Reconciliation at start touches only instances and snapshots whose
-host label is this server's, so two servers sharing a store never remove
-each other's. `Movable`, the answer that would let another host restore
+host label is this server's, so two servers sharing a store on two hosts never
+remove each other's; on one host they share them, and what one is making is
+too young to be an orphan for the other. `Movable`, the answer that would let another host restore
 from a fetched snapshot, exists in the type and is never returned yet.
 
 **Narrowing and secrets.** Unchanged. Secret parameter values reach a tool

@@ -28,7 +28,7 @@ import Test.Tasty.HUnit
 import AgentFactoryTests (testNode)
 import System.Agents.AgentFactory
 import RunnerTests (expectRight, message, testHost, waitUntil)
-import SessionSandboxTests (FakeBackend (..), FakeInstance (..), fakeBackend)
+import SessionSandboxTests (FakeBackend (..), FakeInstance (..), fakeBackend, longAgo)
 import System.Agents.AgentTree (OSAgentNode (..))
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import System.Agents.Base (AgentId (..), HelperRef (..))
@@ -41,7 +41,8 @@ import qualified System.Agents.Tools.SystemToolbox as SystemTools
 import System.Agents.Session.Base hiding (SessionProgress (..))
 import System.Agents.SessionSandbox.Backend
 import System.Agents.SessionSandbox.Manager
-import System.Agents.SessionSandbox.Podman (labelSession)
+import System.Agents.SessionSandbox.Ownership (instanceKey)
+import System.Agents.SessionSandbox.Podman (labelSession, labelStore)
 import System.Agents.SessionSandbox.Spec
 import System.Agents.SessionSandbox.Store
 import System.Agents.SessionStore hiding (listSessions)
@@ -328,9 +329,10 @@ elsewhereTest = do
 reconcileTest :: Assertion
 reconcileTest = do
     lead <- testNode ("{\"slug\": \"lead\", \"sessionSandbox\": {\"image\": \"img\"}}")
-    withSandboxHost [lead] (\_ _ -> answer "ok") $ \fb _ host -> do
-        let orphan host' = FakeInstance True Nothing [("agents-exe.host", host'), (labelSession, "00000000-0000-0000-0000-000000000009")]
+    withSandboxHost [lead] (\_ _ -> answer "ok") $ \fb mgr host -> do
+        let orphan host' = FakeInstance True Nothing [("agents-exe.host", host'), (labelStore, smStoreId mgr), (labelSession, "00000000-0000-0000-0000-000000000009")]
         atomically $ modifyTVar' fb.fbInstances (Map.insert "mine" (orphan "here") . Map.insert "theirs" (orphan "elsewhere"))
+        longAgo mgr (instanceKey "mine")
         withSessionRunner host $ \runner -> do
             void (recoverOnStartup runner)
             Map.keys <$> readTVarIO fb.fbInstances >>= (@?= ["theirs"])

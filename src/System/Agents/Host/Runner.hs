@@ -231,6 +231,7 @@ import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
 import System.Agents.Tools.ScriptService (globalProcessRegistry, handleStatus, isFinal, sessionHandles, stopSessionProcesses)
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
 import System.Agents.SessionSandbox.Backend (SandboxError (..), SandboxHosts (..), hostIdText, sandboxErrorText)
+import System.Agents.SessionSandbox.Ownership (KeptSandboxes (..), keptCommands)
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SandboxMount (..), SandboxSpec (..), StartPolicy (..))
 import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), sandboxStateText)
 import qualified System.Agents.SessionSandbox.Files as SandboxFiles
@@ -438,6 +439,16 @@ newSessionRunnerWith config host = do
             forever $ do
                 threadDelay 2_000_000
                 guarded runner (void (sandboxIdleTick runner))
+    sweepLoop <- case host.hostSandbox of
+        Nothing -> pure []
+        Just mgr -> fmap pure $ async $ do
+            runner <- atomically $ readTMVar self
+            forever $ do
+                threadDelay (round (Sandbox.orphanAge * 1_000_000))
+                guarded runner $ do
+                    swept <- Sandbox.sweepOrphans mgr
+                    unless (null swept.swRemoved && null swept.swDropped) $
+                        runTracer host.hostTracer (HostSandboxReconciled (Text.pack (show swept)))
     diskLoop <- case host.hostSandbox of
         Just mgr | isJust mgr.smConfig.scDiskMb -> pure <$> async (Sandbox.watchDisk mgr (forever (threadDelay maxBound)))
         _ -> pure []
@@ -446,9 +457,10 @@ newSessionRunnerWith config host = do
     unsink <- Budget.registerBudgetSink $ \t -> do
         mRunner <- atomically (tryReadTMVar self)
         for_ mRunner (`budgetEventOf` t)
-    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (background <> sandboxLoop <> diskLoop) tasks (stopListening >> unsink)
+    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (background <> sandboxLoop <> sweepLoop <> diskLoop) tasks (stopListening >> unsink)
     atomically $ putTMVar self runner
-    for_ host.hostSandbox $ \mgr ->
+    for_ host.hostSandbox $ \mgr -> do
+        Sandbox.setKeptReporter mgr (runTracer host.hostTracer . keptTrace)
         Sandbox.setSandboxEmitter mgr $ \ev -> emit runner ev.sevSession (SandboxChanged ev.sevKind ev.sevFields)
     setStoredNodeRetirement host (retireWhenUnused runner)
     pure runner
@@ -529,7 +541,9 @@ shutdownSessionRunner runner = do
     cancelTracked runner
     -- @todos/session-sandbox.md@ §5: each running instance is treated as
     -- idle, within a bound; what is left is found again at the next start.
-    for_ runner.srHost.hostSandbox $ \mgr -> Sandbox.shutdownSandboxes mgr 30
+    -- One that another server runs a session in is that server's to stop.
+    for_ runner.srHost.hostSandbox $ \mgr ->
+        Sandbox.shutdownSandboxes mgr (\owner _ -> sandboxUsers mgr owner >>= fmap or . mapM (heldElsewhere runner)) 30
   where
     -- Not under the lock while cancelling: the run takes it to store its steps.
     leaveRunning :: LiveSession -> Async () -> IO ()
@@ -3820,6 +3834,7 @@ recoverOnStartup runner = do
     for_ runner.srHost.hostSandbox $ \mgr -> do
         report <- Sandbox.reconcile mgr
         runTracer runner.srHost.hostTracer $ HostSandboxReconciled (Text.pack (show report))
+        mapM_ (runTracer runner.srHost.hostTracer . keptTrace) report.rrKept
     recoveredWatches <- recoverWatches runner
     unless (null recoveredWatches) $ runTracer runner.srHost.hostTracer $ HostRecoveredWatches recoveredWatches
     let backend = runner.srHost.hostBackend
@@ -4286,6 +4301,15 @@ sandboxMail runner sid line =
                         , outBody = AgentMessage line Nothing False
                         }
 
+keptTrace :: KeptSandboxes -> HostTrace
+keptTrace k = HostSandboxKept k.ksContainers k.ksSnapshots k.ksWhy (keptCommands k)
+
+-- | The sessions that use the sandbox this session owns: itself, and those that share it.
+sandboxUsers :: Sandbox.SandboxManager -> SessionId -> IO [SessionId]
+sandboxUsers mgr owner = do
+    recs <- mgr.smStore.sstList
+    pure (owner : [s | (s, r) <- recs, r.recSharedFrom == Just owner])
+
 {- | One pass of the idle step (§5.1): a sandbox is idle when no session
 using it runs, has a background call running, or (unless the agent says
 @idle.ignoreServices@) a live service process.
@@ -4294,8 +4318,7 @@ sandboxIdleTick :: SessionRunner -> IO [SessionId]
 sandboxIdleTick runner = case runner.srHost.hostSandbox of
     Nothing -> pure []
     Just mgr -> Sandbox.idleTick mgr $ \owner r -> do
-        recs <- mgr.smStore.sstList
-        let users = owner : [s | (s, sr) <- recs, sr.recSharedFrom == Just owner]
+        users <- sandboxUsers mgr owner
         held <- or <$> mapM (holds r) users
         if held
             then pure Nothing

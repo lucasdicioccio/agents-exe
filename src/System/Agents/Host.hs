@@ -329,6 +329,11 @@ data HostTrace
       HostStoredAgentSkipped !Text !Text
     | -- | Session sandboxes reconciled at start (@todos/session-sandbox.md@ §8).
       HostSandboxReconciled !Text
+    | {- | Containers and snapshots of session sandboxes that were left as they
+      are, since they may be another server's: which, why, and the commands
+      that remove them.
+      -}
+      HostSandboxKept ![Text] ![Text] !Text ![Text]
     | {- | @todos/session-sandbox.md@ §5, decision 6: a tail call or a
       continue into an agent whose @sessionSandbox@ differs; the session
       keeps its sandbox (the session, the agent, the image kept, the image
@@ -819,7 +824,7 @@ openSandboxBackend setup = do
 podmanSandboxSetup :: Maybe Text -> SandboxConfig -> SessionSandboxSetup
 podmanSandboxSetup hostId cfg =
     SessionSandboxSetup
-        { sssBackend = \h -> podmanBackend (defaultPodmanConfig h cfg.scStoreId){pcDiskMeasured = isJust cfg.scDiskMb}
+        { sssBackend = \h -> podmanBackend (defaultPodmanConfig h){pcDiskMeasured = isJust cfg.scDiskMb}
         , sssHostId = hostId
         , sssConfig = cfg
         }

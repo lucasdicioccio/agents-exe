@@ -10,7 +10,7 @@ rootless, as the operator's user.
 | 'sbStart', 'sbStop', 'sbRemove' | @podman start@, @podman stop -t 5@, @podman rm -f@ |
 | 'sbExec' | @podman exec -i --workdir W --env K=V ... N ARGV@, under 'execSupervisor' |
 | 'sbSnapshot' (filesystem) | @podman commit --pause@ to @localhost/agents-exe/...@, with @--squash@ past 'pcSquashAtLayers' |
-| 'sbDropSnapshot' | @podman rmi@ |
+| 'sbDropSnapshot' | @podman rmi@, never @-f@, which removes the containers that use the image |
 | 'sbDiskUsed' | @du@ on the container's overlay directory (@podman unshare@), else @podman inspect --size@ |
 | 'sbImageLayers' | @podman history@ |
 
@@ -66,8 +66,6 @@ import System.Agents.Tools.ScriptRuntime (Launch (..))
 data PodmanConfig = PodmanConfig
     { pcExecutable :: FilePath
     , pcHost :: SandboxHostId
-    , pcStoreId :: Text
-    -- ^ Labels this host's instances, so reconciliation leaves others alone.
     , pcSquashAtLayers :: Int
     {- ^ A snapshot whose image would have this many layers or more is
     committed with @--squash@, into one layer (§6.4). Rootless overlay on
@@ -86,8 +84,8 @@ data PodmanConfig = PodmanConfig
     }
     deriving (Show, Eq)
 
-defaultPodmanConfig :: SandboxHostId -> Text -> PodmanConfig
-defaultPodmanConfig h store = PodmanConfig "podman" h store 100 False
+defaultPodmanConfig :: SandboxHostId -> PodmanConfig
+defaultPodmanConfig h = PodmanConfig "podman" h 100 False
 
 labelSession, labelStore, labelHost, labelBwrap, labelBaseBytes :: Text
 labelSession = "agents-exe.session"
@@ -141,7 +139,7 @@ podmanCreateArgs cfg name spec extraLabels fromSnapshot =
   where
     labels =
         Map.toList $
-            Map.fromList ([(labelStore, cfg.pcStoreId), (labelHost, hostIdText cfg.pcHost)] <> extraLabels)
+            Map.fromList ((labelHost, hostIdText cfg.pcHost) : extraLabels)
 
 -- | The arguments of @podman exec@ for one request.
 podmanExecArgs :: Text -> ExecRequest -> [String]
@@ -235,7 +233,8 @@ podmanBackend cfg =
             pure $ case r of
                 Left _ -> []
                 Right out -> parseList out
-        , sbSnapshot = \ref kind snapName -> case kind of
+        , sbInstanceLabels = \ref -> labelsOf "container" ".Config.Labels" ref.irName
+        , sbSnapshot = \ref kind snapName extraLabels -> case kind of
             SnapshotMemory -> pure (Left (SandboxFailed "snapshot" "memory snapshots are not supported"))
             SnapshotFilesystem -> do
                 let image = Text.unpack (snapshotPrefix <> snapName)
@@ -244,25 +243,30 @@ podmanBackend cfg =
                     baseLabel = maybe [] (\n -> ["--change", "LABEL " <> Text.unpack labelBaseBytes <> "=" <> show n]) (origin >>= (.orBaseBytes))
                 -- §6.4: a long chain is flattened into one layer
                 let squash = ["--squash" | maybe False (\n -> n + 1 >= cfg.pcSquashAtLayers) depth]
-                r <- podman "snapshot" (["commit", "--pause", "-q"] <> squash <> ["--change", "LABEL " <> Text.unpack labelHost <> "=" <> Text.unpack (hostIdText cfg.pcHost), "--change", "LABEL " <> Text.unpack labelStore <> "=" <> Text.unpack cfg.pcStoreId] <> baseLabel <> [Text.unpack ref.irName, image])
+                r <- podman "snapshot" (["commit", "--pause", "-q"] <> squash <> concat [["--change", "LABEL " <> Text.unpack k <> "=" <> Text.unpack v] | (k, v) <- (labelHost, hostIdText cfg.pcHost) : extraLabels] <> baseLabel <> [Text.unpack ref.irName, image])
                 case r of
                     Left e -> pure (Left e)
                     Right _ -> do
                         size <- podman "snapshot" ["image", "inspect", "--format", "{{.Size}}", image]
                         pure (Right (SnapshotRef "podman" cfg.pcHost (Text.pack image), either (const Nothing) (readMaybe . Text.unpack . Text.strip . Text.pack) size))
         , sbDropSnapshot = \ref -> do
-            r <- podman "drop-snapshot" ["rmi", "-f", Text.unpack ref.snName]
+            -- never -f: it removes every container that uses the image, those
+            -- of another session or another server included
+            r <- podman "drop-snapshot" ["rmi", Text.unpack ref.snName]
             pure $ case r of
                 Left (SandboxFailed _ msg) | "image not known" `Text.isInfixOf` msg -> Right ()
                 other -> () <$ other
         , sbListSnapshots = do
-            -- Both labels: a snapshot of another store on this host, or one
-            -- committed before snapshots carried the store's label, is never
-            -- listed, so reconciliation never drops it.
-            r <- podman "list-snapshots" ["images", "--filter", "label=" <> Text.unpack labelHost <> "=" <> Text.unpack (hostIdText cfg.pcHost), "--filter", "label=" <> Text.unpack labelStore <> "=" <> Text.unpack cfg.pcStoreId, "--format", "{{.Repository}}:{{.Tag}}"]
+            r <- podman "list-snapshots" ["images", "--filter", "label=" <> Text.unpack labelHost <> "=" <> Text.unpack (hostIdText cfg.pcHost), "--format", "{{.Repository}}:{{.Tag}}\t" <> labelsFormat ".Labels"]
             pure $ case r of
                 Left _ -> []
-                Right out -> [SnapshotRef "podman" cfg.pcHost (Text.strip l) | l <- Text.lines (Text.pack out), snapshotPrefix `Text.isPrefixOf` Text.strip l]
+                Right out ->
+                    [ (SnapshotRef "podman" cfg.pcHost name, parseLabels (Text.drop 1 rest))
+                    | l <- Text.lines (Text.pack out)
+                    , let (name, rest) = Text.breakOn "\t" l
+                    , snapshotPrefix `Text.isPrefixOf` name
+                    ]
+        , sbSnapshotLabels = \ref -> labelsOf "image" ".Labels" ref.snName
         , sbSnapshotExists = \ref -> do
             -- exit 1 says there is no such image; any other failure says
             -- nothing of the image, which is then not taken for gone
@@ -283,6 +287,30 @@ podmanBackend cfg =
             Left (e :: IOException) -> Left (SandboxFailed step (Text.pack (show e)))
             Right (ExitSuccess, out, _) -> Right out
             Right (ExitFailure _, out, err) -> Left (SandboxFailed step (Text.strip (Text.pack (if null err then out else err))))
+
+    labelsFormat :: String -> String
+    labelsFormat field = concat ["{{index " <> field <> " \"" <> Text.unpack l <> "\"}}\t" | l <- [labelSession, labelStore, labelHost]]
+
+    -- podman prints nothing for a label that is not there
+    parseLabels :: Text -> InstanceLabels
+    parseLabels line = case map Text.strip (Text.splitOn "\t" line) <> repeat "" of
+        (session : store : host : _) -> InstanceLabels (given session) (given store) (given host)
+        _ -> InstanceLabels Nothing Nothing Nothing
+      where
+        given t = if Text.null t then Nothing else Just t
+
+    -- Of a "container" or an "image". That it is gone is podman's word (exit
+    -- 1), never the guess of a failed inspect.
+    labelsOf :: String -> String -> Text -> IO LabelsFound
+    labelsOf what field name =
+        podman "labels" ["inspect", "--type", what, "--format", labelsFormat field, Text.unpack name] >>= \case
+            Right out -> pure (LabelsFound (parseLabels (Text.pack out)))
+            Left e -> do
+                r <- try (readProcessWithExitCode cfg.pcExecutable [what, "exists", Text.unpack name] "")
+                pure $ case r of
+                    Right (ExitFailure 1, _, _) -> LabelsGone
+                    Right _ -> LabelsUnknown (sandboxErrorText e)
+                    Left (io :: IOException) -> LabelsUnknown (Text.pack (show io))
 
     -- The image an instance was created from.
     originOf :: InstanceRef -> IO (Maybe Origin)

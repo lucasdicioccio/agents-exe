@@ -125,6 +125,7 @@ import qualified RunnerCoordinationTests
 import qualified RunnerTests
 import qualified HelperCallModesTests
 import qualified SessionSandboxLimitsTests
+import qualified SessionSandboxOwnershipTests
 import qualified SessionSandboxTests
 import qualified SessionSandboxRunnerTests
 import qualified TailCallTests
@@ -248,6 +249,7 @@ tests =
         , HelperCallModesTests.tests
         , SessionSandboxTests.tests
         , SessionSandboxLimitsTests.tests
+        , SessionSandboxOwnershipTests.tests
         , SessionSandboxRunnerTests.tests
         , TailCallTests.tests
         , ShowFileTests.tests
