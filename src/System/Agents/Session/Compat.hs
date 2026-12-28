@@ -21,6 +21,7 @@ module System.Agents.Session.Compat (
     parseToolCallFromLlmToolCall,
     parseToolCall,
     parseLlmToolCall_Compat,
+    unreadableToolCall,
 
     -- * Result Conversion
     callResultToUserToolResponse,
@@ -55,7 +56,12 @@ import System.Agents.ToolSchema (ToolName (..))
 import qualified System.Agents.MCP.Base as Mcp
 import System.Agents.Tools.Base (CallResult (..))
 import System.Agents.Tools.Bash (runScriptErrorText)
+import System.Agents.Tools.Arguments (invalidArguments, unreadableArguments)
 import System.Agents.Tools.Context (ToolCall (..))
+import System.Agents.Tools.DeveloperToolbox.Types (developerErrorText)
+import System.Agents.Tools.IO (runErrorText)
+import qualified System.Agents.Tools.SqliteToolbox as Sqlite
+import qualified System.Agents.Tools.SystemToolbox.Types as System
 
 data CompatToolCall
     = ToolCall_Native ToolCall
@@ -109,6 +115,21 @@ parseToolCall_openAI val =
                         _ -> Nothing
                 _ -> Nothing
 
+{- | What to answer a call that is not read by 'parseToolCallFromLlmToolCall',
+mostly because the text the model sent as arguments is not JSON.
+-}
+unreadableToolCall :: LlmToolCall -> UserToolResponse
+unreadableToolCall (LlmToolCall val) =
+    JsonResponse $ Aeson.object ["error" .= problem]
+  where
+    problem = case val of
+        Aeson.Object call
+            | Just (Aeson.Object function) <- KeyMap.lookup "function" call
+            , Just (Aeson.String raw) <- KeyMap.lookup "arguments" function
+            , Just sentence <- unreadableArguments raw ->
+                invalidArguments sentence
+        _ -> "the tool call has no name, or no arguments: give the name of a tool and a JSON object of arguments"
+
 {- | Convert a CallResult to a UserToolResponse.
 
 This function handles the conversion from internal tool results to the
@@ -161,10 +182,10 @@ callResultToUserToolResponse _ result =
             JsonResponse $ Aeson.object ["error" .= ("PostgREST tool error: " <> err)]
         SqliteToolResult _ toolResult -> JsonResponse $ Aeson.toJSON toolResult
         SqliteToolError _ err ->
-            JsonResponse $ Aeson.object ["error" .= ("SQLite tool error: " <> show err)]
+            JsonResponse $ Aeson.object ["error" .= ("SQLite tool error: " <> Sqlite.queryErrorText err)]
         SystemToolResult _ toolResult -> JsonResponse $ Aeson.toJSON toolResult
         SystemToolError _ err ->
-            JsonResponse $ Aeson.object ["error" .= ("System tool error: " <> show err)]
+            JsonResponse $ Aeson.object ["error" .= ("System tool error: " <> System.queryErrorText err)]
         -- A presented file is a content part of its own, so that mail folded
         -- into the same result (see appendMailToLastToolResult) keeps it.
         PresentedFileResult _ p -> MixedResponse [PresentedPart p]
@@ -178,7 +199,7 @@ callResultToUserToolResponse _ result =
         DeveloperToolDirectoryListingResult _ listingResult -> JsonResponse $ Aeson.toJSON listingResult
         DeveloperToolSearchResult _ searchResult -> JsonResponse $ Aeson.toJSON searchResult
         DeveloperToolError _ err ->
-            JsonResponse $ Aeson.object ["error" .= ("Developer tool error: " <> show err)]
+            JsonResponse $ Aeson.object ["error" .= ("Developer tool error: " <> developerErrorText err)]
         LuaToolResult _ toolResult -> JsonResponse toolResult
         LuaToolError _ err ->
             JsonResponse $ Aeson.object ["error" .= ("Lua tool error: " <> err)]
@@ -188,7 +209,7 @@ callResultToUserToolResponse _ result =
         BashToolError _ err ->
             JsonResponse $ Aeson.object ["error" .= ("Bash tool error: " <> runScriptErrorText err)]
         IOToolError _ err ->
-            JsonResponse $ Aeson.object ["error" .= ("IO tool error: " <> Text.pack (show err))]
+            JsonResponse $ Aeson.object ["error" .= ("IO tool error: " <> runErrorText err)]
         McpToolError _ err ->
             JsonResponse $ Aeson.object ["error" .= ("MCP tool error: " <> Text.pack err)]
 

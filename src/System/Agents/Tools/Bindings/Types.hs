@@ -59,12 +59,14 @@ instance Aeson.ToJSON BindingValue where
     toJSON (Param n) = Aeson.object ["tag" Aeson..= ("Param" :: Text), "contents" Aeson..= n]
 
 instance Aeson.FromJSON BindingValue where
-    parseJSON = Aeson.withObject "BindingValue" $ \o -> do
-        tag <- o Aeson..: "tag"
-        case (tag :: Text) of
-            "Literal" -> Literal <$> o Aeson..: "contents"
-            "Param" -> Param <$> o Aeson..: "contents"
-            _ -> fail "expecting 'Literal' or 'Param' tag"
+    parseJSON v = case v of
+        Aeson.Object o -> do
+            tag <- o Aeson..: "tag"
+            case (tag :: Text) of
+                "Literal" -> Literal <$> o Aeson..: "contents"
+                "Param" -> Param <$> o Aeson..: "contents"
+                _ -> fail "'tag' must be 'Literal' or 'Param'"
+        _ -> fail "expected an object, {\"tag\": \"Literal\", \"contents\": <the value>} or {\"tag\": \"Param\", \"contents\": \"<parameter name>\"}"
 
 -- | What happens when a binding's value cannot be resolved at call time.
 data WhenUnbound
@@ -82,7 +84,7 @@ instance Aeson.FromJSON WhenUnbound where
     parseJSON (Aeson.String "fail") = pure Fail
     parseJSON (Aeson.String "omit") = pure Omit
     parseJSON (Aeson.String "expose") = pure Expose
-    parseJSON _ = fail "expecting one of 'fail', 'omit', 'expose'"
+    parseJSON _ = fail "expected one of 'fail', 'omit', 'expose'"
 
 -- | A binding of one tool argument to a fixed value.
 data Binding = Binding

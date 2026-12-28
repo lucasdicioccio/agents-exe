@@ -52,6 +52,7 @@ import Text.Regex.TDFA.Text ()
 
 import Prod.Tracer (Tracer (..))
 
+import System.Agents.OS.Security.FileScope (scopeErrorText)
 import System.Agents.FileSandbox (AccessResult (..))
 import System.Agents.Tools.ToolFs (FileStat (..), ToolFs (..), fsDirExists, fsFileExists, fsReadOrThrow, fsValidateRead)
 import System.Agents.Tools.DeveloperToolbox.Directory (checkSandboxPath)
@@ -160,12 +161,14 @@ parseSearchParams params =
         _ -> Nothing
     bool k = case look k of
         Just (Aeson.Bool b) -> Just b
-        Just (Aeson.String "true") -> Just True
-        Just (Aeson.String "false") -> Just False
+        Just (Aeson.String t) -> case Text.toLower (Text.strip t) of
+            "true" -> Just True
+            "false" -> Just False
+            _ -> Nothing
         _ -> Nothing
     int k = case look k of
         Just (Aeson.Number n) -> Scientific.toBoundedInteger n
-        Just (Aeson.String t) -> readMaybe (Text.unpack t)
+        Just (Aeson.String t) -> readMaybe (Text.unpack (Text.strip t))
         _ -> Nothing
     strs k = case look k of
         Just (Aeson.Array arr) -> Just [t | Aeson.String t <- toList arr]
@@ -240,7 +243,7 @@ executeSearchFiles tracer toolbox path pat opts0
                 (matchesInBytes matcher)
                 path
         pure $ case searched of
-            Left err -> Left $ DirectoryScopeError $ Text.pack $ show err
+            Left err -> Left $ DirectoryScopeError $ scopeErrorText err
             Right tree ->
                 let results = [(f, ms) | (f, Searched ms) <- treeOutcomes tree]
                     nFiles = length (treeOutcomes tree)

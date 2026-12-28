@@ -3042,6 +3042,32 @@ newRuntime ... = do
 
 ## Error Handling
 
+### Wrong Arguments
+
+A built-in tool answers a call with wrong arguments with one sentence: which
+argument, what the tool expects there, and what kind of value came. The model
+and a Lua script (`tools.call`) read the same sentence:
+
+```
+invalid arguments: missing argument 'what' (a string)
+invalid arguments: argument 'limit': expected a whole number, but got a string: send the number without quotes
+invalid arguments: argument 'with.topic': expected an object, {"tag": "Literal", "contents": <the value>} or {"tag": "Param", "contents": "<parameter name>"}
+invalid arguments: there is no argument 'max_result', did you mean 'max_results'?
+invalid arguments: the arguments are not valid JSON: they stop before the end, after 812 characters. Send them again, whole; shorter if they were long
+```
+
+- The value itself is never repeated: it can be long, or a secret.
+- An argument the tool does not have is refused when it is a misspelling of one
+  that is missing from the call. Any other is ignored, except by PostgREST
+  tools, where an ignored filter would widen the request.
+- `null` counts as leaving an optional argument out.
+- Scripts (bash tools, skills) and MCP servers check their own arguments. See
+  binary-tool.md (Argument Values).
+
+A tool added to the library declares its arguments with
+`System.Agents.Tools.Arguments` (`required`, `optional`, `checkArguments`), or
+gets the check from its `ParamProperty` list with `registerIOScriptInLLM`.
+
 ### Bash Tool Errors
 
 ```haskell

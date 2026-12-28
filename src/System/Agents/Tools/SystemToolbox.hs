@@ -53,6 +53,8 @@ module System.Agents.Tools.SystemToolbox (
     Toolbox (..),
     ToolDescription (..),
     QueryError (..),
+    queryErrorText,
+    checkSystemArguments,
     QueryResult (..),
     AttachFileResult (..),
 
@@ -146,6 +148,7 @@ module System.Agents.Tools.SystemToolbox (
 
 -- Re-export all functionality from submodules
 -- Re-export all functionality from submodules
+import System.Agents.Tools.SystemToolbox.Arguments (checkSystemArguments)
 import System.Agents.Tools.SystemToolbox.Attachment
 import System.Agents.Tools.SystemToolbox.Core
 import System.Agents.Tools.SystemToolbox.Directory

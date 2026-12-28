@@ -85,6 +85,21 @@
 - See documentation/tools.md (Tool Naming, under LuaToolbox)
 - Library: `LuaToolbox.Catalog`; `Tools.Base.LuaTool` also holds the enabled modules; `toolNotFoundMessage` takes the agent's Lua tools first
 
+#### Wrong arguments to a built-in tool are answered with a sentence that names the argument
+- **Fixed:** a model that left out an argument of `prompt_agent_<slug>` read `IO tool error: SerializeArgumentErrors "Error in $: key \"what\" not found"`. It now reads `IO tool error: invalid arguments: missing argument 'what' (a string)`. Same style in the helper, SQLite, Lua, system, developer, `show_file`, `processes`, toolgroup, OpenAPI and PostgREST tools, to the model and to a script (`tools.call`): which argument (`with.topic`, `restore_from.turn_id`, `contentBlocks[1]`), what was expected and what kind of value came. A number, boolean, list or object sent as a string gets the right form: `argument 'limit': expected a whole number, but got a string: send the number without quotes`. The values of the call are never repeated
+- **Fixed:** arguments that are not JSON were answered `Failed to parse tool call`. The answer says so, and whether they stop before the end
+- **Fixed:** the other errors of the SQLite, system, developer and IO tools are sentences too, instead of Haskell values such as `CapabilityNotEnabledError "date"` or `FileAccessDeniedError "x" "PathNotAllowed \"x\""`
+- **What to check:** some calls that ran before, with an argument dropped without a word, are refused now:
+  - an argument of the wrong type in the system, developer and `show_file` tools (`"include_thinking": "true"`). Those that were read as strings still are: `recursive`, `include_hidden`, `include_ignored`, `details`, `regex`, `ignore_case`, `max_entries`, `max_results`, `name_patterns`; but `"max_entries": "lots"` no longer means the default
+  - a misspelled argument (`max_result` for `max_results`, `sessionId` for `session_id`), when the right one is not in the call. Any other unknown argument is still ignored, except by PostgREST tools
+  - a negative `take_n`, `drop_n`, `offset`, `limit` (`read-session`) or `timeout_seconds`
+  - OpenAPI tools: a missing argument of the path, which left `{petId}` in the address; a missing body (`b`) or query parameter where the API requires one; and a list or an object as a parameter, which was sent empty. A number in the path now works
+  - PostgREST tools: any unknown argument, and a filter that is `null`, a list or an object. A dropped filter widens the request, for `DELETE` to the whole table. A number as `limit` or `offset`, dropped before, now works
+- **Fixed (security):** the system tool ran a capability that the agent file does not list, `execute-command` included, when a model named it anyway. It answers `the capability 'execute-command' is not enabled in this toolbox`. **What to check:** agents whose prompt names a capability that is missing from `Capabilities`
+- Tools of your own (bash scripts, MCP servers) check their arguments themselves, as before. Null counts as leaving an optional argument out
+- See documentation/tools.md (Error Handling)
+- Library: `System.Agents.Tools.Arguments`; `IO.SerializeArgumentErrors` is `InvalidArguments` and `IO.runValue` takes the declared arguments; `runErrorText`, `queryErrorText`, `developerErrorText`, `pathErrorText`, `scopeErrorText`
+
 #### Script tools: numbers and booleans are accepted as arguments
 - **Fixed:** a script tool that declares an argument as `number`, `integer` or `boolean` refused every call that followed its schema (`parsing Text failed, expected String, but encountered Number`). A JSON number or boolean is now passed to the script as plain text (`1.5`, `3`, `true`; `3.0` is `3`), in every `mode` and whatever `type` and `backing_type` say. Strings are passed as they are. The same goes for the scripts of skills, and for `tools.call` from a Lua script
 - Arrays and objects are still refused. The message names the argument and what it takes, instead of showing a Haskell value: `invalid arguments: argument 'weight_kg': expected a string, a number or a boolean (declared type: number), but got an array`

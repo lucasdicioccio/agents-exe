@@ -78,6 +78,7 @@ import qualified System.Agents.ToolRegistration as ToolRegistration
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
 import qualified System.Agents.MCP.Base as Mcp
 import System.Agents.Tools.Base (CallResult (..), callResultIsError, toolRun)
+import System.Agents.Tools.Arguments (invalidArguments, quoted)
 import System.Agents.Tools.Bash (runScriptErrorText)
 import System.Agents.Tools.Context (
     ToolCall (..),
@@ -86,6 +87,10 @@ import System.Agents.Tools.Context (
     ToolResult (..),
  )
 import qualified System.Agents.Tools.Context as Ctx
+import System.Agents.Tools.DeveloperToolbox.Types (developerErrorText)
+import System.Agents.Tools.IO (runErrorText)
+import qualified System.Agents.Tools.SqliteToolbox as Sqlite
+import qualified System.Agents.Tools.SystemToolbox.Types as System
 
 data Trace = PortalCall !ToolCall !ToolRegistration.Trace
     deriving (Show)
@@ -109,6 +114,14 @@ data PortalError
     | -- | Execution failed with exception
       PortalExecutionError Text
     deriving (Show, Eq)
+
+-- | The error as the caller of the tool (a Lua script) reads it.
+portalErrorText :: PortalError -> Text
+portalErrorText err = case err of
+    PortalToolNotFound name -> "there is no tool " <> quoted name
+    PortalToolNotAllowed name allowed -> "the tool " <> quoted name <> " cannot be called from here; allowed: " <> Text.intercalate ", " allowed
+    PortalInvalidArguments problem -> invalidArguments problem
+    PortalExecutionError problem -> "the tool failed: " <> problem
 
 -------------------------------------------------------------------------------
 -- Portal Creation
@@ -164,7 +177,7 @@ makeToolPortal tracer registrations = portal
                 -- Return error as JSON in the result data
                 let errData =
                         Aeson.object
-                            [ "error" .= show err
+                            [ "error" .= portalErrorText err
                             , "toolName" .= callToolName toolCall
                             ]
                 pure $ ToolResult errData duration traceId
@@ -362,7 +375,7 @@ callResultToJson (BashToolError _ err) =
 callResultToJson (IOToolError _ err) =
     Aeson.object
         [ "type" .= ("error" :: Text)
-        , "error" .= show err
+        , "error" .= runErrorText err
         , "toolType" .= ("io" :: Text)
         ]
 callResultToJson r@(McpToolResult _ result) =
@@ -411,7 +424,7 @@ callResultToJson (SqliteToolResult _ result) =
 callResultToJson (SqliteToolError _ err) =
     Aeson.object
         [ "type" .= ("error" :: Text)
-        , "error" .= show err
+        , "error" .= Sqlite.queryErrorText err
         , "toolType" .= ("sqlite" :: Text)
         ]
 callResultToJson (SystemToolResult _ result) =
@@ -423,7 +436,7 @@ callResultToJson (SystemToolResult _ result) =
 callResultToJson (SystemToolError _ err) =
     Aeson.object
         [ "type" .= ("error" :: Text)
-        , "error" .= show err
+        , "error" .= System.queryErrorText err
         , "toolType" .= ("system" :: Text)
         ]
 -- Through the portal (a Lua script calling the tool) the file reaches the
@@ -491,7 +504,7 @@ callResultToJson (DeveloperToolSearchResult _ result) =
 callResultToJson (DeveloperToolError _ err) =
     Aeson.object
         [ "type" .= ("error" :: Text)
-        , "error" .= show err
+        , "error" .= developerErrorText err
         , "toolType" .= ("devtool-err" :: Text)
         ]
 callResultToJson (LuaToolResult _ result) =

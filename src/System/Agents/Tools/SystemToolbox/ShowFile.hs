@@ -31,6 +31,7 @@ import qualified Data.Text.Encoding as Text
 import System.Directory (doesFileExist, getFileSize)
 import System.FilePath (takeFileName)
 
+import System.Agents.FileSandbox.Predicate (pathErrorText)
 import System.Agents.Base (SystemToolCapability (..), SystemToolboxDescription (..))
 import System.Agents.FileSandbox (AccessResult (..), validateFileRead)
 import System.Agents.Media.Types (MediaAttachment (..), PresentedFile (..))
@@ -77,7 +78,7 @@ executeShowFileWith hostCap toolbox mHook path caption
         Nothing -> pure (Left (FileAccessDeniedError path "no file sandbox is configured for show-file"))
         Just sandbox ->
             validateFileRead sandbox path >>= \case
-                AccessDenied err -> pure (Left (FileAccessDeniedError path (Text.pack (show err))))
+                AccessDenied err -> pure (Left (FileAccessDeniedError path (pathErrorText err)))
                 AccessGranted -> do
                     exists <- doesFileExist path
                     if not exists

@@ -108,6 +108,7 @@ import System.FilePath ((</>))
 import qualified System.FilePath as FilePath
 
 -- Import ToolLoader qualified to avoid name collisions with LoadingError
+import System.Agents.Tools.Arguments (quoted)
 import qualified System.Agents.AgentTree.ToolLoader as ToolLoader
 import qualified System.Agents.Tools.McpToolbox as McpToolbox
 import System.Agents.AgentTree.Trace
@@ -1071,7 +1072,7 @@ describeAgentTool configNodes osNodes directHelpers =
             Nothing ->
                 pure $
                     Text.encodeUtf8 $
-                        "unknown helper '" <> targetSlug <> "'; this agent's helpers are: "
+                        "unknown helper " <> quoted targetSlug <> "; this agent's helpers are: "
                             <> Text.intercalate ", " (Map.keys directHelpers)
             Just (narrowable, mWith)
                 | not narrowable ->
@@ -1217,7 +1218,7 @@ deriveAgentTool directHelpers =
             Nothing ->
                 pure $
                     Text.encodeUtf8 $
-                        "unknown helper '" <> Bindings.daFrom args <> "'; this agent's helpers are: "
+                        "unknown helper " <> quoted (Bindings.daFrom args) <> "; this agent's helpers are: "
                             <> Text.intercalate ", " (Map.keys directHelpers)
             Just (narrowable, _mWith)
                 | not narrowable ->

@@ -37,6 +37,7 @@ evaluated from the appropriate base directory.
 module System.Agents.FileSandbox.Predicate (
     -- * Path validation errors
     PathError (..),
+    pathErrorText,
 
     -- * Predicate DSL
     PathPredicate (..),
@@ -55,6 +56,9 @@ module System.Agents.FileSandbox.Predicate (
 
 import Control.Exception (IOException, try)
 import Data.Aeson (FromJSON, ToJSON)
+import Data.List (intercalate)
+import Data.Text (Text)
+import qualified Data.Text as Text
 import GHC.Generics (Generic)
 import System.Directory (canonicalizePath, doesDirectoryExist, getCurrentDirectory, getFileSize)
 import System.FilePath (isAbsolute, isRelative, normalise, takeDirectory, takeExtension, takeFileName, (</>))
@@ -76,6 +80,17 @@ data PathError
     | -- | Glob pattern error
       GlobPatternError FilePath String
     deriving (Show, Eq, Ord, Generic)
+
+-- | Why a path was refused, for the caller of a tool.
+pathErrorText :: PathError -> Text
+pathErrorText err = case err of
+    PathNotAllowed _ -> "it is outside the paths this tool may use"
+    PathNotAbsolute _ -> "it is not an absolute path"
+    PathOutsideSandbox _ -> "it is outside the paths this tool may use"
+    PathIOError _ why -> Text.pack why
+    FileTooLarge _ size limit -> "the file has " <> Text.pack (show size) <> " bytes, the limit is " <> Text.pack (show limit)
+    InvalidExtension _ ext allowed -> "the extension '" <> Text.pack ext <> "' is not one of " <> Text.pack (intercalate ", " allowed)
+    GlobPatternError _ why -> Text.pack why
 
 instance FromJSON PathError
 instance ToJSON PathError

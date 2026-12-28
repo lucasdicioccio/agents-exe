@@ -25,8 +25,9 @@ import Prod.Tracer (Tracer (..))
 
 import System.Agents.Session.Base (
     LlmToolCall (..),
-    UserToolResponse (..),
+    UserToolResponse,
  )
+import System.Agents.Session.Compat (unreadableToolCall)
 import System.Agents.ToolRegistration (ToolRegistration (..), Trace)
 import System.Agents.ToolSchema (ParamProperty (..), ToolDescription (..), ToolName (..))
 import System.Agents.Tools.Base (CallResult (..), Tool (..), ToolDef (..), callResultIsError, mapCallResult, toolNotFoundMessage)
@@ -69,7 +70,7 @@ executeLlmToolCall ::
     IO UserToolResponse
 executeLlmToolCall tracer getTools (adaptTc, adaptCr) toolCtx llmToolCall =
     case adaptTc llmToolCall of
-        Nothing -> pure $ TextResponse "Failed to parse tool call"
+        Nothing -> pure $ unreadableToolCall llmToolCall
         Just tc -> do
             regs <- getTools
             result <- llmCallTool tracer regs toolCtx tc

@@ -60,7 +60,9 @@ import Control.Exception (IOException, SomeException, handle, onException, try)
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Aeson.Types as Aeson
+import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as ByteStringChar8
@@ -128,6 +130,7 @@ import System.Agents.Tools.ScriptRuntime (
     startTimeoutMicros,
     stopGraceMicros,
  )
+import System.Agents.Tools.Arguments (ArgType (..), checkArguments, checkArgumentsAmong, optional, quoted, required)
 import System.Agents.Tools.ScriptTypes (scriptProcessOf, scriptRuntimeOf)
 
 -------------------------------------------------------------------------------
@@ -655,8 +658,8 @@ sendToService :: ProcessRegistry -> Text -> ScriptDescription -> ToolExecutionCo
 sendToService registry toolName script ctx val = do
     let path = script.scriptPath
         failWith = pure . Left . ScriptServiceError path
-    case Aeson.parseEither parseSend val of
-        Left err -> pure (Left (SerializeArgumentErrors path val err))
+    case parseSend val of
+        Left err -> pure (Left (SerializeArgumentErrors path val (Text.unpack err)))
         Right (pid, event) -> do
             mh <- lookupHandle registry pid
             case mh of
@@ -683,7 +686,9 @@ sendToService registry toolName script ctx val = do
                                                     then Aeson.object ["process" .= pid, "status" .= ("accepted" :: Text)]
                                                     else Aeson.object ["process" .= pid, "events" .= fmap outputEventToJSON replies]
   where
-    parseSend = Aeson.withObject "send" $ \o -> (,) <$> o Aeson..: "process" <*> o Aeson..: "event"
+    parseSend v = do
+        args <- checkArguments [required "process" TextArg, required "event" AnyValue] v
+        first Text.pack (Aeson.parseEither (\o -> (,) <$> o Aeson..: "process" <*> o Aeson..: "event") args)
 
 -- | Encodes an event for the process's standard input, after checking it against the declared schema.
 encodeInput :: ProcessInput -> Aeson.Value -> Either String ByteString
@@ -811,14 +816,23 @@ data ProcessesCommand
     deriving (Show, Eq)
 
 parseProcessesCommand :: Aeson.Value -> Either String ProcessesCommand
-parseProcessesCommand = Aeson.parseEither $ Aeson.withObject "processes" $ \o -> do
-    cmd <- o Aeson..: "command"
-    case cmd :: Text of
-        "list" -> pure ProcessesList
-        "status" -> ProcessesStatus <$> o Aeson..: "process"
-        "tail" -> ProcessesTail <$> o Aeson..: "process" <*> (fromMaybe 20 <$> o Aeson..:? "n")
-        "stop" -> ProcessesStop <$> o Aeson..: "process" <*> (fromMaybe False <$> o Aeson..:? "force")
-        _ -> fail ("unknown command " <> show cmd <> ", allowed: list, status, tail, stop")
+parseProcessesCommand val = first Text.unpack $ do
+    given <- checkArgumentsAmong ["process", "n", "force"] [command] val
+    let forProcess more = Aeson.Object <$> checkArgumentsAmong ["n", "force"] (command : required "process" TextArg : more) val
+        reading args parser = first Text.pack (Aeson.parseEither (Aeson.withObject "processes" parser) args)
+    case KeyMap.lookup "command" given of
+        Just (Aeson.String "status") -> do
+            args <- forProcess []
+            reading args $ \o -> ProcessesStatus <$> o Aeson..: "process"
+        Just (Aeson.String "tail") -> do
+            args <- forProcess [optional "n" (WholeNumber Nothing)]
+            reading args $ \o -> ProcessesTail <$> o Aeson..: "process" <*> (fromMaybe 20 <$> o Aeson..:? "n")
+        Just (Aeson.String "stop") -> do
+            args <- forProcess [optional "force" BoolArg]
+            reading args $ \o -> ProcessesStop <$> o Aeson..: "process" <*> (fromMaybe False <$> o Aeson..:? "force")
+        _ -> Right ProcessesList
+  where
+    command = required "command" (OneOf ["list", "status", "tail", "stop"])
 
 {- | Runs a @processes@ sub-command for the context's session: only that
 session's processes are listed or reachable.
@@ -883,7 +897,7 @@ runProcessesCommand registry ctx cmd = case cmd of
 
 unknownProcess :: Text -> String
 unknownProcess pid =
-    "unknown process " <> show pid <> " (not one of this session's processes; processes do not survive an agents-exe restart, see processes list)"
+    "unknown process " <> Text.unpack (quoted pid) <> " (not one of this session's processes; processes do not survive an agents-exe restart, see processes list)"
 
 -------------------------------------------------------------------------------
 -- Helpers

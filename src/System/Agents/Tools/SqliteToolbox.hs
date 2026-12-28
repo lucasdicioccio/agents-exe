@@ -28,6 +28,7 @@ import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory, (</>))
 import Text.Read (readMaybe)
 
+import System.Agents.Tools.Arguments (Arg, ArgType (..), optional, required)
 import System.Agents.Base (
     SqliteRetention (..),
     SqliteSharing (..),
@@ -152,6 +153,19 @@ instance ToJSON QueryResult where
 
 data QueryError = SqlError Text | ConnectionError Text | RestoreError Text
     deriving (Show, Eq)
+
+-- | The error as the caller of the tool (a model, a Lua script) reads it.
+queryErrorText :: QueryError -> Text
+queryErrorText err = case err of
+    SqlError msg -> msg
+    ConnectionError msg -> "could not open the database: " <> msg
+    RestoreError msg -> "could not go back to that version: " <> msg
+
+-- | The arguments of the query, promote and versions tools.
+queryArguments, promoteArguments, versionsArguments :: [Arg]
+queryArguments = [required "sql" TextArg, optional "restore_from" (ObjectOf AnyValue)]
+promoteArguments = [optional "restore_from" (ObjectOf AnyValue)]
+versionsArguments = [optional "all_sessions" BoolArg, optional "limit" (WholeNumber Nothing)]
 
 -- | Key identifying the current head within a sharing scope.
 data HeadKey

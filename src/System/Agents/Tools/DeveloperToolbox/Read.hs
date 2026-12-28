@@ -35,6 +35,7 @@ import qualified Data.Text.Encoding as Text
 
 import Prod.Tracer (Tracer (..))
 
+import System.Agents.FileSandbox.Predicate (pathErrorText)
 import System.Agents.Base (DeveloperToolboxDescription (..))
 import System.Agents.FileSandbox (AccessResult (..))
 import System.Agents.Tools.ToolFs (fsFileExists, fsReadOrThrow, fsValidateRead)
@@ -121,7 +122,7 @@ executeReadFileRangeWith tracer toolbox filePath rangesTxt mSessionIdTxt metadat
                     accessResult <- fsValidateRead (toolboxFs toolbox) sandbox filePath
                     case accessResult of
                         AccessDenied err -> do
-                            let errMsg = FileAccessDeniedError filePath (Text.pack $ show err)
+                            let errMsg = FileAccessDeniedError filePath (pathErrorText err)
                             runTracer tracer (DeveloperToolErrorTrace "read-file-range" $ Text.pack $ show errMsg)
                             pure $ Left errMsg
                         AccessGranted -> proceedWithRead tracer toolbox filePath rangesTxt mSessionIdTxt metadataOnly

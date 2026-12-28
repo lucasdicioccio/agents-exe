@@ -117,6 +117,7 @@ import qualified GivenAddressesTests
 import qualified SessionMetadataTests
 import qualified ContinuationConsistencyTests
 import qualified MediaContentPartTests
+import qualified BuiltinToolArgumentTests
 import qualified ToolOutputUtf8Tests
 import qualified ToolResultCapTests
 import qualified OpenAIStreamTests
@@ -240,6 +241,7 @@ tests =
         , SessionMetadataTests.tests
         , ContinuationConsistencyTests.tests
         , MediaContentPartTests.tests
+        , BuiltinToolArgumentTests.tests
         , ToolOutputUtf8Tests.tests
         , ToolResultCapTests.tests
         , OpenAIStreamTests.tests

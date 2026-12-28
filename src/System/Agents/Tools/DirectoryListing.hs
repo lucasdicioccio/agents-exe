@@ -81,6 +81,7 @@ module System.Agents.Tools.DirectoryListing (
     -- * Tool Arguments
     ListingArgs (..),
     parseListingArgs,
+    listingArguments,
     defaultListingArgs,
     defaultListingMaxEntries,
     maxListingMaxEntries,
@@ -148,6 +149,7 @@ import System.Posix.Files (
     isSymbolicLink,
  )
 
+import System.Agents.Tools.Arguments (Arg, ArgType (..), optional)
 import System.Agents.OS.Security.FileScope (
     FileScope,
     ScopeError (..),
@@ -685,7 +687,7 @@ parseListingArgs params =
     look k = KeyMap.lookup (AesonKey.fromText k) params
     flag k = case look k of
         Just (Aeson.Bool b) -> b
-        Just (Aeson.String t) -> Text.toLower t == "true"
+        Just (Aeson.String t) -> Text.toLower (Text.strip t) == "true"
         _ -> False
     patterns = case look "name_patterns" of
         Just (Aeson.Array arr) -> [t | Aeson.String t <- toList arr, not (Text.null t)]
@@ -699,6 +701,17 @@ parseListingArgs params =
          in case requested of
                 Just n | n >= 1 -> min maxListingMaxEntries n
                 _ -> defaultListingMaxEntries
+
+-- | The options of a directory listing, as 'parseListingArgs' reads them.
+listingArguments :: [Arg]
+listingArguments =
+    [ optional "recursive" (OrAsString BoolArg)
+    , optional "include_hidden" (OrAsString BoolArg)
+    , optional "include_ignored" (OrAsString BoolArg)
+    , optional "details" (OrAsString BoolArg)
+    , optional "name_patterns" (OrAsString (ListOf TextArg))
+    , optional "max_entries" (OrAsString (WholeNumber Nothing))
+    ]
 
 -------------------------------------------------------------------------------
 -- Ignored paths
