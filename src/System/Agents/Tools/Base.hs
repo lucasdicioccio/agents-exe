@@ -17,6 +17,7 @@ import qualified System.Agents.Tools.Bash as BashTools
 import System.Agents.Tools.Context (ToolExecutionContext)
 import qualified System.Agents.Tools.DeveloperToolbox as DeveloperTools
 import qualified System.Agents.Tools.IO as IOTools
+import System.Agents.Tools.LuaToolbox.Catalog (LuaFunction (..), LuaModule (..), LuaToolModules (..), ModuleCall (..), moduleCall)
 import qualified System.Agents.Tools.McpToolbox as McpTools
 import System.Agents.Tools.OpenAPI.Types (ToolResult)
 import qualified System.Agents.Tools.PostgREST.Types as PostgRESTypes
@@ -55,8 +56,8 @@ data ToolDef
       SystemTool !SystemTools.ToolDescription
     | -- | Developer tool description
       DeveloperTool !DeveloperTools.ToolDescription
-    | -- | Lua tool: toolbox name (Lua scripts are anonymous)
-      LuaTool !Text
+    | -- | Lua tool: toolbox name (Lua scripts are anonymous) and enabled modules
+      LuaTool !Text ![LuaModule]
     | -- | Meta tool: operation type (activate, deactivate, discover, skill-describe, skill-script)
       MetaTool !Text
     | -- | Skill script tool: contains ScriptInfo from describe output
@@ -318,16 +319,36 @@ sumToolResponseBytes = sum . map callResultByteSize
 names of the registered tools. It names the closest registered tool (see
 'closestToolName'), so the model can correct itself in one step, or lists
 the registered tools when none is close.
+
+Models also call a module of a Lua toolbox as if it were a tool (@fs@,
+@fs.read@, @fs_read@). For a module of one of the given Lua tools, which are
+among the registered ones, the message shows the script to call that tool with.
 -}
-toolNotFoundMessage :: Text -> [Text] -> Text
-toolNotFoundMessage called registered =
+toolNotFoundMessage :: [LuaToolModules] -> Text -> [Text] -> Text
+toolNotFoundMessage luaTools called registered =
     "Tool not found: " <> called <> ". " <> hint
   where
-    hint = case closestToolName called registered of
-        Just best -> "Did you mean " <> best <> "?"
-        Nothing
+    asModule = moduleCall luaTools called
+    hint = case (asModule, closestToolName called registered) of
+        (Just (KnownCall tool m f), _) -> isModule m <> ". " <> callWith tool <> ": " <> f.functionExample
+        (_, Just best) -> "Did you mean " <> best <> "?"
+        (Just (UnknownFunction tool m), Nothing) ->
+            registeredTools
+                <> " "
+                <> isModule m
+                <> ", its functions are: "
+                <> Text.intercalate ", " (map functionName m.moduleFunctions)
+                <> ". "
+                <> callWith tool
+                <> Text.concat [", for example: " <> f.functionExample | f <- take 1 m.moduleFunctions]
+        (Nothing, Nothing)
             | null registered -> "No tools are registered."
-            | otherwise -> "Registered tools: " <> Text.intercalate ", " registered <> "."
+            | otherwise -> registeredTools
+    registeredTools = "Registered tools: " <> Text.intercalate ", " registered <> "."
+    isModule :: LuaModule -> Text
+    isModule m = m.moduleName <> " is a module of the Lua toolbox"
+    callWith :: LuaToolModules -> Text
+    callWith tool = "Call " <> tool.luaToolName <> " with a script"
 
 {- | The registered tool a call to an unknown name most likely meant.
 

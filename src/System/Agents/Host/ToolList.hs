@@ -340,7 +340,7 @@ toolSource servers name = \case
     SqliteTool _ -> ("builtin", Just "sqlite")
     SystemTool _ -> ("builtin", Just "system")
     DeveloperTool _ -> ("builtin", Just "developer")
-    LuaTool box -> ("lua", Just box)
+    LuaTool box _ -> ("lua", Just box)
     MetaTool op -> ("meta", Just op)
     SkillScriptTool _ -> ("skill", Nothing)
     DeclaredTool box

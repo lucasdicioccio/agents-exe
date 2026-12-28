@@ -53,6 +53,13 @@
 - See documentation/binary-tool.md (Argument Modes, Session Context)
 - Library: `ScriptTypes.flattenArguments`, `flattenInput`, `flattenEnv`
 
+#### A Lua module called as a tool: the answer shows the script to write
+- **Fixed:** a model that calls a module of its Lua toolbox as if it were a tool (`fs`, `fs.read`, `fs_read`) got `Tool not found: fs. Registered tools: lua_lua_execute.`, which does not say where `fs` is. It now gets `Tool not found: fs. fs is a module of the Lua toolbox. Call lua_lua_execute with a script: return fs.read('path')`, with an example of the function it named. When the function does not exist (`fs_edit`), the message also lists the module's functions
+- Only for a module that is enabled, of a Lua tool the agent has at that moment. Every other `Tool not found` message is unchanged
+- The Lua tool's description calls `fs` disabled for every sandbox whose predicate is `AlwaysDeny`; it did so only without a sandbox or with the default one
+- See documentation/tools.md (Tool Naming, under LuaToolbox)
+- Library: `LuaToolbox.Catalog`; `Tools.Base.LuaTool` also holds the enabled modules; `toolNotFoundMessage` takes the agent's Lua tools first
+
 #### Script tools: numbers and booleans are accepted as arguments
 - **Fixed:** a script tool that declares an argument as `number`, `integer` or `boolean` refused every call that followed its schema (`parsing Text failed, expected String, but encountered Number`). A JSON number or boolean is now passed to the script as plain text (`1.5`, `3`, `true`; `3.0` is `3`), in every `mode` and whatever `type` and `backing_type` say. Strings are passed as they are. The same goes for the scripts of skills, and for `tools.call` from a Lua script
 - Arrays and objects are still refused. The message names the argument and what it takes, instead of showing a Haskell value: `invalid arguments: argument 'weight_kg': expected a string, a number or a boolean (declared type: number), but got an array`

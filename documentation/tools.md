@@ -2277,6 +2277,17 @@ The Lua toolbox exposes a single tool named `lua_{name}_execute`:
 
 Note: Modules (`json`, `text`, `time`, `fs`, `http`, `tools`) are available as pre-loaded global variables.
 
+The modules are not tools of their own. A model that calls one as a tool, alone
+or with a function (`fs`, `fs.read`, `fs_read`), is told what to do instead:
+
+```
+Tool not found: fs_read. fs is a module of the Lua toolbox. Call lua_lua_execute with a script: return fs.read('path')
+```
+
+This is said only for modules the toolbox has enabled: `fs` needs a
+`FileSandbox`, `http` an allowed host or the denylist mode, `tools` an allowed
+tool.
+
 The result is a JSON array of the values the script returns, in its order:
 `return {status='ok'}` gives `[{"status": "ok"}]`, and `return http.get(url)` on
 a refused host gives `[null, "Host not in allowed list: ..."]`.
