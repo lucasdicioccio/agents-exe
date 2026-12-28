@@ -2445,6 +2445,10 @@ skill-directory/
     └── api-docs.md
 ```
 
+In a session with a [sandbox](session-sandboxes.md#what-runs-inside-what-stays-on-the-host)
+the scripts run inside it, with this directory mounted read-only; without one
+they run on the host.
+
 ### SKILL.md Format
 
 ```markdown
@@ -2505,8 +2509,6 @@ For each skill, these tools exist while `skill:{name}` is on:
   is a v1 tool: subcommands and protocol 2 do not apply. A script whose
   `describe` fails is left out.
 * References are listed by name; no tool reads them.
-* Scripts run on the host, also when the session has a
-  [sandbox](session-sandboxes.md#what-runs-inside-what-stays-on-the-host).
 
 `System.Agents.Tools.Skills.Toolbox` makes these tools
 (`skillToToolRegistrations`). Which groups are on is read from the session's own

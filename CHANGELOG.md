@@ -33,6 +33,15 @@
 - `--help` says what `--agent-file` defaults to (it said `agent.json`) and what `init` does
 - Library: `ConfigLoader.projectAgentFiles`, `Initialize.missingAgentFileMessage`
 
+#### Skills' scripts run in the session's sandbox
+- **Security, breaking:** in a session with a `sessionSandbox`, the scripts of skills ran on the host, with the server's account, files and environment. They now run inside the container, as bash tools do: in `workdir`, with the container's files and programs, and with only the variables the call sets. `run`, `tui`, `serve` and `agents-server` are all concerned. Without a sandbox nothing changes
+- **What to check:** a script that used the host's files, programs, services or environment variables (an API key, say) no longer finds them. Put the programs in the image and the files in `sessionSandbox.mounts`. For one that has to run on the host, make it a bash tool of an entry with `"runs": "host"`; skills have no such setting
+- **What to check:** the directory of each skill that has scripts is mounted read-only in the container. With `--session-sandbox-no-host-mounts` or `--session-sandbox-allow-mount`, an agent whose skills are outside the allowed directories does not load, and the message names the directory. So does one that calls a helper with such skills with `"sandbox": "none"`
+- A session created before this version does not have its skills' directories in its sandbox. Calling a script there answers that it was not run and that a new session is needed
+- `describe` still runs on the host, when the agent loads, as for bash tools
+- See documentation/session-sandboxes.md (What runs inside, what stays on the host)
+- Library: `ToolDef.SkillScriptTool` holds the `ScriptDescription`; `Skills.Toolbox.skillDirectoryOfScript`
+
 #### An agent naming a missing API key does not load; `check` exits 1 when an agent does not load
 - **Breaking:** an `apiKeyId` that the API keys file does not hold is now an error. The agent (or the agent whose helper it is) does not load, and the message names the agent and the key id: `check` exits 1, `run`, `tui`, `serve` / `agents-server`, `mcp-server`, `session` and `tool-call` refuse to start on it. Such an agent used to call its model without authentication, silently
 - **What to write instead:** for an endpoint that needs no key, `"apiKeyId": ""`, also next to a keys file holding other keys. If the agents wrote a made-up name (`"none"`, `"ollama"`), replace it with `""` or add that id to the file. Without any keys file, nothing changes: every agent calls its model without authentication

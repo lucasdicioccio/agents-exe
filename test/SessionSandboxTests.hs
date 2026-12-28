@@ -74,6 +74,15 @@ import qualified Data.Aeson.KeyMap as KeyMap
 import System.Agents.Media.Types (MediaAttachment (..), PresentedFile (..))
 import qualified System.Agents.Tools.SystemToolbox as SystemTools
 import qualified ShowFileTests
+import AgentFactoryTests (testNode)
+import System.Agents.AgentTree (OSAgentNode (..))
+import System.Agents.Host (SandboxNeeds (..), checkSandboxNeeds, nodeSandboxNeeds)
+import System.Agents.SessionSandbox.Limits (HostMounts (..), parseAllowedMount)
+import System.Agents.Tools.Skills.Toolbox (loadSkillsFromSources, skillToToolRegistrations)
+import System.Agents.Tools.Skills.Types (SkillSource (..), allSkills)
+import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, createDirectoryLink)
+import System.FilePath ((</>))
+import System.Timeout (timeout)
 
 tests :: TestTree
 tests =
@@ -85,6 +94,7 @@ tests =
         , lifecycleTests
         , recoveryTests
         , toolFsTests
+        , skillTests
         , podmanTests
         ]
 
@@ -884,6 +894,144 @@ toolFsTests =
         , testCase "a session without a sandbox gets the host" $ do
             fs <- toolFsFor Nothing
             fsIsHost fs @?= True
+        ]
+
+-------------------------------------------------------------------------------
+-- Skills' scripts (§9)
+-------------------------------------------------------------------------------
+
+{- | A skill @greet@ in @DIR/skills/greet@, with one script. It leaves a file
+in @DIR/ran-here@ each time it runs where that directory can be written, so on
+the host, whatever it answers.
+-}
+withSkill :: String -> (FilePath -> OSAgentNode -> ToolRegistration -> IO a) -> IO a
+withSkill body k = withSystemTempDirectory "agents-skill" $ \dir0 -> do
+    dir <- canonicalizePath dir0
+    let skill = dir </> "skills" </> "greet"
+    createDirectoryIfMissing True (skill </> "scripts")
+    createDirectory (skill </> "references")
+    createDirectory (dir </> "ran-here")
+    writeFile (skill </> "SKILL.md") "---\nname: greet\ndescription: d\n---\n\n# Greet\n"
+    writeFile (skill </> "references" </> "note.txt") "a note"
+    writeTool (skill </> "scripts" </> "hello.sh") $
+        describeThen
+            "{\"slug\": \"hello\", \"description\": \"d\", \"args\": [{\"name\": \"who\", \"description\": \"d\", \"type\": \"string\", \"backing_type\": \"string\", \"arity\": \"optional\", \"mode\": \"positional\"}, {\"name\": \"TOKEN\", \"description\": \"d\", \"type\": \"string\", \"backing_type\": \"string\", \"arity\": \"optional\", \"mode\": \"env\"}, {\"name\": \"body\", \"description\": \"d\", \"type\": \"string\", \"backing_type\": \"string\", \"arity\": \"optional\", \"mode\": \"stdin\"}]}"
+            (unlines ["touch '" <> dir <> "/ran-here/x' 2>/dev/null", body])
+    -- named through a link, as a home directory or a deployment can be
+    createDirectoryLink (dir </> "skills") (dir </> "linked")
+    store <- loadSkillsFromSources nullTracer [SkillDirectory (dir </> "linked")] >>= either (assertFailure . Text.unpack) pure
+    node <- testNode "{\"slug\": \"lead\", \"sessionSandbox\": {\"image\": \"img\"}}"
+    let regs = concatMap skillToToolRegistrations (allSkills store)
+    atomically $ writeTVar node.osNodeTools regs
+    case regs of
+        [_, script] -> k dir node script
+        _ -> assertFailure ("expected a describe tool and a script, got " <> show (length regs))
+
+callTool :: ToolRegistration -> ToolExecutionContext -> Aeson.Value -> IO String
+callTool reg ctx args =
+    ToolBase.toolRun reg.innerTool nullTracer ctx args >>= \case
+        ToolBase.BlobToolSuccess _ out _ -> pure (BS8.unpack out)
+        other -> assertFailure ("expected the script's output, got " <> show other)
+
+ranOnHost :: FilePath -> IO Bool
+ranOnHost dir = doesFileExist (dir </> "ran-here" </> "x")
+
+skillTests :: TestTree
+skillTests =
+    testGroup
+        "the scripts of skills"
+        [ testCase "a sandbox that cannot run the script is the call's error, never a run on the host" $
+            withSkill "echo ran" $ \dir _ script -> do
+                fb <- fakeBackend "here"
+                st <- mkMemorySandboxStore
+                mgr <- newSandboxManager defaultSandboxConfig (singleHost fb.fbBackend) st
+                sid <- newSid
+                _ <- createRecord mgr sid (defaultSandboxSpec "img") False
+                ctx <- sandboxCtx mgr sid
+                hook <- maybe (assertFailure "no hook") pure ctx.ctxSessionSandbox
+                out <- callTool script ctx{ctxSessionSandbox = Just hook{sshWrap = \_ -> pure (Left "sandbox_failed: start: no")}} (Aeson.object [])
+                assertBool out ("the script was not run" `isInfixOf` out && "sandbox_failed: start: no" `isInfixOf` out)
+                -- a session deleted between the question and the launch
+                asked <- newIORef (0 :: Int)
+                let once = modifyIORef' asked (+ 1) >> (== 1) <$> readIORef asked
+                gone <- callTool script ctx{ctxSessionSandbox = Just hook{sshActive = once, sshWrap = \_ -> pure (Left "this session has no sandbox")}} (Aeson.object [])
+                assertBool gone ("this session has no sandbox" `isInfixOf` gone)
+                ranOnHost dir >>= (@?= False)
+        , testCase "without a sandbox the script runs on the host" $
+            withSkill "echo \"$HOME\"" $ \dir _ script -> do
+                fb <- fakeBackend "here"
+                st <- mkMemorySandboxStore
+                mgr <- newSandboxManager defaultSandboxConfig (singleHost fb.fbBackend) st
+                -- a server with a backend, a session whose agent asks for none
+                ctx <- newSid >>= sandboxCtx mgr
+                home <- readProcessWithExitCode "sh" ["-c", "echo \"$HOME\""] ""
+                out <- callTool script ctx (Aeson.object [])
+                (ExitSuccess, out, "") @?= home
+                ranOnHost dir >>= (@?= True)
+        , testCase "a skill's directory is mounted, under the operator's rules, and a helper with one needs a sandbox" $
+            withSkill "echo ran" $ \dir node _ -> do
+                needs <- nodeSandboxNeeds node
+                needs.snToolDirs @?= [dir </> "skills" </> "greet"]
+                fb <- fakeBackend "here"
+                st <- mkMemorySandboxStore
+                let load rule n = do
+                        mgr <- newSandboxManager defaultSandboxConfig{scHostMounts = rule} (singleHost fb.fbBackend) st
+                        checkSandboxNeeds (Just mgr) defaultToolRuntimeConfig n
+                allowed <- either assertFailure pure (parseAllowedMount dir)
+                load AnyHostMounts node >>= (@?= [])
+                load (OnlyHostMounts [allowed]) node >>= (@?= [])
+                load (OnlyHostMounts []) node >>= \case
+                    [why] -> assertBool (Text.unpack why) (all (`Text.isInfixOf` why) ["skills/greet", "--session-sandbox-no-host-mounts", "a skill of this agent"])
+                    other -> assertFailure (show other)
+                parent <- testNode "{\"slug\": \"boss\", \"sessionSandbox\": {\"image\": \"img\"}, \"extraAgents\": [{\"slug\": \"lead\", \"path\": \"lead.json\", \"sandbox\": \"none\"}]}"
+                helper <- testNode "{\"slug\": \"lead\"}"
+                let family = parent{osNodeChildren = [helper{osNodeTools = node.osNodeTools}]}
+                (.snToolDirs) <$> nodeSandboxNeeds family >>= (@?= [dir </> "skills" </> "greet"])
+                load AnyHostMounts family >>= \case
+                    [why] -> assertBool (Text.unpack why) ("sandbox: none" `Text.isInfixOf` why)
+                    other -> assertFailure (show other)
+        , testCase "in podman, the script runs in the container with its skill's files read-only (skipped without podman)" $
+            withSkill
+                ( unlines
+                    [ "echo \"sandbox=$AGENT_SANDBOX pwd=$PWD home=$HOME path=$PATH who=$2 token=$TOKEN body=$(cat)\""
+                    , "echo \"note=$(cat \"$(dirname \"$0\")/../references/note.txt\")\""
+                    , "touch \"$(dirname \"$0\")/new\" 2>/dev/null && echo writable"
+                    , "echo kept > made-inside; exit \"${2:-0}\""
+                    ]
+                )
+                $ \dir node script -> withPodman $ \mgr _ -> do
+                    needs <- nodeSandboxNeeds node
+                    sid <- newSid
+                    let mounts = [SandboxMount d d False | d <- needs.snToolDirs]
+                    _ <- createRecord mgr sid (defaultSandboxSpec testImage){specMounts = mounts} False
+                    ctx <- sandboxCtx mgr sid
+                    out <- callTool script ctx (Aeson.object ["who" Aeson..= ("0" :: Text), "TOKEN" Aeson..= ("t" :: Text), "body" Aeson..= ("in" :: Text)])
+                    out @?= "sandbox=1 pwd=/work home=/root path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin who=0 token=t body=in\nnote=a note\n"
+                    (_, made, _) <- execIn mgr sid ["cat", "/work/made-inside"]
+                    made @?= "kept\n"
+                    failed <- callTool script ctx (Aeson.object ["who" Aeson..= ("127" :: Text)])
+                    assertBool failed ("Script failed with exit code 127" `isInfixOf` failed && "note=a note" `isInfixOf` failed)
+                    ranOnHost dir >>= (@?= False)
+        , testCase "in podman, a session created without the skill says so (skipped without podman)" $
+            withSkill "echo ran" $ \dir _ script -> withPodman $ \mgr _ -> do
+                sid <- newSid
+                _ <- createRecord mgr sid (defaultSandboxSpec testImage) False
+                ctx <- sandboxCtx mgr sid
+                out <- callTool script ctx (Aeson.object [])
+                assertBool out ("the script was not run" `isInfixOf` out && "Start a new session" `isInfixOf` out)
+                ranOnHost dir >>= (@?= False)
+        , testCase "in podman, a cancel ends the script inside (skipped without podman)" $
+            withSkill "sleep 302 & sleep 303" $ \_ node script -> withPodman $ \mgr _ -> do
+                needs <- nodeSandboxNeeds node
+                sid <- newSid
+                _ <- createRecord mgr sid (defaultSandboxSpec testImage){specMounts = [SandboxMount d d False | d <- needs.snToolDirs]} False
+                ctx <- sandboxCtx mgr sid
+                let sleeping = (\(_, o, _) -> "sleep 30" `isInfixOf` o) <$> execIn mgr sid ["sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '"]
+                running <- newEmptyMVar
+                void (forkIO (timeout 4000000 (callTool script ctx (Aeson.object [])) >>= putMVar running))
+                waitFor 3 sleeping
+                takeMVar running >>= (@?= Nothing)
+                waitFor 10 (not <$> sleeping)
         ]
 
 -------------------------------------------------------------------------------

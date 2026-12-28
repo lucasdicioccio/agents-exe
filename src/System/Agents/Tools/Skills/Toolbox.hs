@@ -34,6 +34,9 @@ module System.Agents.Tools.Skills.Toolbox (
     getSkillToolgroups,
     skillToToolgroupName,
 
+    -- * Session sandboxes
+    skillDirectoryOfScript,
+
     -- * Skill Store Operations
     SkillsStore,
     loadSkillsFromSources,
@@ -43,8 +46,9 @@ module System.Agents.Tools.Skills.Toolbox (
     skill2LLMName,
 ) where
 
-import Control.Exception (try)
+import Control.Exception (IOException, try)
 import qualified Data.Aeson as Aeson
+import Data.ByteString (ByteString)
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -53,21 +57,24 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import Data.Text.Encoding.Error (lenientDecode)
 import Prod.Tracer (Tracer)
+import System.Directory (canonicalizePath)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
-import System.FilePath (takeBaseName)
+import System.FilePath (takeBaseName, takeDirectory, takeFileName, (</>))
 import System.Process (CreateProcess (..), proc)
 import System.Process.ByteString (readCreateProcessWithExitCode)
 
 import qualified System.Agents.LLMs.OpenAI as OpenAI
+import System.Agents.SessionSandbox.Backend (plainExec)
+import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..))
 import System.Agents.ToolRegistration (Tool, ToolRegistration (..))
 import qualified System.Agents.ToolRegistration as ToolRegistration
 import System.Agents.ToolSchema (ParamProperty (..), ParamType (..), ToolDescription (..), ToolName (..))
 import System.Agents.Tools.Activation (Activation (..))
 import System.Agents.Tools.Base (CallResult (..), ToolDef (..), mapToolResult)
 import qualified System.Agents.Tools.Base as ToolBase
-import System.Agents.Tools.Bash (buildToolEnvironment)
-import System.Agents.Tools.ScriptRuntime (setVariables)
+import System.Agents.Tools.Bash (buildToolEnvironment, prepareToolLaunch, runProcessReportingOutput, runScriptErrorText)
+import System.Agents.Tools.ScriptRuntime (Launch (..), getToolRuntimeConfig, setVariables)
 import System.Agents.Tools.Context (ToolCall (..), ToolExecutionContext (..))
 import qualified System.Agents.Tools.ScriptTypes as ST
 import System.Agents.Tools.Skills.Source (loadSkillsFromSources)
@@ -205,8 +212,8 @@ makeScriptTool skill script =
         tool :: Tool ()
         tool =
             ToolBase.Tool
-                { -- Store the ScriptDescription (describe result) in toolDef, like BashTool does
-                  ToolBase.toolDef = SkillScriptTool script.scriptInfo
+                { -- Store the script's path and describe result in toolDef, like BashTool does
+                  ToolBase.toolDef = SkillScriptTool script
                 , ToolBase.toolRun = runScriptTool script
                 }
 
@@ -227,6 +234,9 @@ Implements the describe/run protocol:
    @env@-mode variables these make
 3. Return the result
 
+In a session with a sandbox the script runs inside it, like a bash tool
+('runInSandbox'). Otherwise it runs on the host, as follows.
+
 The script inherits this process's environment. Its @env@-mode arguments and
 the session's identifiers replace what it holds under the same names, as for a
 bash tool ('buildToolEnvironment'); @AGENT_SESSION_JSON@ is left out.
@@ -243,17 +253,25 @@ runScriptTool script _tracer ctx args = do
             return $ BlobToolSuccess () (Text.encodeUtf8 $ "Argument parsing error: " <> Text.pack err) Nothing
         Right values -> do
             let cmdArgs = "run" : map Text.unpack (ST.flattenArguments values)
-            let stdin = ST.flattenInput values
-            baseEnv <- getEnvironment
+            let stdin = Text.encodeUtf8 (ST.flattenInput values)
             -- Skills' scripts never got the whole session, which can be too
             -- large for an environment variable and stop the script starting.
             let sessionIds = ctx{ctxFullSession = Nothing}
-            let toolEnv = setVariables (buildToolEnvironment (Just sessionIds) baseEnv) (ST.flattenEnv values)
-            let process = (proc script.scriptPath cmdArgs){env = Just toolEnv}
-            result <- try $ readCreateProcessWithExitCode process (Text.encodeUtf8 stdin)
+            -- Asked once: from here on, a script that has to run in the
+            -- sandbox runs there or not at all.
+            sandbox <- case ctx.ctxSessionSandbox of
+                Nothing -> pure Nothing
+                Just hook -> (\active -> if active then Just hook else Nothing) <$> hook.sshActive
+            result <- case sandbox of
+                Just hook -> runInSandbox hook sessionIds script cmdArgs (ST.flattenEnv values) stdin
+                Nothing -> do
+                    baseEnv <- getEnvironment
+                    let toolEnv = setVariables (buildToolEnvironment (Just sessionIds) baseEnv) (ST.flattenEnv values)
+                    let process = (proc script.scriptPath cmdArgs){env = Just toolEnv}
+                    onIOError (readCreateProcessWithExitCode process stdin)
             case result of
-                Left (e :: IOError) ->
-                    return $ BlobToolSuccess () (Text.encodeUtf8 $ "Script execution error: " <> Text.pack (show e)) Nothing
+                Left problem ->
+                    return $ BlobToolSuccess () (Text.encodeUtf8 $ "Script execution error: " <> problem) Nothing
                 Right (exitCode, stdout, stderr) -> case exitCode of
                     ExitSuccess ->
                         return $ BlobToolSuccess () stdout Nothing
@@ -266,6 +284,77 @@ runScriptTool script _tracer ctx args = do
                                         , "stderr: " <> Text.decodeUtf8With lenientDecode stderr
                                         ]
                          in return $ BlobToolSuccess () errorOutput Nothing
+
+onIOError :: IO a -> IO (Either Text a)
+onIOError action = either (\(e :: IOException) -> Left (Text.pack (show e))) Right <$> try action
+
+{- | Run a skill's script inside the session's sandbox
+(@todos/session-sandbox.md@ §9), launched as a bash tool is
+('prepareToolLaunch'): in the sandbox's @workdir@, with none of the host's
+variables, and with a cancel that reaches the process inside. The skill's
+directory is mounted there read-only ('System.Agents.Host.nodeSandboxNeeds').
+
+Fails closed: whatever goes wrong is the call's error, and the script never
+runs on the host instead.
+-}
+runInSandbox ::
+    SessionSandboxHook ->
+    ToolExecutionContext ->
+    ST.ScriptDescription ->
+    [String] ->
+    [(String, String)] ->
+    ByteString ->
+    IO (Either Text (ExitCode, ByteString, ByteString))
+runInSandbox hook ctx script args argEnv stdin = do
+    cfg <- getToolRuntimeConfig
+    path <- pathInSandbox script
+    -- The sandbox was there when asked. If it is gone by now, 'sshWrap' says
+    -- so, where asking again would give a launch for the host.
+    let inside = ctx{ctxSessionSandbox = Just hook{sshActive = pure True}}
+    prepared <- prepareToolLaunch cfg (Just inside) path Nothing args [] argEnv
+    case prepared of
+        Left err -> pure (Left ("the script was not run: " <> runScriptErrorText err))
+        Right launch -> do
+            result <- onIOError (runProcessReportingOutput (const (pure ())) (processOf launch) stdin)
+            case result of
+                Right (ExitFailure code, _, _) | code == 126 || code == 127 -> do
+                    there <- isThere path
+                    pure $ if there then result else Left (missing path)
+                _ -> pure result
+  where
+    processOf :: Launch -> CreateProcess
+    processOf launch = (proc launch.launchCommand launch.launchArgs){env = Just launch.launchEnv, cwd = launch.launchCwd}
+
+    -- 126 and 127 are the shell's "cannot run it" and "not found", for the
+    -- script itself or for a command it calls: only the first gets our message.
+    isThere path = do
+        wrapped <- hook.sshExec (plainExec ["test", "-x", path])
+        case wrapped of
+            Left _ -> pure True
+            Right launch -> do
+                r <- onIOError (readCreateProcessWithExitCode (processOf launch) "")
+                pure $ case r of
+                    Right (ExitFailure 1, _, _) -> False
+                    _ -> True
+
+    missing path =
+        "the script was not run: "
+            <> Text.pack path
+            <> " is not an executable file in this session's sandbox. The directory of a skill is mounted when the session is created: a session created before this skill was added, or by an agent without it, does not have it. Start a new session to use this skill."
+
+{- | The directory of the skill a script belongs to (@SKILL_DIR\/scripts\/NAME@),
+without symbolic links: what a session's sandbox mounts, at the same path.
+-}
+skillDirectoryOfScript :: ST.ScriptDescription -> IO FilePath
+skillDirectoryOfScript script =
+    either (const dir) id <$> onIOError (canonicalizePath dir)
+  where
+    dir = takeDirectory (takeDirectory script.scriptPath)
+
+-- | Where a script is inside a sandbox that mounts its skill's directory.
+pathInSandbox :: ST.ScriptDescription -> IO FilePath
+pathInSandbox script =
+    (\dir -> dir </> takeFileName (takeDirectory script.scriptPath) </> takeFileName script.scriptPath) <$> skillDirectoryOfScript script
 
 -------------------------------------------------------------------------------
 -- Helper Functions

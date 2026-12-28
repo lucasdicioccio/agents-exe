@@ -162,14 +162,15 @@ sandboxTest = do
         ctx = context{ctxSessionSandbox = Just hook}
         args = Aeson.object ["home" Aeson..= inherited]
     mapM_
-        ( \describe -> withScript "bash" describe $ \script -> do
-            _ <- runOneshot defaultToolRuntimeConfig script ctx args
+        ( \(runner, describe) -> withScript "bash" describe $ \script -> do
+            writeIORef seen Nothing
+            _ <- runner script ctx args
             env <- fromMaybe [] <$> readIORef seen
             [v | ("HOME", v) <- env] @?= [inherited]
             [v | ("AGENT_SESSION_ID", v) <- env] @?= [UUID.toString UUID.nil]
             [k | (k, _) <- env, k /= "HOME", k /= "UNRELATED", not ("AGENT_" `isPrefixOf` k)] @?= []
         )
-        [v1 [envArg "home"], v2 ", \"runtime\": {\"environment\": {\"UNRELATED\": \"x\"}}", v2 ", \"process\": {\"mode\": \"stream\", \"output\": {\"framing\": \"lines\"}}"]
+        (map ((,) (runOneshot defaultToolRuntimeConfig)) [v1 [envArg "home"], v2 ", \"runtime\": {\"environment\": {\"UNRELATED\": \"x\"}}", v2 ", \"process\": {\"mode\": \"stream\", \"output\": {\"framing\": \"lines\"}}"] <> [(runSkillScript, v1 [envArg "home"])])
 
 -------------------------------------------------------------------------------
 -- Fixtures
