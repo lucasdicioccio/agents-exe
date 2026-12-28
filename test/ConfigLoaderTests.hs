@@ -160,6 +160,7 @@ writeAgentFile dir name slugName = do
                 , asyncCallTimeoutSeconds = Nothing
                 , bindings = Nothing
                 , parameters = Nothing
+                , narrowableHelpers = Nothing
                 , pauseCancelsCalls = Nothing
                 , resumeOnAnyMail = Nothing
                 , interruptCompletions = Nothing

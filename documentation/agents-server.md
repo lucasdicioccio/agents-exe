@@ -1511,7 +1511,8 @@ jq --rawfile greet tools/greet.sh '. + {files: {"tools/greet.sh": $greet}}' gree
 ### Helpers of a stored agent
 
 `extraAgents` of a stored agent name other stored agents by slug, without a
-`path`; `with` and `narrowable` work as in agent files.
+`path`; `with`, `narrowable` and the agent's `narrowableHelpers` work as in
+agent files.
 
 ```json
 {"extraAgents": [{"slug": "greeter"}]}

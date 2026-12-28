@@ -103,6 +103,14 @@
 - See documentation/agents-server.md (Detached helpers) and documentation/parameters-and-bindings.md
 - Library: `Step.receiveMailAfterCalls`, `Engine.exceptionText`
 
+#### Helper agents: narrowing is not offered where it is switched off, and `narrowableHelpers` switches it off for a whole agent
+- **Changed:** the tool of a helper whose reference says `"narrowable": false` no longer has the arguments `bindings`, `with` and `as`. They were offered, and refused when used. An agent none of whose helpers may be narrowed no longer gets `describe_agent` and `derive_agent`. A call that passes one of the arguments all the same is refused, as before
+- New agent field `narrowableHelpers`: `"narrowableHelpers": false` says it for every helper whose reference has no `narrowable`, those found through `toolDirectory` included. A reference with `"narrowable": true` still wins. Default `true`: an agent that says nothing is offered the same tools as before
+- **Worth doing:** an agent that never narrows its helpers pays for these tools in every request. With three helpers, `"narrowableHelpers": false` makes the tool list 1,189 bytes instead of 5,028, about 1,030 tokens less with a Qwen3.6-35B (620 with one helper)
+- **What to check:** only agents with `"narrowable": false` in a reference change by themselves. Their sessions go on, with a shorter tool list from the next turn
+- See documentation/parameters-and-bindings.md (Switching narrowing off)
+- Library: `Base.Agent` gains `narrowableHelpers`; `Base.resolveNarrowable`
+
 #### A tool may be held to the addresses its session was given
 - New decorator for `toolCallPolicyConfig.wrappers`: `{"tag": "givenAddresses", "argument": "url", "from": ["notes_list"]}`. The tool opens only an address that stands, as it is, in a user message or in a result of a tool named in `from`. Any other is refused before the tool starts, with a sentence for the model. It keeps a page that misleads the model from having text of the session sent out in an address
 - Not given: addresses the model wrote itself (also when a tool shows them back), the checked tool's own results, mail from other sessions, a tail call's or a compaction's prompt, and, for an agent called by another, its user messages

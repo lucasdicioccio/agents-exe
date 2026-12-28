@@ -89,6 +89,12 @@ A reference can also say what a call to the helper may mean, with
 `toolDirectory`, and `maxDetachedHelpers` bounds a session's detached
 helpers. See [Detached helpers](agents-server.md#detached-helpers).
 
+`"narrowable": false` in a reference, or `"narrowableHelpers": false` in the
+agent for all its helpers, takes `bindings`, `with`, `as`, `describe_agent`
+and `derive_agent` out of what the model is offered. This makes each request
+shorter. See
+[Switching narrowing off](parameters-and-bindings.md#switching-narrowing-off).
+
 `tail` in `"call-modes"` lets the agent hand its session over to the helper
 (a tail call), and the agent-level `compaction` option makes the runner
 replace a long conversation by a summary:

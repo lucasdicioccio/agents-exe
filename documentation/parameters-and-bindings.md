@@ -27,6 +27,7 @@ narrowing worth reusing under a name.
 - [Secrets](#secrets)
 - [Passing parameters to sub-agents (`with`)](#passing-parameters-to-sub-agents-with)
 - [Narrowing sub-agents at call time](#narrowing-sub-agents-at-call-time)
+- [Switching narrowing off](#switching-narrowing-off)
 - [Naming a narrowing (`derive_agent`)](#naming-a-narrowing-derive_agent)
 - [Design notes](#design-notes)
 
@@ -278,7 +279,7 @@ partially apply a sub-agent's *own* tools — or one of *its* sub-agents',
 arbitrarily deep — for one call, without touching any file:
 
 * **`describe_agent {"slug": "<helper>"}`** — registered whenever an agent
-  has at least one helper. It shows, from the caller's own position in the
+  has at least one helper that may be narrowed. It shows, from the caller's own position in the
   chain, what is still open: the helper's declared parameters (and whether
   each is already bound), its tools' still-open arguments, and the same
   view recursively for its own helpers. A helper marked `narrowable: false`
@@ -307,18 +308,63 @@ arbitrarily deep — for one call, without touching any file:
   three levels down in one call. A call-time `with` cannot refill a
   parameter the reference's own static `with` already fills.
 
-A helper's `extraAgents` reference can set `"narrowable": false` (default:
-`true`) to refuse all of this: `describe_agent` shows only its `announce`,
-and any `bindings`/`with` on a call into it — direct or inherited from
-above — is refused. Bound arguments stay bound either way: `narrowable`
-only controls whether *more* can be bound from outside, not whether an
-operator's own bindings in the helper's file are visible.
-
 Errors the calling model can act on — an unknown helper, no tool matching
 a glob, no such open argument, a `narrowable: false` target — are reported
 before the helper runs, naming what is still open, so one retry usually
 suffices. What is actually bound never appears in the response either way,
 by the same rule as any other binding.
+
+## Switching narrowing off
+
+These tools and arguments are in every request to the model, whether or not it
+ever narrows a helper. Most agents don't need them: with three helpers they
+are about 1,000 tokens a request. Switch them off for all the helpers of an
+agent with `narrowableHelpers` in its file:
+
+```json
+{ "narrowableHelpers": false }
+```
+
+or for one helper, in its reference:
+
+```json
+{ "extraAgents": [
+    { "slug": "diff-reviewer", "path": "./diff-reviewer.json", "narrowable": false } ] }
+```
+
+| key | where | meaning |
+|---|---|---|
+| `narrowable` | an `extraAgents` reference | Whether this helper may be narrowed. Default: the agent's `narrowableHelpers`. |
+| `narrowableHelpers` | the agent | The same, for every helper whose reference has no `narrowable`, and for those found through `toolDirectory`. Default `true`. |
+
+What the agent's model is offered:
+
+| helpers | `prompt_agent_<slug>` | `describe_agent`, `derive_agent` |
+|---|---|---|
+| all may be narrowed (the default) | `what`, `bindings`, `with`, `as` | yes |
+| some may | the three arguments only on those | yes |
+| none may | `what` | no |
+
+`mode` and `abandon_calls` ([call modes](agents-server.md#detached-helpers))
+don't depend on it.
+
+For a helper that may not be narrowed:
+
+* a call that passes `bindings`, `with` or `as` all the same is refused, and
+  says which one;
+* `describe_agent`, called by an agent above, shows only its `announce`;
+* a binding that an agent further up addressed at it, or below it, is not
+  applied: the helper runs without it;
+* what the agent files bind stays: the reference's own `with`, and the
+  `bindings` in the helper's file. Only narrowing by the calling model is off.
+
+`narrowableHelpers` is about the agent's own helpers, not about their helpers
+in turn: each agent file says it for itself.
+
+A session that began with narrowing on goes on after the switch, with the
+shorter tool list from its next turn (a turn that was left unfinished is sent
+again with the list it had). A name saved with `derive_agent` is then refused
+in `as`.
 
 ## Naming a narrowing (`derive_agent`)
 
