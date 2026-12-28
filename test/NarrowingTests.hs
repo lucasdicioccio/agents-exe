@@ -16,7 +16,7 @@ import qualified Data.Aeson as Aeson
 import Data.Aeson.Key (fromText)
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (find, intercalate, nub, sort)
+import Data.List (find, intercalate, sort)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -171,7 +171,7 @@ data Fixture = Fixture
     -- ^ The middle agent's @narrowableHelpers@
     , fxFound :: Bool
     {- ^ Whether the root has a helper that is in its @toolDirectory@ and
-    among its references. It is then offered once for each.
+    among its references. It is offered once.
     -}
     , fxPrompt :: String
     -- ^ The root's system prompt
@@ -371,10 +371,10 @@ offeredTests =
         "what the model is offered"
         [ testCase "nothing said: the request alone, no describe_agent or derive_agent" $
             withFixture unsaid{fxFound = True} $ \tools ->
-                nub (offered tools) @?= [("io_prompt_agent_found", closed), ("io_prompt_agent_middle", closed)]
+                offered tools @?= [("io_prompt_agent_found", closed), ("io_prompt_agent_middle", closed)]
         , testCase "narrowableHelpers: true: every narrowing argument and tool, one helper of the toolDirectory included" $
             withFixture asked{fxFound = True} $ \tools ->
-                nub (offered tools) @?= narrowingTools <> [("io_prompt_agent_found", open), ("io_prompt_agent_middle", open)]
+                offered tools @?= narrowingTools <> [("io_prompt_agent_found", open), ("io_prompt_agent_middle", open)]
         , testCase "nothing said, but one reference says narrowable: true" $
             withFixture unsaid{fxRefs = [("middle", Just True), ("other", Nothing)]} $ \tools ->
                 offered tools @?= narrowingTools <> [("io_prompt_agent_middle", open), ("io_prompt_agent_other", closed)]
@@ -386,7 +386,7 @@ offeredTests =
                 offered tools @?= narrowingTools <> [("io_prompt_agent_middle", closed), ("io_prompt_agent_other", open)]
         , testCase "narrowableHelpers: false: no helper offers it, one of the toolDirectory included" $
             withFixture unsaid{fxRoot = Just False, fxFound = True} $ \tools ->
-                nub (offered tools) @?= [("io_prompt_agent_found", closed), ("io_prompt_agent_middle", closed)]
+                offered tools @?= [("io_prompt_agent_found", closed), ("io_prompt_agent_middle", closed)]
         , testCase "narrowableHelpers: false, but one reference says narrowable: true" $
             withFixture unsaid{fxRoot = Just False, fxRefs = [("middle", Just True), ("other", Nothing)]} $ \tools ->
                 offered tools @?= narrowingTools <> [("io_prompt_agent_middle", open), ("io_prompt_agent_other", closed)]

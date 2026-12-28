@@ -4,6 +4,17 @@
 
 ### Breaking Changes
 
+#### Helper agents: one found in a tool directory is offered, and each is offered once
+- **Breaking:** an agent gets a `prompt_agent_<slug>` tool for every agent file in its `toolDirectory`, or in a directory of its `bashToolboxes`, as the documentation says. It got none, unless another agent (or a second directory) led to the same file
+- **What to check:** agents with agent files (`.json`, `.tramaj`) in these directories. Their model is now offered these helpers and may call them, with the helpers' own tools; each one is also a tool more in every request. `agents-exe check --agent-file agent.json --tools list` lists an agent's tools. To keep an agent file from being offered, move it out of the directory. These files were loaded before too, so one with a mistake already kept the agent from loading
+- **What to check:** such a helper now counts as a helper everywhere: its tools' directories are mounted in the agent's session sandbox (and are subject to `--session-sandbox-allow-mount` and `--session-sandbox-no-host-mounts`), and the server lists it among the agent's helpers
+- **Fixed:** a helper that two agents reference in `extraAgents` was offered twice to one of them, as two tools of one name, which many providers refuse. The same for two agents that reference each other. It's offered once, and the reference's `with` always applies; one of the two tools was without it
+- A helper that is both in a tool directory and in `extraAgents` is offered once, as the reference says (`with`, `narrowable`, `call-modes`, `sandbox`)
+- **What to check:** an agent that references itself is offered itself once, as before, but the reference's `with` now applies to these calls too, and is checked when the agent loads. It was ignored
+- No tool changes its name. The helpers of an agent stored on a server are those of its `extraAgents`, as before; one listed twice there is offered once
+- See documentation/advanced-configuration.md (Helpers in a tool directory)
+- Library: `AgentTree.AgentConfigNode.nodeChildren` holds no agent that `nodeExtraRefs` names
+
 #### Helper agents: narrowing is off unless the agent file asks for it
 - **Breaking:** an agent's model is no longer offered `bindings`, `with` and `as` on its helpers' tools (`prompt_agent_...`), nor `describe_agent` and `derive_agent`. They were in every request of every agent with a helper; without them the tool list of an agent with three helpers is 1,189 bytes instead of 5,028, about 1,030 tokens less with a Qwen3.6-35B
 - **What to write to keep them:** one line in the file of the agent that calls the helpers, `"narrowableHelpers": true`. For a single helper, `"narrowable": true` in its `extraAgents` reference. The same holds for an agent stored on a server. The helpers' own files need nothing

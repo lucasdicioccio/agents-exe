@@ -84,7 +84,7 @@ module System.Agents.AgentTree (
 ) where
 
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, swapTVar, writeTVar)
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Char8 as CByteString
@@ -290,7 +290,10 @@ data AgentConfigNode = AgentConfigNode
     { nodeFile :: FilePath
     , nodeConfig :: Agent
     , nodeChildren :: [AgentSlug]
-    -- ^ Child agents from toolDirectory (slugs only)
+    {- ^ The agents found in this agent's directories of tools
+    ('discoverChildFiles'), but for those that 'nodeExtraRefs' names too:
+    what the reference says holds. Read both with 'nodeHelpers'.
+    -}
     , nodeExtraRefs :: [AgentSlug]
     -- ^ Extra agents referenced via extra-agents config
     , nodeExtraWith :: Map AgentSlug (Map ParamName BindingValue)
@@ -307,6 +310,12 @@ data AgentConfigNode = AgentConfigNode
     -}
     }
     deriving (Show)
+
+{- | The helpers of a node, each once: those found in its directories of
+tools, then those it references. Itself, if it references itself.
+-}
+nodeHelpers :: AgentConfigNode -> [AgentSlug]
+nodeHelpers node = List.nub (node.nodeChildren ++ node.nodeExtraRefs)
 
 {- | Whether a node's helper may be narrowed: as its reference says, else as
 the node's agent says for all its helpers (@narrowableHelpers@).
@@ -517,7 +526,7 @@ discoverAgentConfigs props = do
     -- Normalize the root file path for consistent comparison
     let normalizedRoot = FilePath.normalise props.rootAgentFile
     -- Use BFS to discover all agents starting from root
-    result <- bfsDiscovery props [(normalizedRoot, Nothing)] Map.empty
+    result <- bfsDiscovery props [(normalizedRoot, Named)] Map.empty
     case result of
         Left errs -> pure $ Left errs
         Right nodes -> do
@@ -534,11 +543,17 @@ discoverAgentConfigs props = do
                 Just (rootSlug, _) ->
                     pure $ Right $ AgentConfigGraph nodes edges rootSlug
 
-{- | BFS discovery state
-FilePath: path to agent config
-Maybe AgentSlug: optional parent slug (for cycle detection context)
--}
-type DiscoveryQueue = [(FilePath, Maybe AgentSlug)]
+-- | The agent files to visit, each with who found it.
+type DiscoveryQueue = [(FilePath, FoundBy)]
+
+-- | How the traversal came to an agent file.
+data FoundBy
+    = -- | It is in a directory of tools of this agent, which gets it as a helper.
+      InDirectoryOf AgentSlug
+    | {- | It is the root, or the target of a reference: the agent that
+      references it has it in its 'nodeExtraRefs' already.
+      -}
+      Named
 
 {- | BFS traversal to discover all agents.
 
@@ -551,22 +566,14 @@ bfsDiscovery ::
     Map.Map AgentSlug AgentConfigNode ->
     IO (Either (NonEmpty.NonEmpty LoadingError) (Map.Map AgentSlug AgentConfigNode))
 bfsDiscovery _ [] visited = pure $ Right visited
-bfsDiscovery props ((filePath, mParent) : queue) visited = do
+bfsDiscovery props ((filePath, foundBy) : queue) visited = do
     -- Normalize the file path for consistent comparison
     let normalizedFilePath = FilePath.normalise filePath
     -- Check if we've already loaded this file
     case findNodeByFile normalizedFilePath visited of
         Just (foundSlug, _) -> do
-            -- File already loaded, check for parent reference
-            let visited' = case mParent of
-                    Just parentSlug ->
-                        -- Add this slug to parent's children if not already there
-                        Map.adjust
-                            (\n -> n{nodeChildren = List.nub (foundSlug : n.nodeChildren)})
-                            parentSlug
-                            visited
-                    Nothing -> visited
-            bfsDiscovery props queue visited'
+            -- File already loaded: another agent may have found it now
+            bfsDiscovery props queue (addFound foundSlug visited)
         Nothing -> do
             -- Load the agent config
             loadResult <- FileLoader.loadAgentFile (contramap DataLoadingTrace tracer) (templateEnv props) filePath
@@ -604,24 +611,35 @@ bfsDiscovery props ((filePath, mParent) : queue) visited = do
                                     AgentConfigNode
                                         { nodeFile = filePath
                                         , nodeConfig = agent
-                                        , nodeChildren = [] -- Will be populated when children are processed
+                                        , nodeChildren = [] -- 'addFound' adds each one as its file is visited
                                         , nodeExtraRefs = extraRefs
                                         , nodeExtraWith = extraWith
                                         , nodeExtraNarrowable = extraNarrowable
                                         }
 
-                            let visited' = Map.insert agentSlug node visited
+                            let visited' = addFound agentSlug (Map.insert agentSlug node visited)
 
                             -- Add children to queue (with this slug as parent)
-                            let childQueue = [(f, Just agentSlug) | f <- childFiles]
+                            let childQueue = [(f, InDirectoryOf agentSlug) | f <- childFiles]
 
-                            -- Add extra agents to queue (with this slug as parent for tracking)
+                            -- Add extra agents to queue
                             -- Pass the resolved absolute paths for proper file matching
-                            let extraQueue = [(f, Just agentSlug) | f <- resolvedExtraPaths]
+                            let extraQueue = [(f, Named) | f <- resolvedExtraPaths]
 
                             bfsDiscovery props (queue ++ childQueue ++ extraQueue) visited'
   where
     tracer = props.interactiveTracer
+
+    -- The agent just visited is a helper of the one that found it, unless
+    -- that one references it.
+    addFound :: AgentSlug -> Map.Map AgentSlug AgentConfigNode -> Map.Map AgentSlug AgentConfigNode
+    addFound foundSlug = case foundBy of
+        InDirectoryOf parentSlug -> Map.adjust add parentSlug
+        Named -> id
+      where
+        add n
+            | foundSlug `elem` nodeHelpers n = n
+            | otherwise = n{nodeChildren = n.nodeChildren ++ [foundSlug]}
 
 {- | Discover child agent files from an agent configuration.
 This looks at the legacy 'toolDirectory' field and any 'FileSystemDirectory'
@@ -890,9 +908,8 @@ loadAgentToolboxes props nodeMap (nodeSlug, node) =
 
 {- | Wire tools for a single agent by appending sub-agent tools to the TVar.
 
-This function partitions extra agents to prevent infinite loops during tool
-wiring. Specifically, if an agent references itself in extraAgents (self-reference),
-we skip wiring it as a tool to avoid redundant registration.
+Each helper of 'nodeHelpers' is one tool. An agent that references itself in
+extraAgents gets its own @prompt_agent_\<slug\>@ like any other.
 -}
 wireAgentTools ::
     Props ->
@@ -904,29 +921,21 @@ wireAgentTools props graph nodeMap (nodeSlug, node) =
     case Map.lookup nodeSlug nodeMap of
         Nothing -> pure [] -- Should not happen
         Just osNode -> do
-            -- Look up child nodes (no reference site, so no 'with')
-            let validChildren = [(childNode, Nothing, helperNarrowable node childSlug) | childSlug <- node.nodeChildren, Just childNode <- [Map.lookup childSlug nodeMap]]
-
-            -- Look up extra agent nodes
-            -- Partition extra refs to skip self-references during wiring
-            let (selfRefs, otherExtraRefs) = List.partition (== nodeSlug) node.nodeExtraRefs
-
             -- Log self-references for debugging
-            unless (null selfRefs) $
+            when (nodeSlug `elem` node.nodeExtraRefs) $
                 runTracer props.interactiveTracer $
                     ReferenceValidationTrace $
                         SelfReferenceDetected nodeSlug node.nodeFile nodeSlug
 
-            let validExtras =
-                    [ (extraNode, Map.lookup refSlug node.nodeExtraWith, helperNarrowable node refSlug)
-                    | refSlug <- otherExtraRefs
-                    , Just extraNode <- [Map.lookup refSlug nodeMap]
+            -- All helper nodes, each with its 'with' (none for one that no
+            -- reference names) and narrowable flag
+            let allHelpers =
+                    [ (helperNode, Map.lookup helperSlug node.nodeExtraWith, helperNarrowable node helperSlug)
+                    | helperSlug <- nodeHelpers node
+                    , Just helperNode <- [Map.lookup helperSlug nodeMap]
                     ]
 
-            -- Combine all helper nodes, each with its 'with' (if any) and narrowable flag
-            let allHelpers = validChildren ++ validExtras
-
-            withErrors <- concat <$> mapM (\(n, mw, _) -> checkWith node n mw) validExtras
+            withErrors <- concat <$> mapM (\(n, mw, _) -> checkWith node n mw) allHelpers
 
             -- Call modes (@todos/helper-call-modes.md@ §2): the reference's
             -- @call-modes@, else this agent's @helperCallModes@, else
@@ -1145,7 +1154,7 @@ describeAgentTool configNodes osNodes directHelpers =
                                 || toolNameText == "io_derive_agent"
                             )
                         ]
-                    childSlugs = List.nub (cfgNode.nodeChildren ++ filter (/= nodeSlug) cfgNode.nodeExtraRefs)
+                    childSlugs = filter (/= nodeSlug) (nodeHelpers cfgNode)
                 helpersJSON <-
                     mapM
                         ( \childSlug ->
@@ -1303,7 +1312,7 @@ buildSubtree graph nodeMap visited nodeSlug node =
             Just osNode -> do
                 let newVisited = Set.insert nodeSlug visited
                 -- Build children
-                let childSlugs = node.nodeChildren ++ node.nodeExtraRefs
+                let childSlugs = nodeHelpers node
                 (children, finalVisited) <-
                     foldlM
                         ( \(acc, v) childSlug ->

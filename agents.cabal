@@ -724,6 +724,7 @@ test-suite agents-tests
                     , ProtocolTests
                     , RunnerTests
                     , HelperCallModesTests
+                    , HelperDiscoveryTests
                     , SessionSandboxTests
                     , SessionSandboxLimitsTests
                     , SessionSandboxOwnershipTests

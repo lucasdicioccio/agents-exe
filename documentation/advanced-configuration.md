@@ -5,6 +5,7 @@ This guide covers advanced configuration patterns for agents-exe, including recu
 ## Table of Contents
 
 - [Recursive Agent References](#recursive-agent-references)
+  - [Helpers in a Tool Directory](#helpers-in-a-tool-directory)
   - [Self-References](#self-references)
   - [Mutual Recursion](#mutual-recursion)
   - [Configuration via extraAgents](#configuration-via-extraagents)
@@ -22,7 +23,7 @@ This guide covers advanced configuration patterns for agents-exe, including recu
 
 ## Recursive Agent References
 
-By default, agents can only reference sub-agents located in their `toolDirectory`. This creates a strict tree hierarchy. However, some use cases require:
+By default, an agent's only sub-agents are the agent files in its [tool directories](#helpers-in-a-tool-directory). This creates a strict tree hierarchy. However, some use cases require:
 
 1. **Self-references**: An agent that can call itself for iterative refinement
 2. **Mutual recursion**: Agent A calls Agent B, which calls Agent A
@@ -41,6 +42,31 @@ When an agent defines `extraAgents`, the system uses a **two-phase initializatio
 5. **Tree Building Phase**: The final `AgentTree` is constructed
 
 This approach allows cycles in the agent reference graph while preventing runtime failures from missing references.
+
+### Helpers in a Tool Directory
+
+Every agent file (`.json` or `.tramaj`) directly in an agent's `toolDirectory`, or
+in the directory of a `FileSystemDirectory` entry of its `bashToolboxes`, is a
+helper of that agent: its model gets a `prompt_agent_<slug>` tool for it, with no
+reference to write.
+
+* Such a helper has no reference to say how it's called. The agent's
+  `narrowableHelpers` and `helperCallModes` say it for all of them; for a `with`,
+  a `narrowable`, a `call-modes` or a `sandbox` of its own, name it in
+  `extraAgents` as well.
+* Each helper is one tool, whatever leads to it. When an agent has a file in its
+  directory and names it in `extraAgents` too, the reference holds.
+* When several agents share a helper, by reference or by directory, each is
+  offered it once.
+* An agent whose own file is in such a directory is offered itself, too.
+* An agent file you don't want offered goes in another directory.
+* A relative directory is taken from the agent file's own directory to find agent
+  files, but from the working directory to find bash tools, and the agent doesn't
+  load when the second is missing. Run the command from the agent file's
+  directory, or write an absolute path.
+
+`agents-exe check --agent-file agent.json --tools list` lists the tools an agent
+has, its helpers included.
 
 ### Self-References
 
