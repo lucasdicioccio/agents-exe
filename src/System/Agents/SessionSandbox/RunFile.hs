@@ -38,6 +38,7 @@ import System.Agents.Session.Types (Session, SessionId (..))
 import System.Agents.SessionSandbox.Backend (InstanceRef (..), hostIdText)
 import System.Agents.SessionSandbox.Spec (SandboxSpec (..), snapshotKindText)
 import System.Agents.SessionSandbox.Store
+import System.Agents.SessionStore (replaceFile)
 
 -- | What a session file keeps of its sandbox.
 data SandboxSection = SandboxSection
@@ -94,7 +95,7 @@ writeSessionWithSandbox st path sess = do
     let value = case toJSON sess of
             Aeson.Object o | not (null section.ssRecords) -> Aeson.Object (KeyMap.insert (Key.fromText sandboxSectionKey) (toJSON section) o)
             other -> other
-    LBS.writeFile path (Aeson.encode value <> "\n")
+    replaceFile path (Aeson.encode value <> "\n")
 
 {- | The section as markdown, for @session-print@: the state of the
 session's record and its snapshot chain, newest first; with the archives

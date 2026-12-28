@@ -91,6 +91,8 @@ module System.Agents.SessionStore (
     -- * Low-level operations, mostly to implement command-line bypasses
     readSessionFromFile,
     storeSessionToFile,
+    loadSessionFile,
+    replaceFile,
 
     -- * File path operations
     sessionFilePath,
@@ -108,12 +110,12 @@ module System.Agents.SessionStore (
 ) where
 
 import Control.Applicative ((<|>))
-import Control.Exception (IOException, bracket, catch, try)
+import Control.Exception (IOException, bracket, catch, finally, onException, try)
 import Control.Monad (filterM, forM, forM_, unless)
 import qualified Data.Aeson.Types as AesonTypes
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
-import Data.Char (isControl)
+import Data.Char (isControl, isSpace)
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.ByteString.Lazy.Char8 as BSL
@@ -130,10 +132,11 @@ import qualified Data.UUID as UUID
 import Database.SQLite.Simple (Connection, Only (..), Query (..), execute, execute_, query, query_, withConnection, withTransaction, (:.) (..))
 import Database.SQLite.Simple.QQ (sql)
 import Database.SQLite.Simple.ToField (toField)
-import System.Directory (createDirectoryIfMissing, doesFileExist, getHomeDirectory, getModificationTime, listDirectory, removeFile)
-import System.FilePath (takeFileName, (</>))
-import System.IO (IOMode (..), hClose, openBinaryFile)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, getHomeDirectory, getModificationTime, listDirectory, removeFile, renameFile)
+import System.FilePath (takeDirectory, takeFileName, (</>))
+import System.IO (IOMode (..), hClose, openBinaryFile, openBinaryTempFileWithDefaultPermissions)
 import System.IO.Error (ioeGetErrorString)
+import qualified System.Posix.Files as Posix
 
 import System.Agents.Base (ConversationId (..), DeclaredToolSpec)
 import System.Agents.SessionSandbox.Spec (HelperSandbox)
@@ -1206,10 +1209,62 @@ readSessionFromFile path = do
     lastLine :: LByteString.ByteString -> Maybe LByteString.ByteString
     lastLine dat = case BSL.lines dat of [] -> Nothing; rows -> Just (last rows)
 
+{- | Read a session file that will be written again. Unlike
+'readSessionFromFile', which skips what it cannot read, this tells a missing
+or empty file ('Nothing': a new session) from one that holds something else
+('Left'), which must not be overwritten.
+-}
+loadSessionFile :: FilePath -> IO (Either Text (Maybe Session))
+loadSessionFile path = do
+    exists <- doesFileExist path
+    if not exists
+        then pure (Right Nothing)
+        else
+            try (ByteString.readFile path) >>= \case
+                Left (e :: IOException) -> pure (Left (Text.pack (ioeGetErrorString e)))
+                Right strict -> pure $ case filter (not . BSL.all isSpace) (BSL.lines dat) of
+                    [] -> Right Nothing
+                    -- The last line, as 'readSessionFromFile' takes it, else
+                    -- the whole file: one that was indented by hand.
+                    rows -> either (const whole) (Right . Just) (Aeson.eitherDecode (last rows))
+                  where
+                    dat = LByteString.fromStrict strict
+                    whole = either (Left . Text.pack) (Right . Just) (Aeson.eitherDecode dat)
+
 -- | Store a session to a file path.
 storeSessionToFile :: Session -> FilePath -> IO ()
-storeSessionToFile sess path = do
-    BSL.writeFile path (Aeson.encode sess <> "\n")
+storeSessionToFile sess path =
+    replaceFile path (Aeson.encode sess <> "\n")
+
+{- | Write a file in one go: the content goes to a temporary file next to it,
+which then takes its name. A process that ends in the middle leaves the old
+file whole, and a reader never sees half of one. A symbolic link stays one,
+and the file keeps its permissions.
+
+Something that is not a regular file (@\/dev\/stdout@), a file made
+read-only (which is an error), or a file in a directory where no other can be
+made, is written in place.
+-}
+replaceFile :: FilePath -> LByteString.ByteString -> IO ()
+replaceFile path content = do
+    target <- canonicalizePath path
+    status <- try (Posix.getFileStatus target)
+    let mode = either (\(_ :: IOException) -> Nothing) (Just . Posix.fileMode) status
+        special = either (const False) (not . Posix.isRegularFile) status
+    readOnly <- maybe (pure False) (const (not <$> Posix.fileAccess target False True False)) mode
+    opened <-
+        if special || readOnly
+            then pure Nothing
+            else either (\(_ :: IOException) -> Nothing) Just <$> try (openBinaryTempFileWithDefaultPermissions (takeDirectory target) ("." <> takeFileName target <> ".tmp"))
+    case opened of
+        Nothing -> LByteString.writeFile path content
+        Just (tmp, h) ->
+            ( do
+                LByteString.hPut h content `finally` hClose h
+                forM_ mode (Posix.setFileMode tmp)
+                renameFile tmp target
+            )
+                `onException` (try (removeFile tmp) :: IO (Either IOException ()))
 
 -------------------------------------------------------------------------------
 -- Session Storage Operations

@@ -109,7 +109,7 @@ agents-exe run [OPTIONS]
 
 | Option | Description |
 |--------|-------------|
-| `--session-file FILE` | Resume from existing session |
+| `--session-file FILE` | Keep the conversation in this file, and go on from it when it exists (see below) |
 | `--thinking TARGET` | Output thinking: `none`, `stdout`, `stderr` (default: `none`) |
 | `-m, --media MEDIA` | Attach media file (can be specified multiple times) |
 | `--prompt TEXT` | Initial prompt text |
@@ -123,6 +123,19 @@ agents-exe run [OPTIONS]
 | `--session-m FILE` | Inject session at medium verbosity |
 | `--session-l FILE` | Inject session at high verbosity |
 | `--session-xl FILE` | Inject session at maximum verbosity |
+
+Without a prompt option, `run` reads the prompt from standard input.
+
+**Going on with a session:**
+
+With `--session-file`, the prompt is the next message of the conversation in
+the file, and the new answer is printed and stored there. Without a prompt
+(`< /dev/null`), a session whose last message was answered is an error (exit
+1, the file is not touched), and one that was cut short goes on where it
+stopped. A file that holds something else than a session is refused (exit 1).
+A run that fails keeps the conversation and the prompt: give the same command
+again to retry. [Resuming a Session](sessions.md#resuming-a-session) has every
+case.
 
 **Asynchronous tool calls:**
 
@@ -178,8 +191,8 @@ agents-exe run --agent-file agent.json --file prompt.txt
 # Shell command output as prompt
 agents-exe run --agent-file agent.json --shell "git diff"
 
-# Resume session
-agents-exe run --agent-file agent.json --session-file session.json
+# Ask the next question of a stored conversation
+agents-exe run --agent-file agent.json --session-file session.json --prompt "And then?"
 
 # Use alias
 agents-exe run --agent-file agent.json --alias code-review --file changes.patch

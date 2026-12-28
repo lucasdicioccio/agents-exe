@@ -145,8 +145,8 @@ Agents can reference other agents via:
 Sessions are automatically saved and can be resumed:
 
 ```bash
-# Resume a session
-agents-exe run --agent-file agent.json --session-file session.json
+# Go on with a session
+agents-exe run --agent-file agent.json --session-file session.json -p "And then?"
 
 # Print session history
 agents-exe session-print session.json

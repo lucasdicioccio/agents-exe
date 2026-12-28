@@ -40,6 +40,7 @@ import qualified SessionSearchBackendTests
 import qualified AsyncToolCallsTests
 import qualified AsyncEngineTraceTests
 -- Import SessionPrint tests
+import qualified RunSessionFileTests
 import qualified SessionPrintTests
 -- Import EndpointPredicate tests
 import qualified EndpointPredicateTests
@@ -190,6 +191,7 @@ tests =
         , SessionSearchBackendTests.tests
         , AsyncToolCallsTests.tests
         , AsyncEngineTraceTests.tests
+        , RunSessionFileTests.tests
         , SessionPrintTests.tests
         , EndpointPredicateTests.tests
         , BindingsTests.tests

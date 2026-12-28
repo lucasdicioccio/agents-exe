@@ -89,12 +89,12 @@ Measured on the development machine (podman 5.7.0, rootless, overlay,
 * **`agents-exe run`** keeps the records of its root session and archives,
   and their snapshot rows, in the session file under a `sandbox` key, and
   its containers carry a store label of their own (`agents-exe-run`), so a
-  server's reconciliation leaves them alone. Two limits of this front-end,
+  server's reconciliation leaves them alone. One limit of this front-end,
   for the owner to know: helpers run in-tool under `run` and share the
   root's instance (a reference's `sandbox` mode applies under the server
-  only); and `run --session-file` on a finished session prints its last
-  answer without a new run (unchanged behaviour), so a restore is seen by
-  the model when the file holds an unfinished session.
+  only). `run --session-file` on a finished session printed its last answer
+  without a new run until projectz feature 32d19a09; its prompt is now the
+  next turn, and the restore line goes with it.
 
 ## Goal
 

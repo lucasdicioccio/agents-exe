@@ -548,37 +548,40 @@ conversationLoop store runtime session = do
 ### Resuming a Session
 
 ```bash
-# Start with existing session
-agents-exe run --agent-file agent.json --session-file session.json
+agents-exe run --agent-file agent.json --session-file session.json -p "What is in this directory?"
+agents-exe run --agent-file agent.json --session-file session.json -p "Which file is the largest?"
 ```
 
-```haskell
-mainOneShot :: 
-    SessionStore ->
-    Maybe FilePath ->  -- Session file path
-    Maybe Session ->   -- Pre-loaded session
-    Props -> 
-    Text ->            -- Prompt
-    [MediaAttachment] -> -- Media attachments
-    IO ()
-mainOneShot store mPath mSession props prompt media = do
-    -- Load or create session
-    session <- case mSession of
-        Just s -> return s
-        Nothing -> case mPath of
-            Just path -> fromMaybe (newSession props.agentSlug) 
-                                   <$> readSessionFromFile path
-            Nothing -> newSession props.agentSlug
-    
-    -- Create query with media
-    let query = UserQuery prompt media
-    
-    -- Run conversation
-    ...
-    
-    -- Save session (to write location)
-    writeSession store updatedSession
-```
+The second command sends the whole conversation with the new prompt, prints
+the new answer and stores both in the file. Where the prompt goes depends on
+where the last run left the session:
+
+| The last run | With a prompt | Without one (empty standard input) |
+|--------------|---------------|-----------------|
+| was answered | the prompt is the next message, the same text as before included | an error: exit 1, nothing is sent, the file is not touched |
+| failed or was stopped before the model answered | the prompt is added to the message without an answer. When it is that very message (the same command again), it is not added twice | the model is asked again |
+| was stopped before its tool calls had a result | the calls run now, **from the start**, and the prompt goes to the model after their results | the calls run now |
+| was stopped while calls ran in the background | the prompt goes to the model with what became of them: they are lost, or run again when their policy says so ([async-tool-calls.md](async-tool-calls.md)) | the model is told what became of them |
+| waits for deferred calls | the prompt is kept in the session and goes with the results of the calls. The run prints the `paused` report again. Once `session complete` has the results, the prompt is added to them and the model is asked | the same, without a prompt |
+
+In every case but the first, a line on stderr says so. The exit code is 0 when
+the model answered or the session waits for deferred calls, 75 when a budget
+refused the run, and 1 when it failed.
+
+The file is written after each step, each time in one go, so a run that fails
+or is killed leaves the conversation up to there. A file that holds something
+else than a session, or half of one, is refused and left as it is; a missing
+or empty one starts a new session.
+
+Files attached with `--media` go with the prompt of their own run. The session
+does not keep them, so attach them again for a later question about them.
+
+In a program, `System.Agents.OneShot.runOneShotWithConfig` does the same with
+the session given as `initialSession`; `System.Agents.Session.NewPrompt` says
+where a prompt goes.
+
+The terminal UI, `agents-exe serve` and `agents-server` keep their sessions in
+a database and take a message on an idle session as its next turn.
 
 ## Session Printing (`System.Agents.SessionPrint`)
 

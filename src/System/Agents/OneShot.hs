@@ -15,6 +15,9 @@ module System.Agents.OneShot (
     -- * Types
     Trace (..),
     ThinkingOutput (..),
+    OneShotConfig (..),
+    OneShotResult (..),
+    NothingToSend (..),
 
     -- * Main functions (OS-native)
     nodeToAgent,
@@ -22,6 +25,8 @@ module System.Agents.OneShot (
     mainPrintAgent,
     mainOneShotText,
     mainOneShotTextWithThinking,
+    fileStoringConfig,
+    runOneShotWithConfig,
 
     -- * Re-export from StoreSessionProgress
     agentStoreSession,
@@ -59,6 +64,7 @@ import qualified Data.UUID.V4 as UUIDv4
 import Control.Monad (unless, when)
 import Data.Dynamic (fromDynamic)
 import Data.Foldable (for_)
+import qualified Data.List as List
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Data.Aeson ((.=))
@@ -100,6 +106,7 @@ import System.Agents.Tools.Bindings.Types (Binding (..), BindingValue (..), Scop
 import qualified System.Agents.Tools.Helpers as Helpers
 import qualified System.Agents.Tools.TailCall as TailCall
 import System.Agents.Session.Continue
+import System.Agents.Session.NewPrompt
 import System.Agents.Session.Async.Engine (exceptionText, shutdownAsyncEngine)
 import System.Agents.SessionStore (SessionStore)
 import qualified System.Agents.SessionStore as SessionStore
@@ -176,7 +183,13 @@ fileStoringConfig store mSession mPath =
         , runSandbox = Nothing
         }
 
--- | Run a one-shot agent with the given configuration.
+{- | Run a one-shot agent with the given configuration.
+
+An 'initialSession' goes on with the prompt: as the next user turn when its
+last one was answered, else as "System.Agents.Session.NewPrompt" says, with a
+line about it on stderr. Without a prompt an unfinished session goes on by
+itself, and a finished one throws 'NothingToSend'.
+-}
 runOneShotWithConfig ::
     SessionStore ->
     OneShotConfig ->
@@ -191,14 +204,20 @@ runOneShotWithConfig ::
     IO OneShotResult
 runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
     -- Create or use initial session with media support (version 1)
-    session0 <- case config.initialSession of
-        Just s -> pure s
+    stored <- case config.initialSession of
+        Just s -> completedSince store s
         Nothing -> Session [] <$> newSessionId <*> pure Nothing <*> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0 <*> pure Nothing
-    let sid = session0.sessionId
+    let sid = stored.sessionId
+        place = promptPlace stored
+        -- A new session is always asked, even with an empty prompt.
+        hasPrompt = place == PlaceFirst || not (Text.null (Text.strip query)) || not (null config.mediaAttachments)
+        asked = hasPrompt && alreadyAsked (UserQuery query config.mediaAttachments) stored
+    when (place == PlaceNext && not hasPrompt) $ throwIO NothingToSend
+    for_ (placeNotice place hasPrompt asked) (Text.hPutStrLn stderr)
 
     -- @todos/session-sandbox.md@ §10: the root session's sandbox. Its file
     -- carries the records, so it is written here rather than by the agent.
-    latest <- newIORef session0
+    latest <- newIORef stored
     notice <- maybe (pure Nothing) (\mgr -> runSandboxBefore mgr sid node) config.runSandbox
     let sandboxFile = (,) <$> config.runSandbox <*> config.extraSavePath
         agentPath = maybe config.extraSavePath (const Nothing) sandboxFile
@@ -218,11 +237,16 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
     -- be cancelled together with the root, the same way background calls
     -- already are via 'withEngineShutdown' inside 'runUntilBlocked'.
     spawnEnv <- newSpawnEnv store tracer loadedApiKeys
-    let query' = maybe query (\line -> line <> "\n\n" <> query) notice
+    let message = case (notice, hasPrompt && not asked) of
+            (Just line, True) -> Just (line <> "\n\n" <> query)
+            (Just line, False) -> Just line
+            (Nothing, True) -> Just query
+            (Nothing, False) -> Nothing
     agentWithQuery <-
-        agentSetQuery (UserQuery query' []) $
+        agentWithMessage stored.mailCursor (flip UserQuery [] <$> message) $
             agentWithSessionProgress (config.onSessionProgress convId) $
                 agent1
+    session0 <- placeNewPrompt agentWithQuery stored
     -- @todos/helper-call-modes.md@ §7.6: the root session of a run can be
     -- tail-called and compacted; 'runUntilBlockedWith' does the swap.
     frame <- newRunFrame node
@@ -248,8 +272,15 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
             limited <- RunLimits.endRun (budgetSessionKey convId)
             refused <- getBudgetEnv >>= maybe (pure Nothing) (\env -> Budget.endRun env (budgetSessionKey convId) why)
             pure (limited Applicative.<|> refused)
+        -- No step follows a pause, so none stores the turn that waits: without
+        -- it in the file, the next run would defer its calls anew.
+        keepPaused outcome = do
+            for_ outcome $ \paused -> do
+                track (SessionUpdated paused)
+                filepathStoreCallback agentPath (SessionUpdated paused)
+            pure outcome
     result <-
-        ( maybe id Sandbox.watchDisk config.runSandbox (runRootSession frameEnv agentWithQuery session0) `finally` for_ config.runSandbox (\mgr -> runSandboxAfter mgr sid latest config.extraSavePath)
+        ( maybe id Sandbox.watchDisk config.runSandbox (runRootSession frameEnv agentWithQuery session0 >>= keepPaused) `finally` for_ config.runSandbox (\mgr -> runSandboxAfter mgr sid latest config.extraSavePath)
         )
             `catch` (\(e :: BudgetRefused) -> settleBudget "refused" >> throwIO e)
             `onException` settleBudget "failed"
@@ -265,6 +296,23 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
             SessionStore.storeSession store (SessionStore.sessionIdToConversationId pausedSession.sessionId) pausedSession
             pure $ OneShotResult (pausedReport pausedSession) stopped
 
+{- | A session file whose turn waits for deferred calls, as the @session@
+commands left it since: they store results, and the answers after them, in the
+session store, where the paused run put a copy. The copy is taken only when it
+goes on from the file's own turns.
+-}
+completedSince :: SessionStore -> Session -> IO Session
+completedSince store sess
+    | not (isBlockedOnDeferredCalls sess) = pure sess
+    | otherwise =
+        SessionStore.readSession store (SessionStore.sessionIdToConversationId sess.sessionId) >>= \case
+            Just copy
+                | copy.sessionId == sess.sessionId
+                , length copy.turns >= length sess.turns
+                , drop 1 sess.turns `List.isSuffixOf` copy.turns ->
+                    pure copy
+            _ -> pure sess
+
 -- | The session a progress report carries.
 progressSession :: SessionProgress -> Maybe Session
 progressSession = \case
@@ -272,6 +320,15 @@ progressSession = \case
     SessionUpdated s -> Just s
     SessionCompleted s -> Just s
     SessionFailed s _ -> Just s
+
+{- | A run without a prompt on a session whose last prompt was answered: there
+is nothing to ask the model, and its last answer is not repeated as if it had
+been asked.
+-}
+data NothingToSend = NothingToSend
+    deriving (Show, Eq)
+
+instance Exception NothingToSend
 
 -- | A sandbox that cannot start fails the run (@todos/session-sandbox.md@ §8, fail closed).
 newtype RunSandboxFailed = RunSandboxFailed Text
@@ -614,14 +671,18 @@ mainOneShotTextWithThinking tracer store mPath mSession thinkingOut mediaAttachs
                         mapM_ (Text.hPutStrLn stderr) refusals
                         exitFailure
                     else do
-                        outcome <- try (try (runOneShotWithConfig store config convId tracer (apiKeys props) node query))
+                        outcome <- try (try (try (runOneShotWithConfig store config convId tracer (apiKeys props) node query)))
                         case outcome of
+                            Right (Right (Left NothingToSend)) -> do
+                                let file = maybe "SESSIONFILE" Text.pack mPath
+                                Text.hPutStrLn stderr $ "no prompt was given, and the last one of the session was answered: nothing was sent to the model. Give a prompt with -p, -f or on standard input. To read the session: agents-exe session-print " <> file
+                                exitFailure
                             Left (RunSandboxFailed why) -> Text.hPutStrLn stderr why >> exitFailure
                             -- §4.4: a run the budget refused exits 75
                             -- (EX_TEMPFAIL) with the reason and the ETA, so a
                             -- cron job or a workflow engine can reschedule.
                             Right (Left (BudgetRefused refusal)) -> budgetExit refusal
-                            Right (Right (OneShotResult result stopped)) -> do
+                            Right (Right (Right (OneShotResult result stopped))) -> do
                                 Text.putStrLn result
                                 for_ stopped budgetExit
 
@@ -723,9 +784,17 @@ left untouched for embedders that still rely on it with
 @ctxMailbox = Nothing@.
 -}
 agentSetQuery :: forall r. UserQuery -> Agent r -> IO (Agent r)
-agentSetQuery query agent = do
-    mb <- newInMemoryMailbox
-    _ <- mb.mbSend Outgoing{outId = Nothing, outFrom = FromUser Nothing, outPriority = Normal, outHops = 0, outBody = UserMessage query}
+agentSetQuery query = agentWithMessage 0 (Just query)
+
+{- | 'agentSetQuery' for a session that has read mail up to this cursor in an
+earlier run, or with no message at all. The mailbox is there either way: the
+run's own mail (tail calls, helpers' reports) goes through it.
+-}
+agentWithMessage :: forall r. Cursor -> Maybe UserQuery -> Agent r -> IO (Agent r)
+agentWithMessage cursor mQuery agent = do
+    mb <- newInMemoryMailboxFrom cursor
+    for_ mQuery $ \query ->
+        mb.mbSend Outgoing{outId = Nothing, outFrom = FromUser Nothing, outPriority = Normal, outHops = 0, outBody = UserMessage query}
     pure agent{ctxMailbox = Just mb}
 
 {- | Register an agent's own mailbox on the router under its session id

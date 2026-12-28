@@ -233,6 +233,7 @@ library agents-lib
                     , System.Agents.Session.Compat
                     , System.Agents.Session.OpenAI
                     , System.Agents.Session.Continue
+                    , System.Agents.Session.NewPrompt
                     , System.Agents.Session.GivenAddresses
                     , System.Agents.Session.Loop
                     , System.Agents.Session.Step
@@ -712,6 +713,7 @@ test-suite agents-tests
                     , SessionSandboxLimitsTests
                     , SessionSandboxRunnerTests
                     , TailCallTests
+                    , RunSessionFileTests
                     , ShowFileTests
                     , McpImageTests
                     , RunnerCoordinationTests

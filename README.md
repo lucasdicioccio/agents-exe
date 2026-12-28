@@ -158,7 +158,7 @@ Runs a single prompt through an agent and outputs the result.
 | `--shell CMD` | | Include stdout of a shell command in the prompt |
 | `--sep4 SEP` | `-s` | Add a short separator (4 repetitions) |
 | `--sep40 SEP` | `-S` | Add a long separator (40 repetitions) |
-| `--session-file FILE` | | Resume from or save to a session file |
+| `--session-file FILE` | | Keep the conversation in this file, and go on from it when it exists (see [Resuming a Session](documentation/sessions.md#resuming-a-session)) |
 | `--session-sandbox podman` | | Give the run's session the podman container its agent declares in `sessionSandbox` (see [Session Sandboxes](documentation/session-sandboxes.md)) |
 
 **Examples:**
@@ -176,8 +176,8 @@ agents-exe run -p "Explain this diff:" -s "---" --shell "git diff"
 # Multiple prompts (concatenated with newlines)
 agents-exe run -p "First part" -p "Second part"
 
-# Resume a session
-agents-exe run --session-file previous.json -p "Continue where we left off"
+# Ask the next question of a stored conversation
+agents-exe run --session-file previous.json -p "And what about the second point?"
 ```
 
 #### `echo-prompt`
