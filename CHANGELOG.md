@@ -174,6 +174,17 @@
 - See documentation/tools.md (Lua toolbox, `tools.call`)
 - Library: `LuaToolbox.Modules.Json` exports `decodeJson` and `aesonToLuaValue`
 
+#### An image from an MCP tool reaches the model and the web UI as an image
+- A PNG, JPEG, GIF or WebP in an MCP tool's result (a screenshot, a chart) is sent to the model as an image, in its place between the texts, and drawn in the agent's turn of the web UI. The model used to read `(N base64 characters left out)`. The terminal UI and `session-print` name its type and size
+- The type is that of the bytes, not the one the server declares. An SVG or anything else called an image is not drawn, and the model reads why. Up to 5 MB an image and 20 MB a result. Audio and files (`resource.blob`) are given by type and size, as before
+- **What to check:** an agent whose MCP tools answer with images now sends them, in every later request too: they cost tokens. `"sendImages": false` in the agent file sends a line instead. A result with an image is no longer JSON for the model: its texts come as they are, after `{"isError":true}` when the tool failed
+- **Changed:** when a provider refuses a request that holds images, it is made once more with a line in place of each, for any tool's image. A model that takes none answered every later request of such a session with an error. An image the user attaches before any tool call is still an error there
+- **Changed:** an image a tool answered with counts for at most 6000 bytes towards `compaction.trigger.contextBytes`, and a file shown with `show_file` for the line the model gets. With their base64 counted, a session was compacted before the model saw the image
+- **Changed:** the web UI also draws the images of bash tools (`output-media-type`). The search index and the summary of a compaction hold the texts of a result that has images; they had `[text and media]`
+- Lua scripts get what they did: the whole MCP result, with the base64
+- See documentation/tools.md (Images in an MCP result)
+- Library: `MCP.ResultImages`; `Base.Agent` gains `sendImages`; `OpenAICompletionConfig` gains `cfgSendImages` and `cfgRefusedImages`; `LLMs.OpenAI.Trace` gains `ImagesRefused`; `Media.Types.contentPartText`, `rasterImageMime`, `isRasterImage`
+
 #### Lua toolbox: an MCP tool that fails is an `error` for the script, and `output` is what it gave
 - **Fixed:** a result an MCP server marks as an error (`isError`) reached a script as `status = "ok"`. The status is now `error`, and `error` is the text of the result. A script that stops when the status is not `ok` now stops there. The whole MCP result is still in `json.decode(r.result_txt).data`, so a script that read `isError` from it still works
 - `output` of an MCP tool is its `structuredContent` when the server sends one, else its text (a table when that text is a JSON object or array), else, when it holds an image or a resource, the whole MCP result. So `r.output.found` replaces `json.decode(json.decode(r.result_txt).data.content[1].text).found`

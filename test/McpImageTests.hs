@@ -1,0 +1,343 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+
+{- | An image in an MCP tool's result (feature 78b2cef8): it is stored as an
+image, reaches a model that takes images, and never breaks the request to one
+that does not.
+-}
+module McpImageTests (tests) where
+
+import Control.Exception (IOException, try)
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Types as Aeson.Types
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as ByteString
+import qualified Data.ByteString.Base64 as Base64
+import qualified Data.ByteString.Lazy as LByteString
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import qualified Data.UUID as UUID
+import qualified Network.HTTP.Types as Http
+import qualified Network.Wai as Wai
+import qualified Network.Wai.Handler.Warp as Warp
+import Prod.Tracer (Tracer (..))
+import Test.Tasty
+import Test.Tasty.HUnit
+
+import qualified System.Agents.Base as Base
+import qualified System.Agents.HttpClient as HttpClient
+import qualified System.Agents.LLMs.OpenAI as OpenAI
+import System.Agents.MCP.ResultImages (maxResultImageBytes)
+import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), mediaByteSize)
+import System.Agents.Session.Base
+import System.Agents.Session.Compat (callResultToUserToolResponse)
+import System.Agents.Session.Continue (summaryRequest)
+import System.Agents.Session.OpenAI (OpenAICompletionConfig (..), mayBeOverImages, mkOpenAICompletion, newRefusedImages)
+import System.Agents.Tools.Base (CallResult (McpToolResult))
+
+tests :: TestTree
+tests =
+    testGroup
+        "MCP images"
+        [ testGroup
+            "stored"
+            [ testCase "texts and images, in order" orderTest
+            , testCase "what the result says besides its items comes first" aboutTest
+            , testCase "the type is that of the bytes" sniffTest
+            , testCase "an SVG or a page called an image is not one" notAnImageTest
+            , testCase "a line for an image over the limit, the others stay" sizeTest
+            , testCase "audio and files keep their size only" otherBytesTest
+            , testCase "a stored session reads back the same" roundTripTest
+            , testCase "an image weighs the same in the context whatever its size" contextTest
+            , testCase "a summary gets the text of the result, not the bytes" summaryTest
+            ]
+        , testGroup
+            "request"
+            [ testCase "the model gets the image between the texts" sentTest
+            , testCase "sendImages false: text only, in one string" neverTest
+            , testCase "a refused image goes as text, now and later; a new one is tried" refusedTest
+            , testCase "an error that is not the images' stays as it was" otherErrorTest
+            , testCase "a refused attachment of a first message is an error" attachmentTest
+            , testCase "which errors are worth a second try" errorsTest
+            ]
+        ]
+
+-------------------------------------------------------------------------------
+
+png, jpeg, svg :: ByteString
+png = "\x89PNG\r\n\x1a\n" <> ByteString.replicate 40 1
+jpeg = "\xff\xd8\xff\xe0" <> ByteString.replicate 40 2
+svg = "<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>"
+
+b64 :: ByteString -> Text
+b64 = Text.decodeUtf8 . Base64.encode
+
+text :: Text -> Aeson.Value
+text t = Aeson.object ["type" Aeson..= ("text" :: Text), "text" Aeson..= t]
+
+image :: Text -> ByteString -> Aeson.Value
+image mime bytes = Aeson.object ["type" Aeson..= ("image" :: Text), "mimeType" Aeson..= mime, "data" Aeson..= b64 bytes]
+
+storedWith :: [Aeson.Types.Pair] -> [Aeson.Value] -> IO UserToolResponse
+storedWith more items =
+    case Aeson.fromJSON (Aeson.object (("content" Aeson..= items) : more)) of
+        Aeson.Success r -> pure (callResultToUserToolResponse () (McpToolResult () r))
+        Aeson.Error err -> assertFailure err
+
+stored :: [Aeson.Value] -> IO UserToolResponse
+stored = storedWith []
+
+media :: Text -> ByteString -> ContentPart
+media mime bytes = MediaPart (MediaAttachment mime (b64 bytes) Nothing)
+
+has, hasNot :: Text -> Text -> Assertion
+has part whole = assertBool (Text.unpack (part <> " in " <> Text.take 2000 whole)) (part `Text.isInfixOf` whole)
+hasNot part whole = assertBool (Text.unpack (part <> " not in " <> Text.take 2000 whole)) (not (part `Text.isInfixOf` whole))
+
+jsonText :: (Aeson.ToJSON a) => a -> Text
+jsonText = Text.decodeUtf8 . LByteString.toStrict . Aeson.encode
+
+-------------------------------------------------------------------------------
+
+orderTest :: Assertion
+orderTest = do
+    stored [text "before", text "it", image "image/png" png, text "between", image "image/jpeg" jpeg]
+        >>= (@?= MixedResponse [TextPart "before\nit", media "image/png" png, TextPart "between", media "image/jpeg" jpeg])
+    stored [image "image/png" png] >>= (@?= MixedResponse [media "image/png" png])
+    stored [image "image/png" png, Aeson.object ["type" Aeson..= ("resource_link" :: Text), "uri" Aeson..= ("file:///b" :: Text)]] >>= \case
+        MixedResponse [MediaPart _, TextPart link] -> has "file:///b" link
+        other -> assertFailure (show other)
+
+aboutTest :: Assertion
+aboutTest = do
+    storedWith ["isError" Aeson..= True] [text "crashed", image "image/png" png]
+        >>= (@?= MixedResponse [TextPart "{\"isError\":true}\ncrashed", media "image/png" png])
+    storedWith ["isError" Aeson..= False] [image "image/png" png] >>= (@?= MixedResponse [media "image/png" png])
+    storedWith ["structuredContent" Aeson..= Aeson.object ["w" Aeson..= (3 :: Int)]] [image "image/png" png]
+        >>= (@?= MixedResponse [TextPart "{\"structuredContent\":{\"w\":3}}", media "image/png" png])
+    storedWith ["structuredContent" Aeson..= Aeson.object ["w" Aeson..= (3 :: Int)]] [text "w is 3", image "image/png" png]
+        >>= (@?= MixedResponse [TextPart "w is 3", media "image/png" png])
+
+sniffTest :: Assertion
+sniffTest = do
+    stored [image "image/png" jpeg] >>= (@?= MixedResponse [media "image/jpeg" jpeg])
+    stored [image "image/webp" ("RIFF\0\0\0\0WEBPVP8 " <> png)] >>= (@?= MixedResponse [media "image/webp" ("RIFF\0\0\0\0WEBPVP8 " <> png)])
+    stored [image "image/gif" "GIF89a..."] >>= (@?= MixedResponse [media "image/gif" "GIF89a..."])
+
+notAnImageTest :: Assertion
+notAnImageTest = do
+    stored [text "see", image "image/svg+xml" svg] >>= \case
+        r@(JsonResponse _) -> do
+            has "declared image/svg+xml, its bytes are not a PNG, JPEG, GIF or WebP image" (jsonText r)
+            hasNot (b64 svg) (jsonText r)
+        other -> assertFailure (show other)
+    stored [image "image/png" png, image "image/png" "<html><script>alert(1)</script></html>"] >>= \case
+        MixedResponse [MediaPart _, TextPart line] -> line @?= "[image left out: declared image/png, its bytes are not a PNG, JPEG, GIF or WebP image]"
+        other -> assertFailure (show other)
+    case Aeson.fromJSON (Aeson.object ["content" Aeson..= [Aeson.object ["type" Aeson..= ("image" :: Text), "mimeType" Aeson..= ("image/png" :: Text), "data" Aeson..= ("%%%%" :: Text)]]]) of
+        Aeson.Success r -> has "its data is not base64" (jsonText (callResultToUserToolResponse () (McpToolResult () r)))
+        Aeson.Error err -> assertFailure err
+
+sizeTest :: Assertion
+sizeTest = do
+    let big n = png <> ByteString.replicate (n - ByteString.length png) 7
+        fits = big maxResultImageBytes
+    stored [image "image/png" fits] >>= (@?= MixedResponse [media "image/png" fits])
+    stored [image "image/png" png, image "image/png" (big (maxResultImageBytes + 1))]
+        >>= (@?= MixedResponse [media "image/png" png, TextPart "[image left out: declared image/png, over 5 MB]"])
+    stored (replicate 5 (image "image/png" fits)) >>= \case
+        MixedResponse parts -> do
+            length [() | MediaPart _ <- parts] @?= 4
+            last parts @?= TextPart "[image left out: declared image/png, the images of this result are over 20 MB together]"
+        other -> assertFailure (take 200 (show other))
+
+otherBytesTest :: Assertion
+otherBytesTest =
+    stored
+        [ image "image/png" png
+        , Aeson.object ["type" Aeson..= ("audio" :: Text), "mimeType" Aeson..= ("audio/wav" :: Text), "data" Aeson..= ("c25k" :: Text)]
+        , Aeson.object ["type" Aeson..= ("resource" :: Text), "resource" Aeson..= Aeson.object ["uri" Aeson..= ("file:///a.png" :: Text), "blob" Aeson..= b64 jpeg]]
+        ]
+        >>= \case
+            MixedResponse [MediaPart _, TextPart rest] -> do
+                has "(4 base64 characters left out)" rest
+                has "file:///a.png" rest
+                hasNot (b64 jpeg) rest
+            other -> assertFailure (show other)
+
+roundTripTest :: Assertion
+roundTripTest = do
+    r <- stored [text "see", image "image/png" png]
+    Aeson.eitherDecode (Aeson.encode r) @?= Right r
+
+contextTest :: Assertion
+contextTest = do
+    small <- stored [text "see", image "image/png" (png <> ByteString.replicate 20000 0)]
+    large <- stored [text "see", image "image/png" (png <> ByteString.replicate 4000000 0)]
+    let total r = sessionTotalBytes (sessionWith r)
+    total small @?= total large
+    assertBool (show (total large)) (total large < 10000)
+
+summaryTest :: Assertion
+summaryTest = do
+    r <- stored [text "the chart of May", image "image/png" png]
+    let request = summaryRequest Nothing (sessionWith r)
+    has "the chart of May" request
+    has "[attached image/png, 48 bytes]" request
+    mediaByteSize (MediaAttachment "image/png" (b64 png) Nothing) @?= ByteString.length png
+
+-------------------------------------------------------------------------------
+
+call :: LlmToolCall
+call =
+    LlmToolCall $
+        Aeson.object
+            [ "id" Aeson..= ("call_1" :: Text)
+            , "type" Aeson..= ("function" :: Text)
+            , "function" Aeson..= Aeson.object ["name" Aeson..= ("mcp_browser_shot" :: Text), "arguments" Aeson..= ("{}" :: Text)]
+            ]
+
+turnWith :: UserToolResponse -> Turn
+turnWith r = UserTurn (UserTurnContent (SystemPrompt "a test") [] (Just (UserQuery "go" [])) [(call, r)] []) Nothing
+
+sessionWith :: UserToolResponse -> Session
+sessionWith r = Session [turnWith r] (SessionId UUID.nil) Nothing (TurnId UUID.nil) (Just 2) Nothing 0 Nothing
+
+completionOf :: [UserToolResponse] -> LlmCompletion
+completionOf rs =
+    LlmCompletion
+        { completePrompt = SystemPrompt "a test"
+        , completeTools = []
+        , completeQuery = Nothing
+        , completeToolResponses = []
+        , completeConversationHistory = map turnWith rs
+        , completeMedia = []
+        , completeSessionId = Nothing
+        }
+
+data Seen = Seen {seenBodies :: [Text], seenAnswers :: [Either Text Text], seenRefusals :: [Int]}
+
+{- | Complete each request in turn, with one completion function, against a
+model that answers a body by the given rule. What it received, the answers,
+and the refusals traced.
+-}
+asking :: Bool -> (Text -> (Http.Status, LByteString.ByteString)) -> [LlmCompletion] -> IO Seen
+asking sendImages rule completions = do
+    bodies <- newIORef []
+    refusals <- newIORef []
+    refused <- newRefusedImages
+    let app req respond = do
+            body <- Text.decodeUtf8 . LByteString.toStrict <$> Wai.strictRequestBody req
+            modifyIORef' bodies (body :)
+            let (status, answer) = rule body
+            respond (Wai.responseLBS status [(Http.hContentType, "application/json")] answer)
+    answers <- Warp.testWithApplication (pure app) $ \port -> do
+        rt <- HttpClient.newRuntime HttpClient.NoToken
+        let complete =
+                mkOpenAICompletion
+                    OpenAICompletionConfig
+                        { cfgTracer = Tracer $ \case
+                            OpenAI.ImagesRefused n _ -> modifyIORef' refusals (n :)
+                            _ -> pure ()
+                        , cfgRuntime = rt
+                        , cfgBaseUrl = OpenAI.ApiBaseUrl ("http://127.0.0.1:" <> Text.pack (show port))
+                        , cfgModelName = "m"
+                        , cfgModelFlavor = OpenAI.OpenAIv1
+                        , cfgOnTextDelta = Nothing
+                        , cfgToolResultMaxBytes = Just 32768
+                        , cfgMaxOutputTokens = Nothing
+                        , cfgSendImages = sendImages
+                        , cfgRefusedImages = refused
+                        }
+        mapM
+            ( \c ->
+                try (complete c) >>= \case
+                    Left (e :: IOException) -> pure (Left (Text.pack (show e)))
+                    Right (rsp, _) -> pure (Right (maybe "" id rsp.responseText))
+            )
+            completions
+    Seen <$> (reverse <$> readIORef bodies) <*> pure answers <*> (reverse <$> readIORef refusals)
+
+okAnswer :: (Http.Status, LByteString.ByteString)
+okAnswer = (Http.status200, "{\"id\":\"x\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"}}]}")
+
+-- | A model that takes no images.
+textOnly :: Text -> (Http.Status, LByteString.ByteString)
+textOnly body
+    | "image_url" `Text.isInfixOf` body = (Http.status500, "{\"error\":{\"message\":\"image input is not supported - hint: you may need to provide the mmproj\"}}")
+    | otherwise = okAnswer
+
+sentTest :: Assertion
+sentTest = do
+    r <- stored [text "before", image "image/png" png, text "after"]
+    seen <- asking True (const okAnswer) [completionOf [r]]
+    case seen.seenBodies of
+        [body] ->
+            has
+                ( "\"content\":[{\"text\":\"before\",\"type\":\"text\"},{\"image_url\":{\"url\":\"data:image/png;base64,"
+                    <> b64 png
+                    <> "\"},\"type\":\"image_url\"},{\"text\":\"after\",\"type\":\"text\"}],\"role\":\"tool\""
+                )
+                body
+        other -> assertFailure (show other)
+
+neverTest :: Assertion
+neverTest = do
+    r <- stored [text "before", image "image/png" png, text "after"]
+    seen <- asking False textOnly [completionOf [r]]
+    seen.seenAnswers @?= [Right "ok"]
+    case seen.seenBodies of
+        [body] -> has "\"content\":\"before\\n[an image you can't see: image/png, 48 bytes; this model did not take it]\\nafter\",\"role\":\"tool\"" body
+        other -> assertFailure (show other)
+
+refusedTest :: Assertion
+refusedTest = do
+    a <- stored [text "a", image "image/png" png]
+    b <- stored [text "b", image "image/jpeg" jpeg]
+    seen <- asking True textOnly [completionOf [a], completionOf [a], completionOf [b, a]]
+    seen.seenAnswers @?= [Right "ok", Right "ok", Right "ok"]
+    seen.seenRefusals @?= [1, 1]
+    -- asked and refused, asked again; then not tried; then only the new one
+    map (Text.count "image_url\":{") seen.seenBodies @?= [1, 0, 0, 1, 0]
+
+otherErrorTest :: Assertion
+otherErrorTest = do
+    r <- stored [image "image/png" png]
+    seen <- asking True (const (Http.status400, "{\"error\":\"no such model\"}")) [completionOf [r], completionOf [r]]
+    mapM_ (either (has "no such model") (assertFailure . Text.unpack)) seen.seenAnswers
+    -- the image is not held refused for it
+    map (Text.count "image_url\":{") seen.seenBodies @?= [1, 0, 1, 0]
+    limited <- asking True (const (Http.status401, "{\"error\":\"bad key for image model\"}")) [completionOf [r]]
+    length limited.seenBodies @?= 1
+
+attachmentTest :: Assertion
+attachmentTest = do
+    let query = (completionOf []){completeQuery = Just (UserQuery "what is this" [MediaAttachment "image/png" (b64 png) Nothing])}
+    seen <- asking True textOnly [query]
+    length seen.seenBodies @?= 1
+    mapM_ (either (has "image input is not supported") (assertFailure . Text.unpack)) seen.seenAnswers
+
+errorsTest :: Assertion
+errorsTest = do
+    mapM_
+        (\e -> assertBool e (mayBeOverImages e))
+        [ "HTTP error: 400 Bad Request: messages[3]: invalid type: sequence, expected a string"
+        , "HTTP error: 404 Not Found: No endpoints found that support image input"
+        , "HTTP error: 413 Payload Too Large"
+        , "HTTP error: 500 Internal Server Error: image input is not supported"
+        ]
+    mapM_
+        (\e -> assertBool e (not (mayBeOverImages e)))
+        [ "HTTP error: 401 Unauthorized: image"
+        , "HTTP error: 429 Too Many Requests: images per minute"
+        , "HTTP error: 500 Internal Server Error"
+        , "HTTP error: 404 Not Found: model"
+        , "connection refused"
+        ]
+    fmap Base.sendImages (Aeson.eitherDecode agent) @?= Right (Just False)
+  where
+    agent = "{\"slug\":\"a\",\"apiKeyId\":\"\",\"flavor\":\"OpenAIv1\",\"modelUrl\":\"u\",\"modelName\":\"m\",\"announce\":\"\",\"systemPrompt\":[],\"toolDirectory\":\"t\",\"sendImages\":false}"

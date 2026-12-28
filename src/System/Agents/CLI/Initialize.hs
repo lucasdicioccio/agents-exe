@@ -77,7 +77,7 @@ handleInitialize apiKeysFile agentFiles = do
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing, toolResultMaxBytes = Nothing, apiKeyParam = Nothing, runLimits = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing, toolResultMaxBytes = Nothing, sendImages = Nothing, apiKeyParam = Nothing, runLimits = Nothing
                 }
 
     forM_ (take 1 agentFiles) $ \agentFile -> do

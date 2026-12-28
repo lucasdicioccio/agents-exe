@@ -31,7 +31,7 @@ import qualified System.Agents.LLMs.OpenAI as OpenAI
 import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), decodeMostlyText)
 import System.Agents.Session.Base
 import System.Agents.Session.Compat (callResultToUserToolResponse)
-import System.Agents.Session.OpenAI (OpenAICompletionConfig (..), buildOpenAIPayload, mediaContentPart, mkOpenAICompletion, toolMediaContentPart)
+import System.Agents.Session.OpenAI (OpenAICompletionConfig (..), buildOpenAIPayload, mediaContentPart, mkOpenAICompletion, newRefusedImages, toolMediaContentPart)
 import System.Agents.Tools.Base (CallResult (..))
 
 tests :: TestTree
@@ -184,6 +184,7 @@ resumeTest = do
                 else respond (Wai.responseLBS Http.status200 [(Http.hContentType, "application/json")] okAnswer)
     Warp.testWithApplication (pure app) $ \port -> do
         rt <- HttpClient.newRuntime HttpClient.NoToken
+        refused <- newRefusedImages
         let complete =
                 mkOpenAICompletion
                     OpenAICompletionConfig
@@ -195,6 +196,8 @@ resumeTest = do
                         , cfgOnTextDelta = Nothing
                         , cfgToolResultMaxBytes = Nothing
                         , cfgMaxOutputTokens = Nothing
+                        , cfgSendImages = True
+                        , cfgRefusedImages = refused
                         }
         (rsp, calls) <- complete (resumed (MediaResponse (storedOctet truncatedOutput)))
         rsp.responseText @?= Just "resumed"

@@ -109,6 +109,12 @@ and tail around a line saying what was left out. The session keeps the whole
 result; the cut is made when the request is built. See
 [One tool result's size](agents-server.md#one-tool-results-size-toolresultmaxbytes).
 
+The agent-level `sendImages` (default `true`) says whether requests to the LLM
+carry images. With `false`, for a model that takes none, each image is replaced
+by a line. Unset, a request the provider refuses over its images is made once
+more without them. See
+[A model that takes no images](tools.md#a-model-that-takes-no-images).
+
 The agent-level `runLimits` caps what one run may do: requests to the model,
 tokens, calls of a tool, tokens of one answer. Off unless set:
 

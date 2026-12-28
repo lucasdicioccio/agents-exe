@@ -52,7 +52,7 @@ import System.Agents.Session.Types (
     migrateSessionV1ToV2,
  )
 import System.Agents.ToolSchema (ToolName (..))
-import qualified System.Agents.MCP.Base as Mcp
+import qualified System.Agents.MCP.ResultImages as Mcp
 import System.Agents.Tools.Base (CallResult (..))
 import System.Agents.Tools.Bash (runScriptErrorText)
 import System.Agents.Tools.Context (ToolCall (..))
@@ -120,6 +120,8 @@ session's user-facing response type. Key behaviors:
 * BlobToolSuccess with Nothing and binary -> MediaResponse (octet-stream)
 * PresentedFileResult -> MixedResponse with one PresentedPart (for the
   user; the model gets a short line, see 'presentedModelText')
+* McpToolResult with an image -> MixedResponse, the image as a MediaPart
+  ('Mcp.resultParts')
 * Structured results -> JsonResponse
 * Errors -> TextResponse with error message
 -}
@@ -152,7 +154,8 @@ callResultToUserToolResponse _ result =
                             , mediaFilename = Nothing
                             }
         -- Structured results -> JsonResponse
-        McpToolResult _ res -> JsonResponse $ Aeson.toJSON (Mcp.resultForModel res)
+        McpToolResult _ res ->
+            maybe (JsonResponse $ Aeson.toJSON (Mcp.resultWithoutImages res)) MixedResponse (Mcp.resultParts res)
         OpenAPIToolResult _ toolResult -> JsonResponse $ Aeson.toJSON toolResult
         OpenAPIToolError _ err ->
             JsonResponse $ Aeson.object ["error" .= ("OpenAPI tool error: " <> err)]

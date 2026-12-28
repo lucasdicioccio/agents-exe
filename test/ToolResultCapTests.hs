@@ -37,7 +37,7 @@ import qualified System.Agents.HttpClient as HttpClient
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..))
 import System.Agents.Session.Base
-import System.Agents.Session.OpenAI (OpenAICompletionConfig (..), buildOpenAIPayload, buildOpenAIPayloadWith, capToolResultText, mkOpenAICompletion)
+import System.Agents.Session.OpenAI (OpenAICompletionConfig (..), buildOpenAIPayload, buildOpenAIPayloadWith, capToolResultText, mkOpenAICompletion, newRefusedImages)
 
 tests :: TestTree
 tests =
@@ -242,6 +242,7 @@ resumeTest = do
     assertBool "the stored result alone is over the limit" (byteLength (bigOutput 8000) > 65536)
     Warp.testWithApplication (pure app) $ \port -> do
         rt <- HttpClient.newRuntime HttpClient.NoToken
+        refused <- newRefusedImages
         let complete cap =
                 mkOpenAICompletion
                     OpenAICompletionConfig
@@ -253,6 +254,8 @@ resumeTest = do
                         , cfgOnTextDelta = Nothing
                         , cfgToolResultMaxBytes = cap
                         , cfgMaxOutputTokens = Nothing
+                        , cfgSendImages = True
+                        , cfgRefusedImages = refused
                         }
         uncapped <- try (complete Nothing bigSession)
         case uncapped of

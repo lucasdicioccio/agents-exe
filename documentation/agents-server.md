@@ -868,7 +868,8 @@ run puts its errors.
   text (a text attachment, mostly-text bytes). An image or a PDF goes as it
   is. The text parts of a mixed response share the budget (each gets its
   share, at least 1 KiB).
-- `sessionTotalBytes` still counts the whole results, so the compaction
+- `sessionTotalBytes` still counts the whole results (an image for at most
+  6000 bytes), so the compaction
   threshold sees more bytes than the model does and triggers a little early,
   not late.
 
@@ -2361,6 +2362,7 @@ and, when known, `session_id`:
 | `agents.stored_skipped` | `slug`, `reason`: a stored agent hidden by an agent file |
 | `agent_tree.warning` | `message`: an agent loaded, but not as its file asks, such as skills from a git repository that is out of reach |
 | `agent_tree`, `tool`, `tool.portal` | `event`: what the agent loader and the tools reported |
+| `llm.images_refused` | `images`, `error`: the provider refused a request with that many images; it is made once more without them |
 | `llm.backoff` | `attempt`, `delay_seconds` |
 | `tool_call.queued`, `tool_call.started`, `tool_call.progressed`, `tool_call.completed`, `tool_call.failed`, `tool_call.timed_out`, `tool_call.cancelled` | `session_id`, `conversation_id`, `tool_call_id`, `tool`, `provider_call_id`, and per step `queued_ms`, `elapsed_ms`, `error`, `timeout_seconds`, `payload_bytes`; `sub_agent` for a sub-agent's call. The lifecycle of a background tool call, see [async-tool-calls.md](async-tool-calls.md) (Logs) |
 | `server.signal`, `server.stopping`, `server.stopped`, `server.failed` | |

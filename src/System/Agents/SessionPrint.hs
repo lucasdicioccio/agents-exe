@@ -53,7 +53,7 @@ import System.IO (stderr)
 import System.Agents.SessionSandbox.RunFile (readSandboxSection, renderSandboxSection)
 import System.Agents.SessionStore (SessionBackend (..), SessionMeta (..), withSqliteBackendIfPresent)
 import System.Agents.LLMs.OpenAI (TokenUsage (..))
-import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), PresentedFile (..), presentedModelText)
+import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), PresentedFile (..), mediaByteSize, presentedModelText)
 import qualified System.Agents.Session.Base as Session
 import System.Agents.Session.Signals (
     calculateTrajectorySignals,
@@ -1091,7 +1091,7 @@ formatToolResponse visibility (call, response) =
                         else "**" <> callName <> "** response:\n```json\n" <> elided <> "\n```\n_(" <> formatBytes byteCount <> ")_"
             MediaResponse media ->
                 let filename = maybe "" (\f -> ", " <> f) (media.mediaFilename)
-                    bytes = Text.length media.mediaBase64Data
+                    bytes = mediaByteSize media
                  in "**" <> callName <> "** response:\n```\n[Media: " <> media.mediaMimeType <> filename <> ", " <> formatBytes bytes <> "]\n```"
             MixedResponse parts ->
                 let formatted = Text.intercalate "\n" $ map formatContentPart parts
@@ -1106,7 +1106,7 @@ formatContentPart :: ContentPart -> Text.Text
 formatContentPart (TextPart txt) = txt
 formatContentPart (MediaPart media) =
     let filename = maybe "" (\f -> ", " <> f) (media.mediaFilename)
-        bytes = Text.length media.mediaBase64Data
+        bytes = mediaByteSize media
      in "[Media: " <> media.mediaMimeType <> filename <> ", " <> formatBytes bytes <> "]"
 formatContentPart (PresentedPart p) = presentedModelText p
 

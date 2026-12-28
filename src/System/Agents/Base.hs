@@ -2510,6 +2510,13 @@ data Agent
     'defaultToolResultMaxBytes'. @0@: no cap. See
     'effectiveToolResultMaxBytes'.
     -}
+    , sendImages :: Maybe Bool
+    {- ^ Whether requests to the LLM carry images (a tool's, or one the user
+    attached). @false@, for a model that takes none: each is replaced by a
+    short text. Unset or @true@: they are sent, and when the provider refuses
+    the request it is made once more with the texts
+    ("System.Agents.Session.OpenAI").
+    -}
     , apiKeyParam :: Maybe Text
     {- ^ The LLM key is the one the person starting the session types: the
     name of a declared parameter (@secret@, @session@ scope, no default),

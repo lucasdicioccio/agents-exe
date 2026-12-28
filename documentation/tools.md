@@ -288,8 +288,55 @@ data Runtime = Runtime
 ```
 
 The model reads the result as JSON, with `isError` when the tool failed. The
-base64 data of images, audio and files is left out, and `structuredContent` is
-there only when the result has no text.
+base64 data of audio and files is left out, and `structuredContent` is there
+only when the result has no text.
+
+#### Images in an MCP result
+
+A screenshot or a chart an MCP tool answers with (`{"type": "image", "data",
+"mimeType"}`) is kept as an image, as a bash tool's image output is:
+
+- **The model** gets the image, between the texts of the result, in the order
+  the server sent them. A text stays as it is; a link or another item is JSON.
+  `isError` (when true), `_meta` and `structuredContent` (when there is no text)
+  come first, as one JSON object. A result without an image is JSON, as above.
+- **The person** sees it in the agent's turn of the web UI, with a Download
+  button. The terminal UI and `session-print` can't draw it: they name its type
+  and size, `[attached image/png, 34 KB]`.
+- **A Lua script** gets the whole MCP result, with the base64 `data`, in
+  `output.content`. What the script returns is text: a script can't hand an
+  image on to the model.
+
+What is kept as an image is decided by its bytes: PNG, JPEG, GIF or WebP, with
+the type they show, whatever `mimeType` says. Anything else called an image (an
+SVG, a page) is never drawn; the model reads why, as it does for an image over
+5 MB, or past 20 MB of images in one result: `[image left out: declared
+image/png, over 5 MB]`. Audio, and files (`resource.blob`) even when they hold
+an image, are given by their type and size only.
+
+The session keeps the image, and every later request carries it, until a
+compaction. It counts for at most 6000 bytes in the session's size
+(`compaction.trigger.contextBytes`), not for its base64.
+
+##### A model that takes no images
+
+Nothing has to be set. When the provider refuses a request that holds an image
+(400, 413, 415 or 422, or another error that speaks of images), the request is
+made once more with a line in place of each image, `[an image you can't see:
+image/png, 34 KB; this model did not take it]`, and these images are not sent
+again while the session stays loaded. When that fails too, the first error is the
+one reported. `agents-server` logs `llm.images_refused`.
+
+To never send an image, which saves the refused request, set it in the agent
+file:
+
+```json
+{ "sendImages": false }
+```
+
+Both apply to every image of a request, those of bash tools, `attach-file` and
+the user included. Only an image the user attaches before any tool was called is
+still an error when the model refuses it.
 
 ### MCP Protocol Messages
 

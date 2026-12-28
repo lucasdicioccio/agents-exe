@@ -12,6 +12,9 @@ import qualified Data.Aeson.Types as Aeson
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Base64 as Base64
 import qualified Data.ByteString.Lazy.Char8 as BSL
+import Data.Foldable (toList)
+import Data.Hashable (hash)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Maybe (isJust)
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -20,11 +23,11 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.UUID as UUID
 
-import Prod.Tracer (Tracer)
+import Prod.Tracer (Tracer, runTracer)
 import qualified System.Agents.HttpClient as HttpClient
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 
-import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), decodeMostlyText, presentedImageForModel, presentedModelText)
+import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), byteSizeText, decodeMostlyText, mediaByteSize, presentedImageForModel, presentedModelText)
 import System.Agents.Session.Base
 import System.Agents.Session.Step (partialTurnForLlm)
 import System.Agents.ToolSchema
@@ -49,7 +52,23 @@ data OpenAICompletionConfig = OpenAICompletionConfig
     -}
     , cfgMaxOutputTokens :: Maybe Int
     -- ^ What one completion may write (@runLimits.maxOutputTokens@), when limited ('withMaxOutputTokens').
+    , cfgSendImages :: Bool
+    -- ^ The agent's @sendImages@: 'False' puts a text in place of every image ('withoutImages').
+    , cfgRefusedImages :: RefusedImages
+    -- ^ The images the provider refused so far, which are not sent again.
     }
+
+{- | The images a provider refused a request over, by a hash of their data URL.
+
+Kept per image and not as "this model takes no images": a provider also
+refuses a single damaged or oversized one, and the next image must still get
+its chance. In this process only: after a restart the first request finds out
+again.
+-}
+newtype RefusedImages = RefusedImages (IORef (Set Int))
+
+newRefusedImages :: IO RefusedImages
+newRefusedImages = RefusedImages <$> newIORef Set.empty
 
 {- | Creates a completion function that uses OpenAI's API via callLLMPayload.
 This function converts the LlmCompletion into an OpenAI-compatible payload,
@@ -189,11 +208,29 @@ mediaContentPartWith fallback media
 
 mkOpenAICompletion :: OpenAICompletionConfig -> (LlmCompletion -> IO (LlmResponse, [LlmToolCall]))
 mkOpenAICompletion config completion = do
-    let payload = maybe id (withMaxOutputTokens config.cfgBaseUrl) config.cfgMaxOutputTokens $ buildOpenAIPayloadWith config.cfgToolResultMaxBytes config.cfgModelName config.cfgModelFlavor (isJust config.cfgOnTextDelta) completion
+    let RefusedImages refusedRef = config.cfgRefusedImages
+    refused <- readIORef refusedRef
+    let whole = maybe id (withMaxOutputTokens config.cfgBaseUrl) config.cfgMaxOutputTokens $ buildOpenAIPayloadWith config.cfgToolResultMaxBytes config.cfgModelName config.cfgModelFlavor (isJust config.cfgOnTextDelta) completion
+        payload
+            | not config.cfgSendImages = withoutImages (const True) whole
+            | Set.null refused = whole
+            | otherwise = withoutImages ((`Set.member` refused) . hash) whole
+        sent = payloadImages payload
 
-    result <- case config.cfgOnTextDelta of
-        Nothing -> OpenAI.callLLMPayload config.cfgTracer config.cfgRuntime config.cfgBaseUrl payload
-        Just onText -> OpenAI.callLLMPayloadStreaming config.cfgTracer config.cfgRuntime config.cfgBaseUrl payload onText
+    result <-
+        call payload >>= \case
+            Left err
+                | not (null sent)
+                , hasToolMessage payload
+                , mayBeOverImages err -> do
+                    runTracer config.cfgTracer $ OpenAI.ImagesRefused (length sent) (Text.pack err)
+                    call (withoutImages (const True) payload) >>= \case
+                        Right answer -> do
+                            atomicModifyIORef' refusedRef $ \known -> (Set.union (Set.fromList (map hash sent)) known, ())
+                            pure (Right answer)
+                        -- It was not the images.
+                        Left _ -> pure (Left err)
+            other -> pure other
 
     case result of
         Left err -> ioError $ userError $ "LLM API call failed: " ++ err
@@ -202,6 +239,11 @@ mkOpenAICompletion config completion = do
                 Aeson.Error parseErr -> ioError $ userError $ "Failed to parse LLM response: " ++ parseErr
                 Aeson.Success response -> pure $ extractResponse responseValue response
   where
+    call :: Aeson.Value -> IO (Either String Aeson.Value)
+    call payload = case config.cfgOnTextDelta of
+        Nothing -> OpenAI.callLLMPayload config.cfgTracer config.cfgRuntime config.cfgBaseUrl payload
+        Just onText -> OpenAI.callLLMPayloadStreaming config.cfgTracer config.cfgRuntime config.cfgBaseUrl payload onText
+
     -- Extract LlmResponse and [LlmToolCall] from parsed Response
     extractResponse :: Aeson.Value -> OpenAI.Response -> (LlmResponse, [LlmToolCall])
     extractResponse rawValue rsp =
@@ -590,6 +632,90 @@ buildOpenAIPayloadWith toolResultCap modelName flavor streaming = buildPayload
         ]
     flavorSpecificFields OpenAI.OpenAIv1 =
         [] -- OpenAI uses default settings
+
+-------------------------------------------------------------------------------
+-- Models that take no images
+-------------------------------------------------------------------------------
+
+{- | Whether a refused request (an 'OpenAI.httpErrorMessage') may have been
+refused over its images. Providers have no common error for it: some answer
+400 with a message about the schema (@expected a string@), llama.cpp a 500,
+OpenRouter a 404. So a 400, 413, 415 or 422 is worth one more try without
+them, and another status only when the message is about images.
+-}
+mayBeOverImages :: String -> Bool
+mayBeOverImages err = case Text.take 3 <$> Text.stripPrefix "http error: " lowered of
+    Nothing -> False
+    Just status
+        | status `elem` ["400", "413", "415", "422"] -> True
+        | status `elem` ["401", "403", "408", "429"] -> False
+        | otherwise -> any (`Text.isInfixOf` lowered) ["image", "vision", "multimodal", "multi-modal", "mmproj"]
+  where
+    lowered = Text.toLower (Text.pack err)
+
+{- | Whether a request answers a tool call. Without one its images are what
+the user has just attached, and a refusal is for them to see.
+-}
+hasToolMessage :: Aeson.Value -> Bool
+hasToolMessage payload = or [KeyMap.lookup "role" m == Just (Aeson.String "tool") | m <- payloadMessages payload]
+
+payloadMessages :: Aeson.Value -> [Aeson.Object]
+payloadMessages payload = case payload of
+    Aeson.Object o | Just (Aeson.Array ms) <- KeyMap.lookup "messages" o -> [m | Aeson.Object m <- toList ms]
+    _ -> []
+
+-- | The data URL of a content part that is an image.
+partImage :: Aeson.Value -> Maybe Text
+partImage part = case part of
+    Aeson.Object o
+        | Just (Aeson.Object i) <- KeyMap.lookup "image_url" o
+        , Just (Aeson.String url) <- KeyMap.lookup "url" i ->
+            Just url
+    _ -> Nothing
+
+-- | The images of a request, as data URLs.
+payloadImages :: Aeson.Value -> [Text]
+payloadImages payload =
+    [ url
+    | m <- payloadMessages payload
+    , Just (Aeson.Array parts) <- [KeyMap.lookup "content" m]
+    , Just url <- map partImage (toList parts)
+    ]
+
+{- | A request with a text in place of the images that are chosen by their
+data URL. A tool message that is then only text goes as one string: a server
+that takes no images often takes no parts in it either.
+-}
+withoutImages :: (Text -> Bool) -> Aeson.Value -> Aeson.Value
+withoutImages chosen payload = case payload of
+    Aeson.Object o
+        | Just (Aeson.Array ms) <- KeyMap.lookup "messages" o ->
+            Aeson.Object (KeyMap.insert "messages" (Aeson.Array (fmap message ms)) o)
+    _ -> payload
+  where
+    message m = case m of
+        Aeson.Object o
+            | Just (Aeson.Array parts) <- KeyMap.lookup "content" o
+            , any (maybe False chosen . partImage) parts ->
+                let replaced = map part (toList parts)
+                    content = case traverse partText replaced of
+                        Just texts | KeyMap.lookup "role" o == Just (Aeson.String "tool") -> Aeson.String (Text.intercalate "\n" texts)
+                        _ -> Aeson.toJSON replaced
+                 in Aeson.Object (KeyMap.insert "content" content o)
+        _ -> m
+    part p = case partImage p of
+        Just url | chosen url -> Aeson.object ["type" .= ("text" :: Text), "text" .= notSent url]
+        _ -> p
+    partText p = case p of
+        Aeson.Object o
+            | KeyMap.lookup "type" o == Just (Aeson.String "text")
+            , Just (Aeson.String txt) <- KeyMap.lookup "text" o ->
+                Just txt
+        _ -> Nothing
+    notSent url =
+        let (mime, rest) = Text.breakOn ";base64," (Text.drop (Text.length "data:") url)
+            media = MediaAttachment mime (Text.drop (Text.length ";base64,") rest) Nothing
+         in "[an image you can't see: " <> mime <> ", " <> byteSizeText (mediaByteSize media) <> "; this model did not take it]"
 
 {- | One tool result's text cut to about @limit@ UTF-8 bytes: unchanged when
 it fits, otherwise its first and last @limit / 2@ bytes (cut on character

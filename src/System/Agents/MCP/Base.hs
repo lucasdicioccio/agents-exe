@@ -638,12 +638,15 @@ resultForModel r =
         r.isError
         r.meta
         (if any (Maybe.isJust . textOf) r.content then Nothing else r.structuredContent)
+
+-- | An item with the size of its bytes in their place.
+withoutBytes :: Content -> Content
+withoutBytes c = case c of
+    ImageContent i -> ImageContent (ImageContentImpl (leftOut i.data_) i.mimeType i.annotations)
+    EmbeddedResourceContent (BlobResourceContents b) -> EmbeddedResourceContent (BlobResourceContents (BlobResourceContentsImpl b.uri b.mimeType (leftOut b.blob)))
+    OtherContent o -> OtherContent (Aeson.mapWithKey inItem o)
+    _ -> c
   where
-    withoutBytes c = case c of
-        ImageContent i -> ImageContent (ImageContentImpl (leftOut i.data_) i.mimeType i.annotations)
-        EmbeddedResourceContent (BlobResourceContents b) -> EmbeddedResourceContent (BlobResourceContents (BlobResourceContentsImpl b.uri b.mimeType (leftOut b.blob)))
-        OtherContent o -> OtherContent (Aeson.mapWithKey inItem o)
-        _ -> c
     inItem "data" (Aeson.String bytes) = Aeson.String (leftOut bytes)
     inItem "resource" (Aeson.Object res) = Aeson.Object (Aeson.mapWithKey inResource res)
     inItem _ v = v

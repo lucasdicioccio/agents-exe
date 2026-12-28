@@ -19,6 +19,7 @@ import qualified Data.Vector as Vector
 
 import System.Agents.Base (ConversationId (..))
 import System.Agents.OS.Events (ToolCallActivity (..))
+import System.Agents.Media.Types (ContentPart (..), contentPartText)
 import System.Agents.Session.Base hiding (Agent)
 import System.Agents.Session.Signals (calculateTrajectorySignals)
 import System.Agents.SessionStore (SessionMeta (..))
@@ -427,6 +428,20 @@ formatBytes n
     | n >= 1024 = Text.pack (show (n `div` 1024)) <> " KiB"
     | otherwise = Text.pack (show n) <> " B"
 
+{- | A tool's name, and what its result holds besides text (an image, a file
+shown to the user), which the terminal can't draw.
+-}
+toolResultLabel :: (LlmToolCall, UserToolResponse) -> Text
+toolResultLabel (call, response) = Text.unwords (llmToolCallName call : map contentPartText files)
+  where
+    files = case response of
+        MediaResponse m -> [MediaPart m]
+        MixedResponse parts -> [p | p <- parts, notText p]
+        _ -> []
+    notText p = case p of
+        TextPart _ -> False
+        _ -> True
+
 -- | Render a single turn with usage info (tokens or bytes fallback).
 render_turn :: Map.Map ToolCallId ToolCallView -> (Int, Turn) -> Widget N
 render_turn views (_k, turn) =
@@ -439,7 +454,7 @@ render_turn views (_k, turn) =
                             Just (UserQuery q _) -> q
                             Nothing -> case userTurn.userToolResponses of
                                 [] -> "(no query)"
-                                resps -> "(tool result: " <> Text.intercalate ", " (map (llmToolCallName . fst) resps) <> ")"
+                                resps -> "(tool result: " <> Text.intercalate ", " (map toolResultLabel resps) <> ")"
                     , render_usage mUsage
                     , txt " "
                     ]

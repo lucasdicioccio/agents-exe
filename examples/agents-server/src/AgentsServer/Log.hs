@@ -103,6 +103,8 @@ hostTraceLogger logger = Tracer $ \case
             logLine logger "llm.response" (["bytes" .= bytes] <> usagePairs usage <> extra)
         OpenAI.OverloadedBackoff attempt delay ->
             logLine logger "llm.backoff" (["attempt" .= attempt, "delay_seconds" .= delay] <> extra)
+        OpenAI.ImagesRefused count err ->
+            logLine logger "llm.images_refused" (["images" .= count, "error" .= err] <> extra)
         -- Method, host, path, and status only: headers carry the API key.
         OpenAI.HttpClientTrace (HttpClient.RunRequest req rsp) ->
             logLine
