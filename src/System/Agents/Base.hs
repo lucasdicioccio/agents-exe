@@ -1446,6 +1446,8 @@ Six standard library modules are pre-registered and available via @require()@:
 
 * __fs__: Sandboxed filesystem (path-restricted by fileSandbox config)
     * @fs.read(path)@, @fs.write(path, content)@, @fs.exists(path)@
+    * @fs.read(path, first, last)@ - Lines first to last
+    * @fs.search(path, text)@ - The lines that contain an exact text, in a file or a directory
     * @fs.list(path)@, @fs.mkdir(path)@, @fs.isdir(path)@, @fs.isfile(path)@
     * @fs.patch(path, search, replace)@ - Search and replace in file
 

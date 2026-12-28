@@ -2299,7 +2299,7 @@ buildLuaToolDescription config =
         optionalModules :: [Text]
         optionalModules =
             [ if hasFileAccess
-                then "fs: read(path) -> string; write(path, content) -> true (replaces the file); patch(path, old, new) -> ok, error, diff (replaces every occurrence of the exact text old, use it for a small change); list(dir) -> array of names; exists(path), isdir(path), isfile(path), mkdir(path). Paths outside the file sandbox are refused"
+                then "fs: to look at or change part of a file, start with search, not read. search(path, text) -> array of {line, text}, the lines that contain the exact text (never a pattern), in a file or in the files of a directory (each then has path too); search(path, text, n) adds around, the text with n more lines on each side; read(path, first, last) -> string, only those lines; read(path) -> string, the whole file, for the script to work on; write(path, content) -> true (replaces the file); patch(path, old, new) -> ok, error, diff (replaces every occurrence of the exact text old, use it for a small change); list(dir) -> array of names; exists(path), isdir(path), isfile(path), mkdir(path). Paths outside the file sandbox are refused"
                 else "fs (disabled - no file sandbox configured)"
             , httpModuleLine
             , if hasToolAccess
@@ -2331,11 +2331,22 @@ buildLuaToolDescription config =
                         (Nothing, Just script) -> call "ran" script <> "return ran.output -- a table when the script tool prints JSON: ran.output.some_field"
                         (Nothing, Nothing) -> call "result" firstTool <> "return result.output"
             []
-                | hasFileAccess ->
-                    "local content, err = fs.read('notes.txt')\n"
-                        <> "if not content then return {error = err} end\n"
-                        <> "return {lines = #text.split(content, '\\n')}"
+                | hasFileAccess -> fileExampleScript
                 | otherwise -> "return {parts = text.split('a,b', ',')}"
+
+        -- Shown also next to the example of a tool call: without it, a 35B
+        -- model returned a whole file to change one line of it.
+        fileExampleScript :: Text
+        fileExampleScript =
+            "-- Change one setting of a large file. First script: find it, do not return the whole file\n"
+                <> "local found, err = fs.search('server.ini', 'timeout', 3)\n"
+                <> "if not found then return {error = err} end\n"
+                <> "return found -- [{line = 120, text = 'timeout = 5', around = ...}]\n"
+                <> "-- Second script: return fs.patch('server.ini', 'timeout = 5', 'timeout = 9')"
+
+        -- The tool example comes first: with the file example before it, the
+        -- same model decoded the output of a script tool a second time.
+        examples = [exampleScript] <> [fileExampleScript | hasFileAccess && hasToolAccess]
      in
         config.luaToolboxDescription
             <> "\n\nRuns the Lua 5.4 source code in 'script' (Lua has no 'continue' statement: use if), from a clean state each time, for at most "
@@ -2344,10 +2355,9 @@ buildLuaToolDescription config =
             <> "RESULT: a JSON array of the values the script returns, in order. "
             <> "Example: return {status='ok', data=123} -> [{\"status\":\"ok\",\"data\":123}]. "
             <> "When the script prints (print, io.write), the result is {\"values\": that array, \"printed\": the text}; an error also shows what was printed before it.\n\n"
-            <> "MODULES (globals, no require needed). A function that fails returns nil or false, then the error message:\n-"
+            <> "MODULES (globals in the script, no require needed; not tools of their own). A function that fails returns nil or false, then the error message:\n-"
             <> moduleList
-            <> "\n\nEXAMPLE SCRIPT:\n"
-            <> exampleScript
+            <> Text.concat ["\n\nEXAMPLE SCRIPT:\n" <> example | example <- examples]
 
 {- | Register a Lua toolbox with the LLM system.
 

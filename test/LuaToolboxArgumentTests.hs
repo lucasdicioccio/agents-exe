@@ -112,7 +112,7 @@ fsTests =
             BS.readFile (dir </> "a.txt") >>= (@?= "ttl = 900\nmax = 5\n")
         , testCase "read, list and the checks ignore extra arguments" $ inDir $ \dir run -> do
             BS.writeFile (dir </> "a.txt") "abc"
-            run ("return {fs.read(" <> path dir "a.txt" <> ", 'r'), fs.isfile(" <> path dir "a.txt" <> ", 1), fs.exists(" <> path dir "a.txt" <> ", 1), fs.isdir(" <> path dir "" <> ", 1), fs.list(" <> path dir "" <> ", '*')}")
+            run ("return {fs.read(" <> path dir "a.txt" <> ", nil, nil, 'r'), fs.isfile(" <> path dir "a.txt" <> ", 1), fs.exists(" <> path dir "a.txt" <> ", 1), fs.isdir(" <> path dir "" <> ", 1), fs.list(" <> path dir "" <> ", '*')}")
                 >>= (@?= [json "[\"abc\",true,true,true,[\"a.txt\"]]"])
         , testCase "patch refuses an empty search text and a file that is not UTF-8" $ inDir $ \dir run -> do
             BS.writeFile (dir </> "a.txt") "abc"

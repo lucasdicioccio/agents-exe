@@ -85,7 +85,7 @@ luaModuleTests =
         , gives
             (lua full)
             "fs_edit"
-            "Registered tools: lua_box_execute. fs is a module of the Lua toolbox, its functions are: read, write, patch, list, exists, isdir, isfile, mkdir. Call lua_box_execute with a script, for example: return fs.read('path')"
+            "Registered tools: lua_box_execute. fs is a module of the Lua toolbox, its functions are: read, search, write, patch, list, exists, isdir, isfile, mkdir. Call lua_box_execute with a script, for example: return fs.read('path')"
         , testCase "a module wins over a close name, a close name over an unknown function" $ do
             regs <- (<> [io "x", (io "x"){declareTool = (io "x").declareTool{toolDescriptionName = ToolName "texts"}}]) <$> lua full
             text <- answer regs "text"
