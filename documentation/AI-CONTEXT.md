@@ -58,6 +58,7 @@ themselves. A change to how sessions run may have to work on both paths.
 
 ```sh
 cabal build all
+cabal build all --enable-benchmarks -ftui-e2e          # also what the line above skips
 cabal run agents-exe -- --help
 cabal test                                             # every suite but agents-tui-e2e
 cabal test agents-tests --test-options='-p "Skills"'   # the groups and cases whose name matches
@@ -72,6 +73,23 @@ cabal test agents-tests --test-options='-p "Skills"'   # the groups and cases wh
 | `agents-tui-e2e` | The terminal UI in a pseudo-terminal; only with `-ftui-e2e`, see [tui.md](tui.md#screenshots-and-end-to-end-tests) |
 
 Tests use scripted models: none needs an API key.
+
+`cabal build all` and `cabal test` skip two components, `os-benchmarks` and
+`agents-tui-e2e`, so neither shows that a change broke them. Before a pull
+request that removes, renames or changes something the library exports, run the
+second command above.
+
+### Benchmarks
+
+`os-benchmarks` (`bench/OSBenchmarks.hs`) measures the OS model with
+[criterion](https://hackage.haskell.org/package/criterion): entities and
+components, queries, locks and the resource registry.
+
+```sh
+cabal bench os-benchmarks                                         # every benchmark, about 5 seconds each
+cabal bench os-benchmarks --benchmark-options='--time-limit 1'    # a short pass
+cabal bench os-benchmarks --benchmark-options='-m prefix "Query"' # those whose name starts so
+```
 
 ## Conventions
 

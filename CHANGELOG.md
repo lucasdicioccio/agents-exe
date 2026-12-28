@@ -810,6 +810,11 @@
 
 ### Bug Fixes
 
+#### The `os-benchmarks` component compiles again
+- **Fixed:** `cabal bench os-benchmarks` failed to compile. The benchmarks of `System.Agents.OS.Persistence` are gone with that module; those of entities, components, queries, locks and resources run
+- `cabal build all --enable-benchmarks -ftui-e2e` builds every component, the two that a plain `cabal build all` skips included
+- See `documentation/AI-CONTEXT.md` (Build and test)
+
 #### Session sandboxes: servers on one Postgres database no longer stop a sandbox that another one's service uses
 - **Fixed:** of several servers that share a Postgres database and a machine, the idle check or the shutdown of one stopped the container in which a `service` process or a background call of another was still running, once the run that started it was over. The server that has such a process or call now notes it in the database, and the others leave the sandbox running
 - **Fixed:** the sandbox of a session whose server died in a run could stay up until a server was restarted. The server that takes the session over now starts its idle timer. A note expires 30 seconds after its server stopped renewing it, so a dead server holds nothing up

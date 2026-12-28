@@ -834,26 +834,19 @@ test-suite agents-tui-e2e
                           wai,
                           warp
 
+-- Not built by a plain `cabal build all`: see "Build and test" in
+-- documentation/AI-CONTEXT.md for the command that builds everything.
 benchmark os-benchmarks
+    import:           warnings
     type:             exitcode-stdio-1.0
     hs-source-dirs:   bench
     main-is:          OSBenchmarks.hs
     ghc-options:      -O2 -threaded -rtsopts
     default-language: Haskell2010
-    default-extensions: OverloadedStrings, OverloadedRecordDot
+    default-extensions: OverloadedStrings
     build-depends:    base >=4.20,
                       agents-lib,
-                      aeson,
                       async,
-                      bytestring,
-                      containers,
                       criterion,
-                      deepseq,
-                      directory,
-                      filepath,
                       stm,
-                      temporary,
-                      text,
-                      time,
-                      unordered-containers
-
+                      text
