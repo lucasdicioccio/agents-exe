@@ -19,6 +19,7 @@ Transactional means three things, and only these (see the spec, §1):
 module System.Agents.Session.Mailbox (
     Mailbox (..),
     newInMemoryMailbox,
+    newInMemoryMailboxFrom,
     awaitMail,
     mailboxMaxUnread,
     mailboxMaxInterrupts,
@@ -187,9 +188,17 @@ sub-agent sessions, and tests. The durable, SQLite-backed mailbox (Phase 3)
 fronts itself with the same shape so 'mbUnread' stays STM.
 -}
 newInMemoryMailbox :: IO Mailbox
-newInMemoryMailbox = do
+newInMemoryMailbox = newInMemoryMailboxFrom 0
+
+{- | An in-memory mailbox for a session that has read mail up to this cursor
+in an earlier process. Its envelopes are numbered from there: numbered from 1
+again, they would be at or below the session's 'mailCursor', and so never
+read.
+-}
+newInMemoryMailboxFrom :: Cursor -> IO Mailbox
+newInMemoryMailboxFrom cursor = do
     envelopesVar <- newTVarIO Seq.empty
-    nextSeqVar <- newTVarIO 1
+    nextSeqVar <- newTVarIO (cursor + 1)
     markVar <- newTVarIO 0
     pure
         Mailbox

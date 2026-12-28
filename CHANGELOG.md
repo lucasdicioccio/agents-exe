@@ -54,6 +54,17 @@
 - See documentation/cli-commands.md (check) and documentation/agents-server.md (Unauthenticated LLM endpoints)
 - Library: `ApiKeys.LoadedApiKeys` is a type (`NoApiKeysFile`, `ApiKeysFile`), was a list; `lookupApiKey`, `addApiKeys`, `missingApiKeyMessage`; `readOpenApiKeysFile` throws on a file that does not parse and returns `NoApiKeysFile` for an absent one; `AgentTree.MissingApiKey`, `validateApiKeys`, `formatLoadingErrors`; `Host.ApiKeysFailed`; `ConfigLoader.hostConfigFromResolved` takes a `Maybe FilePath` keys file
 
+#### `run --session-file` on a finished session sends the new prompt
+- **Fixed:** on a session whose last prompt was answered, `agents-exe run --session-file s.json -p "..."` printed that answer again and exited 0, without a word: the prompt went neither to the model nor into the file. It was so since `--session-file` exists. The prompt is now the next message of the conversation, and its answer is printed and stored
+- **Fixed:** so was the prompt lost on a session the last run left unfinished (the model answered with an error, or the run was stopped). It is now added to the message that has no answer, or sent with the results of the tool calls that were cut short; a line on stderr says which. The same prompt again, as in a script that retries, is not added twice
+- **Breaking:** without a prompt (empty standard input), a finished session is an error: exit 1, nothing is sent and the file stays as it is. An unfinished one goes on by itself, as before. A script that ran the command again to read the last answer can use `agents-exe session-print s.json`
+- **Breaking:** a file that holds something else than a session, or half of one, is refused with exit 1. It was taken for a new session and overwritten. An empty file still starts one
+- **Fixed:** a run that stopped to wait for deferred calls did not put the waiting turn into the session file. The next run on it deferred the calls again under new tokens, and the results given for the old ones were lost
+- **Fixed:** session files are replaced in one go, so a run killed while it writes no longer leaves half a file
+- **What to check:** `agq` and scripts that use the same session file for several prompts now make the requests they asked for, and pay for them
+- See documentation/sessions.md (Resuming a Session)
+- Library: `OneShot.runOneShotWithConfig` is exported, throws `NothingToSend`, and says on stderr where a prompt goes; `Session.NewPrompt`; `SessionStore.loadSessionFile`, `replaceFile`; `Mailbox.newInMemoryMailboxFrom`
+
 ### New Features
 
 #### Turning toolgroups on and off answers with its own result, and turning off works

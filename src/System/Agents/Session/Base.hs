@@ -97,6 +97,7 @@ module System.Agents.Session.Base (
     Receipt (..),
     Mailbox (..),
     newInMemoryMailbox,
+    newInMemoryMailboxFrom,
     awaitMail,
     mailboxMaxUnread,
     mailboxMaxInterrupts,
@@ -273,6 +274,7 @@ import System.Agents.Session.Mailbox (
     MailLane (..),
     newDurableMailbox,
     newInMemoryMailbox,
+    newInMemoryMailboxFrom,
  )
 import System.Agents.Session.Durable (
     AsyncToolResponse (..),

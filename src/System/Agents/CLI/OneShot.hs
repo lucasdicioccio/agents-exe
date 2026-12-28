@@ -374,12 +374,20 @@ handleOneShot ::
     OneShotOptions ->
     IO ()
 handleOneShot tracer sessionStore apiKeysFile processParams templateLibraries agentFiles aliases opts = do
+    -- First of all: a file that holds no session is not one to write over.
+    mSession <- case opts.sessionFile of
+        Nothing -> pure Nothing
+        Just path ->
+            SessionStore.loadSessionFile path >>= \case
+                Right loaded -> pure loaded
+                Left why -> do
+                    Text.IO.hPutStrLn stderr $ "cannot continue the session file " <> Text.pack path <> ": it cannot be read as a session (" <> why <> "). It is left as it is; give another file name to start a new session."
+                    exitFailure
     (promptContents, mediaAttachments) <-
         loadPromptScriptOptions aliases opts.sessionFile opts.promptScriptOptions
     apiKeys <- AgentTree.readOpenApiKeysFile apiKeysFile
     mSandbox <- traverse (openRunSandbox opts.sessionFile) opts.sessionSandbox
     forM_ (take 1 agentFiles) $ \agentFilePath -> do
-        mSession <- maybe (pure Nothing) SessionStore.readSessionFromFile opts.sessionFile
         -- Use OS-native agent loading (no registry needed)
         let oneShot text props =
                 OneShot.mainOneShotTextWithThinking
