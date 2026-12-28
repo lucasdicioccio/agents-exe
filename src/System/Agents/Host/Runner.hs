@@ -195,7 +195,7 @@ import System.Agents.Protocol (
     runnerErrorMessage,
  )
 import System.Agents.Session.Async (ContinuationStore (..))
-import System.Agents.Session.Async.Engine (shutdownAsyncEngine)
+import System.Agents.Session.Async.Engine (exceptionText, shutdownAsyncEngine)
 import System.Agents.Session.AgentConfig (matchGlob)
 import System.Agents.Session.Base hiding (SessionProgress (..))
 import System.Agents.Session.Continue
@@ -1923,7 +1923,7 @@ runLoop runner live mode agent0 = do
             -- before a completion, or its agent's @runLimits@ did; the session
             -- pauses as it was.
             | Just (BudgetRefused refusal) <- fromException e -> budgetStopRun runner live refusal
-            | otherwise -> failRun runner live (Text.pack (displayException e)) >> settleBudget sid "failed"
+            | otherwise -> failRun runner live (exceptionText e) >> settleBudget sid "failed"
   where
     sid = live.lsSessionId
     convId = sessionIdToConversationId sid

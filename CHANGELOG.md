@@ -59,6 +59,18 @@
 - See documentation/binary-tool.md (Argument Values)
 - Library: `ScriptTypes.collectArguments`, `scriptArgumentText`; `Bash.runScriptErrorText`
 
+#### Helper agents: the caller knows what each is for, gets their mail in time, and survives their failures
+- `prompt_agent_<slug>` tells the model what the helper is for: its `announce`, which until now only `describe_agent` showed. Without it, a 35B model asked every helper to describe itself, or asked the wrong ones first. **What to check:** the `announce` of an agent that others call is now read by their models, once per call of the model. A long one costs that many tokens each time
+- **Fixed:** the mail that ends a `wait` (`io_helpers {"op": "wait"}`, or the `wait` capability) now comes with the wait's result. It came one completion later, so the model was told `{"woken_by":"mail"}` and nothing else, and asked again or made the answer up. The same goes for any mail that arrives while a round of tool calls runs: it is delivered with their results, not after the next completion
+- **Fixed:** an interrupt that detaches running calls was shown to the model twice
+- **Fixed:** in synchronous mode (the default of `agents-exe run`) a tool that throws ended the whole run; a helper whose own run fails does so. The call now fails, as it did in asynchronous mode, and the model reads why: `tool call failed: the agent registrar failed: ...`. A budget's refusal still stops the run
+- A detached helper is told that it replies to its parent's mail by answering, without `io_message_parent`: a message sent with `expects_reply` had the 35B model weigh the two ways for more than 5000 tokens in some runs. The result of a detached call says that the helper is already at work on the request
+- `describe_agent` and `derive_agent` say that they are only needed to narrow a helper, and the texts of `bindings`, `with` and `as` are shorter
+- The message of a failed tool call, of a failed helper and of a failed session no longer carries Haskell call stacks
+- From upkeep sweep #4, with a 35B model
+- See documentation/agents-server.md (Detached helpers) and documentation/parameters-and-bindings.md
+- Library: `Step.receiveMailAfterCalls`, `Engine.exceptionText`
+
 #### A tool may be held to the addresses its session was given
 - New decorator for `toolCallPolicyConfig.wrappers`: `{"tag": "givenAddresses", "argument": "url", "from": ["notes_list"]}`. The tool opens only an address that stands, as it is, in a user message or in a result of a tool named in `from`. Any other is refused before the tool starts, with a sentence for the model. It keeps a page that misleads the model from having text of the session sent out in an address
 - Not given: addresses the model wrote itself (also when a tool shows them back), the checked tool's own results, mail from other sessions, a tail call's or a compaction's prompt, and, for an agent called by another, its user messages

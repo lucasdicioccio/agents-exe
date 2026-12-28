@@ -946,10 +946,12 @@ answeredCallMailReadPast = do
     mb <- newInMemoryMailbox
     world <- mkWorld
     let agent w = (mkAgent w YieldWhenAllDone (\_ _ -> pure $ TextResponse "the-result")){ctxMailbox = Just mb}
-    (a1, s1) <- stepOk (agent world) (sessionWithCalls [mkCall "call_one" "one"])
-    occurrencesInUserTurns "the-result" s1 @?= 1
+    (a1, stepped) <- stepOk (agent world) (sessionWithCalls [mkCall "call_one" "one"])
+    occurrencesInUserTurns "the-result" stepped @?= 1
     waitForMail mb
     processDies a1
+    -- The step reads the mail itself when it is posted in time: here it was not.
+    let s1 = stepped{mailCursor = 0}
     freshWorld <- mkWorld
     (_, s2) <- stepOk (askingUser "next" (agent freshWorld)) s1
     occurrencesInUserTurns "the-result" s2 @?= 1
