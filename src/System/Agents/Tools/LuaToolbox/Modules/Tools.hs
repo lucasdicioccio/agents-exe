@@ -36,7 +36,7 @@ The result table from tools.call has the following structure:
 * status: "ok" | "error" | "not-found" | "not-allowed"
 * output: what the tool gave, when the status is "ok". For a script tool, the
   table its text stands for when that is a JSON object or array, else the text
-  (see 'readyToUse')
+  (see 'readyToUse'; 'mcpOutput' for an MCP tool)
 * error: the message, when the status is not "ok"
 * result_txt: the same as a JSON string, whose @data@ is the output as the tool
   gave it (the exact text of a script tool) and @error@ the message; or the
@@ -64,6 +64,7 @@ import qualified Data.Text.Lazy as LazyText
 import qualified HsLua as Lua
 import Prod.Tracer (Tracer (..), runTracer)
 
+import qualified System.Agents.MCP.Base as Mcp
 import System.Agents.Tools.Context (ToolCall (..), ToolExecutionContext, ToolPortal, ToolResult (..))
 import System.Agents.Tools.LuaToolbox.Modules.Json (aesonToLuaValue, decodeJson)
 import System.Agents.Tools.LuaToolbox.Stop (Stop, bounded)
@@ -282,6 +283,9 @@ pushToolResult result =
     outcome = case resultData result of
         Aeson.Object obj
             | Just err <- KeyMap.lookup "error" obj -> ("error", pushText (errorText err))
+            | KeyMap.lookup "toolType" obj == Just "mcp"
+            , Just (Aeson.Success given) <- Aeson.fromJSON <$> KeyMap.lookup "data" obj ->
+                ("output", aesonToLuaValue (mcpOutput given))
             | Just output <- KeyMap.lookup "data" obj -> ("output", aesonToLuaValue (readyToUse output))
         other -> ("output", aesonToLuaValue (readyToUse other))
     errorText (Aeson.String message) = message
@@ -303,6 +307,16 @@ readyToUse output = case output of
         , Right value <- decodeJson (Text.encodeUtf8 txt) ->
             value
     _ -> output
+
+{- | The output of an MCP tool: the structured content when the server gave
+some, else the text, read as any other tool's. A result that holds something
+else than text (an image, a resource) is left whole, for the script to pick from.
+-}
+mcpOutput :: Mcp.CallToolResult -> Aeson.Value
+mcpOutput result = case (Mcp.structuredContent result, Mcp.resultText result) of
+    (Just structured, _) -> structured
+    (Nothing, Just txt) -> readyToUse (Aeson.String txt)
+    (Nothing, Nothing) -> Aeson.toJSON result
 
 -- | Push the result of a call that did not reach a tool.
 pushErrorResult :: Text -> Text -> Lua.LuaE Lua.Exception ()

@@ -287,6 +287,10 @@ data Runtime = Runtime
    c. Return result to LLM
 ```
 
+The model reads the result as JSON, with `isError` when the tool failed. The
+base64 data of images, audio and files is left out, and `structuredContent` is
+there only when the result has no text.
+
 ### MCP Protocol Messages
 
 ```json
@@ -2204,7 +2208,13 @@ What `output` is depends on the tool:
 | SQLite query | `{columns, rows, rowCount}`, each row an array in the order of `columns` |
 | Script tool, helper agent (any tool that gives text) | A table when the text is a JSON object or array, else the text |
 | Lua tool | The array of the values its script returned, or `{values, printed}` when it printed |
-| MCP tool | The MCP result; its `content` is a list, `output.content[1].text` the first text |
+| MCP tool | Its structured content when the server sends some; else its text, read as above, several texts being joined by line breaks; else, with an image or a resource in it, the whole MCP result: `output.content` is the list of items |
+
+An MCP tool that says it failed (`isError`) has the status `error`, with its text
+in `error`. So has a call the server refused or did not answer. The whole MCP
+result, of a success or a failure, is in `json.decode(result.result_txt).data`.
+Some servers wrap a structured value that is not an object: the output is then
+`{result = ...}`.
 
 A text that is not one JSON object or array is left alone, last newline
 included: `1.10`, `007`, `true`, `null` and several JSON objects one after the

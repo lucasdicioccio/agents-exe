@@ -2303,7 +2303,7 @@ buildLuaToolDescription config =
                 else "fs (disabled - no file sandbox configured)"
             , httpModuleLine
             , if hasToolAccess
-                then "tools: call(name, arguments) -> {status, output, error}; status is 'ok', 'error', 'not-found' or 'not-allowed'. When it is 'ok', output is what the tool gave, ready to use: for SQLite {columns, rows}, each row an array in the order of columns; for a script tool the text it prints, or a table when that text is a JSON object or array (already decoded: use output.some_field). Otherwise error is the message. Tools you can call: " <> Text.intercalate ", " config.luaToolboxAllowedTools
+                then "tools: call(name, arguments) -> {status, output, error}; status is 'ok', 'error', 'not-found' or 'not-allowed'. When it is 'ok', output is what the tool gave, ready to use: for SQLite {columns, rows}, each row an array in the order of columns; for a script or MCP tool its text, or a table when that text is a JSON object or array (already decoded: use output.some_field). Otherwise error is the message. Tools you can call: " <> Text.intercalate ", " config.luaToolboxAllowedTools
                 else "tools (disabled - no allowed tools configured)"
             ]
 
@@ -2554,14 +2554,9 @@ mcpTool toolbox desc =
             Right box -> do
                 ret <- McpTools.callTool box desc (Just v) (Context.ctxProgressCallback ctx)
                 reportMcpResources ctx ret
-                case ret of
-                    (Just (Right rsp)) -> pure $ extractContentsFromToolCall rsp
-                    err -> pure $ McpToolError call (mconcat ["calling error: ", show err])
+                pure $ ToolBase.mcpCallResult call ret
     run _tracer _ctx _ = do
         pure $ McpToolError call ("can only call McpTools with Aeson.Object")
-    extractContentsFromToolCall :: McpClient.CallToolResultRsp -> CallResult ()
-    extractContentsFromToolCall rsp =
-        McpToolResult call rsp.getCallToolResult
 
 {- | §6.2: what an MCP call result says it used
 (@_meta["buckette/resources"]@), and whether it failed, to the budget of

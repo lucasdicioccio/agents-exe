@@ -9,6 +9,9 @@ description tells the model about them.
 -}
 module LuaToolboxArgumentTests (luaToolboxArgumentTests) where
 
+import qualified Control.Concurrent.Async as Async
+import Control.Concurrent.MVar (newMVar)
+import Control.Concurrent.STM (newTVarIO)
 import Control.Monad (forM_)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
@@ -17,8 +20,10 @@ import Data.Foldable (toList)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import qualified Data.UUID as UUID
 import Network.HTTP.Types (status200)
+import qualified Network.JSONRPC as Rpc
 import qualified Network.Wai as Wai
 import qualified Network.Wai.Handler.Warp as Warp
 import Prod.Tracer (silent)
@@ -30,12 +35,17 @@ import Test.Tasty.HUnit
 
 import System.Agents.Base (ConversationId (..), FileSandboxConfig (..), FileSandboxSpec (..), LuaToolboxDescription (..), SqliteToolboxDescription (..), SqliteVersioningConfig (..))
 import System.Agents.FileSandbox.Predicate (fromPathList)
-import System.Agents.Session.Types (SessionId (..), TurnId (..))
+import System.Agents.Session.Types (SessionId (..), TurnId (..), UserToolResponse (..))
 import System.Agents.ToolPortal (makeToolPortal)
-import System.Agents.ToolRegistration (ToolRegistration (..), registerBashToolInLLM, registerLuaTool, registerSqliteTool)
+import System.Agents.ToolRegistration (ToolRegistration (..), registerBashToolInLLM, registerLuaTool, registerMcpToolInLLM, registerSqliteTool)
 import System.Agents.ToolSchema (ToolDescription (..))
 import System.Agents.Tools.Context (ToolCall (..), ToolPortal, ToolResult (..), mkMinimalContext)
+import qualified System.Agents.MCP.Base as Mcp
+import qualified System.Agents.MCP.Client as McpClient
+import System.Agents.Session.Compat (callResultToUserToolResponse)
+import qualified System.Agents.Tools.Base as ToolBase
 import qualified System.Agents.Tools.Bash as Bash
+import qualified System.Agents.Tools.McpToolbox as McpToolbox
 import qualified System.Agents.Tools.LuaToolbox as LuaToolbox
 import qualified System.Agents.Tools.SqliteToolbox as SqliteToolbox
 
@@ -48,6 +58,7 @@ luaToolboxArgumentTests =
         , httpTests
         , toolsTests
         , outputTests
+        , mcpOutputTests
         , valueTests
         , descriptionTests
         ]
@@ -399,6 +410,85 @@ outputTests =
                 }
             >>= either assertFailure pure . (>>= registerSqliteTool)
     luaTool = mkBox (mkDesc [] []){luaToolboxName = "inner"} >>= either assertFailure pure . registerLuaTool
+
+{- | @output@ and @error@ when the called tool is an MCP tool, and what the
+model reads when it calls that tool itself.
+-}
+mcpOutputTests :: TestTree
+mcpOutputTests =
+    testGroup
+        "output of a called MCP tool"
+        [ gives "a text" (texts ["12 degrees\n"]) "return {r.status, r.output, r.error == nil}" "[\"ok\",\"12 degrees\\n\",true]"
+        , gives "a text that is a JSON object" (texts ["{\"id\": 7}"]) "return r.output.id" "7"
+        , gives "a text that is a number: the text" (texts ["1.10"]) "return r.output" "\"1.10\""
+        , gives "several texts, one per line" (texts ["a", "b"]) "return r.output" "\"a\\nb\""
+        , gives "several JSON texts: JSON lines" (texts ["{\"a\":1}", "{\"a\":2}"]) "return r.output" "\"{\\\"a\\\":1}\\n{\\\"a\\\":2}\""
+        , gives "nothing" "{\"content\": []}" "return {r.status, r.output}" "[\"ok\",\"\"]"
+        , gives "a text with annotations" "{\"content\": [{\"type\": \"text\", \"text\": \"a\", \"annotations\": {\"audience\": [\"user\"]}}]}" "return r.output" "\"a\""
+        , gives "isError false" "{\"isError\": false, \"content\": []}" "return r.status" "\"ok\""
+        , gives
+            "structured content, rather than its text"
+            "{\"content\": [{\"type\": \"text\", \"text\": \"7 found\"}], \"structuredContent\": {\"found\": 7}}"
+            "return {r.output.found, json.decode(r.result_txt).data.content[1].text}"
+            "[7,\"7 found\"]"
+        , gives "structured content alone" "{\"structuredContent\": {\"found\": 7}}" "return r.output.found" "7"
+        , gives
+            "an image, a resource, a link and audio: the whole result"
+            withMedia
+            "local c = r.output.content return {#c, c[1].text, c[2].data, c[3].resource.text, c[4].uri, c[5].data}"
+            "[5,\"see\",\"aW1n\",\"in the file\",\"file:///b\",\"c25k\"]"
+        , gives
+            "a failure"
+            "{\"isError\": true, \"content\": [{\"type\": \"text\", \"text\": \"no such city\"}, {\"type\": \"text\", \"text\": \"try Paris\"}]}"
+            "return {r.status, r.error, r.output == nil, json.decode(r.result_txt).data.content[1].text}"
+            "[\"error\",\"no such city\\ntry Paris\",true,\"no such city\"]"
+        , gives "a failure told as structured content" "{\"isError\": true, \"content\": [], \"structuredContent\": {\"code\": 4}}" "return r.error" "\"{\\\"code\\\":4}\""
+        , gives "a failure without a word" "{\"isError\": true, \"content\": [{\"type\": \"text\", \"text\": \" \"}]}" "return r.error" "\"the MCP tool failed and did not say why\""
+        , answers "a refused call" (Just (Left (Rpc.ErrorObj "Unknown tool: t" (-32602) (Aeson.String "see \"tools/list\"")))) "return {r.status, r.error}" $
+            "[\"error\",\"the MCP server refused the call: Unknown tool: t (code -32602): see \\\"tools/list\\\"\"]"
+        , answers "no answer" Nothing "return {r.status, r.error}" $
+            "[\"error\",\"no answer from the MCP server: it has stopped, or what it answered is not a tool result\"]"
+        , testCase "the model reads a result without the bytes of its media" $ do
+            read' <- modelReads withMedia
+            forM_ ["see", "in the file", "file:///b", "image/png", "(4 base64 characters left out)"] $ \t ->
+                assertBool (Text.unpack t) (t `Text.isInfixOf` read')
+            forM_ ["aW1n", "c25k"] $ \t -> assertBool (Text.unpack t) (not (t `Text.isInfixOf` read'))
+        , testCase "the model reads structured content only when no text says it" $ do
+            modelReads "{\"content\": [{\"type\": \"text\", \"text\": \"7\"}], \"structuredContent\": {\"found\": 7}}"
+                >>= (@?= "{\"content\":[{\"annotations\":null,\"text\":\"7\",\"type\":\"text\"}]}")
+            modelReads "{\"content\": [], \"structuredContent\": {\"found\": 7}}"
+                >>= (@?= "{\"content\":[],\"structuredContent\":{\"found\":7}}")
+        , testCase "the model reads a refused call as it was said" $
+            Aeson.toJSON (callResultToUserToolResponse () (ToolBase.mcpCallResult () (Just (Left (Rpc.ErrorObj "bad \"x\"" 1 Aeson.Null)))))
+                @?= Aeson.toJSON (JsonResponse (Aeson.object ["error" Aeson..= ("MCP tool error: the MCP server refused the call: bad \"x\" (code 1)" :: Text)]))
+        ]
+  where
+    texts :: [Text] -> LBS.ByteString
+    texts ts = Aeson.encode (Aeson.object ["content" Aeson..= [Aeson.object ["type" Aeson..= ("text" :: Text), "text" Aeson..= t] | t <- ts]])
+    withMedia =
+        "{\"content\": [{\"type\": \"text\", \"text\": \"see\"}, {\"type\": \"image\", \"data\": \"aW1n\", \"mimeType\": \"image/png\"},"
+            <> " {\"type\": \"resource\", \"resource\": {\"uri\": \"file:///a\", \"text\": \"in the file\"}},"
+            <> " {\"type\": \"resource_link\", \"uri\": \"file:///b\", \"name\": \"b\"}, {\"type\": \"audio\", \"data\": \"c25k\", \"mimeType\": \"audio/wav\"}]}"
+    parsed :: LBS.ByteString -> IO McpClient.ToolCallResponse
+    parsed = either assertFailure (pure . Just . Right) . Aeson.eitherDecode
+    modelReads raw = do
+        response <- parsed raw
+        case callResultToUserToolResponse () (ToolBase.mcpCallResult () response) of
+            JsonResponse v -> pure (Text.decodeUtf8 (LBS.toStrict (Aeson.encode v)))
+            other -> assertFailure (show other)
+    -- what a script does with the result r of a tool whose server sends this
+    gives :: String -> LBS.ByteString -> Text -> LBS.ByteString -> TestTree
+    gives name raw use expected = testCase name $ parsed raw >>= \response -> checked response use expected
+    answers name response use expected = testCase name (checked response use expected)
+    checked response use expected = do
+        tool <- mcpTool response
+        runScript (mkDesc [] ["mcp_srv_t"]) (makeToolPortal silent (pure [tool])) ("local r = tools.call('mcp_srv_t', {}) " <> use) >>= (@?= [json expected])
+    mcpTool response = do
+        job <- Async.async (pure ())
+        listed <- newTVarIO []
+        done <- newMVar ()
+        let box = McpToolbox.Toolbox "srv" job listed (\_ _ _ -> pure response) done Nothing (pure ()) Nothing
+        either assertFailure pure $ registerMcpToolInLLM box (McpToolbox.ToolDescription (Mcp.Tool "t" Nothing (Mcp.InputSchema Nothing Nothing) Nothing))
 
 valueTests :: TestTree
 valueTests =

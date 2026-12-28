@@ -8,10 +8,13 @@ import Control.Applicative ((<|>))
 import Data.Aeson (FromJSON (..), ToJSON (..), withObject, (.:), (.:?))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as Aeson
+import qualified Data.Aeson.Text as Aeson
 import qualified Data.Aeson.Types as Aeson
 import qualified Data.List as List
 import qualified Data.Maybe as Maybe
 import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.Lazy as LazyText
 
 type Name = Text
 type MIME = Text
@@ -55,7 +58,8 @@ instance FromJSON Annotation where
 
 data TextContentImpl = TextContentImpl
     { text :: Text
-    , annotations :: Maybe [Annotation]
+    , annotations :: Maybe Aeson.Value
+    -- ^ As the server sent them: nothing here reads them.
     }
     deriving (Show)
 
@@ -73,7 +77,7 @@ instance ToJSON TextContentImpl where
 data ImageContentImpl = ImageContentImpl
     { data_ :: Base64Encoded
     , mimeType :: MIME
-    , annotations :: [Annotation]
+    , annotations :: Maybe Aeson.Value
     }
     deriving (Show)
 
@@ -83,11 +87,11 @@ instance FromJSON ImageContentImpl where
         ImageContentImpl
             <$> o .: "data"
             <*> o .: "mimeType"
-            <*> o .: "annotations"
+            <*> o .:? "annotations"
 
 instance ToJSON ImageContentImpl where
     toJSON i =
-        object ["data" .= i.data_, "mimeType" .= i.mimeType, "annotations" .= i.annotations, "type" .= ("image" :: Text)]
+        object ["data" .= i.data_, "mimeType" .= i.mimeType, "annotations" .=? i.annotations, "type" .= ("image" :: Text)]
 
 data EmbeddedResource = EmbeddedResource
     -- todo:ensure we have a hardcoded type= resource
@@ -99,6 +103,10 @@ data Content
     = TextContent TextContentImpl
     | ImageContent ImageContentImpl
     | EmbeddedResourceContent ResourceContents
+    | {- | Any other item, as the server sent it (an embedded resource, a
+      resource link, audio): one of these must not cost the whole result.
+      -}
+      OtherContent Aeson.Object
     deriving (Show)
 instance FromJSON Content where
     parseJSON v =
@@ -106,13 +114,15 @@ instance FromJSON Content where
             txt = TextContent <$> parseJSON v
             img = ImageContent <$> parseJSON v
             emb = EmbeddedResourceContent <$> parseJSON v
+            other = OtherContent <$> parseJSON v
          in
-            txt <|> img <|> emb
+            txt <|> img <|> emb <|> other
 
 instance ToJSON Content where
     toJSON (TextContent o) = toJSON o
     toJSON (ImageContent o) = toJSON o
     toJSON (EmbeddedResourceContent o) = toJSON o
+    toJSON (OtherContent o) = toJSON o
 
 ---------------
 
@@ -576,15 +586,20 @@ data CallToolResult = CallToolResult
     @_meta["buckette/resources"]@ carries what the call used
     (@todos/buckette-integration.md@ §6.2).
     -}
+    , structuredContent :: Maybe Aeson.Value
+    {- ^ The result as JSON, for a program. A server that sends it should
+    also send it as text in the 'content', for a model.
+    -}
     }
     deriving (Show)
 
 instance FromJSON CallToolResult where
     parseJSON = withObject "CallToolResult" $ \o ->
         CallToolResult
-            <$> o .: "content"
+            <$> o .:? "content" Aeson..!= []
             <*> o .:? "isError"
             <*> o .:? "_meta"
+            <*> o .:? "structuredContent"
 
 instance ToJSON CallToolResult where
     toJSON ct =
@@ -592,7 +607,49 @@ instance ToJSON CallToolResult where
             [ "content" .= ct.content
             , "isError" .=? ct.isError
             , "_meta" .=? ct.meta
+            , "structuredContent" .=? ct.structuredContent
             ]
+
+-- | The text of a result whose content is only text, one item per line.
+resultText :: CallToolResult -> Maybe Text
+resultText r = Text.intercalate "\n" <$> traverse textOf r.content
+
+textOf :: Content -> Maybe Text
+textOf (TextContent t) = Just t.text
+textOf _ = Nothing
+
+-- | Why the tool failed, for a result flagged @isError@.
+resultErrorText :: CallToolResult -> Text
+resultErrorText r
+    | not (Text.null (Text.strip said)) = said
+    | Just v <- r.structuredContent = LazyText.toStrict (Aeson.encodeToLazyText v)
+    | otherwise = "the MCP tool failed and did not say why"
+  where
+    said = Text.intercalate "\n" (Maybe.mapMaybe textOf r.content)
+
+{- | A result as a model reads it: without the bytes of images, audio and
+files, which are only noise as text, and with the structured content only when
+no text says the same.
+-}
+resultForModel :: CallToolResult -> CallToolResult
+resultForModel r =
+    CallToolResult
+        (map withoutBytes r.content)
+        r.isError
+        r.meta
+        (if any (Maybe.isJust . textOf) r.content then Nothing else r.structuredContent)
+  where
+    withoutBytes c = case c of
+        ImageContent i -> ImageContent (ImageContentImpl (leftOut i.data_) i.mimeType i.annotations)
+        EmbeddedResourceContent (BlobResourceContents b) -> EmbeddedResourceContent (BlobResourceContents (BlobResourceContentsImpl b.uri b.mimeType (leftOut b.blob)))
+        OtherContent o -> OtherContent (Aeson.mapWithKey inItem o)
+        _ -> c
+    inItem "data" (Aeson.String bytes) = Aeson.String (leftOut bytes)
+    inItem "resource" (Aeson.Object res) = Aeson.Object (Aeson.mapWithKey inResource res)
+    inItem _ v = v
+    inResource "blob" (Aeson.String bytes) = Aeson.String (leftOut bytes)
+    inResource _ v = v
+    leftOut bytes = "(" <> Text.pack (show (Text.length bytes)) <> " base64 characters left out)"
 
 data ListPromptsRequest = ListPromptsRequest
     { cursor :: Maybe Cursor

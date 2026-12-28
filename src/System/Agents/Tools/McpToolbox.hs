@@ -16,7 +16,7 @@ module System.Agents.Tools.McpToolbox (
     waitForInitialDiscoveryTimeout,
 ) where
 
-import Control.Concurrent.Async (Async, async, cancel)
+import Control.Concurrent.Async (Async, async, cancel, race, waitCatch)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, takeMVar, tryTakeMVar)
 import Control.Concurrent.STM (atomically)
 import Control.Concurrent.STM.TBMChan (newTBMChanIO, readTBMChan, writeTBMChan)
@@ -102,15 +102,16 @@ initializeMcpToolbox ttracer tname proc mbActivation = do
     -- tool calls
     chan <- newTBMChanIO 30
     let nextToolCall = atomically $ readTBMChan chan
-    let doCallTool :: ToolDescription -> Maybe Aeson.Object -> Maybe McpClient.ProgressCallback -> IO McpClient.ToolCallResponse
-        doCallTool td param onProgress = do
+    let doCallTool :: Async () -> ToolDescription -> Maybe Aeson.Object -> Maybe McpClient.ProgressCallback -> IO McpClient.ToolCallResponse
+        doCallTool ajob td param onProgress = do
             let tc = McpClient.McpToolCall td.getToolDescription.name param
             mbox <- newEmptyMVar
             let done res = do
                     putMVar mbox res
             let fullcall = McpClient.FullToolCall tc onProgress done
-            atomically $ writeTBMChan chan fullcall
-            takeMVar mbox
+            -- Once the client has ended, nobody answers any more.
+            either (const Nothing) id
+                <$> race (waitCatch ajob) (atomically (writeTBMChan chan fullcall) >> takeMVar mbox)
 
     -- tool discovery synchronization
     discoveredTools <- newTVarIO []
@@ -127,7 +128,7 @@ initializeMcpToolbox ttracer tname proc mbActivation = do
     let props = LoopProps loopTracer nextToolCall
     ajob <- async (McpClient.runClient clientTracer mcpRt (McpClient.defaultLoop props))
     let stop = cancel ajob >> cancel mcpRt.processAsync
-    pure $ Toolbox tname ajob discoveredTools doCallTool initialDiscoveryMVar mbActivation stop Nothing
+    pure $ Toolbox tname ajob discoveredTools (doCallTool ajob) initialDiscoveryMVar mbActivation stop Nothing
 
 {- | Tracer that stores discovered tools in the TVar and signals completion
 via the MVar on the first 'ToolsRefreshed' event.

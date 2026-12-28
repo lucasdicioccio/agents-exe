@@ -4,7 +4,8 @@
 Advertises one tool, `slow`. On tools/call it sends two
 notifications/progress for the token the client put in _meta (and one for an
 unrelated token, which must be ignored), then answers. Pass `listChanged` as
-the first argument to advertise the tools listChanged capability.
+an argument to advertise the tools listChanged capability, and `exit` to exit
+when a tool is called.
 """
 import json
 import sys
@@ -35,6 +36,8 @@ for line in sys.stdin:
             {"name": "slow", "description": "reports progress",
              "inputSchema": {"type": "object"}}]}})
     elif method == "tools/call":
+        if "exit" in sys.argv[1:]:
+            sys.exit(1)
         token = (msg.get("params", {}).get("_meta") or {}).get("progressToken")
         if token is not None:
             send({"jsonrpc": "2.0", "method": "notifications/progress",

@@ -8,8 +8,11 @@ pass trivially without it) through the real MCP toolbox.
 module McpProgressTests (tests) where
 
 import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, retry)
+import Control.Concurrent.Async (waitCatch)
+import Control.Monad (forM_)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
+import Data.Maybe (isJust)
 import Prod.Tracer (Tracer (..))
 import System.Directory (findExecutable)
 import System.Process (proc)
@@ -44,7 +47,28 @@ tests =
                 other -> assertFailure ("expected an object: " <> show other)
         , serverTest "polling server" []
         , serverTest "server announcing listChanged" ["listChanged"]
+        , exitTest "polling server" []
+        , exitTest "server announcing listChanged" ["listChanged"]
         ]
+
+-- | A call must not wait for a server that is gone.
+exitTest :: String -> [String] -> TestTree
+exitTest label extraArgs = testCase ("a call to a server that exits gets no answer: " <> label) $
+    findExecutable "python3" >>= mapM_ (\py -> do
+        toolbox <- Mcp.initializeMcpToolbox (Tracer (\_ -> pure ())) "exits" (proc py ("test/data/mcp-progress-server.py" : "exit" : extraArgs)) Nothing
+        found <- Mcp.waitForInitialDiscoveryTimeout 15000000 toolbox
+        assertBool "tool discovery finished" found
+        tools <- readTVarIO (Mcp.toolsList toolbox)
+        forM_ ["the call it exits in", "a later call"] $ \call -> do
+            res <- timeout 15000000 (mapM (\tool -> Mcp.callTool toolbox tool Nothing Nothing) (take 1 tools))
+            case res of
+                Just [Nothing] -> pure ()
+                Nothing -> assertFailure (call <> " still waits")
+                Just other -> assertFailure (call <> ": " <> show other)
+        ended <- timeout 5000000 (waitCatch (Mcp.job toolbox))
+        assertBool "the client has ended" (isJust ended)
+        length <$> readTVarIO (Mcp.toolsList toolbox) >>= (@?= length tools)
+        Mcp.stopMcpToolbox toolbox)
 
 serverTest :: String -> [String] -> TestTree
 serverTest label extraArgs = testCase ("a call's progress reaches its callback: " <> label) $ do
