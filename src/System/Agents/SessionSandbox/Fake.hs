@@ -40,16 +40,23 @@ data FakeSandbox = FakeSandbox
     { fsBackend :: SandboxBackend
     , fsInstances :: TVar (Map.Map Text FakeBox)
     , fsSnapshots :: TVar (Map.Map Text (Map.Map FilePath Text))
+    , fsSnapshotLabels :: TVar (Map.Map Text [(Text, Text)])
+    -- ^ Those a snapshot was taken with; one put in 'fsSnapshots' by hand has the store id given to 'fakeSandbox'.
     , fsFailCreate :: TVar Bool
     }
 
--- | A fake backend on this host, labelling its instances with this store id.
+{- | A fake backend on this host. The store id labels what is made without a
+manager, which gives its own store's.
+-}
 fakeSandbox :: SandboxHostId -> Text -> IO FakeSandbox
 fakeSandbox host store = do
     insts <- newTVarIO Map.empty
     snaps <- newTVarIO Map.empty
+    snapLabels <- newTVarIO Map.empty
     failCreate <- newTVarIO False
     let ref = InstanceRef "fake" host
+        own = [(labelHost, hostIdText host), (labelStore, store)]
+        labelsFrom ls = InstanceLabels (lookup labelSession ls) (lookup labelStore ls) (lookup labelHost ls)
         b =
             SandboxBackend
                 { sbName = "fake"
@@ -65,7 +72,7 @@ fakeSandbox host store = do
                                 Just s | Nothing <- Map.lookup s.snName m -> pure (Left (SandboxFailed "create" "no such snapshot"))
                                 _ -> do
                                     let files = maybe Map.empty (\s -> Map.findWithDefault Map.empty s.snName m) from
-                                        allLabels = [(labelHost, hostIdText host), (labelStore, store)] <> labels
+                                        allLabels = labels <> own
                                     modifyTVar' insts (Map.insert name (FakeBox False files ((.snName) <$> from) allLabels))
                                     pure (Right (ref name))
                 , sbStart = \r -> atomically $ do
@@ -81,16 +88,28 @@ fakeSandbox host store = do
                         Just i -> if i.fbRunning then InstanceRunning else InstanceStopped
                 , sbList = do
                     m <- readTVarIO insts
-                    pure [(ref n, InstanceLabels (lookup labelSession i.fbLabels) (lookup labelStore i.fbLabels) (lookup labelHost i.fbLabels)) | (n, i) <- Map.toList m]
-                , sbSnapshot = \r _ name -> atomically $ do
+                    pure [(ref n, labelsFrom i.fbLabels) | (n, i) <- Map.toList m]
+                , sbInstanceLabels = \r -> maybe LabelsGone (LabelsFound . labelsFrom . (.fbLabels)) . Map.lookup r.irName <$> readTVarIO insts
+                , sbSnapshot = \r _ name labels -> atomically $ do
                     m <- readTVar insts
                     case Map.lookup r.irName m of
                         Nothing -> pure (Left (SandboxFailed "snapshot" "no such instance"))
                         Just i -> do
                             modifyTVar' snaps (Map.insert name i.fbFiles)
+                            modifyTVar' snapLabels (Map.insert name (labels <> own))
                             pure (Right (SnapshotRef "fake" host name, Just (fromIntegral (100 + Map.size i.fbFiles))))
-                , sbDropSnapshot = \r -> atomically $ Right () <$ modifyTVar' snaps (Map.delete r.snName)
-                , sbListSnapshots = map (SnapshotRef "fake" host) . Map.keys <$> readTVarIO snaps
+                , sbDropSnapshot = \r -> atomically $ do
+                    used <- any ((== Just r.snName) . (.fbFrom)) <$> readTVar insts
+                    if used
+                        then pure (Left (SandboxFailed "drop-snapshot" "image is in use by a container"))
+                        else Right () <$ modifyTVar' snaps (Map.delete r.snName)
+                , sbListSnapshots = do
+                    ls <- readTVarIO snapLabels
+                    map (\n -> (SnapshotRef "fake" host n, labelsFrom (Map.findWithDefault own n ls))) . Map.keys <$> readTVarIO snaps
+                , sbSnapshotLabels = \r -> do
+                    ls <- readTVarIO snapLabels
+                    m <- readTVarIO snaps
+                    pure (if Map.member r.snName m then LabelsFound (labelsFrom (Map.findWithDefault own r.snName ls)) else LabelsGone)
                 , sbSnapshotExists = \r -> Map.member r.snName <$> readTVarIO snaps
                 , sbDiskUsed = \r _ -> do
                     m <- readTVarIO insts
@@ -102,7 +121,7 @@ fakeSandbox host store = do
                     pure (Just (ImageLayer "image" 100 : [ImageLayer n (fromIntegral (Map.size fs)) | Just fs <- [Map.lookup n m]]))
                 , sbExec = \_ _ -> Launch "true" [] [] Nothing
                 }
-    pure (FakeSandbox b insts snaps failCreate)
+    pure (FakeSandbox b insts snaps snapLabels failCreate)
 
 -- | Write a file in an instance, as a tool inside would. 'False' when there is no such instance.
 fakeWrite :: FakeSandbox -> Text -> FilePath -> Text -> IO Bool

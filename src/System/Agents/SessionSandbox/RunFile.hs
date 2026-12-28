@@ -17,13 +17,14 @@ module System.Agents.SessionSandbox.RunFile (
     sandboxSection,
     loadSandboxSection,
     readSandboxSection,
+    openRunStore,
     writeSessionWithSandbox,
     renderSandboxSection,
 ) where
 
 import Control.Exception (IOException, try)
 import Control.Monad (forM_)
-import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.=))
+import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -33,6 +34,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.UUID as UUID
+import System.Directory (canonicalizePath)
 
 import System.Agents.Session.Types (Session, SessionId (..))
 import System.Agents.SessionSandbox.Backend (InstanceRef (..), hostIdText)
@@ -44,15 +46,18 @@ import System.Agents.SessionStore (replaceFile)
 data SandboxSection = SandboxSection
     { ssRecords :: [(SessionId, SandboxRecord)]
     , ssSnapshots :: [SnapshotRow]
+    , ssStore :: Maybe (Text, Text)
+    -- ^ The store id of the file's containers and snapshots, and where the file was; none in a file of an earlier version.
     }
     deriving (Show, Eq)
 
 instance ToJSON SandboxSection where
     toJSON s =
-        Aeson.object
+        Aeson.object $
             [ "records" .= [Aeson.object ["session_id" .= sid, "record" .= r] | (sid, r) <- s.ssRecords]
             , "snapshots" .= s.ssSnapshots
             ]
+                <> ["store" .= Aeson.object ["id" .= i, "file" .= f] | Just (i, f) <- [s.ssStore]]
 
 instance FromJSON SandboxSection where
     parseJSON = Aeson.withObject "SandboxSection" $ \o -> do
@@ -60,6 +65,7 @@ instance FromJSON SandboxSection where
         SandboxSection
             <$> mapM (Aeson.withObject "record" (\r -> (,) <$> r .: "session_id" <*> r .: "record")) recs
             <*> o .: "snapshots"
+            <*> (o .:? "store" >>= traverse (Aeson.withObject "store" (\st -> (,) <$> st .: "id" <*> st .: "file")))
 
 -- | The key of the section in a session file.
 sandboxSectionKey :: Text
@@ -67,7 +73,7 @@ sandboxSectionKey = "sandbox"
 
 -- | Everything a store holds: a run's store holds its own session's and archives' only.
 sandboxSection :: SandboxStore -> IO SandboxSection
-sandboxSection st = SandboxSection <$> st.sstList <*> st.sstSnapshots
+sandboxSection st = SandboxSection <$> st.sstList <*> st.sstSnapshots <*> pure (Just (st.sstIdentity.siId, st.sstIdentity.siPlace))
 
 -- | Put a section's records and rows into a store.
 loadSandboxSection :: SandboxStore -> SandboxSection -> IO ()
@@ -87,6 +93,28 @@ readSandboxSection path = do
                 Nothing -> Right Nothing
                 Just v -> Just <$> Aeson.parseEither parseJSON v
             Right _ -> Right Nothing
+
+{- | The store of a run: in memory, with what the session file holds, under
+the file's own store id. A copy of a session file gets another id, so that it
+never touches the container of the original's session: the file is a copy when
+the one it says it was is still there, with the same id.
+-}
+openRunStore :: Maybe FilePath -> IO (Either String SandboxStore)
+openRunStore mFile = do
+    fresh <- newStoreId
+    place <- maybe (pure "") (fmap Text.pack . canonicalizePath) mFile
+    maybe (pure (Right Nothing)) readSandboxSection mFile >>= \case
+        Left err -> pure (Left err)
+        Right section -> do
+            identity <- case section >>= (.ssStore) of
+                Nothing -> pure (StoreIdentity fresh place Nothing)
+                Just (i, was) -> do
+                    original <- if was == place then pure (Right Nothing) else readSandboxSection (Text.unpack was)
+                    let copied = either (const True) (maybe False (\s -> fmap fst s.ssStore == Just i)) original
+                    pure (if copied then StoreIdentity fresh place (Just i) else StoreIdentity i place Nothing)
+            st <- mkMemorySandboxStoreAs identity
+            mapM_ (loadSandboxSection st) section
+            pure (Right st)
 
 -- | Write a session file with the store's section, when the store has records.
 writeSessionWithSandbox :: SandboxStore -> FilePath -> Session -> IO ()

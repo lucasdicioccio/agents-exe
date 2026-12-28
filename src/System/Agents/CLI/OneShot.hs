@@ -69,10 +69,10 @@ import System.Exit (exitFailure)
 import System.IO (stderr)
 import System.Agents.Host (SessionSandboxFlags, SessionSandboxSetup (..), openSandboxBackend, sessionSandboxSetup)
 import System.Agents.SessionSandbox.Backend (singleHost)
-import System.Agents.SessionSandbox.Manager (SandboxConfig (..), SandboxManager, newSandboxManager, withProbeInstance)
+import System.Agents.SessionSandbox.Manager (SandboxManager, newSandboxManager, setKeptReporter, withProbeInstance)
+import System.Agents.SessionSandbox.Ownership (KeptSandboxes (..))
 import System.Agents.SessionSandbox.Mcp (McpProbe (..), setMcpProbe)
-import System.Agents.SessionSandbox.RunFile (loadSandboxSection, readSandboxSection)
-import System.Agents.SessionSandbox.Store (mkMemorySandboxStore)
+import System.Agents.SessionSandbox.RunFile (openRunStore)
 
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Base64 as Base64
@@ -415,22 +415,22 @@ handleOneShot tracer sessionStore apiKeysFile processParams templateLibraries ag
 
 {- | The sandbox manager of a run (@todos/session-sandbox.md@ §10): the
 operator's backend, the records of the session file (when it has some) in
-memory, and a store id of its own, so a server's reconciliation never
-takes a run's containers for its orphans. Exits when the backend cannot
+memory, and the file's store id, so no server and no other run takes a
+run's containers for its own ('openRunStore'). Exits when the backend cannot
 run here.
 -}
 openRunSandbox :: Maybe FilePath -> SessionSandboxFlags -> IO SandboxManager
 openRunSandbox mFile flags = do
-    let setup0 = sessionSandboxSetup flags
-        setup = setup0{sssConfig = setup0.sssConfig{scStoreId = "agents-exe-run"}}
+    let setup = sessionSandboxSetup flags
     opened <- openSandboxBackend setup
     backend <- either (\why -> Text.IO.hPutStrLn stderr why >> exitFailure) pure opened
-    st <- mkMemorySandboxStore
-    forM_ mFile $ \path ->
-        readSandboxSection path >>= \case
-            Left err -> Text.IO.hPutStrLn stderr ("the sandbox section of " <> Text.pack path <> " is unreadable: " <> Text.pack err) >> exitFailure
-            Right section -> forM_ section (loadSandboxSection st)
+    st <-
+        openRunStore mFile >>= \case
+            Left err -> Text.IO.hPutStrLn stderr ("the sandbox section of " <> maybe "" Text.pack mFile <> " is unreadable: " <> Text.pack err) >> exitFailure
+            Right st -> pure st
     mgr <- newSandboxManager setup.sssConfig (singleHost backend) st
+    setKeptReporter mgr $ \k ->
+        Text.IO.hPutStrLn stderr ("session sandbox: left as it is: " <> Text.unwords (k.ksContainers <> k.ksSnapshots) <> ": " <> k.ksWhy)
     -- per-session MCP servers list their tools from a probe instance (§9.2)
     setMcpProbe (McpProbe (withProbeInstance mgr))
     pure mgr

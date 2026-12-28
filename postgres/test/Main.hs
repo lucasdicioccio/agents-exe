@@ -16,7 +16,7 @@ module Main (main) where
 
 import System.Agents.SessionSandbox.Backend (InstanceRef (..), SandboxHostId (..))
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SnapshotKind (..), defaultSandboxSpec)
-import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..))
+import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), StoreIdentity (..))
 import System.Agents.SessionSandbox.Fake (FakeSandbox (..), fakeFileOf, fakeSandbox, fakeWrite)
 import System.Agents.SessionSandbox.Manager (defaultSandboxConfig)
 import System.Agents.Protocol (ContinueParams (..), runnerErrorCode)
@@ -119,6 +119,7 @@ main = do
                         , testCase "stored agents: put, replace, list, delete" (agentStoreTest baseUrl)
                         , testCase "the mail store round-trips envelopes across mailboxes" (mailStoreTest baseUrl)
                         , testCase "session sandbox records and snapshot rows round-trip" (sandboxStoreTest baseUrl)
+                        , testCase "the sandbox store id: one per database, shared by its servers, not by a copy" (sandboxIdentityTest baseUrl)
                         , testCase "session sandboxes through the runner: run, idle stop, restart, fork of an archive, delete" (sandboxRunnerTest baseUrl)
                         , testCase "session sandboxes: a server with another host id fails the run with sandbox_elsewhere" (sandboxElsewhereTest baseUrl)
                         , testCase "a run lease is held by one process, renewed, and free once expired or released" (leaseTest baseUrl)
@@ -137,7 +138,7 @@ migrationsTest baseUrl = withDatabase baseUrl $ \url -> do
     withPostgresStores url $ \_ -> pure ()
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT component, version FROM schema_migrations ORDER BY component, version" :: IO [(Text, Int)]
-        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("session_sandboxes", 1), ("session_watches", 1)]
+        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_watches", 1)]
 
 renameTest :: String -> Assertion
 renameTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do
@@ -268,7 +269,7 @@ relationMigrationTest baseUrl = withDatabase baseUrl $ \url -> do
         (map (.smSessionId) <$> backend.sbQuery allSessionsQuery{sqRelation = Just RelationCall}) >>= (@?= [childSid])
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT version FROM schema_migrations WHERE component = 'sessions' ORDER BY version" :: IO [Only Int]
-        map fromOnly rows @?= [1, 2, 3, 4, 5, 6, 7]
+        map fromOnly rows @?= [1, 2, 3, 4, 5, 6, 7, 8]
   where
     jsonText :: Aeson.Value -> Text
     jsonText (Aeson.String t) = t
@@ -438,6 +439,37 @@ sandboxStoreTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url
     st.sstDelete sid
     st.sstSnapshots >>= (@?= [])
     st.sstGet sid >>= (@?= Nothing)
+
+{- | A database made from another as a template is what a restored copy is: the
+same rows, elsewhere. A renamed one is still itself.
+-}
+sandboxIdentityTest :: String -> Assertion
+sandboxIdentityTest baseUrl = withDatabase baseUrl $ \url -> do
+    let identityOf u = withPostgresStores u (pure . (.sstIdentity) . (.hsSandboxes))
+        name = Char8.unpack (snd (Char8.breakEnd (== '/') url))
+        other suffix = Char8.pack (baseUrl <> "/" <> name <> suffix)
+        run q = bracket (connectPostgreSQL (Char8.pack (baseUrl <> "/postgres"))) close $ \c -> void $ execute_ c (fromString q)
+    (first, second) <- withTwoProcesses url $ \a b -> do
+        let sa = a.hsSandboxes
+            sb = b.hsSandboxes
+        now <- getCurrentTime
+        sa.sstMade "instance:x" now
+        sa.sstMade "instance:y" now
+        sb.sstForget "instance:y"
+        Map.keys <$> sb.sstMadeNames >>= (@?= ["instance:x"])
+        pure (sa.sstIdentity, sb.sstIdentity)
+    first.siId @?= second.siId
+    run ("CREATE DATABASE " <> name <> "_copy TEMPLATE " <> name)
+    copied <- identityOf (other "_copy")
+    assertBool "an id of its own" (copied.siId /= first.siId)
+    copied.siCopyOf @?= Just first.siId
+    withPostgresStores (other "_copy") $ \c -> Map.null <$> c.hsSandboxes.sstMadeNames >>= (@?= True)
+    (.siId) <$> identityOf (other "_copy") >>= (@?= copied.siId)
+    run ("DROP DATABASE " <> name <> "_copy WITH (FORCE)")
+    identityOf url >>= (@?= first)
+    run ("ALTER DATABASE " <> name <> " RENAME TO " <> name <> "_moved")
+    (.siId) <$> identityOf (other "_moved") >>= (@?= first.siId)
+    run ("ALTER DATABASE " <> name <> "_moved RENAME TO " <> name)
 
 -- | The agent of the sandbox tests: a sandbox stopped as soon as it is idle.
 sandboxAgentFile :: FilePath -> IO FilePath

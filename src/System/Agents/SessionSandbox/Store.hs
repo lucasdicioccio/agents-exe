@@ -1,5 +1,6 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE QuasiQuotes #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 {- | Where a session's sandbox record and its snapshots are kept
 (@todos/session-sandbox.md@ §7), on SQLite here and on Postgres in
@@ -19,27 +20,37 @@ module System.Agents.SessionSandbox.Store (
     SnapshotReason (..),
     snapshotReasonText,
     SandboxStore (..),
+    StoreIdentity (..),
+    newStoreId,
     mkSqliteSandboxStore,
     mkMemorySandboxStore,
+    mkMemorySandboxStoreAs,
     initializeSandboxSchema,
     encodeRecord,
     decodeRecord,
     redactRecord,
 ) where
 
+import Control.Exception (IOException, SomeException, bracket, try)
 import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as LBS
 import Data.List (sortOn)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (listToMaybe, mapMaybe)
+import qualified Data.Set as Set
 import Data.Text (Text)
+import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEnc
 import Data.Time (UTCTime)
 import qualified Data.UUID as UUID
-import Database.SQLite.Simple (Connection, Only (..), execute, execute_, query, query_, (:.) (..))
+import qualified Data.UUID.V4 as UUIDv4
+import Database.SQLite.Simple (Connection, Only (..), execute, execute_, query, query_, withImmediateTransaction, (:.) (..))
 import Database.SQLite.Simple.QQ (sql)
+import qualified Database.SQLite3 as Direct
+import System.Directory (canonicalizePath, doesPathExist)
+import qualified System.Posix.Files as Posix
 
 import System.Agents.Session.Types (SessionId (..))
 import System.Agents.SessionSandbox.Backend
@@ -259,15 +270,47 @@ data SandboxStore = SandboxStore
     , sstPut :: SessionId -> SandboxRecord -> IO ()
     , sstDelete :: SessionId -> IO ()
     , sstList :: IO [(SessionId, SandboxRecord)]
+    , sstSessions :: IO (Set.Set SessionId)
+    -- ^ Every session with a record, one that this version cannot read included ('sstList' has none of those).
     , sstPutSnapshot :: SnapshotRow -> IO ()
     , sstSnapshots :: IO [SnapshotRow]
     -- ^ Every row, oldest first.
     , sstDeleteSnapshot :: Text -> IO ()
+    , sstIdentity :: StoreIdentity
+    , sstMade :: Text -> UTCTime -> IO ()
+    {- ^ Note that this store is making, or made, an instance or a snapshot of
+    this name ("System.Agents.SessionSandbox.Ownership"). Again: the new time.
+    -}
+    , sstMadeNames :: IO (Map.Map Text UTCTime)
+    -- ^ What was noted and not forgotten since.
+    , sstForget :: Text -> IO ()
+    -- ^ It exists no more.
     }
+
+{- | Which store this is. The id is made once, kept in the database, and
+written as a label on every container and snapshot: two databases never have
+the same one, unless one is a copy the other could not tell from itself.
+-}
+data StoreIdentity = StoreIdentity
+    { siId :: Text
+    , siPlace :: Text
+    -- ^ Where the store is, by which a copy is told from the original; empty in memory.
+    , siCopyOf :: Maybe Text
+    -- ^ This opening found the store to be a copy, and gave it an id of its own: the original's id.
+    }
+    deriving (Show, Eq)
+
+newStoreId :: IO Text
+newStoreId = ("store-" <>) . UUID.toText <$> UUIDv4.nextRandom
 
 -- | In memory, for tests and hosts without a database.
 mkMemorySandboxStore :: IO SandboxStore
-mkMemorySandboxStore = do
+mkMemorySandboxStore = newStoreId >>= \i -> mkMemorySandboxStoreAs (StoreIdentity i "" Nothing)
+
+-- | 'mkMemorySandboxStore' for a store that already has an identity.
+mkMemorySandboxStoreAs :: StoreIdentity -> IO SandboxStore
+mkMemorySandboxStoreAs identity = do
+    made <- newTVarIO Map.empty
     recs <- newTVarIO Map.empty
     snaps <- newTVarIO Map.empty
     pure
@@ -276,9 +319,14 @@ mkMemorySandboxStore = do
             , sstPut = \sid r -> atomically $ modifyTVar' recs (Map.insert sid r)
             , sstDelete = \sid -> atomically $ modifyTVar' recs (Map.delete sid)
             , sstList = Map.toList <$> readTVarIO recs
+            , sstSessions = Map.keysSet <$> readTVarIO recs
             , sstPutSnapshot = \row -> atomically $ modifyTVar' snaps (Map.insert row.snapId row)
             , sstSnapshots = sortOn (.snapCreatedAt) . Map.elems <$> readTVarIO snaps
             , sstDeleteSnapshot = \i -> atomically $ modifyTVar' snaps (Map.delete i)
+            , sstIdentity = identity
+            , sstMade = \n t -> atomically $ modifyTVar' made (Map.insert n t)
+            , sstMadeNames = readTVarIO made
+            , sstForget = \n -> atomically $ modifyTVar' made (Map.delete n)
             }
 
 initializeSandboxSchema :: Connection -> IO ()
@@ -313,11 +361,97 @@ initializeSandboxSchema conn =
                     size_bytes INTEGER
                 ) |]
             execute_ c [sql| CREATE INDEX IF NOT EXISTS idx_sandbox_snapshots_session ON sandbox_snapshots(session_id) |]
+        , -- the store's identity, and what it made ('StoreIdentity', 'sstMade')
+          Migration 2 $ \c -> do
+            execute_
+                c
+                [sql| CREATE TABLE IF NOT EXISTS sandbox_store (
+                    one INTEGER PRIMARY KEY CHECK (one = 1),
+                    id TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    inode TEXT NOT NULL
+                ) |]
+            execute_
+                c
+                [sql| CREATE TABLE IF NOT EXISTS sandbox_made (
+                    name TEXT PRIMARY KEY,
+                    made_at TIMESTAMP NOT NULL
+                ) |]
         ]
+
+{- | The identity a SQLite database keeps, made at the first opening.
+
+A copy of the file would have the same one, and two servers would take each
+other's containers for their own. So the row says where the file was: the
+same path (a backup restored in place included) or the same inode (a file
+that was renamed) is the same store. At another path, the store is the same
+one, moved, if the file is gone from the old path; if it is still there, or
+that cannot be told, this one is a copy: it gets an id of its own and forgets
+what the original made.
+-}
+sqliteIdentity :: Connection -> IO StoreIdentity
+sqliteIdentity conn = do
+    files <- query_ conn "PRAGMA database_list" :: IO [(Int, Text, Maybe Text)]
+    path <- case [f | (_, "main", Just f) <- files, not (Text.null f)] of
+        (f : _) -> Text.pack <$> canonicalizePath (Text.unpack f)
+        [] -> pure ""
+    inode <- inodeOf path
+    fresh <- newStoreId
+    known <- stored
+    -- as nearly always: then nothing is written, nor waited for
+    if [(p, n) | (_, p, n) <- known] == [(path, inode)] then pure (StoreIdentity (mconcat [i | (i, _, _) <- known]) path Nothing) else withImmediateTransaction conn $ do
+        rows <- stored
+        let keep i copied = do
+                execute conn "INSERT OR REPLACE INTO sandbox_store (one, id, path, inode) VALUES (1, ?, ?, ?)" (i, path, inode)
+                pure (StoreIdentity i path copied)
+        case listToMaybe rows of
+            Nothing -> keep fresh Nothing
+            Just (i, path0, inode0)
+                | path0 == path && inode0 == inode -> pure (StoreIdentity i path Nothing)
+                | path0 == path || (inode0 == inode && not (Text.null inode)) -> keep i Nothing
+                | otherwise ->
+                    stillAt inode (Text.unpack path0) i >>= \case
+                        False -> keep i Nothing
+                        True -> do
+                            execute_ conn "DELETE FROM sandbox_made"
+                            keep fresh (Just i)
+  where
+    stored = query_ conn "SELECT id, path, inode FROM sandbox_store" :: IO [(Text, Text, Text)]
+
+    inodeOf :: Text -> IO Text
+    inodeOf "" = pure ""
+    inodeOf p =
+        either (\(_ :: IOException) -> "") (\s -> Text.pack (show (Posix.deviceID s) <> ":" <> show (Posix.fileID s)))
+            <$> try (Posix.getFileStatus (Text.unpack p))
+
+    -- Whether the store of this id is at this path: yes when a file is there
+    -- that cannot be read.
+    stillAt :: Text -> FilePath -> Text -> IO Bool
+    stillAt mine p i =
+        elsewhere mine p >>= \case
+            False -> pure False
+            True ->
+                either (\(_ :: SomeException) -> True) id
+                    <$> try
+                        ( bracket (Direct.open2 (Text.pack p) [Direct.SQLOpenReadOnly] Direct.SQLVFSDefault) Direct.close $ \db -> do
+                            tables <- column db "SELECT name FROM sqlite_master WHERE name = 'sandbox_store'"
+                            if null tables then pure False else (i `elem`) <$> column db "SELECT id FROM sandbox_store"
+                        )
+
+    -- A file there, other than the one just opened (by a symbolic link).
+    elsewhere :: Text -> FilePath -> IO Bool
+    elsewhere mine p = (&&) <$> doesPathExist p <*> ((/= mine) <$> inodeOf (Text.pack p))
+
+    column :: Direct.Database -> Text -> IO [Text]
+    column db q = bracket (Direct.prepare db q) Direct.finalize $ \st ->
+        Direct.step st >>= \case
+            Direct.Row -> (: []) <$> Direct.columnText st 0
+            Direct.Done -> pure []
 
 mkSqliteSandboxStore :: Connection -> IO SandboxStore
 mkSqliteSandboxStore conn = do
     initializeSandboxSchema conn
+    identity <- sqliteIdentity conn
     pure
         SandboxStore
             { sstGet = \sid -> do
@@ -335,6 +469,9 @@ mkSqliteSandboxStore conn = do
             , sstList = do
                 rows <- query_ conn [sql| SELECT session_id, record FROM session_sandboxes |] :: IO [(Text, Text)]
                 pure [(SessionId u, r) | (s, t) <- rows, Just u <- [UUID.fromText s], Just r <- [decodeRecord t]]
+            , sstSessions = do
+                rows <- query_ conn [sql| SELECT session_id FROM session_sandboxes |] :: IO [Only Text]
+                pure (Set.fromList [SessionId u | Only s <- rows, Just u <- [UUID.fromText s]])
             , sstPutSnapshot = \s ->
                 execute
                     conn
@@ -352,6 +489,10 @@ mkSqliteSandboxStore conn = do
                               FROM sandbox_snapshots ORDER BY created_at |]
                 pure (mapMaybe decodeSnapshotRow rows)
             , sstDeleteSnapshot = \i -> execute conn [sql| DELETE FROM sandbox_snapshots WHERE id = ? |] (Only i)
+            , sstIdentity = identity
+            , sstMade = \n t -> execute conn [sql| INSERT OR REPLACE INTO sandbox_made (name, made_at) VALUES (?, ?) |] (n, t)
+            , sstMadeNames = Map.fromList <$> query_ conn [sql| SELECT name, made_at FROM sandbox_made |]
+            , sstForget = \n -> execute conn [sql| DELETE FROM sandbox_made WHERE name = ? |] (Only n)
             }
   where
     sidText (SessionId u) = UUID.toText u

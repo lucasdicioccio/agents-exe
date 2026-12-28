@@ -19,6 +19,7 @@ its decisions and what was measured, in
 - [Operator limits: host directories, host network, disk](#operator-limits-host-directories-host-network-disk)
 - [Reference: the `sessionSandbox` key](#reference-the-sessionsandbox-key)
 - [Reference: operator options](#reference-operator-options)
+- [Several servers on one machine](#several-servers-on-one-machine)
 - [Reference: API, events and clients](#reference-api-events-and-clients)
 - [Limits](#limits)
 
@@ -156,7 +157,7 @@ Each step of a session has one sandbox step, taken under the session's lock:
 | fork | the fork starts from a snapshot of its source (see below) |
 | helper call | by the reference's `sandbox` mode, `share` by default |
 | delete | the container and every snapshot of each deleted session are removed |
-| server restart | records are reconciled with the containers labelled with this host's id |
+| server restart | records are reconciled with the containers and snapshots that this server's database made |
 
 **Idle** means: no run on the session or on a session sharing its sandbox,
 no background tool call running in it, and no live `service` process
@@ -267,12 +268,12 @@ Each recovery is a `sandbox.recovered` event on the session's feed
 server log; the model is told at its next run, in one generated line,
 whether its recent file changes were kept or discarded.
 
-**Reconciliation keeps what someone may want.** At start, a podman image
-with no row is dropped only when it carries this store's label and its
-session has no record here; an image of a session that still has a record
-is kept and reported as `kept` in `sandbox.reconciled`, and an image of
-another store on the same host (another server, or one committed before
-snapshots carried the store's label) is never listed, so never dropped.
+**Reconciliation keeps what someone may want.** A podman image with no row
+is dropped only when this server's database made it and its session has no
+record there; an image of a session that still has a record is kept and
+reported as `rrKeptSnapshots` in `sandbox.reconciled`. What another server
+made is never touched: see [Several servers on one
+machine](#several-servers-on-one-machine).
 
 ## Helpers: share, fork, fresh, none
 
@@ -419,7 +420,7 @@ spec, so a changed `capAdd` applies to new sessions.
 | `--session-sandbox-max-running N` | instances running at once on this host; a start beyond is refused | 8 |
 | `--session-sandbox-disk-quota-mb N` | disk all snapshots add to the images their sessions started from; a snapshot beyond fails and leaves the instance | reported, not limited |
 | `--session-sandbox-file-max-mb N` | the largest file `GET .../sandbox/file` (the web UI's file browser) reads from a sandbox; a larger one is `413` | 20 |
-| `--session-sandbox-host-id ID` | this machine's sandbox host id, stable across restarts | the hostname |
+| `--session-sandbox-host-id ID` | this machine's sandbox host id, stable across restarts; needed only for [servers that share a Postgres database](#several-servers-on-one-machine), or a copied database | the hostname |
 
 `idle-seconds`, `keep` and `snapshot-max-age` are defaults that an agent file
 overrides; the others are limits of the host, which it cannot raise. `--session-sandbox` and `--isolate-tools` are
@@ -432,10 +433,82 @@ and is retried.
 
 **Restarts.** A container does not die with the server. At start, a running
 container is adopted, a stopped one marked `stopped`, a missing one `lost`
-(the next run restores from the newest snapshot and tells the model), and a
-container no record knows is removed. Only containers labelled with this
-server's host id are touched; a run taken over by a server with another
-host id fails with `409 sandbox_elsewhere`.
+(the next run restores from the newest snapshot and tells the model). A
+container that does not start is not given up: the run fails, and the next one
+tries again. A container that this server's database made and has no record
+of, as a crash leaves one, is removed at the first clean-up at least 10 minutes
+after it was made (at start, then every 10 minutes); snapshots likewise. A run
+taken over by a server with another host id fails with `409
+sandbox_elsewhere`.
+
+### Several servers on one machine
+
+Any number of servers, with a database each, may use one machine's podman: no
+option is needed. Each database has an **id of its own**, made the first time a
+server opens it and kept in it. The id is written on every container and
+snapshot (the label `agents-exe.store`), and the database notes the name of
+each one it makes. A server removes, stops or commits only what has its
+database's id, or what its database has a record of. The rest is another
+server's, and stays.
+
+- **From an earlier version.** Containers and snapshots made before databases
+  had ids all carry the label `default` (or none). The server whose database
+  has a record of them goes on using them, and removes them as before; the next
+  snapshot of such a session has the new label. Those its database does not
+  know are kept, whoever made them. An earlier version still removes the
+  `default` ones it does not know when it starts, so upgrade every server of
+  the machine before starting any of them.
+- **A copied database** gets an id of its own when a server opens it, if the
+  original is still where it was: for SQLite, a file with the same id at the old path;
+  for Postgres, another database of the same cluster. The containers of the
+  original are left alone, those of sessions both databases know included: in
+  the copy such a session starts again from its newest snapshot, or its image,
+  in a container of its own. A dump restored in another Postgres cluster is
+  taken for a copy too, since the original may still be in use. To make it the
+  original's successor, first stop the old server for good, then set the id
+  back before the first run: `UPDATE sandbox_store SET id = '<the old id>'`.
+- **A database that moved** (renamed, or gone from the old path) keeps its id.
+  So does a backup restored in place; what was made after the backup is kept,
+  since the restored database does not know it.
+- **What cannot be told**: a copy opened where the original's path does not
+  exist or is itself (another container or mount namespace, a file swapped by
+  hand), a file-level copy of a whole Postgres cluster, and a copy taken before the
+  upgrade. Give the server on such a copy a `--session-sandbox-host-id` of its
+  own: sessions recorded under another host id are then refused with `409
+  sandbox_elsewhere`, and nothing of theirs is touched.
+- **Servers that share one Postgres database** share its id. On one machine
+  with the same host id, they share the sandboxes too: none removes what
+  another uses for a run, but a `service` process or a background call of one
+  does not hold the sandbox up for another's idle timer. Give each server its
+  own `--session-sandbox-host-id` to keep them apart. On different machines the
+  host names already do. Two servers on one SQLite file are not supported.
+- **`agents-exe run`** keeps an id in the session file, next to the records.
+  A copy of the file gets another one.
+
+What may be nobody's is said once at each start, in a `sandbox.kept` line of
+the log: `containers`, `snapshots`, `reason`, and `remove_with`, the commands
+that remove them. They may be another server's: check first. The line also comes
+when a copied database names the original's containers; `remove_with` is then
+empty. By hand:
+
+```bash
+# every container and snapshot of session sandboxes, with the id of the database that made it
+podman ps -a --filter label=agents-exe.host \
+  --format '{{.Names}} {{.Status}} {{index .Labels "agents-exe.store"}}'
+podman images --filter label=agents-exe.host \
+  --format '{{.Repository}}:{{.Tag}} {{.Size}} {{index .Labels "agents-exe.store"}}'
+
+# the id of a database (also rrStoreId in the sandbox.reconciled line)
+sqlite3 agents-server.db 'SELECT id FROM sandbox_store'
+
+# save a container's files, then remove it; remove a snapshot
+podman cp agents-<session>:/work ./saved
+podman rm -f agents-<session>
+podman rmi localhost/agents-exe/<session>:snap_<id>
+```
+
+Do not use `podman rmi -f` or `podman system prune` for this: they also remove
+the containers that use an image, or every stopped one.
 
 ### `agents-exe run`
 

@@ -81,6 +81,7 @@ hostTraceLogger logger = Tracer $ \case
     HostCoordinationFailed reason -> logLine logger "coordination.failed" ["reason" .= reason]
     HostStoredAgentSkipped slug reason -> logLine logger "agents.stored_skipped" ["slug" .= slug, "reason" .= reason]
     HostSandboxReconciled report -> logLine logger "sandbox.reconciled" ["report" .= report]
+    HostSandboxKept containers snapshots why commands -> logLine logger "sandbox.kept" ["containers" .= containers, "snapshots" .= snapshots, "reason" .= why, "remove_with" .= commands]
     HostSandboxDeclarationIgnored sid agent kept declared -> logLine logger "sandbox.declaration_ignored" ["session_id" .= sid, "agent" .= agent, "image_kept" .= kept, "image_declared" .= declared]
     HostSandboxRecovered sid choice outcome -> logLine logger "sandbox.recovered" (["session_id" .= sid, "choice" .= choice] <> either (\e -> ["error" .= e]) (\from -> ["started_from" .= from]) outcome)
     HostAgentTrace t -> agentTrace [] t

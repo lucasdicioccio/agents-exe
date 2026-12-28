@@ -250,7 +250,7 @@ A line per item; 'False' fails the probe (exit 2).
 probeSessionSandboxes :: [(Text, Text)] -> IO [(Bool, Text)]
 probeSessionSandboxes [] = pure []
 probeSessionSandboxes declared = do
-    let backend = Podman.podmanBackend (Podman.defaultPodmanConfig (SandboxBackend.SandboxHostId "check") "check")
+    let backend = Podman.podmanBackend (Podman.defaultPodmanConfig (SandboxBackend.SandboxHostId "check"))
     support <- SandboxBackend.sbProbe backend
     let rootless = maybe "" (\r -> if r then ", rootless" else ", rootful") support.bsRootless
         backendLine = case support.bsAvailable of

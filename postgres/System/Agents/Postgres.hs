@@ -62,6 +62,7 @@ import Data.List (isPrefixOf, sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Pool (Pool, defaultPoolConfig, destroyAllResources, newPool, withResource)
+import qualified Data.Set as Set
 import Data.String (fromString)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -74,6 +75,7 @@ import Database.PostgreSQL.Simple (
     In (..),
     Only (..),
     Query,
+    SqlError,
     close,
     connectPostgreSQL,
     execute,
@@ -97,7 +99,7 @@ import System.Agents.Session.Mailbox (MailStore (..))
 import System.Agents.Session.WatchStore (PersistedWatch (..), WatchStore (..), decodeWatchRequest, encodeWatchRequest)
 import System.Agents.SessionSandbox.Backend (hostIdText)
 import System.Agents.SessionSandbox.Spec (snapshotKindText)
-import System.Agents.SessionSandbox.Store (SandboxStore (..), SnapshotRow (..), decodeRecord, encodeRecord)
+import System.Agents.SessionSandbox.Store (SandboxStore (..), SnapshotRow (..), StoreIdentity (..), decodeRecord, encodeRecord, newStoreId)
 import System.Agents.SessionStore (
     hidesArchives,
     SessionBackend (..),
@@ -709,12 +711,64 @@ sandboxMigrations =
               \ json TEXT NOT NULL)"
             , "CREATE INDEX IF NOT EXISTS idx_sandbox_snapshots_session ON sandbox_snapshots(session_id)"
             ]
+    , -- the store's identity, and what it made ('StoreIdentity', 'sstMade')
+      PgMigration 2 $
+        statements
+            [ "CREATE TABLE IF NOT EXISTS sandbox_store (\
+              \ one INTEGER PRIMARY KEY CHECK (one = 1),\
+              \ id TEXT NOT NULL,\
+              \ cluster TEXT NOT NULL,\
+              \ database TEXT NOT NULL)"
+            , "CREATE TABLE IF NOT EXISTS sandbox_made (\
+              \ name TEXT PRIMARY KEY,\
+              \ made_at TIMESTAMPTZ NOT NULL)"
+            ]
     ]
+
+{- | The identity a database keeps, made at the first opening, and shared by
+every server on it. A copy (a restored dump, a database made from this one as
+a template) has the same row, so the row says which database of which cluster
+it was written in. Another one is the original, moved, only when it is in the
+same cluster and the original is gone. Else it is taken for a copy, which gets
+an id of its own and forgets what the original made: a dump restored in
+another cluster does not tell whether the original is still in use.
+-}
+postgresIdentity :: Pool Connection -> IO StoreIdentity
+postgresIdentity pool = do
+    -- not every provider lets one read it
+    asked <- try (withResource pool $ \c -> query_ c "SELECT system_identifier::text FROM pg_control_system()") :: IO (Either SqlError [Only Text])
+    let cluster = either (const "") (maybe "" fromOnly . listToMaybe) asked
+    fresh <- newStoreId
+    withResource pool $ \c -> withTransaction c $ do
+        _ <- query_ c "SELECT pg_advisory_xact_lock(7236871069110195828)::text" :: IO [Only Text]
+        here <- maybe "" fromOnly . listToMaybe <$> (query_ c "SELECT oid::text FROM pg_database WHERE datname = current_database()" :: IO [Only Text])
+        rows <- query_ c "SELECT id, cluster, database FROM sandbox_store" :: IO [(Text, Text, Text)]
+        let place = cluster <> "/" <> here
+            keep i copied = do
+                void $
+                    execute
+                        c
+                        "INSERT INTO sandbox_store (one, id, cluster, database) VALUES (1, ?, ?, ?)\
+                        \ ON CONFLICT (one) DO UPDATE SET id = excluded.id, cluster = excluded.cluster, database = excluded.database"
+                        (i, cluster, here)
+                pure (StoreIdentity i place copied)
+        case listToMaybe rows of
+            Nothing -> keep fresh Nothing
+            Just (i, cluster0, here0)
+                | cluster0 == cluster && here0 == here -> pure (StoreIdentity i place Nothing)
+                | otherwise -> do
+                    original <- query c "SELECT 1 FROM pg_database WHERE oid::text = ?" (Only here0) :: IO [Only Int]
+                    if cluster0 == cluster && cluster /= "" && null original
+                        then keep i Nothing
+                        else do
+                            void $ execute_ c "DELETE FROM sandbox_made"
+                            keep fresh (Just i)
 
 -- | Session sandbox records and snapshot rows on the pool, after migrating their tables.
 mkPostgresSandboxStore :: Pool Connection -> IO SandboxStore
 mkPostgresSandboxStore pool = do
     runPostgresMigrations pool "session_sandboxes" sandboxMigrations
+    identity <- postgresIdentity pool
     let with = withResource pool
     pure
         SandboxStore
@@ -734,6 +788,9 @@ mkPostgresSandboxStore pool = do
             , sstList = with $ \c -> do
                 rows <- query_ c "SELECT session_id, record FROM session_sandboxes" :: IO [(Text, Text)]
                 pure [(SessionId u, r) | (t, j) <- rows, Just u <- [UUID.fromText t], Just r <- [decodeRecord j]]
+            , sstSessions = with $ \c -> do
+                rows <- query_ c "SELECT session_id FROM session_sandboxes" :: IO [Only Text]
+                pure (Set.fromList [SessionId u | Only t <- rows, Just u <- [UUID.fromText t]])
             , sstPutSnapshot = \row -> with $ \c ->
                 void $
                     execute
@@ -745,6 +802,10 @@ mkPostgresSandboxStore pool = do
                 rows <- query_ c "SELECT json FROM sandbox_snapshots ORDER BY created_at" :: IO [Only Text]
                 pure (mapMaybe (decodeJson . fromOnly) rows)
             , sstDeleteSnapshot = \i -> with $ \c -> void $ execute c "DELETE FROM sandbox_snapshots WHERE id = ?" (Only i)
+            , sstIdentity = identity
+            , sstMade = \n t -> with $ \c -> void $ execute c "INSERT INTO sandbox_made (name, made_at) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET made_at = excluded.made_at" (n, t)
+            , sstMadeNames = with $ \c -> Map.fromList <$> query_ c "SELECT name, made_at FROM sandbox_made"
+            , sstForget = \n -> with $ \c -> void $ execute c "DELETE FROM sandbox_made WHERE name = ?" (Only n)
             }
 
 -------------------------------------------------------------------------------

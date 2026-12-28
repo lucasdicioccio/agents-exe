@@ -997,7 +997,7 @@ container. Off by default: such an agent then fails to load.
 | `--session-sandbox-snapshot-max-age SECONDS` | no limit | Age after which an unreferenced snapshot is dropped |
 | `--session-sandbox-max-running N` | `8` | Sandboxes running at once on this host |
 | `--session-sandbox-disk-quota-mb N` | not limited | Disk all snapshots on this host add to their images |
-| `--session-sandbox-host-id ID` | the hostname | This machine's sandbox host id |
+| `--session-sandbox-host-id ID` | the hostname | This machine's sandbox host id; servers with a database each need none ([details](session-sandboxes.md#several-servers-on-one-machine)) |
 | `--session-sandbox-file-max-mb N` | `20` | Largest file the web UI's sandbox file browser reads |
 | `--session-sandbox-allow-cap CAP` | none | A Linux capability an agent's `sessionSandbox.capAdd` may add; repeatable |
 | `--session-sandbox-no-host-mounts` | any allowed | Refuse every host directory in a container |

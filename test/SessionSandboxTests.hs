@@ -8,7 +8,7 @@ placement, the operator's defaults against the agent file's values, and the
 lifecycle of §5 and §8 against a fake backend; then the podman backend
 itself, skipped where podman or the test image is missing.
 -}
-module SessionSandboxTests (tests, fakeBackend, FakeBackend (..), FakeInstance (..)) where
+module SessionSandboxTests (tests, longAgo, fakeBackend, FakeBackend (..), FakeInstance (..)) where
 
 import Control.Concurrent.STM
 import Control.Exception (SomeException, try)
@@ -22,6 +22,7 @@ import Data.Maybe (isJust, isNothing)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Data.Time (addUTCTime, getCurrentTime)
 import qualified Data.UUID.V4 as UUIDv4
 import System.Directory (findExecutable)
 import System.Exit (ExitCode (..))
@@ -42,6 +43,7 @@ import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import qualified Data.UUID
+import System.Agents.SessionSandbox.Ownership (instanceKey, snapshotKey)
 import System.Agents.SessionSandbox.Podman
 import System.Agents.SessionSandbox.Spec
 import System.Agents.SessionSandbox.Store
@@ -156,13 +158,13 @@ specTests =
             Aeson.eitherDecode (Aeson.encode plain) @?= Right plain
             Aeson.eitherDecode (Aeson.encode withCaps) @?= Right withCaps
         , testCase "capAdd: podman create gets one --cap-add per capability, before the image" $ do
-            let cfg = defaultPodmanConfig (SandboxHostId "h") "store"
+            let cfg = defaultPodmanConfig (SandboxHostId "h")
                 args = podmanCreateArgs cfg "n" (defaultSandboxSpec "img"){specCapAdd = ["NET_RAW", "SYS_PTRACE"]} [] Nothing
                 beforeImage = takeWhile (/= "img") args
             assertBool (show args) (["--cap-add", "NET_RAW", "--cap-add", "SYS_PTRACE"] `isInfixOf` beforeImage)
             assertBool "no --cap-add without capAdd" ("--cap-add" `notElem` podmanCreateArgs cfg "n" (defaultSandboxSpec "img") [] Nothing)
         , testCase "an instance made from a snapshot never pulls it; one made from the image may" $ do
-            let cfg = defaultPodmanConfig (SandboxHostId "h") "store"
+            let cfg = defaultPodmanConfig (SandboxHostId "h")
                 snap = SnapshotRef "podman" (SandboxHostId "h") "localhost/agents-exe/s:snap_1"
                 args = podmanCreateArgs cfg "n" (defaultSandboxSpec "img") [] (Just snap)
             assertBool (show args) ("--pull=never" `elem` takeWhile (/= "localhost/agents-exe/s:snap_1") args)
@@ -252,6 +254,9 @@ fakeBackend host = do
     failSnap <- newTVarIO False
     let h = SandboxHostId host
         ref = InstanceRef "fake" h
+        labelsFrom ls = InstanceLabels (lookup labelSession ls) (lookup labelStore ls) (lookup labelHost ls)
+        -- as the ones an earlier version took: known by their rows only
+        ofSnapshot = InstanceLabels Nothing (Just "default") (Just host)
         b =
             SandboxBackend
                 { sbName = "fake"
@@ -278,8 +283,9 @@ fakeBackend host = do
                         Just i -> if i.fiRunning then InstanceRunning else InstanceStopped
                 , sbList = do
                     m <- readTVarIO insts
-                    pure [(ref n, InstanceLabels (lookup labelSession i.fiLabels) (Just "default") (lookup "agents-exe.host" i.fiLabels)) | (n, i) <- Map.toList m]
-                , sbSnapshot = \_ _ name -> atomically $ do
+                    pure [(ref n, labelsFrom i.fiLabels) | (n, i) <- Map.toList m]
+                , sbInstanceLabels = \r -> maybe LabelsGone (LabelsFound . labelsFrom . (.fiLabels)) . Map.lookup r.irName <$> readTVarIO insts
+                , sbSnapshot = \_ _ name _ -> atomically $ do
                     failing <- readTVar failSnap
                     if failing
                         then pure (Left (SandboxFailed "snapshot" "refused by the fake"))
@@ -287,7 +293,8 @@ fakeBackend host = do
                             modifyTVar' snaps (Set.insert name)
                             pure (Right (SnapshotRef "fake" h name, Just 1000))
                 , sbDropSnapshot = \r -> atomically $ Right () <$ modifyTVar' snaps (Set.delete r.snName)
-                , sbListSnapshots = map (SnapshotRef "fake" h) . Set.toList <$> readTVarIO snaps
+                , sbListSnapshots = map (\n -> (SnapshotRef "fake" h n, ofSnapshot)) . Set.toList <$> readTVarIO snaps
+                , sbSnapshotLabels = \r -> (\m -> if Set.member r.snName m then LabelsFound ofSnapshot else LabelsGone) <$> readTVarIO snaps
                 , sbSnapshotExists = \r -> Set.member r.snName <$> readTVarIO snaps
                 , sbDiskUsed = \_ _ -> pure (Right 0)
                 , sbImageLayers = \n -> pure (Just [ImageLayer n 1000])
@@ -304,6 +311,10 @@ withManager cfg k = do
     st <- mkMemorySandboxStore
     mgr <- newSandboxManager cfg (singleHost fb.fbBackend) st
     k fb mgr
+
+-- | The store made a thing of this name, long enough ago for it to be an orphan.
+longAgo :: SandboxManager -> Text -> IO ()
+longAgo mgr key = getCurrentTime >>= mgr.smStore.sstMade key . addUTCTime (negate (orphanAge + 1))
 
 stateOf :: SandboxManager -> SessionId -> IO (Maybe SandboxState)
 stateOf mgr sid = fmap (.recState) <$> recordOf mgr sid
@@ -519,8 +530,9 @@ lifecycleTests =
             -- an orphan of this host, and an instance of another host
             atomically $
                 modifyTVar' fb.fbInstances $
-                    Map.insert "orphan" (FakeInstance True Nothing [("agents-exe.host", "here")])
+                    Map.insert "orphan" (FakeInstance True Nothing [("agents-exe.host", "here"), (labelStore, smStoreId mgr)])
                         . Map.insert "theirs" (FakeInstance True Nothing [("agents-exe.host", "elsewhere")])
+            longAgo mgr (instanceKey "orphan")
             rep <- reconcile mgr
             rep.rrAdopted @?= [a]
             rep.rrStopped @?= [b]
@@ -735,8 +747,8 @@ recoveryTests =
             committed <- newEmptyMVar
             let slow =
                     fs.fsBackend
-                        { sbSnapshot = \i k n -> do
-                            res <- fs.fsBackend.sbSnapshot i k n
+                        { sbSnapshot = \i k n ls -> do
+                            res <- fs.fsBackend.sbSnapshot i k n ls
                             -- the image exists and has no row yet: a stray to a reconcile
                             putMVar committed ()
                             threadDelay 300000
@@ -765,6 +777,7 @@ recoveryTests =
             _ <- createRecord mgr sid (defaultSandboxSpec "img") False
             let name s = sidText' s <> ":snap_000000000000"
             atomically $ modifyTVar' fs.fsSnapshots (Map.insert (name sid) Map.empty . Map.insert (name gone) Map.empty)
+            mapM_ (longAgo mgr . snapshotKey . name) [sid, gone]
             rep <- reconcile mgr
             rep.rrKeptSnapshots @?= [name sid]
             rep.rrDroppedSnapshots @?= [name gone]
@@ -1063,7 +1076,7 @@ withPodmanWith tweak image k = do
                 then putStrLn ("  (skipped: podman has no " <> Text.unpack image <> ")")
                 else do
                     store <- Text.pack . show <$> UUIDv4.nextRandom
-                    let b = podmanBackend (tweak (defaultPodmanConfig (SandboxHostId ("test-" <> store)) store))
+                    let b = podmanBackend (tweak (defaultPodmanConfig (SandboxHostId ("test-" <> store))))
                     st <- mkMemorySandboxStore
                     mgr <- newSandboxManager defaultSandboxConfig{scStoreId = store} (singleHost b) st
                     r <- try (k mgr b)
@@ -1482,7 +1495,7 @@ podmanTests =
             -- the commit carries this store's label, so this store lists it
             Just taken <- pure kept.roSnapshotTaken
             Just row <- (\rows -> lookup taken [(x.snapId, x) | x <- rows]) <$> mgr.smStore.sstSnapshots
-            listed <- map (.snName) <$> b.sbListSnapshots
+            listed <- map ((.snName) . fst) <$> b.sbListSnapshots
             assertBool "listed" (row.snapRef `elem` listed && s1.snapRef `elem` listed)
             void (execIn mgr sid ["sh", "-c", "echo later >> /work/f"])
             Right gone <- recoverSandbox mgr sid RecoverDiscard 3

@@ -335,7 +335,7 @@ diskTests =
         , testCase "a server's stop leaves no instance running unmeasured" $ do
             forM_ [(limited, 0), (defaultSandboxConfig, 1)] $ \(cfg, left) -> withFake cfg $ \fs mgr -> do
                 void (started fs mgr IdleKeep)
-                shutdownSandboxes mgr 10
+                shutdownSandboxes mgr (\_ _ -> pure False) 10
                 running fs >>= (@?= left)
         ]
   where
@@ -396,7 +396,7 @@ withPodman cfg k =
                 Nothing -> putStrLn "  (skipped: podman has none of the test images)"
                 Just image -> do
                     store <- Text.pack . show <$> UUIDv4.nextRandom
-                    let b = podmanBackend (defaultPodmanConfig (SandboxHostId ("test-" <> store)) store){pcDiskMeasured = isJust cfg.scDiskMb}
+                    let b = podmanBackend (defaultPodmanConfig (SandboxHostId ("test-" <> store))){pcDiskMeasured = isJust cfg.scDiskMb}
                     st <- mkMemorySandboxStore
                     mgr <- newSandboxManager cfg{scStoreId = store} (singleHost b) st
                     k image mgr b `finally` (st.sstList >>= void . deleteSandboxes mgr False . map fst)

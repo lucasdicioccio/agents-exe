@@ -1990,7 +1990,7 @@ point before a risky step; forking the session is the undo.
 | `--session-sandbox-max-running N` | instances running at once on this host; a start beyond is refused | 8 |
 | `--session-sandbox-disk-quota-mb N` | disk all snapshots add to the images their sessions started from; a snapshot beyond fails and leaves the instance | reported, not limited |
 | `--session-sandbox-file-max-mb N` | the largest file `GET .../sandbox/file` (the web UI's file browser) reads from a sandbox; a larger one is `413` | 20 |
-| `--session-sandbox-host-id ID` | this machine's sandbox host id, stable across restarts | the hostname |
+| `--session-sandbox-host-id ID` | this machine's sandbox host id, stable across restarts; [when to set it](session-sandboxes.md#several-servers-on-one-machine) | the hostname |
 
 What the mount, network and disk options refuse, and what they cannot, is in
 [session-sandboxes.md](session-sandboxes.md#operator-limits-host-directories-host-network-disk).
@@ -2020,11 +2020,15 @@ says so, and the next restore line names them (`2 service processes
 stopped (bash_dev_server p_3f2a, ...)`).
 
 **Restarts.** A container does not die with the server. At start the
-server compares its records with the containers labelled with its host id:
+server compares its records with the containers its database made:
 a running one is adopted, a stopped one marked `stopped`, a missing one
 `lost` (the next run restores from the newest snapshot, or the image, and
-tells the model), and a container no record knows is removed. Containers of
-another host id are never touched; a run taken over by a server with
+tells the model). A container its database made and has no record of is
+removed, 10 minutes after it was made at the earliest. What another server's
+database made is never touched, on the same machine and host id included; what
+an earlier version made and this database does not know is kept, and named in
+a `sandbox.kept` line with the command that removes it ([several servers on
+one machine](session-sandboxes.md#several-servers-on-one-machine)). A run taken over by a server with
 another host id fails with `409 sandbox_elsewhere`. At shutdown, running
 instances are treated as idle, within 30 seconds.
 
@@ -2072,8 +2076,8 @@ removed, by default; `stop` and `keep` stop it), and the next `run
 --session-file` on that file restores the instance, the restore line
 going with the run's prompt. Without `--session-file` nothing can resume the
 session, so its instance and snapshots are removed at the end of the run.
-The containers of a run carry the store label `agents-exe-run`, which a
-server's reconciliation never takes for its own. `agents-exe session-print`
+The containers of a run carry a store id kept in the session file, so no
+server and no run of another file takes them for its own. `agents-exe session-print`
 prints a file's sandbox state and snapshot chain, and those of its
 archives with `--with-archives`.
 
