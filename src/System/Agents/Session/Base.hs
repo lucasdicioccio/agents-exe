@@ -410,9 +410,9 @@ data Agent r = Agent
     -- ^ Configuration for what to include in tool execution context
     , --
       ctxWorld :: Maybe World
-    {- ^ Optional OS World for ECS operations. When present, tools can
-    insert entities and components into the OS. This enables subcall
-    conversations to be visible in the TUI.
+    {- ^ Optional OS World for ECS operations. When present, each tool
+    call is an entity in it, which the tool-call status tools read. A
+    sub-agent's run is reported through 'ctxEmit', not here.
     -}
     , ctxEmit :: Maybe (OSEmission -> IO ())
     {- ^ Optional hook (@todos/os-as-standalone-server.md@, Phase 2c\/3c,

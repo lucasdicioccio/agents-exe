@@ -31,18 +31,19 @@ import System.Agents.OS.Core.Types
 world <- newWorld
 
 -- Register a component store
-registerComponentStore world (Proxy @MyComponent)
+world' <- registerComponentStore world (Proxy @MyComponent)
 
 -- In an STM transaction:
 atomically $ do
-    modifyComponent world entityId myComponent
-    mComp <- getComponent world entityId
+    setComponent world' entityId myComponent
+    mComp <- getComponent @MyComponent world' entityId
     ...
 @
 -}
 module System.Agents.OS.Core.World (
     -- * World
     World (..),
+    ComponentStoreMissing (..),
     newWorld,
 
     -- * Component store management
@@ -64,12 +65,13 @@ module System.Agents.OS.Core.World (
     allEntitiesWithComponent,
 ) where
 
-import Control.Concurrent.STM (STM, TVar, newTVar, readTVar, writeTVar)
+import Control.Concurrent.STM (STM, TVar, newTVar, readTVar, throwSTM, writeTVar)
+import Control.Exception (Exception (..))
 import Data.HashMap.Strict (HashMap)
 import qualified Data.HashMap.Strict as HashMap
 import Data.Maybe (isJust)
 import Data.Proxy (Proxy (..))
-import Data.Typeable (Typeable)
+import Data.Typeable (TypeRep, Typeable, typeRep)
 import GHC.Exts (Any)
 import Unsafe.Coerce (unsafeCoerce)
 
@@ -98,6 +100,18 @@ to allow heterogeneous storage.
 newtype World = World
     { componentStores :: HashMap ComponentTypeId (TVar Any)
     }
+
+{- | Thrown by 'setComponent' for a component type that has no store in this
+world: the write would be lost.
+-}
+newtype ComponentStoreMissing = ComponentStoreMissing TypeRep
+    deriving (Show, Eq)
+
+instance Exception ComponentStoreMissing where
+    displayException (ComponentStoreMissing ty) =
+        "the World has no store for the component "
+            <> show ty
+            <> ": register it with registerComponentStore, and use the World that returns"
 
 -- | Create an empty world.
 newWorld :: STM World
@@ -211,7 +225,8 @@ getComponent world eid =
 
 {- | Set a component for an entity.
 Creates the component if it doesn't exist, updates it otherwise.
-Does nothing if the component store isn't registered.
+Throws 'ComponentStoreMissing' if the component store isn't registered in
+this 'World' value, so that a write nobody can read back is noticed.
 -}
 setComponent ::
     forall a.
@@ -222,7 +237,7 @@ setComponent ::
     STM ()
 setComponent world eid comp =
     case getComponentStoreVar world (Proxy @a) of
-        Nothing -> pure ()
+        Nothing -> throwSTM $ ComponentStoreMissing (typeRep (Proxy @a))
         Just tvar -> do
             anyVal <- readTVar tvar
             let compStore = unsafeCoerce anyVal :: ComponentStore a

@@ -8,20 +8,17 @@
 {- | Provides a version of turnAgentRuntimeIntoIOTool based on OneShot.hs
 implementation of LLM session calls.
 
-This module has been updated to work with OS-native structures and includes
-TUI visibility support for subcall conversations.
-
-Type conversion strategy:
-- Base.ConversationId is used throughout most logic (from System.Agents.Base)
-- OS.Core.Types.ConversationId/EntityId are only used when interacting with OS World
-- Conversion: Base.ConversationId (UUID) -> EntityId (UUID) -> OS ConversationId
+A helper's run is reported through 'Ctx.ctxEmit' (subcall started, completed,
+failed): that is what the TUI, the server and its session tree show. Nothing
+about the helper's conversation is written to the OS 'World'; the 'World' is
+handed down for the helper's own tool calls.
 -}
 module System.Agents.AgentTree.OneShotTool (
     Trace (..),
     turnAgentRuntimeIntoIOTool,
 ) where
 
-import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO)
+import Control.Concurrent.STM (newTVarIO, readTVarIO)
 import Control.Exception (Exception (..), SomeAsyncException, catch, finally, fromException, throwIO)
 import Control.Monad (forM_)
 import Data.Aeson ((.=))
@@ -36,7 +33,6 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import Data.Time (getCurrentTime)
 import Prod.Tracer (Tracer (..), contramap)
 
 import System.Agents.Tools.Arguments (quoted)
@@ -48,22 +44,6 @@ import System.Agents.Base (HelperRef (..))
 import qualified System.Agents.Budget.Delegation as Delegation
 import qualified System.Agents.Budget.Run as Budget
 import qualified System.Agents.Budget.RunLimits as RunLimits
-import System.Agents.OS.Conversation (
-    ConversationConfig (..),
-    ConversationState (..),
-    ConversationStatus (..),
-    Lineage (..),
-    emptyLineage,
-    pushLineage,
- )
-import qualified System.Agents.OS.Conversation as OSConv
-import System.Agents.OS.Core.Types (
-    AgentId (..),
-    ConversationId (..),
-    EntityId (..),
- )
-import System.Agents.OS.Core.World (World, setComponent)
-import qualified System.Agents.OS.Core.World as OSWorld
 import System.Agents.OS.Events (OSEmission (..))
 import System.Agents.Session.Async.Engine (exceptionText)
 import System.Agents.Session.Base (
@@ -167,28 +147,6 @@ instance Aeson.FromJSON PromptOtherAgent where
             <*> v Aeson..:? "as"
 
 -------------------------------------------------------------------------------
--- Type Conversions
--------------------------------------------------------------------------------
-
-{- | Convert a Base.AgentId to an OS.Core.Types.AgentId
-Base.AgentId wraps UUID, OS.AgentId wraps EntityId which wraps UUID
--}
-baseAgentIdToOS :: Base.AgentId -> AgentId
-baseAgentIdToOS (Base.AgentId uuid) = AgentId (EntityId uuid)
-
-{- | Convert a Base.ConversationId to an OS.Core.Types.ConversationId
-Base.ConversationId wraps UUID, OS.ConversationId wraps EntityId which wraps UUID
--}
-baseConversationIdToOS :: Base.ConversationId -> ConversationId
-baseConversationIdToOS (Base.ConversationId uuid) = ConversationId (EntityId uuid)
-
--- | Convert an OS.Core.Types.ConversationId to an EntityId (for World operations)
-osConversationIdToEntityId :: ConversationId -> EntityId
-osConversationIdToEntityId = unConversationId
-
--- | Convert a Base.ConversationId directly to an EntityId
-baseConversationIdToEntityId :: Base.ConversationId -> EntityId
-baseConversationIdToEntityId (Base.ConversationId uuid) = EntityId uuid
 
 -- | Create a new Base.ConversationId
 newBaseConversationId :: IO Base.ConversationId
@@ -201,18 +159,12 @@ newBaseConversationId = Base.newConversationId
 This version uses the LLM session calls from OneShot.hs. It creates an Agent from
 the OSAgentNode, runs it with a session, and returns the result.
 
-When the ToolExecutionContext includes a World and 'ctxEmit', this function:
-1. Inserts the subcall conversation into the OS World as a first-class entity
-2. Emits 'EmitSubcallStarted' at the beginning
-3. Emits 'EmitSubcallCompleted' or 'EmitSubcallFailed' at the end
+When the ToolExecutionContext includes 'ctxEmit', this function emits
+'EmitSubcallStarted' at the beginning, and 'EmitSubcallCompleted' or
+'EmitSubcallFailed' at the end.
 
 This enables TUI\/runner visibility for subcall conversations, showing
 parent/child relationships and tracking subcall lifecycle.
-
-Type handling:
-- ctx.ctxConversationId is Base.ConversationId (from Tools.Context)
-- OS World operations use OS.Core.Types.ConversationId/EntityId
-- Session.run uses Base.ConversationId
 -}
 turnAgentRuntimeIntoIOTool ::
     Tracer IO Trace ->
@@ -590,9 +542,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
         let settleChildRun = RunLimits.endRun (AgentFactory.budgetSessionKey subcallBaseConvId) >> Budget.getBudgetEnv >>= mapM_ (\env -> Budget.endRun env (AgentFactory.budgetSessionKey subcallBaseConvId) "idle")
         -- Extract OS integration fields from context (same as before Phase
         -- 5 split this branch out of the unconditional path).
-        let mWorld = Ctx.ctxWorld ctx
         let mEmit = Ctx.ctxEmit ctx
-        let mParentBaseConv = Ctx.ctxParentConversation ctx
 
         nodeForCall <-
             if null hereBindings
@@ -605,8 +555,8 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                     pure node{osNodeTools = wrappedToolsTVar}
 
         -- Build the sub-agent with the caller's dependencies, then attach the
-        -- OS integration fields: the World and 'ctxEmit' are essential for
-        -- nested subcalls to be visible in the TUI
+        -- OS integration fields: 'ctxEmit' makes nested subcalls visible in the
+        -- TUI, and the World holds the helper's own tool calls
         sessionAgent0 <-
             buildAgent
                 (contramap OneShotTrace tracer)
@@ -621,7 +571,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
             withOverlay = resolveWith ctx.ctxParams (Map.union refWith effectiveCallWith)
         let sessionAgent =
                 sessionAgent0
-                    { SessionBase.ctxWorld = mWorld
+                    { SessionBase.ctxWorld = Ctx.ctxWorld ctx
                     , SessionBase.ctxEmit = mEmit
                     , SessionBase.ctxParams = Map.union withOverlay sessionAgent0.ctxParams
                     , SessionBase.ctxInheritedBindings = restBindings
@@ -658,61 +608,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
         -- @send-message@ a helper that is still working.
         traverse_ ($ subcallSessionId) (Ctx.ctxRecordChildSession ctx)
 
-        -- Get current time for timestamps
-        now <- getCurrentTime
-
         let depth = length parentCallStack
-
-        -- Insert into OS World and emit start event if OS integration is available
-        -- Convert Base.ConversationId to OS types for World operations
-        let subcallOSConvId = baseConversationIdToOS subcallBaseConvId
-        let subcallEntityId = osConversationIdToEntityId subcallOSConvId
-
-        -- Insert conversation into OS World if world is available
-        case mWorld of
-            Just world -> do
-                -- Insert ConversationConfig using OS ConversationId
-                let convConfig =
-                        ConversationConfig
-                            { conversationTitle = Just $ "↳ " <> Base.slug agent
-                            , conversationMetadata =
-                                Map.fromList
-                                    [ ("agentSlug", Aeson.String $ Base.slug agent)
-                                    , ("callerSlug", Aeson.String callerSlug)
-                                    , ("isSubcall", Aeson.Bool True)
-                                    ]
-                            }
-
-                -- Create TVar for last activity
-                lastActivityVar <- newTVarIO now
-
-                -- Convert Base.AgentId to OS.AgentId for conversation state
-                let osAgentId = baseAgentIdToOS node.osNodeAgentId
-
-                -- Insert ConversationState using OS AgentId
-                let convState =
-                        ConversationState
-                            { conversationAgentId = osAgentId
-                            , conversationStatus = ConversationActive
-                            , conversationStartedAt = now
-                            , conversationLastActivity = lastActivityVar
-                            }
-
-                -- Build lineage with parent link if available
-                -- Convert parent Base.ConversationId to EntityId for lineage
-                lineage <- case mParentBaseConv of
-                    Just parentConvId -> do
-                        let parentEntityId = baseConversationIdToEntityId parentConvId
-                        let baseLineage = pushLineage OSConv.ConversationFrame parentEntityId now emptyLineage
-                        pure $ pushLineage OSConv.ConversationFrame subcallEntityId now baseLineage
-                    Nothing -> pure $ pushLineage OSConv.ConversationFrame subcallEntityId now emptyLineage
-
-                -- Perform all insertions atomically
-                atomically $ do
-                    setComponent world subcallEntityId convConfig
-                    setComponent world subcallEntityId convState
-                    setComponent world subcallEntityId (Lineage $ OSConv.lineageStack lineage)
-            Nothing -> pure ()
 
         -- Phase 2c/3c (@todos/os-as-standalone-server.md@ G3/G10): report
         -- the subcall start to the runner's stream through 'ctxEmit', the
@@ -752,7 +648,6 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                 subcallBaseConvId
                 session0
                 agentWithQuery
-                mWorld
                 mEmit
                 (Ctx.ctxProgressCallback ctx)
                 `finally` (unregister >> settleChildRun)
@@ -772,21 +667,18 @@ instance Exception SubAgentFailed where
 This function wraps the agent's step function to emit progress events after each
 step, enabling the TUI to show the conversation as it loads. Without this, the TUI
 would only see the start and end events, not the intermediate progress.
-
-Uses Base.ConversationId throughout, converting to OS types only for World operations.
 -}
 runSubAgentWithEventEmission ::
     Base.AgentSlug ->
     Base.ConversationId ->
     Session ->
     Agent (LlmTurnContent, Session) ->
-    Maybe World ->
     -- | Phase 2c/3c: subcall lifecycle, reported to the runner's stream.
     Maybe (OSEmission -> IO ()) ->
     -- | Progress callback of the calling tool call, if it runs in the background
     Maybe (Aeson.Value -> IO ()) ->
     IO Text
-runSubAgentWithEventEmission slug baseConvId session0 agent mWorld mEmit mReportProgress = do
+runSubAgentWithEventEmission slug baseConvId session0 agent mEmit mReportProgress = do
     let childSessionId = SessionStore.conversationIdToSessionId baseConvId
     -- Report progress to the calling tool call, if it runs in the
     -- background. There is no runner event for a sub-agent's step-by-step
@@ -829,27 +721,12 @@ runSubAgentWithEventEmission slug baseConvId session0 agent mWorld mEmit mReport
                         pure $ Left errMsg
             )
 
-    -- Emit completion or failure through 'ctxEmit', and update the OS
-    -- World status if any.
+    -- Emit completion or failure through 'ctxEmit'.
     case result of
-        Right resultText -> do
+        Right resultText ->
             traverse_ (\emitFn -> emitFn (EmitSubcallCompleted childSessionId (Just resultText))) mEmit
-            -- Update OS World status if available
-            -- Convert Base.ConversationId to OS types for World update
-            case mWorld of
-                Just world -> do
-                    let osConvId = baseConversationIdToOS baseConvId
-                    updateConversationStatus world osConvId ConversationArchived
-                Nothing -> pure ()
-        Left errMsg -> do
+        Left errMsg ->
             traverse_ (\emitFn -> emitFn (EmitSubcallFailed childSessionId errMsg)) mEmit
-            -- Update OS World status if available
-            -- Convert Base.ConversationId to OS types for World update
-            case mWorld of
-                Just world -> do
-                    let osConvId = baseConversationIdToOS baseConvId
-                    updateConversationStatus world osConvId (ConversationError errMsg)
-                Nothing -> pure ()
 
     -- Return result or re-throw error
     case result of
@@ -894,27 +771,6 @@ wrapAgentWithProgress emitProgress agent =
             result <- agent.step sess
             pure result
         }
-
-{- | Update conversation status in OS World.
-Takes OS.Core.Types.ConversationId since this is a World operation.
--}
-updateConversationStatus :: World -> ConversationId -> ConversationStatus -> IO ()
-updateConversationStatus world osConvId newStatus = do
-    now <- getCurrentTime
-    let entityId = unConversationId osConvId
-    mState <- atomically $ OSWorld.getComponent @ConversationState world entityId
-    case mState of
-        Just state -> do
-            -- Update last activity
-            newLastActivity <- newTVarIO now
-            atomically $ do
-                let updatedState =
-                        state
-                            { conversationStatus = newStatus
-                            , conversationLastActivity = newLastActivity
-                            }
-                setComponent world entityId updatedState
-        Nothing -> pure ()
 
 {- | Resolves a reference's @with@ against the caller's 'ctxParams'
 (@todos/tool-partial-application.md@, §7). A 'Param' that the caller has no

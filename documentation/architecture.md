@@ -104,6 +104,8 @@ Running agents use a part of it: the agent tree registers each loaded agent as a
 | `Lineage` | 37 | The call chain an entity belongs to |
 | `Message` | 38 | Chat messages |
 
+The programs store only `ToolCallConfig` and `ToolCallState` of these. A helper's run is reported as events and, under `serve` and `tui`, kept as a session with a parent; it writes no conversation components. A component type needs a store in the `World` (`registerComponentStore`): `setComponent` without one throws `ComponentStoreMissing`.
+
 ### Resource Scopes
 
 `OS.Resources` gives a resource a scope, and cleans it up with that scope:
