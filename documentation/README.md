@@ -224,7 +224,7 @@ including a runnable mock-LLM demonstrator.
 1. Fork the repository
 2. Create a feature branch
 3. Make your changes
-4. Run tests: `cabal test`
+4. Run tests: `cabal test`, and build what it skips: `cabal build all --enable-benchmarks -ftui-e2e`
 5. Submit a pull request
 
 ## License
