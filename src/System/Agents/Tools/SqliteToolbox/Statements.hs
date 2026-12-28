@@ -13,7 +13,6 @@ module System.Agents.Tools.SqliteToolbox.Statements (
     withSqlText,
     isBlank,
     hasSeveral,
-    statementStart,
     excerpt,
     Next (..),
     withNextStatement,
@@ -61,10 +60,6 @@ the wording of an error, before SQLite has said where the statement ends.
 -}
 hasSeveral :: SqlText -> Bool
 hasSeveral = not . BS.null . dropBlank True . BC.dropWhile (/= ';') . dropBlank True . content
-
--- | The start of the next statement, any comment before it included: enough for its first word.
-statementStart :: SqlText -> Text
-statementStart = decode . BS.take 64 . BC.dropWhile (\c -> isSpace c || c == ';') . content
 
 -- | The beginning of the next statement on one line, to name it in an error.
 excerpt :: SqlText -> Text

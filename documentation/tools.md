@@ -538,7 +538,7 @@ SQLite tools provide SQL query capabilities against SQLite databases.
 
 | Tag | Fields | Behaviour |
 |-----|--------|-----------|
-| `SqliteReadOnly` | `path` | One connection to `path`; only statements that start with `SELECT` or `WITH` are run |
+| `SqliteReadOnly` | `path` | Reads `path` and never changes it; only what reads runs, see [Read-only toolboxes](#read-only-toolboxes) |
 | `SqliteReadWrite` | `path` | One connection to `path`; every statement is allowed and writes go straight to the file |
 | `SqliteVersioned` | `shared`, `basePath`, `storageRoot`, `retention` | Every write goes to a new snapshot, never to `basePath`; see below |
 
@@ -595,6 +595,40 @@ double: `2.35`, `0.1`, `1.0e-7`, and `2` for `2.0`. A very large one is written
 out with zeros (`1e22` as `10000000000000000000000`), negative zero as `0`, and
 an infinity as `1.0e9999` or `-1.0e9999`, which a reader of doubles, Lua's
 `json.decode` included, takes as infinity.
+
+### Read-only toolboxes
+
+A `SqliteReadOnly` toolbox can't change its database, however the SQL is
+written. SQLite decides that, not the first word of a statement:
+
+- each call opens the file read-only, so SQLite itself can't write it, and
+  nothing that a call sets on its connection is there for the next call
+- before a statement runs, SQLite reports what it would do, and all but reading
+  is refused: writes (`WITH ... DELETE` too), temporary tables, `ATTACH`,
+  `VACUUM INTO`, `load_extension`, and each `PRAGMA` that sets something or may
+
+What reads runs, also after a comment or with other statements in one call:
+`SELECT`, `WITH ... SELECT`, `VALUES`, `EXPLAIN` of a query, and these pragmas:
+
+- `table_info`, `table_xinfo`, `table_list`, `index_list`, `index_info`,
+  `index_xinfo`, `foreign_key_list`, `foreign_key_check`, `integrity_check`,
+  `quick_check`
+- without a value: `user_version`, `application_id`, `schema_version`,
+  `data_version`, `encoding`, `page_size`, `page_count`, `max_page_count`,
+  `freelist_count`, `auto_vacuum`, `foreign_keys`, `query_only`,
+  `database_list`, `collation_list`, `function_list`, `module_list`,
+  `pragma_list`, `compile_options`
+
+A refusal says what was refused and what works instead.
+
+The file has to exist: the toolbox doesn't create it, and an agent whose file is
+missing doesn't load. A file without write permission works, and so does a
+database in WAL mode, for which SQLite keeps a `-shm` and a `-wal` file beside
+it, also for a reader. Where these can't be made (a read-only directory), the
+database is read without them, unless a `-wal` file there still holds changes:
+then it can't be read. Nor can a database with the `-journal` file of a program
+that stopped in the middle of a transaction: open it once with something that
+may write it. The toolbox doesn't change the journal mode.
 
 ### Versioned toolboxes
 
@@ -679,8 +713,9 @@ Passing it back as `restore_from` runs the query on that snapshot:
   caller's scope, so the scope continues from the restored state (a branch);
   the restored snapshot itself is unchanged
 - the database as it was before the first write has no handle. To be able to
-  return to it, first run a statement that is no `SELECT` and changes nothing,
-  such as `PRAGMA user_version`: it makes a snapshot and answers with its handle
+  return to it, first run `PRAGMA user_version`: it changes nothing, but makes a
+  snapshot and answers with its handle. The other pragmas that a
+  [read-only toolbox](#read-only-toolboxes) runs are reads and make none
 - a handle that does not resolve (another toolbox's, malformed, or a
   snapshot that was deleted) is an error, never a fallback to another
   database
@@ -751,13 +786,14 @@ snapshot's `versionHandle` no longer resolves, and the base database is never
 touched.
 
 **Security:**
-- A `SqliteReadOnly` toolbox refuses a call when any of its statements does not
-  start with `SELECT` or `WITH`, also `PRAGMA`, `EXPLAIN` and a statement after a comment.
-  It does not see that `WITH ... DELETE` writes, and runs it
+- A `SqliteReadOnly` toolbox can't write its database or any other file (see
+  [Read-only toolboxes](#read-only-toolboxes)). The model can read everything
+  in the database, its path included
 - A `SqliteVersioned` toolbox only writes to snapshots; `basePath` changes
-  only through the promote tool
-- Statements are classified by their first word, so this is a guard against
-  mistakes, not a sandbox: an agent that can write can run any SQL
+  only through the promote tool. A call runs on `basePath` or an earlier
+  snapshot as in a read-only toolbox, and on a new snapshot as soon as one of
+  its statements does more than read
+- An agent that can write can run any SQL, `ATTACH` of another file included
 
 ## File Sandbox System
 
