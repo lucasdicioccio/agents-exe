@@ -4,14 +4,18 @@ module System.Agents.Tools.Base where
 
 -------------------------------------------------------------------------------
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Text as Aeson
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Lazy as LText
+import qualified Network.JSONRPC as Rpc
 import Prod.Tracer (Tracer)
 
 import qualified System.Agents.MCP.Base as Mcp
+import qualified System.Agents.MCP.Client as McpClient
 import System.Agents.Media.Types (MediaAttachment (..), MediaType, PresentedFile (..))
 import qualified System.Agents.Tools.Bash as BashTools
 import System.Agents.Tools.Context (ToolExecutionContext)
@@ -135,6 +139,23 @@ data CallResult call
     deriving (Show)
 
 -------------------------------------------------------------------------------
+
+-- | What a call of an MCP tool came to.
+mcpCallResult :: call -> McpClient.ToolCallResponse -> CallResult call
+mcpCallResult call response = case response of
+    Just (Right rsp) -> McpToolResult call rsp.getCallToolResult
+    Just (Left (Rpc.ErrorObj msg code details)) ->
+        McpToolError call $
+            mconcat ["the MCP server refused the call: ", msg, " (code ", show code, ")", detailed details]
+    Just (Left (Rpc.ErrorVal v)) ->
+        McpToolError call $ "the MCP server refused the call" <> detailed v
+    Nothing ->
+        McpToolError call "no answer from the MCP server: it has stopped, or what it answered is not a tool result"
+  where
+    detailed v = case v of
+        Aeson.Null -> ""
+        Aeson.String txt -> ": " <> Text.unpack txt
+        _ -> ": " <> LText.unpack (Aeson.encodeToLazyText v)
 
 {- | Whether a result is a failure of the call (any @...Error@, a tool not
 found, an MCP result flagged @isError@).

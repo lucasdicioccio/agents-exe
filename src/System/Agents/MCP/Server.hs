@@ -259,7 +259,7 @@ handleMsg tracer req (CallToolRequestMsg callTool) = do
     let rsp =
             respond
                 req
-                (Mcp.CallToolResult [toolCallContent res] Nothing Nothing)
+                (Mcp.CallToolResult [toolCallContent res] (either (const (Just True)) (const Nothing) res) Nothing Nothing)
     Rpc.sendResponse rsp
 
 {- | Run the root agent of a tree on a query, without storing sessions.
@@ -358,6 +358,6 @@ extractPrompt (Mcp.CallToolRequest _ (Just arg)) =
 
 toolCallContent :: Either String Text -> Mcp.Content
 toolCallContent (Left err) =
-    Mcp.TextContent $ Mcp.TextContentImpl (Text.unwords ["got an error:", Text.pack err]) (Just [])
+    Mcp.TextContent $ Mcp.TextContentImpl (Text.unwords ["got an error:", Text.pack err]) (Just (Aeson.Array mempty))
 toolCallContent (Right txt) =
-    Mcp.TextContent $ Mcp.TextContentImpl txt (Just [])
+    Mcp.TextContent $ Mcp.TextContentImpl txt (Just (Aeson.Array mempty))

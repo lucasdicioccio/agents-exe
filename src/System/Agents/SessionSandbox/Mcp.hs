@@ -30,7 +30,7 @@ module System.Agents.SessionSandbox.Mcp (
     runningSessionMcp,
 ) where
 
-import Control.Concurrent.Async (poll, race, waitCatch)
+import Control.Concurrent.Async (poll)
 import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar, withMVar)
 import Control.Concurrent.STM
 import Control.Exception (SomeException, try)
@@ -178,9 +178,11 @@ sessionMcpToolbox tracer mHook sid entry = case mHook of
     guarded tb =
         tb
             { McpToolbox.callTool = \d args cb ->
-                race (waitCatch tb.job) (McpToolbox.callTool tb d args cb) >>= \case
-                    Right res -> pure res
-                    Left _ -> pure (Just (Left (Rpc.ErrorObj (Text.unpack entry.mseName <> ": the MCP server exited during the call; the next call starts it again") (-32000) Aeson.Null)))
+                McpToolbox.callTool tb d args cb >>= \case
+                    Just res -> pure (Just res)
+                    Nothing ->
+                        poll tb.job >>= \ended ->
+                            pure (ended >> Just (Left (Rpc.ErrorObj (Text.unpack entry.mseName <> ": the MCP server exited during the call; the next call starts it again") (-32000) Aeson.Null)))
             }
 
 -- | Stop the per-session servers of these sessions (§9.2: at the idle step, a stop, a delete, shutdown).

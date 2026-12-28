@@ -758,6 +758,7 @@ test-suite agents-tests
                       filepath,
                       hashable,
                       hslua,
+                      json-rpc,
                       mtl,
                       prodapi,
                       process,

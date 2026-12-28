@@ -174,6 +174,16 @@
 - See documentation/tools.md (Lua toolbox, `tools.call`)
 - Library: `LuaToolbox.Modules.Json` exports `decodeJson` and `aesonToLuaValue`
 
+#### Lua toolbox: an MCP tool that fails is an `error` for the script, and `output` is what it gave
+- **Fixed:** a result an MCP server marks as an error (`isError`) reached a script as `status = "ok"`. The status is now `error`, and `error` is the text of the result. A script that stops when the status is not `ok` now stops there. The whole MCP result is still in `json.decode(r.result_txt).data`, so a script that read `isError` from it still works
+- `output` of an MCP tool is its `structuredContent` when the server sends one, else its text (a table when that text is a JSON object or array), else, when it holds an image or a resource, the whole MCP result. So `r.output.found` replaces `json.decode(json.decode(r.result_txt).data.content[1].text).found`
+- **Fixed, for the model's own calls too:** one image, embedded resource, resource link or audio item made the whole result unreadable (`calling error: Nothing`), and so did a missing `content`. They now arrive. The model reads such a result without the base64 data, and reads `structuredContent` when there is no text
+- **Fixed:** when an MCP server exits, a call to it waited for ever, or ended `agents-exe run` with `thread blocked indefinitely`. The call now fails, for a script and for the model
+- **Changed:** the errors of a call that never became a result read as text, `MCP tool error: the MCP server refused the call: Unknown tool: x (code -32602)`, not as a quoted Haskell value
+- **Changed:** `agents-exe mcp-server` marks the answer of an agent that failed with `isError`
+- See documentation/tools.md (Lua toolbox, `tools.call`; MCP Tools)
+- Library: `Mcp.CallToolResult` gains `structuredContent`, `Mcp.Content` gains `OtherContent`, `annotations` of a content item are a JSON value; `Mcp.resultText`, `resultErrorText`, `resultForModel`; `Tools.Base.mcpCallResult`
+
 #### Lua toolbox: large numbers and infinities are no longer wrong values
 - **Fixed:** `json.decode` wrapped a whole number outside the 64-bit integers (`10000000000000000000000` gave `1864712049423024128`, `1.0e9999` gave `0`), and a huge exponent such as `1e1000000000` took all the memory. Such a number is now a float, `math.huge` or `-math.huge` when too large for a double. An exponent of 19 digits or more, which wrapped too, is refused
 - **Fixed:** `json.encode`, `tools.call` arguments and a script's result wrote a 64-bit integer through a double (`math.maxinteger` as `9223372036854775808`), an infinity as 309 digits and a NaN as a number of as many. Integers are now exact, an infinity is `1.0e9999` or `-1.0e9999`, and a NaN is an error

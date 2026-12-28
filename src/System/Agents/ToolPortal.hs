@@ -76,7 +76,8 @@ import System.Agents.Session.Types (newSessionId, newTurnId)
 import System.Agents.ToolRegistration (Tool, ToolRegistration (..))
 import qualified System.Agents.ToolRegistration as ToolRegistration
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
-import System.Agents.Tools.Base (CallResult (..), toolRun)
+import qualified System.Agents.MCP.Base as Mcp
+import System.Agents.Tools.Base (CallResult (..), callResultIsError, toolRun)
 import System.Agents.Tools.Bash (runScriptErrorText)
 import System.Agents.Tools.Context (
     ToolCall (..),
@@ -364,12 +365,13 @@ callResultToJson (IOToolError _ err) =
         , "error" .= show err
         , "toolType" .= ("io" :: Text)
         ]
-callResultToJson (McpToolResult _ result) =
-    Aeson.object
-        [ "type" .= ("success" :: Text)
-        , "data" .= result
-        , "toolType" .= ("mcp" :: Text)
-        ]
+callResultToJson r@(McpToolResult _ result) =
+    Aeson.object $
+        -- The whole result stays in @data@, also when the tool failed.
+        (if callResultIsError r then ["type" .= ("error" :: Text), "error" .= Mcp.resultErrorText result] else ["type" .= ("success" :: Text)])
+            <> [ "data" .= result
+               , "toolType" .= ("mcp" :: Text)
+               ]
 callResultToJson (McpToolError _ err) =
     Aeson.object
         [ "type" .= ("error" :: Text)

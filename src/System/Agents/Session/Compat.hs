@@ -52,6 +52,7 @@ import System.Agents.Session.Types (
     migrateSessionV1ToV2,
  )
 import System.Agents.ToolSchema (ToolName (..))
+import qualified System.Agents.MCP.Base as Mcp
 import System.Agents.Tools.Base (CallResult (..))
 import System.Agents.Tools.Bash (runScriptErrorText)
 import System.Agents.Tools.Context (ToolCall (..))
@@ -151,7 +152,7 @@ callResultToUserToolResponse _ result =
                             , mediaFilename = Nothing
                             }
         -- Structured results -> JsonResponse
-        McpToolResult _ res -> JsonResponse $ Aeson.toJSON res
+        McpToolResult _ res -> JsonResponse $ Aeson.toJSON (Mcp.resultForModel res)
         OpenAPIToolResult _ toolResult -> JsonResponse $ Aeson.toJSON toolResult
         OpenAPIToolError _ err ->
             JsonResponse $ Aeson.object ["error" .= ("OpenAPI tool error: " <> err)]
@@ -189,7 +190,7 @@ callResultToUserToolResponse _ result =
         IOToolError _ err ->
             JsonResponse $ Aeson.object ["error" .= ("IO tool error: " <> Text.pack (show err))]
         McpToolError _ err ->
-            JsonResponse $ Aeson.object ["error" .= ("MCP tool error: " <> Text.pack (show err))]
+            JsonResponse $ Aeson.object ["error" .= ("MCP tool error: " <> Text.pack err)]
 
 -- | Base64 encode ByteString to Text.
 base64Encode :: BS.ByteString -> Text

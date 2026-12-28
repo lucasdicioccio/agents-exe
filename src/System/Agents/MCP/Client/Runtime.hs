@@ -49,10 +49,13 @@ initRuntime tracer proc = do
                 sourceProcessWithStreams
                     proc
                     (sourceTBMChan inChan .| discardFlush .| dupToTraces tracer In)
-                    (dupToTraces tracer Out .| sinkTBMChan outChan)
+                    ((dupToTraces tracer Out .| sinkTBMChan outChan) >> liftIO hangUp)
                     (dupToTraces tracer Err .| C.sinkNull)
             runTracer tracer (RunCommandStopped (redactEnv proc) code)
             pure code
+        -- A server that says no more is gone: calls in flight and later ones
+        -- end without an answer, and its process is waited for.
+        hangUp = atomically (closeTBMChan outChan >> closeTBMChan inChan)
     a <- async $ process
     pure $ Runtime a inChan outChan
 

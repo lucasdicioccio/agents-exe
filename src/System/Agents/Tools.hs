@@ -48,7 +48,6 @@ import Prod.Tracer (Tracer, contramap)
 
 -------------------------------------------------------------------------------
 
-import qualified System.Agents.MCP.Client as McpClient
 import System.Agents.Tools.Base (CallResult (..), ToolDef (..), extractCall, mapCallResult, mapToolResult)
 import qualified System.Agents.Tools.Base as ToolBase
 import qualified System.Agents.Tools.Bash as BashTools
@@ -134,14 +133,9 @@ mcpTool toolbox desc =
     call = ()
     run _tracer ctx (Aeson.Object v) = do
         ret <- McpTools.callTool toolbox desc (Just v) (Context.ctxProgressCallback ctx)
-        case ret of
-            (Just (Right rsp)) -> pure $ extractContentsFromToolCall rsp
-            err -> pure $ McpToolError call (mconcat ["calling error: ", show err])
+        pure $ ToolBase.mcpCallResult call ret
     run _tracer _ctx _ = do
         pure $ McpToolError call ("can only call McpTools with Aeson.Object")
-    extractContentsFromToolCall :: McpClient.CallToolResultRsp -> CallResult ()
-    extractContentsFromToolCall rsp =
-        McpToolResult call rsp.getCallToolResult
 
 -------------------------------------------------------------------------------
 

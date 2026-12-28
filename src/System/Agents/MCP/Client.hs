@@ -4,9 +4,9 @@
 module System.Agents.MCP.Client where
 
 import Control.Concurrent (threadDelay)
-import Control.Monad (forM, forM_, when)
+import Control.Monad (forM, forM_, unless, when)
 import Control.Monad.Logger (Loc, LogLevel, LogSource, LogStr, LoggingT (..), MonadLogger, MonadLoggerIO, logDebugN)
-import Control.Monad.Reader (MonadReader (..), ReaderT, ask, runReaderT)
+import Control.Monad.Reader (MonadReader (..), ReaderT, ask, reader, runReaderT)
 import Control.Monad.Trans (lift)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -262,7 +262,7 @@ defaultLoop props clientInfos = do
         doRefreshTools
         if hasToolsChangedNotif
             then loopServerMessages registry
-            else withAsync (loopServerMessages registry) $ \_ -> loopEnumerateTools_Poll
+            else withAsync loopEnumerateTools_Poll $ \_ -> loopServerMessages registry
   where
     -- Reads what the server sends us: tool-list changes (when the server
     -- announces them) and progress notifications. Ends when the connection
@@ -288,7 +288,10 @@ defaultLoop props clientInfos = do
 
     doRefreshTools :: Rpc.JSONRPCT McpStack ()
     doRefreshTools = do
-        enumerateTools >>= liftIO . runTracer props.tracer . ToolsRefreshed
+        items <- enumerateTools
+        -- a server that is gone did not say that it has no tools
+        gone <- reader Rpc.dead >>= readTVarIO
+        unless gone $ liftIO $ runTracer props.tracer (ToolsRefreshed items)
 
     loopEnumerateTools_Poll :: Rpc.JSONRPCT McpStack ()
     loopEnumerateTools_Poll = do
