@@ -12,6 +12,14 @@
 - See documentation/tools.md (Lua toolbox, Tool Naming)
 - Library: `LuaToolbox.executeScriptWithin` also returns what the script printed; `LuaToolbox.maxPrintedBytes`
 
+#### Lua toolbox: `text.gsub` and `text.find` refuse a pattern instead of finding nothing
+- **Breaking:** these two take exact text but are named like Lua's functions, so a script that gave them a pattern got its text back unchanged, without a word: `text.gsub('search-1.log', '-.*$', '')` gave `search-1.log`. They now compare the two readings. When exact text and Lua pattern give the same result, that is the result; when they differ, the call is an error that shows both calls: `string.gsub(s, '-.*$', '')` for the pattern, `text.gsub(s, '-.*$', '', nil, true)` for the exact text
+- **What to change:** calls whose search text has one of `^$*+?.([%-` (or whose replacement has a `%`), if they mean exact text: add `true` as the last argument, `text.gsub(s, old, new, nil, true)` and `text.find(s, sub, 1, true)`. `text.gsub('a.b', '.', ',')` is now an error; `text.gsub('a.log', '.log', '')` and `text.gsub('a-b', '-', '+')` work as before. Every other text works as before. Nothing is ever replaced differently without an error
+- **Breaking:** `text.gsub` takes `plain` as its fifth argument, for exact text. `text.find` starts at its third argument, and `text.gsub` stops after as many replacements as its fourth, as Lua's do; both were ignored. A function or a table as the replacement works as in `string.gsub`; it was turned into a text such as `function: 0x...`. A missing argument, or a table as the text, is an error; it was read as the text `nil` or `table: 0x...`
+- **Fixed:** `text.sub` with a start of 0, or before the beginning, gave an empty text. It starts at the beginning, as `string.sub` does
+- The tool description no longer lists `text.gsub`, and sends the model to `string.gsub` for replacing
+- See documentation/tools.md (Exact text and patterns)
+
 #### Lua toolbox: http options that would be ignored are refused, and extra arguments are ignored
 - **Breaking:** `http.get`, `http.post` and `http.request` refuse an option they do not know, options or headers that are not a table with names, and a table as the body. They answer `nil` and a message that shows the right call, and send nothing. Such options were dropped without a word: `http.post(url, body, {["Content-Type"] = "application/json"})` sent the request without the header. A script that passes an option such as `timeout`, which never did anything, must drop it
 - **Fixed:** the module functions of one argument read the last one they were given: `json.encode(value, 2)` gave `2`, and `json.encode(value, {indent = true})` gave `{"indent":true}`. They now ignore the others, as Lua's own functions do; so do `time.format` and `time.diff`

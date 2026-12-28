@@ -2296,7 +2296,7 @@ buildLuaToolDescription config =
         coreModules :: [Text]
         coreModules =
             [ "json: encode(value) -> string; decode(string) -> value"
-            , "text (exact text, never patterns: in these functions '%d+' and '$' are ordinary characters): split(s, sep) -> array; find(s, sub) -> first, last; gsub(s, old, new) -> string, count; startswith(s, x); endswith(s, x); sub(s, i, j); len(s); lower(s); upper(s); trim(s). For patterns use Lua's string library: string.gsub(s, '%s+$', ''), string.match(s, '%d+')"
+            , "text (exact text, never patterns): text.split(s, sep) -> array, so: for _, line in ipairs(text.split(s, '\\n')) do; text.find(s, sub) -> first, last; text.startswith(s, x); text.endswith(s, x); text.trim(s); text.sub, text.len, text.lower and text.upper are those of string, for UTF-8. To replace or match use Lua's string library, with patterns: string.gsub(s, '%s+$', ''), string.match(s, '%d+')"
             , "time: now() -> seconds since 1970; format(seconds, '%Y-%m-%d'); diff(a, b); sleep(seconds)"
             ]
 

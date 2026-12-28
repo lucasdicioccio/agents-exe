@@ -1,6 +1,7 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ViewPatterns #-}
 
 {- | What the Lua module functions do with their arguments, checked on their
 effects (the file written, the request received), and what the tool
@@ -127,19 +128,93 @@ textTests =
     testGroup
         "text"
         [ returns "text.split('a,b,c', ',')" (json "[\"a\",\"b\",\"c\"]")
-        , returns "{text.find('a.b', '.')}" (json "[2,2]")
         , returns "{text.find('a.b', '.', 1, true)}" (json "[2,2]")
         , returns "{text.gsub('a-b-c', '-', '+')}" (json "[\"a+b+c\",2]")
+        , testGroup
+            "exact text and pattern give the same"
+            [ returns "{text.gsub('search-1.log', '.log', '')}" (json "[\"search-1\",1]")
+            , returns "{text.gsub('done', '%s+$', '')}" (json "[\"done\",0]")
+            , returns "{text.gsub('f(x)', '(', '[')}" (json "[\"f[x)\",1]")
+            , returns "{text.gsub('a b', ' ', '%20')}" (json "[\"a%20b\",1]")
+            , returns "{text.gsub('50 pct', ' pct', '%')}" (json "[\"50%\",1]")
+            , returns "{text.gsub('a\\195\\169.b', '.b', '')}" (json "[\"a\\u00e9\",1]")
+            , returns "{text.gsub(string.char(255) .. '.b', '.b', '')}" (json "[\"\\ufffd\",1]")
+            , returns "{text.gsub(12, 1, true)}" (json "[\"true2\",1]")
+            , returns "{text.find('\\195\\169\\195\\169 a.b', 'a.b')}" (json "[4,6]")
+            , returns "{text.find('a[0]', '[')}" (json "[2,2]")
+            , returns "text.find('abc', '%d') == nil" (Aeson.Bool True)
+            ]
+        , testGroup
+            "exact text and pattern differ"
+            [ refused "text.gsub('search-1.log', '-.*$', '')" ["'-.*$'", "string.gsub(s, '-.*$', '')", "text.gsub(s, '-.*$', '', nil, true)"]
+            , refused "text.gsub('a.b', '.', ',')" ["string.gsub(s, '.', ',')"]
+            , refused "text.gsub('axb a.b', 'a.b', '')" ["string.gsub"]
+            , refused "text.gsub('a1', '%d', '100%')" ["string.gsub"]
+            , refused "text.gsub('a1', '(%d)', '%2')" ["string.gsub"]
+            , refused "text.gsub('100', '00', '%%')" ["text.gsub(s, '00', '%%', nil, true)"]
+            , refused "text.gsub('a', 'a', '<%0>')" ["string.gsub"]
+            , refused "text.gsub('a\\nb', '%s', \"'\")" ["string.gsub(s, '%s', '\\'')"]
+            , refused "text.find('a.b', '.')" ["string.find(s, '.')", "text.find(s, '.', 1, true)"]
+            , refused "text.find('id: 42', '%d+')" ["string.find(s, '%d+')"]
+            , refused "text.find('(.*)', '(.*)')" ["string.find"]
+            , refused "text.find('\\195\\169 1', '%d')" ["string.find"]
+            , refused "text.find('ab 1', '%d', -1)" ["string.find"]
+            ]
+        , testGroup
+            "the other arguments of Lua's functions"
+            [ returns "{text.gsub('a-a-a', 'a', 'b', 2)}" (json "[\"b-b-a\",2]")
+            , returns "{text.gsub('aaa', 'a', 'b', 0)}" (json "[\"aaa\",0]")
+            , returns "{text.gsub('a1b2', '%d', function(d) return d + 1 end)}" (json "[\"a2b3\",2]")
+            , returns "{text.gsub('a1', '%w', {a = 'x'})}" (json "[\"x1\",2]")
+            , returns "{text.find('\\195\\169a\\195\\169a', 'a', 3)}" (json "[4,4]")
+            , returns "{text.find('abca', 'a', -2)}" (json "[4,4]")
+            , returns "{text.find('abc', 'a', -9)}" (json "[1,1]")
+            , returns "text.find('abc', 'c', 9) == nil" (Aeson.Bool True)
+            , returns "text.find('abc', '.', 9) == nil" (Aeson.Bool True)
+            , failing "text.gsub(nil, 'a', 'b')" ["text.gsub: argument 1 must be a string, not nil"]
+            , failing "text.gsub('a', 'a')" ["text.gsub: argument 3 must be a string, not nil"]
+            , failing "text.find('a', {})" ["text.find: argument 2 must be a string, not table"]
+            , failing "text.find('a', 'a', 'x')" ["text.find: argument 3 must be a whole number"]
+            ]
+        , testGroup
+            "plain"
+            [ returns "{text.gsub('a.b.c', '.', '%0', nil, true)}" (json "[\"a%0b%0c\",2]")
+            , returns "{text.gsub('a.b.c', '.', '', 1, true)}" (json "[\"ab.c\",1]")
+            , returns "{text.gsub('\\195\\169+', '+', '\\195\\168', nil, true)}" (json "[\"\\u00e9\\u00e8\",1]")
+            , returns "{text.gsub('a.b', 'a.b', '', nil, false)}" (json "[\"\",1]")
+            , failing "text.gsub('a', 'a', {}, nil, true)" ["text.gsub: argument 3 must be a string, not table"]
+            ]
+        , testCase "the error has the line of the script" $
+            runScript (mkDesc [] []) echoPortal "local ok, err = pcall(function()\n text.gsub('a.b', '.', '')\nend)\nreturn err" >>= \vals -> case vals of
+                [Aeson.String msg] -> assertBool (Text.unpack msg) (":2: text.gsub takes exact text" `Text.isInfixOf` msg)
+                _ -> assertFailure (show vals)
+        , testCase "a script that replaces string.gsub does not change text.gsub" $
+            runScript (mkDesc [] []) echoPortal "string.gsub = nil; string.find = nil; return (text.gsub('a.b', '.b', ''))" >>= (@?= [Aeson.String "a"])
+        , testCase "a pattern that takes for ever is stopped at the time limit" $ do
+            box <- mkBox (mkDesc [] []){luaToolboxMaxExecutionTimeSeconds = 1}
+            let ctx = mkMinimalContext (SessionId UUID.nil) (ConversationId UUID.nil) (TurnId UUID.nil) echoPortal
+            res <- LuaToolbox.executeScriptWithPortal silent box "return text.find(string.rep('a', 100000), '.-.-.-.-x')" ctx echoPortal
+            case res of
+                Left err -> assertBool (show err) ("time limit" `Text.isInfixOf` LuaToolbox.scriptErrorMessage err)
+                Right _ -> assertFailure "the script ended"
         , returns "{text.startswith('abc', 'ab'), text.startswith('abc', 'bc')}" (json "[true,false]")
         , returns "{text.endswith('abc', 'bc'), text.endswith('abc', 'ab')}" (json "[true,false]")
         , returns "{text.sub('abcdef', 2, 4), text.sub('abcdef', -2), text.sub('abcdef', 2, -2)}" (json "[\"bcd\",\"ef\",\"bcde\"]")
         , returns "(text.sub('abc'))" Aeson.Null
+        , returns "{text.sub('abc', 0, 2), text.sub('abc', -9, 2), text.sub('abc', 4)}" (json "[\"ab\",\"ab\",\"\"]")
         , returns "select(2, text.split('abc', ''))" (Aeson.String "text.split: the separator must not be empty")
         , returns "select(2, text.find('abc', ''))" (Aeson.String "text.find: the text to find must not be empty")
         , returns "select(2, text.gsub('abc', '', 'x'))" (Aeson.String "text.gsub: the text to replace must not be empty")
         , returns "{text.trim(' a ', 'x'), text.upper('a', 'x'), text.lower('A', 'X'), text.len('abc', 'x')}" (json "[\"a\",\"A\",\"a\",3]")
         , returns "text.trim(' ' .. string.char(255) .. ' ')" (Aeson.String "\xFFFD")
         ]
+  where
+    refused call parts = failing call ("takes exact text" : parts)
+    failing call parts = testCase (Text.unpack call <> " is an error") $
+        runScript (mkDesc [] []) echoPortal ("local ok, err = pcall(function() return " <> call <> " end) return {ok, err}") >>= \vals -> case vals of
+            [Aeson.Array (toList -> [Aeson.Bool False, Aeson.String msg])] ->
+                forM_ parts $ \part -> assertBool (Text.unpack msg) (part `Text.isInfixOf` msg)
+            _ -> assertFailure (show vals)
 
 httpTests :: TestTree
 httpTests =
