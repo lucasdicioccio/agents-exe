@@ -80,7 +80,6 @@ doc_place() {
     export-import) echo "Reference 395" ;;
     README) echo "Developer_notes 710" ;;
     AI-CONTEXT) echo "Developer_notes 720" ;;
-    ai-assistant-guidelines) echo "Developer_notes 730" ;;
     MIGRATION-GUIDE) echo "Developer_notes 740" ;;
     sqq-flow) echo "Developer_notes 770" ;;
     sqq-dag) echo "Developer_notes 780" ;;
