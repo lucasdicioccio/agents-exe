@@ -79,7 +79,7 @@ import System.Agents.Session.Async (ContinuationStore)
 import System.Agents.Session.Base
 import qualified System.Agents.Session.Compat as SessionCompat
 import System.Agents.Session.GivenAddresses (guardPortal)
-import System.Agents.Session.OpenAI (OpenAICompletionConfig (..), mkOpenAICompletion)
+import System.Agents.Session.OpenAI (OpenAICompletionConfig (..), RefusedImages, mkOpenAICompletion, newRefusedImages)
 import System.Agents.Session.Step (naiveTilNoToolCallStep)
 import System.Agents.SessionStore (SessionLabels (..), SessionStore, conversationIdToSessionId)
 import qualified System.Agents.ToolPortal as ToolPortal
@@ -445,10 +445,11 @@ openAICompletion tracer keys onTextDelta agentCfg = case lookupApiKey keys (Base
   where
     completionWith token = do
         httpRuntime <- HttpClient.newRuntime token
-        pure $ mkOpenAICompletion (completionConfig (contramap OpenAITrace tracer) httpRuntime onTextDelta agentCfg)
+        refused <- newRefusedImages
+        pure $ mkOpenAICompletion (completionConfig (contramap OpenAITrace tracer) httpRuntime refused onTextDelta agentCfg)
 
-completionConfig :: Tracer IO OpenAI.Trace -> HttpClient.Runtime -> Maybe (Text.Text -> IO ()) -> Base.Agent -> OpenAICompletionConfig
-completionConfig tracer runtime onTextDelta agentCfg =
+completionConfig :: Tracer IO OpenAI.Trace -> HttpClient.Runtime -> RefusedImages -> Maybe (Text.Text -> IO ()) -> Base.Agent -> OpenAICompletionConfig
+completionConfig tracer runtime refused onTextDelta agentCfg =
     OpenAICompletionConfig
         { cfgTracer = tracer
         , cfgRuntime = runtime
@@ -458,6 +459,8 @@ completionConfig tracer runtime onTextDelta agentCfg =
         , cfgOnTextDelta = onTextDelta
         , cfgToolResultMaxBytes = Base.effectiveToolResultMaxBytes agentCfg
         , cfgMaxOutputTokens = Base.runLimits agentCfg >>= (.rlMaxOutputTokens)
+        , cfgSendImages = Base.sendImages agentCfg /= Just False
+        , cfgRefusedImages = refused
         }
 
 {- | 'openAICompletion' for an agent with an @apiKeyParam@: the key is looked
@@ -472,13 +475,14 @@ without the server's words, which may quote a part of the key.
 typedKeyCompletion :: Tracer IO Trace -> Maybe TypedKeySource -> KeySlot -> Maybe (Text.Text -> IO ()) -> Base.Agent -> IO Completion
 typedKeyCompletion tracer mSource slot onTextDelta agentCfg = do
     runtimeFor <- HttpClient.newRuntimeForTokens
+    refused <- newRefusedImages
     pure $ \completion ->
         maybe (pure Nothing) (.tksLookup) mSource >>= \case
             Nothing -> failWith $ typedKeyMissingMessage (Base.slug agentCfg) slot.ksParam
             Just key -> do
                 deltas <- traverse (redactingDeltas key) onTextDelta
                 let runtime = runtimeFor (HttpClient.BearerToken (Text.decodeUtf8 (OpenAI.revealApiKey key)))
-                    config = completionConfig (contramap (OpenAITrace . withoutKey key) tracer) runtime (fst <$> deltas) agentCfg
+                    config = completionConfig (contramap (OpenAITrace . withoutKey key) tracer) runtime refused (fst <$> deltas) agentCfg
                 try (mkOpenAICompletion config completion) >>= \case
                     Right (rsp, calls) -> do
                         for_ deltas snd
@@ -512,3 +516,4 @@ typedKeyCompletion tracer mSource slot onTextDelta agentCfg = do
                     req{NetHttpClient.requestHeaders = [h | h <- NetHttpClient.requestHeaders req, fst h /= "Authorization"]}
                     (LByteString.fromStrict . redactKeyBytes key . LByteString.toStrict <$> rsp)
         t@OpenAI.OverloadedBackoff{} -> t
+        OpenAI.ImagesRefused count err -> OpenAI.ImagesRefused count (redactCutKey key err)

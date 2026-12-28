@@ -51,7 +51,7 @@ import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile)
 import System.FilePath (takeDirectory)
 
 import System.Agents.Base (ConversationId (..))
-import System.Agents.Media.Types (MediaAttachment (..))
+import System.Agents.Media.Types (MediaAttachment (..), contentPartText)
 import System.Agents.Session.Base (LlmTurnContent (..), PartialUserTurnContent (..), Session (..), TrackedToolCall (..), Turn (..), UserTurnContent (..), isFinalToolCallState)
 import System.Agents.Session.Search.Types
 import System.Agents.Session.Types (
@@ -455,7 +455,7 @@ extractToolResponses responses =
         TextResponse txt -> txt
         JsonResponse val -> jsonToText val
         MediaResponse media -> "[Media: " <> media.mediaMimeType <> "]"
-        MixedResponse parts -> "[Mixed content with " <> Text.pack (show (length parts)) <> " parts]"
+        MixedResponse parts -> Text.intercalate "\n" (map contentPartText parts)
 
 -- | Extract LLM tool calls.
 extractLlmToolCalls :: [LlmToolCall] -> Text

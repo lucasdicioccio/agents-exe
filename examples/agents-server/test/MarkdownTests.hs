@@ -35,7 +35,40 @@ markdownTests =
         , testCase "the renderer never sets innerHTML" $
             assertBool "no innerHTML in the renderer" (not ("innerHTML" `Text.isInfixOf` markdownSource))
         , testCase "the page's script parses" scriptParsesTest
+        , testCase "a tool's images are drawn, nothing else it answers with" toolImagesTest
         ]
+
+{- | Which parts of tool results the page draws, and what it calls a failed
+call: its own functions, cut out of the script, under node.
+-}
+toolImagesTest :: Assertion
+toolImagesTest =
+    findExecutable "node" >>= \case
+        Nothing -> hPutStrLn stderr "node is not on the PATH: the images of tool results not checked"
+        Just node -> withSystemTempDirectory "images" $ \dir -> do
+            let script = dir </> "images.js"
+                between from to = fst (Text.breakOn to (snd (Text.breakOn from uiPage)))
+                media mime = "{type: 'media', mimeType: '" <> mime <> "', base64Data: 'AAAA'}"
+                mixed parts = "{result: {type: 'mixed', parts: [" <> Text.intercalate ", " parts <> "]}}"
+            ByteString.writeFile script . Text.encodeUtf8 $
+                Text.unlines
+                    [ between "function presentedParts(" "function base64Blob("
+                    , between "function isError(" "function sizeLabel("
+                    , "const outcomes = ["
+                        <> Text.intercalate
+                            ", "
+                            [ "null"
+                            , mixed ["{type: 'text', text: 'see'}", media "image/png", media "image/svg+xml", media "text/html", media "image/jpeg"]
+                            , "{result: " <> media "image/gif" <> "}"
+                            , mixed ["{type: 'presented', mimeType: 'image/svg+xml', filename: 'a.svg'}"]
+                            ]
+                        <> "];"
+                    , "const failed = " <> mixed ["{type: 'text', text: '{\"isError\":true}\\nno'}", media "image/png"] <> ";"
+                    , "process.stdout.write(JSON.stringify([presentedParts(outcomes).map(p => p.filename), isError(failed), isError(outcomes[1])]));"
+                    ]
+            (code, out, err) <- readProcessWithExitCode node [script] ""
+            assertEqual ("node ran the page's functions: " <> err) ExitSuccess code
+            out @?= "[[\"image-1.png\",\"image-2.jpeg\",\"image-1.gif\",\"a.svg\"],true,false]"
 
 {- | The page's script, all its parts together, is valid JavaScript: a name
 declared twice at the top level (two parts each declaring it) is a

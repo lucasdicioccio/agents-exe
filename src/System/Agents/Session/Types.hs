@@ -174,7 +174,7 @@ import GHC.Generics (Generic)
 
 import System.Agents.Budget.Types (ResourceDecl, ToolOnRefused)
 import System.Agents.LLMs.OpenAI (TokenUsage (..))
-import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), PresentedFile (..))
+import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), PresentedFile (..), isRasterImage, presentedImageForModel, presentedModelText)
 import System.Agents.OS.Core.Types (EntityId (..))
 import System.Agents.ToolSchema
 -------------------------------------------------------------------------------
@@ -1792,9 +1792,9 @@ sessionTotalBytes session =
     -- A turn without its system prompt and tool catalogue.
     turnBytes :: Turn -> Int
     turnBytes (UserTurn c _) =
-        userQueryBytes c.userQuery + sum (map (userToolResponseBytes . snd) c.userToolResponses)
+        userQueryBytes c.userQuery + sum (map (userToolResponseContextBytes . snd) c.userToolResponses)
     turnBytes (PartialUserTurn c _) =
-        userQueryBytes c.pUserQuery + sum (map userToolResponseBytes (mapMaybe tcResult c.pTrackedToolCalls))
+        userQueryBytes c.pUserQuery + sum (map userToolResponseContextBytes (mapMaybe tcResult c.pTrackedToolCalls))
     turnBytes (LlmTurn _ usage) = maybe 0 stepTotalBytes usage
 
     -- Newest first, as the turns are.
@@ -1840,6 +1840,30 @@ userToolResponseBytes (TextResponse txt) = Text.length txt * 4 -- UTF-8 max byte
 userToolResponseBytes (JsonResponse val) = fromIntegral $ LByteString.length $ Aeson.encode val
 userToolResponseBytes (MediaResponse media) = Text.length media.mediaBase64Data -- Already base64 = ASCII
 userToolResponseBytes (MixedResponse parts) = sum (map contentPartBytes parts)
+
+{- | What a tool response weighs in the model's context: its bytes, but an
+image counts as 'imageContextBytes' whatever its size, and a file shown to the
+user as the line the model gets. With the bytes of a screenshot, a session
+would be compacted before the model could look at it.
+-}
+userToolResponseContextBytes :: UserToolResponse -> Int
+userToolResponseContextBytes response = case response of
+    MediaResponse media -> media `weighs` userToolResponseBytes response
+    MixedResponse parts -> sum (map part parts)
+    _ -> userToolResponseBytes response
+  where
+    part p = case p of
+        TextPart _ -> contentPartBytes p
+        MediaPart media -> media `weighs` contentPartBytes p
+        PresentedPart file ->
+            contentPartBytes (TextPart (presentedModelText file)) + maybe 0 (const imageContextBytes) (presentedImageForModel file)
+    media `weighs` bytes = if isRasterImage media then min imageContextBytes bytes else bytes
+
+{- | What one image counts for in 'sessionTotalBytes': about 1500 tokens, what
+a provider makes of a large one.
+-}
+imageContextBytes :: Int
+imageContextBytes = 6000
 
 -- | Calculate bytes for a content part.
 contentPartBytes :: ContentPart -> Int

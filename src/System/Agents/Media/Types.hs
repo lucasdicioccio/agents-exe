@@ -25,6 +25,13 @@ module System.Agents.Media.Types (
     -- * Media Attachments
     MediaAttachment (..),
     ContentPart (..),
+    contentPartText,
+    mediaByteSize,
+    byteSizeText,
+
+    -- * Raster images
+    isRasterImage,
+    rasterImageMime,
 
     -- * Files presented to the user
     PresentedFile (..),
@@ -322,17 +329,54 @@ presentedModelText p =
     "[shown to the user: "
         <> fromMaybe p.presentedPath p.presentedMedia.mediaFilename
         <> " ("
-        <> sizeText p.presentedSize
+        <> byteSizeText p.presentedSize
         <> ", "
         <> p.presentedMedia.mediaMimeType
         <> ")"
         <> maybe "" (", caption: " <>) p.presentedCaption
         <> "]"
+
+-- | A size as people read it, rounded up: @34 KB@.
+byteSizeText :: Int -> Text
+byteSizeText n
+    | n < 1024 = Text.pack (show n) <> " bytes"
+    | n < 1024 * 1024 = Text.pack (show ((n + 1023) `div` 1024)) <> " KB"
+    | otherwise = Text.pack (show ((n + 1024 * 1024 - 1) `div` (1024 * 1024))) <> " MB"
+
+-- | The size of an attachment's bytes, from the length of their base64.
+mediaByteSize :: MediaAttachment -> Int
+mediaByteSize m =
+    Text.length m.mediaBase64Data * 3 `div` 4 - Text.length (Text.takeWhileEnd (== '=') m.mediaBase64Data)
+
+{- | A part as text, for a reader that only takes text: a summary, a search
+index. An attachment is named by its type and size.
+-}
+contentPartText :: ContentPart -> Text
+contentPartText part = case part of
+    TextPart txt -> txt
+    MediaPart m -> "[attached " <> m.mediaMimeType <> maybe "" (" " <>) m.mediaFilename <> ", " <> byteSizeText (mediaByteSize m) <> "]"
+    PresentedPart p -> presentedModelText p
+
+-------------------------------------------------------------------------------
+-- Raster images
+-------------------------------------------------------------------------------
+
+-- | Whether an attachment says it is a PNG, JPEG, GIF or WebP image.
+isRasterImage :: MediaAttachment -> Bool
+isRasterImage m =
+    Text.toLower (Text.strip (Text.takeWhile (/= ';') m.mediaMimeType))
+        `elem` ["image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp"]
+
+-- | The type of a PNG, JPEG, GIF or WebP image, by its first bytes.
+rasterImageMime :: ByteString -> Maybe Text
+rasterImageMime bytes
+    | starts "\x89PNG\r\n\x1a\n" = Just "image/png"
+    | starts "\xff\xd8\xff" = Just "image/jpeg"
+    | starts "GIF87a" || starts "GIF89a" = Just "image/gif"
+    | starts "RIFF" && ByteString.take 4 (ByteString.drop 8 bytes) == "WEBP" = Just "image/webp"
+    | otherwise = Nothing
   where
-    sizeText n
-        | n < 1024 = Text.pack (show n) <> " bytes"
-        | n < 1024 * 1024 = Text.pack (show ((n + 1023) `div` 1024)) <> " KB"
-        | otherwise = Text.pack (show ((n + 1024 * 1024 - 1) `div` (1024 * 1024))) <> " MB"
+    starts prefix = prefix `ByteString.isPrefixOf` bytes
 
 {- | The image the model also gets, when the agent opted in
 ('presentedToModel') and the file is a raster image. An SVG (@+xml@) or

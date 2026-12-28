@@ -59,6 +59,7 @@ import qualified Data.Text.Encoding as Text
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUIDv5
 
+import System.Agents.Media.Types (contentPartText)
 import System.Agents.Session.AgentConfig (llmToolCallArguments)
 import System.Agents.Session.Types
 
@@ -300,7 +301,7 @@ renderConversation sess = Text.intercalate "\n\n" (concatMap renderTurn (reverse
         TextResponse txt -> txt
         JsonResponse val -> jsonText val
         MediaResponse _ -> "[media]"
-        MixedResponse _ -> "[text and media]"
+        MixedResponse parts -> Text.intercalate "\n" (map contentPartText parts)
     jsonText = Text.decodeUtf8 . LByteString.toStrict . Aeson.encode
     cut n txt
         | Text.length txt <= n = txt

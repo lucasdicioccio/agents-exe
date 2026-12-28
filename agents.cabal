@@ -257,6 +257,7 @@ library agents-lib
                     , System.Agents.Spectate
                     , System.Agents.Spectate.Layout
                     , System.Agents.MCP.Base
+                    , System.Agents.MCP.ResultImages
                     , System.Agents.MCP.Client
                     , System.Agents.MCP.Client.Runtime
                     , System.Agents.MCP.Server
@@ -712,6 +713,7 @@ test-suite agents-tests
                     , SessionSandboxRunnerTests
                     , TailCallTests
                     , ShowFileTests
+                    , McpImageTests
                     , RunnerCoordinationTests
                     , HostClientTests
                     , HttpClientTests
