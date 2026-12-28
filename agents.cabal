@@ -200,6 +200,7 @@ library agents-lib
                     , System.Agents.Tools.Skills.Source
                     , System.Agents.Tools.Skills.Toolbox
                     , System.Agents.Tools.SqliteToolbox
+                    , System.Agents.Tools.SqliteToolbox.Statements
                     , System.Agents.Tools.SystemToolbox
                     , System.Agents.Tools.SystemToolbox.Arguments
                     , System.Agents.Tools.SystemToolbox.Attachment
@@ -690,6 +691,7 @@ test-suite agents-tests
                     , FileSandboxRefTests
                     , LuaToolboxJsonValueTests
                     , SqliteQueryDescriptionTests
+                    , SqliteSeveralStatementsTests
                     , SqliteRealTests
                     , SqliteRestoreFromTests
                     , LuaToolboxHttpTests

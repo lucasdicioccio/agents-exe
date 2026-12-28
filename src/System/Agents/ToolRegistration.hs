@@ -1110,14 +1110,14 @@ registerSqliteTool box =
             [ ParamProperty
                 { propertyKey = "sql"
                 , propertyType = StringParamType
-                , propertyDescription = "One SQL statement, in the SQL of SQLite"
+                , propertyDescription = "One or more SQL statements, in the SQL of SQLite"
                 , propertyRequired = True
                 }
             ]
             ++ [ ParamProperty
                     { propertyKey = "restore_from"
                     , propertyType = OpaqueParamType "object"
-                    , propertyDescription = "The versionHandle object of an earlier write: run the statement on that version instead of the current one"
+                    , propertyDescription = "The versionHandle object of an earlier write: run the call on that version instead of the current one"
                     , propertyRequired = False
                     }
                | isVersioned

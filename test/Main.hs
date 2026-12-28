@@ -83,6 +83,7 @@ import qualified LuaToolboxTests
 import qualified OfficialAgentsTests
 import qualified LuaToolboxJsonValueTests
 import qualified SqliteQueryDescriptionTests
+import qualified SqliteSeveralStatementsTests
 import qualified SqliteRealTests
 import qualified SqliteRestoreFromTests
 -- Import LuaToolbox HTTP module tests
@@ -229,6 +230,7 @@ tests =
         , LuaToolboxTests.luaToolboxTests
         , LuaToolboxJsonValueTests.luaToJsonValueTests
         , SqliteQueryDescriptionTests.tests
+        , SqliteSeveralStatementsTests.tests
         , SqliteRealTests.tests
         , SqliteRestoreFromTests.tests
         , LuaToolboxHttpTests.luaToolboxHttpTests
