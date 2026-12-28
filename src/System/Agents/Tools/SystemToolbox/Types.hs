@@ -52,6 +52,7 @@ module System.Agents.Tools.SystemToolbox.Types (
 
     -- * Query errors
     QueryError (..),
+    queryErrorText,
 
     -- * Utilities
     formatExecutionTime,
@@ -61,9 +62,11 @@ import Data.Aeson (FromJSON (..), ToJSON (..), Value, (.=), (.:), (.:?))
 import qualified Data.Aeson as Aeson
 import Data.Aeson.Types ((.!=))
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, UTCTime)
 import GHC.Generics (Generic)
 
+import System.Agents.Tools.Arguments (invalidArguments, missingArgument, quoted)
 import System.Agents.Base (
     SessionIntrospectionScope (..),
     SystemToolCapability (..),
@@ -774,6 +777,23 @@ data QueryError
     | -- | The configured filter produced invalid output
       InvalidFilterOutputError !Text
     deriving (Show, Eq)
+
+-- | The error as the caller of the tool (a model, a Lua script) reads it.
+queryErrorText :: QueryError -> Text
+queryErrorText err = case err of
+    CapabilityNotEnabledError name -> "the capability " <> quoted name <> " is not enabled in this toolbox"
+    SystemInfoError msg -> msg
+    FileNotFoundError path -> "no such file: " <> Text.pack path
+    FileTooLargeError path limit -> "the file is too large: " <> Text.pack path <> " (the limit is " <> Text.pack (show limit) <> " bytes)"
+    UnsupportedFileTypeError path ty -> "files of this type cannot be attached: " <> Text.pack path <> " (" <> ty <> ")"
+    FileAccessDeniedError path why -> "access to " <> Text.pack path <> " was refused: " <> why
+    SessionStoreNotConfiguredError -> "there is no session store here"
+    SessionNotFoundError sid -> "no such session: " <> quoted sid
+    InvalidSessionIdError sid -> "not a session id: " <> quoted sid
+    SessionAccessDeniedError sid _ -> "this toolbox does not give access to session " <> quoted sid
+    MissingParameterError name -> invalidArguments (missingArgument name)
+    CommandRefusedError why -> "the command was refused: " <> why
+    InvalidFilterOutputError why -> "the command was not run, its filter did not work: " <> why
 
 -------------------------------------------------------------------------------
 -- Utility Functions

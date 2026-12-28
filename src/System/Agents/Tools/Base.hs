@@ -291,11 +291,11 @@ callResultByteSize (PostgRESToolError _ err) =
 callResultByteSize (SqliteToolResult _ result) =
     fromIntegral (LByteString.length (Aeson.encode result))
 callResultByteSize (SqliteToolError _ err) =
-    fromIntegral (LByteString.length (Aeson.encode (Aeson.String (Text.pack $ show err))))
+    fromIntegral (LByteString.length (Aeson.encode (Aeson.String (SqliteTools.queryErrorText err))))
 callResultByteSize (SystemToolResult _ result) =
     fromIntegral (LByteString.length (Aeson.encode result))
 callResultByteSize (SystemToolError _ err) =
-    fromIntegral (LByteString.length (Aeson.encode (Aeson.String (Text.pack $ show err))))
+    fromIntegral (LByteString.length (Aeson.encode (Aeson.String (SystemTools.queryErrorText err))))
 callResultByteSize (PresentedFileResult _ p) =
     -- what is stored: the base64 bytes
     Text.length p.presentedMedia.mediaBase64Data
@@ -318,7 +318,7 @@ callResultByteSize (DeveloperToolSearchResult _ result) =
 callResultByteSize (DeveloperToolPatchResult _ result) =
     fromIntegral (LByteString.length (Aeson.encode result))
 callResultByteSize (DeveloperToolError _ err) =
-    fromIntegral (LByteString.length (Aeson.encode (Aeson.String (Text.pack $ show err))))
+    fromIntegral (LByteString.length (Aeson.encode (Aeson.String (DeveloperTools.developerErrorText err))))
 callResultByteSize (LuaToolResult _ result) =
     fromIntegral (LByteString.length (Aeson.encode result))
 callResultByteSize (LuaToolError _ err) =

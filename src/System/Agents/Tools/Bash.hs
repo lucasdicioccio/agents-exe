@@ -512,11 +512,13 @@ data RunScriptError
     deriving (Show)
 
 {- | The error as the caller of the tool (a model, a Lua script) reads it.
-Refused arguments read as a sentence; the other errors are shown as they are.
+Refused arguments, and what a service tool, its @send@ companion or @processes@
+refuses, read as a sentence; the other errors are shown as they are.
 -}
 runScriptErrorText :: RunScriptError -> Text
 runScriptErrorText err = case err of
     SerializeArgumentErrors _ _ problem -> "invalid arguments: " <> Text.pack problem
+    ScriptServiceError _ problem -> Text.pack problem
     ScriptBackendError capability backend inner@(SerializeArgumentErrors _ _ _) ->
         mconcat [capability, " (backend ", backend, "): ", runScriptErrorText inner]
     _ -> Text.pack (Prelude.show err)

@@ -18,6 +18,7 @@ import qualified Data.Text as Text
 
 import Prod.Tracer (Tracer (..))
 
+import System.Agents.FileSandbox.Predicate (pathErrorText)
 import System.Agents.FileSandbox (AccessResult (..))
 import System.Agents.Tools.ToolFs (fsValidateWrite, fsWriteOrThrow)
 import System.Agents.Tools.DeveloperToolbox.Types (
@@ -64,7 +65,7 @@ executeRestoreFile tracer toolbox filePath ref = do
                     accessResult <- fsValidateWrite (toolboxFs toolbox) sandbox filePath
                     case accessResult of
                         AccessDenied err -> do
-                            let errMsg = FileAccessDeniedError filePath (Text.pack $ show err)
+                            let errMsg = FileAccessDeniedError filePath (pathErrorText err)
                             runTracer tracer (DeveloperToolErrorTrace "restore-file" $ Text.pack $ show errMsg)
                             pure $ Left errMsg
                         AccessGranted -> proceedWithRestore tracer toolbox filePath ref

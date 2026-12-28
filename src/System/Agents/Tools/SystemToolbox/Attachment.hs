@@ -21,6 +21,7 @@ import qualified Data.Text.Encoding as Text
 import Prod.Tracer (Tracer (..), runTracer)
 import System.Directory (doesFileExist)
 
+import System.Agents.FileSandbox.Predicate (pathErrorText)
 import System.Agents.Base (SystemToolCapability (..))
 import System.Agents.FileSandbox (AccessResult (..), FileSandbox, validateFileRead)
 import System.Agents.Tools.SystemToolbox.Media (detectMediaType, getFileExtension, mediaTypeToMime)
@@ -86,7 +87,7 @@ validateFilePath sandbox filePath = do
     result <- validateFileRead sandbox filePath
     case result of
         AccessGranted -> pure $ Right ()
-        AccessDenied err -> pure $ Left $ FileAccessDeniedError filePath (Text.pack $ show err)
+        AccessDenied err -> pure $ Left $ FileAccessDeniedError filePath (pathErrorText err)
 
 -- | Proceed with file attachment after validation.
 proceedWithAttachment ::

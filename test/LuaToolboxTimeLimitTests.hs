@@ -255,8 +255,8 @@ timeoutParameterTests =
             call 1 [("timeout", Aeson.Number t)] "while true do end" >>= (@?= Left "Lua script exceeded the time limit of 1 s") . snd
         , testCase "absent, null, or long enough" $ forM_ [[], [("timeout", Aeson.Null)], [("timeout", Aeson.Number 5)]] $ \args ->
             call 10 args "return 1" >>= (@?= Right (json "[1]")) . snd
-        , testCase "is refused when it is not a time" $ forM_ [Aeson.Number 0, Aeson.Number (-1), Aeson.String "soon"] $ \v ->
-            call 10 [("timeout", v)] "return 1" >>= (@?= Left "'timeout' must be a number of seconds above 0") . snd
+        , testCase "is refused when it is not a time" $ forM_ [(Aeson.Number 0, "0"), (Aeson.Number (-1), "a number below 0"), (Aeson.String "soon", "a string")] $ \(v, got) ->
+            call 10 [("timeout", v)] "return 1" >>= (@?= Left ("invalid arguments: argument 'timeout': expected a number of seconds above 0, but got " <> got)) . snd
         , testCase "its description names the toolbox's limit" $ do
             reg <- registration 42
             case [p.propertyDescription | p <- reg.declareTool.toolDescriptionParamProperties, p.propertyKey == "timeout"] of

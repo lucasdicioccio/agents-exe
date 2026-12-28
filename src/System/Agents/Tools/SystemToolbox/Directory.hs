@@ -13,6 +13,8 @@ import qualified Data.Text as Text
 import Prod.Tracer (Tracer (..), runTracer)
 import System.Directory (doesDirectoryExist)
 
+import System.Agents.OS.Security.FileScope (scopeErrorText)
+import System.Agents.FileSandbox.Predicate (pathErrorText)
 import System.Agents.Base (SystemToolCapability (..))
 import System.Agents.FileSandbox (AccessResult (..), validateFileRead)
 import System.Agents.Tools.DirectoryListing (
@@ -51,7 +53,7 @@ executeListDirectory tracer toolbox args = do
                     accessResult <- validateFileRead sandbox path
                     case accessResult of
                         AccessDenied err ->
-                            pure $ Left $ SystemInfoError $ "Access denied: " <> Text.pack (show err)
+                            pure $ Left $ SystemInfoError $ "Access denied: " <> pathErrorText err
                         AccessGranted ->
                             proceedWithListing args
                 Nothing ->
@@ -86,6 +88,6 @@ proceedWithListing args = do
                 Left (e :: SomeException) ->
                     pure $ Left $ SystemInfoError $ Text.pack $ show e
                 Right (Left err) ->
-                    pure $ Left $ SystemInfoError $ Text.pack $ show err
+                    pure $ Left $ SystemInfoError $ scopeErrorText err
                 Right (Right entries) ->
                     pure $ Right $ Aeson.toJSON $ mkListingResult True args entries

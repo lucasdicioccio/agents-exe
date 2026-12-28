@@ -41,6 +41,7 @@ import Data.Text (Text)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as Vector
 
+import System.Agents.Tools.Arguments (quoted)
 import System.Agents.OS.Conversation.Types (
     ToolCallConfig (..),
     ToolCallState (..),
@@ -122,11 +123,11 @@ sendMessageWith :: SendPolicy -> ToolExecutionContext -> SendMessageParams -> IO
 sendMessageWith policy ctx params = case ctxMailRouter ctx of
     Nothing -> pure $ Left $ SystemInfoError "agent-to-agent mail is not available in this context"
     Just router -> case parseSessionId (smpTo params) of
-        Nothing -> pure $ Left $ SystemInfoError ("not a session id: " <> smpTo params)
+        Nothing -> pure $ Left $ SystemInfoError ("not a session id: " <> quoted (smpTo params))
         Just toSid -> do
             mTarget <- router.mrLookup toSid
             case mTarget of
-                Nothing -> pure $ Left $ SystemInfoError ("unknown session: " <> smpTo params)
+                Nothing -> pure $ Left $ SystemInfoError ("unknown session: " <> quoted (smpTo params))
                 Just (targetInfo, targetMailbox) -> do
                     let ownSid = ctxSessionId ctx
                     -- §5 "Permissions": the sender's own mailScope/
@@ -271,7 +272,7 @@ watchSession :: ToolExecutionContext -> WatchSessionParams -> IO (Either QueryEr
 watchSession ctx params = case ctxWatchSession ctx of
     Nothing -> pure $ Left $ SystemInfoError "watch-session is not available in this context"
     Just watch -> case parseSessionId (wspSession params) of
-        Nothing -> pure $ Left $ SystemInfoError ("not a session id: " <> wspSession params)
+        Nothing -> pure $ Left $ SystemInfoError ("not a session id: " <> quoted (wspSession params))
         Just target -> do
             let request =
                     WatchRequest

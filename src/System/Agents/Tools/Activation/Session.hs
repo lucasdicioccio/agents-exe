@@ -62,6 +62,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 
+import System.Agents.Tools.Arguments (ArgType (..), checkArguments, invalidArguments, missingArgument, quoted, required)
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 import System.Agents.Session.Types (LlmToolCall (..), LlmTurnContent (..), Session (..), Turn (..))
 import System.Agents.ToolRegistration (Tool, ToolRegistration (..))
@@ -304,13 +305,13 @@ makeActivateTool toolgroups =
                 { ToolBase.toolDef = MetaTool "activate"
                 , ToolBase.toolRun = \_tracer _ctx args ->
                     case extractToolgroupFromArgs args of
-                        Just tg
+                        Right tg
                             | tg `Set.member` toolgroups ->
                                 pure $ BlobToolSuccess () (Text.encodeUtf8 $ "Toolgroup '" <> tg <> "' activated") Nothing
-                        Just tg ->
-                            pure $ BlobToolSuccess () (Text.encodeUtf8 $ "Error: Unknown toolgroup '" <> tg <> "'. Available: " <> availableGroups) Nothing
-                        Nothing ->
-                            pure $ BlobToolSuccess () (Text.encodeUtf8 $ "Error: Missing 'toolgroup' parameter. Available: " <> availableGroups) Nothing
+                        Right tg ->
+                            pure $ BlobToolSuccess () (Text.encodeUtf8 $ "Error: Unknown toolgroup " <> quoted tg <> ". Available: " <> availableGroups) Nothing
+                        Left problem ->
+                            pure $ BlobToolSuccess () (Text.encodeUtf8 $ "Error: " <> invalidArguments problem <> ". Available: " <> availableGroups) Nothing
                 }
 
         find :: ToolCall -> Maybe (Tool ToolCall)
@@ -345,13 +346,13 @@ makeDeactivateTool toolgroups =
                 { ToolBase.toolDef = MetaTool "deactivate"
                 , ToolBase.toolRun = \_tracer _ctx args ->
                     case extractToolgroupFromArgs args of
-                        Just tg
+                        Right tg
                             | tg `Set.member` toolgroups ->
                                 pure $ BlobToolSuccess () (Text.encodeUtf8 $ "Toolgroup '" <> tg <> "' deactivated") Nothing
-                        Just tg ->
-                            pure $ BlobToolSuccess () (Text.encodeUtf8 $ "Error: Unknown toolgroup '" <> tg <> "'. Available: " <> availableGroups) Nothing
-                        Nothing ->
-                            pure $ BlobToolSuccess () (Text.encodeUtf8 $ "Error: Missing 'toolgroup' parameter. Available: " <> availableGroups) Nothing
+                        Right tg ->
+                            pure $ BlobToolSuccess () (Text.encodeUtf8 $ "Error: Unknown toolgroup " <> quoted tg <> ". Available: " <> availableGroups) Nothing
+                        Left problem ->
+                            pure $ BlobToolSuccess () (Text.encodeUtf8 $ "Error: " <> invalidArguments problem <> ". Available: " <> availableGroups) Nothing
                 }
 
         find :: ToolCall -> Maybe (Tool ToolCall)
@@ -394,17 +395,17 @@ makeDiscoverTools toolgroups =
 
 {- | Extract the toolgroup name from tool call arguments.
 
-Expects: {"toolgroup": "name"} or just "name"
+Expects: {"toolgroup": "name"} or just "name"; anything else is a sentence that
+says what is wrong.
 -}
-extractToolgroupFromArgs :: Aeson.Value -> Maybe ToolgroupName
+extractToolgroupFromArgs :: Aeson.Value -> Either Text ToolgroupName
 extractToolgroupFromArgs val = case val of
-    Aeson.Object obj -> do
-        tg <- KeyMap.lookup "toolgroup" obj
-        case tg of
-            Aeson.String txt -> Just txt
-            _ -> Nothing
-    Aeson.String txt -> Just txt
-    _ -> Nothing
+    Aeson.String txt -> Right txt
+    _ -> do
+        args <- checkArguments [required "toolgroup" TextArg] val
+        case KeyMap.lookup "toolgroup" args of
+            Just (Aeson.String txt) -> Right txt
+            _ -> Left (missingArgument "toolgroup")
 
 -- | Make a tool declaration for OpenAI.
 makeToolDecl :: OpenAI.ToolName -> Text -> [ParamProperty] -> ToolDescription

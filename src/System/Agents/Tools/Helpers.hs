@@ -35,6 +35,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.UUID as UUID
 
+import System.Agents.Tools.Arguments (invalidArguments, missingArgument, quoted)
 import System.Agents.Session.Mailbox (MailRouter (..), MailboxInfo (..), SessionSummary (..))
 import System.Agents.Session.Types (
     Envelope (..),
@@ -49,7 +50,7 @@ import qualified System.Agents.Tools.IO as IOTools
 import System.Agents.Tools.SystemToolbox.Mail (SendPolicy (..), sendMessageWith)
 import System.Agents.Tools.SystemToolbox.ToolCallStatus (waitForCallsOrMail)
 import System.Agents.Tools.SystemToolbox.Types (
-    QueryError (..),
+    queryErrorText,
     SendMessageParams (..),
     WaitParams (..),
  )
@@ -68,11 +69,6 @@ encode = LByteString.toStrict . Aeson.encode
 
 failure :: Text -> CByteString.ByteString
 failure msg = encode $ Aeson.object ["error" .= msg]
-
-queryErrorText :: QueryError -> Text
-queryErrorText err = case err of
-    SystemInfoError msg -> msg
-    other -> Text.pack (show other)
 
 {- | The header put before the first message of a detached helper (§4.2): it
 tells the helper whose helper it is and how its answers travel.
@@ -226,7 +222,7 @@ helpersTool = registerIOScriptInLLM script props
         Just router -> case hcOp args of
             "list" -> listOp ctx router
             "send" -> withHelper ctx router args $ \sid _ -> case hcText args of
-                Nothing -> pure $ failure "send needs \"text\""
+                Nothing -> pure $ failure (invalidArguments (missingArgument "text" <> " (a string)"))
                 Just text -> do
                     sent <-
                         sendMessageWith
@@ -263,7 +259,7 @@ helpersTool = registerIOScriptInLLM script props
             "wait" -> do
                 woken <- waitForCallsOrMail ctx (WaitParams "mail" (fromMaybe 30 (hcTimeoutSeconds args)))
                 pure $ either (failure . queryErrorText) (encode . Aeson.toJSON) woken
-            other -> pure $ failure ("unknown op: " <> other <> ". Expected one of: list, send, status, stop, wait.")
+            other -> pure $ failure ("unknown op: " <> quoted other <> ". Expected one of: list, send, status, stop, wait.")
 
     listOp :: ToolExecutionContext -> MailRouter -> IO CByteString.ByteString
     listOp ctx router = do
@@ -295,9 +291,9 @@ helpersTool = registerIOScriptInLLM script props
         (SessionId -> MailboxInfo -> IO CByteString.ByteString) ->
         IO CByteString.ByteString
     withHelper ctx router args action = case hcSession args of
-        Nothing -> pure $ failure "this op needs \"session\": the helper's session id (see op \"list\")"
+        Nothing -> pure $ failure (invalidArguments (missingArgument "session" <> ": the helper's session id (see op \"list\")"))
         Just txt -> case SessionId <$> UUID.fromText txt of
-            Nothing -> pure $ failure ("not a session id: " <> txt)
+            Nothing -> pure $ failure ("not a session id: " <> quoted txt)
             Just sid -> do
                 found <- router.mrLookup sid
                 case found of

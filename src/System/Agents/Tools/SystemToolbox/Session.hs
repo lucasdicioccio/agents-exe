@@ -54,6 +54,7 @@ import qualified Data.UUID as UUID
 import System.IO (IOMode (..), hClose, openBinaryFile)
 import System.IO.Error (ioeGetErrorString)
 
+import System.Agents.Tools.Arguments (quoted)
 import System.Agents.Base (
     ConversationId (..),
     SessionIntrospectionScope (..),
@@ -287,7 +288,7 @@ getReadSessionInfo (Just config) (Just sessionIdText) params = do
     -- Parse the session ID from text
     case parseSessionId sessionIdText of
         Nothing ->
-            pure ("read-session", Aeson.object ["error" .= ("Invalid session_id format: " <> sessionIdText)])
+            pure ("read-session", Aeson.object ["error" .= ("not a session id: " <> quoted sessionIdText)])
         Just targetSessionId -> do
             -- Convert SessionId to ConversationId for lookup
             let targetConvId = sessionIdToConversationId targetSessionId

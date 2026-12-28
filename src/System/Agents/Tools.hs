@@ -48,6 +48,7 @@ import Prod.Tracer (Tracer, contramap)
 
 -------------------------------------------------------------------------------
 
+import System.Agents.Tools.Arguments (invalidArguments, missingArgument)
 import System.Agents.Tools.Base (CallResult (..), ToolDef (..), extractCall, mapCallResult, mapToolResult)
 import qualified System.Agents.Tools.Base as ToolBase
 import qualified System.Agents.Tools.Bash as BashTools
@@ -135,7 +136,7 @@ mcpTool toolbox desc =
         ret <- McpTools.callTool toolbox desc (Just v) (Context.ctxProgressCallback ctx)
         pure $ ToolBase.mcpCallResult call ret
     run _tracer _ctx _ = do
-        pure $ McpToolError call ("can only call McpTools with Aeson.Object")
+        pure $ McpToolError call "invalid arguments: the arguments must be a JSON object"
 
 -------------------------------------------------------------------------------
 
@@ -246,16 +247,14 @@ systemTool box =
             , SystemTools.toolDescriptionDescription = box.toolboxDescription
             , SystemTools.toolDescriptionToolboxName = box.toolboxName
             }
-    run tracer _ctx (Aeson.Object v) = do
-        case KeyMap.lookup (AesonKey.fromText "capability") v of
-            Just (Aeson.String cap) -> do
+    run tracer _ctx v =
+        case SystemTools.checkSystemArguments box [] v of
+            Left err -> pure $ SystemToolError call err
+            Right (cap, _) -> do
                 result <- SystemTools.executeQuery (contramap (\t -> ToolsTrace (SystemToolsTraceInner t)) tracer) box cap
                 case result of
                     Left err -> pure $ SystemToolError call err
                     Right rsp -> pure $ SystemToolResult call rsp
-            _ -> pure $ SystemToolError call (SystemTools.SystemInfoError "Missing 'capability' parameter or invalid type")
-    run _tracer _ctx _ = do
-        pure $ SystemToolError call (SystemTools.SystemInfoError "Arguments must be a JSON object")
 
 -------------------------------------------------------------------------------
 
@@ -283,21 +282,12 @@ developerTool tracer box =
             , DeveloperTools.toolDescriptionDescription = box.toolboxDescription
             , DeveloperTools.toolDescriptionToolboxName = box.toolboxName
             }
-    run _tracer _ctx (Aeson.Object v) = do
-        case KeyMap.lookup (AesonKey.fromText "capability") v of
-            Just (Aeson.String cap) -> executeDeveloperCapability tracer box cap v
-            _ -> pure $ DeveloperToolError call (DeveloperTools.ValidationError "Missing 'capability' parameter or invalid type")
-    run _tracer _ctx _ = do
-        pure $ DeveloperToolError call (DeveloperTools.ValidationError "Arguments must be a JSON object")
+    run _tracer _ctx v =
+        case DeveloperTools.checkDeveloperArguments box [] v of
+            Left err -> pure $ DeveloperToolError call err
+            Right (cap, args) -> executeEnabledDeveloperCapability tracer box cap args
 
--- | Execute a developer tool capability. A known capability that the
--- toolbox does not enable is refused before its arguments are checked.
-executeDeveloperCapability :: Tracer IO ToolsTrace -> DeveloperTools.Toolbox -> Text.Text -> Aeson.Object -> IO (CallResult ())
-executeDeveloperCapability tracer box cap params
-    | Just _ <- DeveloperTools.disabledCapability (DeveloperTools.toolboxCapabilities box) cap =
-        pure $ DeveloperToolError () (DeveloperTools.CapabilityNotEnabledError cap)
-    | otherwise = executeEnabledDeveloperCapability tracer box cap params
-
+-- | Execute an enabled capability, with arguments that were checked.
 executeEnabledDeveloperCapability :: Tracer IO ToolsTrace -> DeveloperTools.Toolbox -> Text.Text -> Aeson.Object -> IO (CallResult ())
 executeEnabledDeveloperCapability tracer box cap params = case cap of
     "show-spec" -> do
@@ -307,7 +297,7 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
                 case result of
                     Left err -> pure $ DeveloperToolError () err
                     Right content -> pure $ DeveloperToolSpecResult () content
-            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'spec_name' parameter")
+            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "spec_name")))
     "read-file-range" -> do
         case KeyMap.lookup (AesonKey.fromText "path") params of
             Just (Aeson.String filePath) -> do
@@ -318,7 +308,7 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
                 case result of
                     Left err -> pure $ DeveloperToolError () err
                     Right readResult -> pure $ DeveloperToolReadFileRangeResult () readResult
-            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter")
+            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "path")))
     "write-file-range" -> do
         let mFilePath = case KeyMap.lookup (AesonKey.fromText "path") params of
                 Just (Aeson.String fp) -> Just fp
@@ -329,7 +319,7 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
         case (mFilePath, mSessionId) of
             -- 'path' is only required to start a session (or for legacy, session-less calls).
             -- Continuing/committing an existing session uses the path it was started with.
-            (Nothing, Nothing) -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter")
+            (Nothing, Nothing) -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "path")))
             _ -> do
                 let filePath = fromMaybe "" mFilePath
                 let ranges = case KeyMap.lookup (AesonKey.fromText "ranges") params of
@@ -364,8 +354,8 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
                         case result of
                             Left err -> pure $ DeveloperToolError () err
                             Right patchResult -> pure $ DeveloperToolPatchResult () patchResult
-                    _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'patch' parameter")
-            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter")
+                    _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "patch")))
+            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "path")))
     "list-directory" ->
         case DirectoryListing.parseListingArgs params of
             Left msg -> pure $ DeveloperToolError () (DeveloperTools.ValidationError msg)
@@ -381,7 +371,7 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
                 case result of
                     Left err -> pure $ DeveloperToolError () err
                     Right listingResult -> pure $ DeveloperToolDirectoryListingResult () listingResult
-            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter: the root directory to traverse, e.g. path='src'.")
+            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "path")))
     "search-files" ->
         case DeveloperTools.parseSearchParams params of
             Left msg -> pure $ DeveloperToolError () (DeveloperTools.ValidationError msg)
@@ -457,7 +447,7 @@ ioTool script =
     run tracer ctx v = do
         -- we trace the original input object
         let adaptTrace t = IOToolsTraceInner (IOTools.adaptTraceInput (const v) t)
-        ret <- IOTools.runValue (contramap (\t -> ToolsTrace (adaptTrace t)) tracer) script ctx v
+        ret <- IOTools.runValue [] (contramap (\t -> ToolsTrace (adaptTrace t)) tracer) script ctx v
         case ret of
             Left err -> pure $ IOToolError call err
             Right rsp -> pure $ BlobToolSuccess call rsp Nothing

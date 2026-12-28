@@ -14,6 +14,7 @@ module System.Agents.Tools.DeveloperToolbox.Types (
     Toolbox (..),
     ToolDescription (..),
     DeveloperToolError (..),
+    developerErrorText,
     ValidationResult (..),
     AgentValidationResult (..),
     CreateResult (..),
@@ -61,6 +62,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, UTCTime)
+import System.Agents.Tools.Arguments (argumentProblem, invalidArguments, quoted)
 import System.Agents.Base (
     BashToolboxDescription,
     BuiltinToolboxDescription (..),
@@ -835,4 +837,39 @@ data DeveloperToolError
     | -- | A requested edit overlaps a range already edited earlier in the session
       RangeOverlapError !Text
     deriving (Show, Eq)
+
+-- | The error as the caller of the tool (a model, a Lua script) reads it.
+developerErrorText :: DeveloperToolError -> Text
+developerErrorText err = case err of
+    CapabilityNotEnabledError name -> "the capability " <> quoted name <> " is not enabled in this toolbox"
+    ValidationError msg -> msg
+    FileExistsError path -> "the file exists already: " <> Text.pack path
+    InvalidTemplateError msg -> "invalid template: " <> msg
+    AgentValidationError msg -> "the agent is not valid: " <> msg
+    AgentCreationError msg -> "the agent was not created: " <> msg
+    ToolCreationError msg -> "the tool was not created: " <> msg
+    FileNotFoundError path -> "no such file: " <> Text.pack path
+    InvalidRangeError msg -> invalidArguments (argumentProblem "ranges" msg)
+    RangeOutOfBoundsError msg -> invalidArguments (argumentProblem "ranges" msg)
+    PermissionError msg -> "permission denied: " <> msg
+    FileAccessDeniedError path why -> "access to " <> Text.pack path <> " was refused: " <> why
+    PatchValidationError problem -> "the patch was not applied: " <> patchErrorText problem
+    SnapshotNotFoundError (SnapshotRef ref) -> "no such snapshot: " <> quoted ref
+    RestoreError msg -> "the file was not restored: " <> msg
+    DirectoryScopeError msg -> msg
+    SnapshotMismatchError (SnapshotRef expected) (SnapshotRef actual) ->
+        "snapshot mismatch: the file is not at " <> quoted expected <> " any more but at " <> quoted actual <> "; read it again and redo the edit"
+    SessionNotFoundError sid -> "no such edit session: " <> quoted sid
+    SessionExpiredError sid -> "the edit session " <> quoted sid <> " was idle for too long and is gone"
+    SessionAlreadyCommittedError sid -> "the edit session " <> quoted sid <> " is committed already"
+    RangeOverlapError msg -> invalidArguments (argumentProblem "ranges" msg)
+
+patchErrorText :: PatchError -> Text
+patchErrorText problem = case problem of
+    PatchParseError msg -> msg
+    PatchContextMismatch line msg expected actual ->
+        "at line " <> Text.pack (show line) <> ", " <> msg <> "\nThe patch expects:\n" <> Text.unlines expected <> "The file has:\n" <> Text.unlines actual
+    PatchHunkOverlap a b -> "the hunks at lines " <> Text.pack (show a) <> " and " <> Text.pack (show b) <> " overlap"
+    PatchFileNotFound path -> "no such file: " <> Text.pack path
+    PatchInvalidLineNumber n -> "there is no line " <> Text.pack (show n)
 

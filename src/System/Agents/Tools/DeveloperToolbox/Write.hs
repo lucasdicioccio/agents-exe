@@ -36,6 +36,7 @@ import qualified Data.UUID.V4 as UUID
 
 import Prod.Tracer (Tracer (..))
 
+import System.Agents.FileSandbox.Predicate (pathErrorText)
 import System.Agents.FileSandbox (AccessResult (..))
 import System.Agents.Tools.ToolFs (ToolFs, fsFileExists, fsReadOrThrow, fsValidateWrite, fsWriteOrThrow)
 import System.Agents.Tools.DeveloperToolbox.Range (parseRanges)
@@ -202,7 +203,7 @@ withSandboxCheck tracer toolbox filePath action =
             accessResult <- fsValidateWrite (toolboxFs toolbox) sandbox filePath
             case accessResult of
                 AccessDenied err -> do
-                    let errMsg = FileAccessDeniedError filePath (Text.pack $ show err)
+                    let errMsg = FileAccessDeniedError filePath (pathErrorText err)
                     runTracer tracer (DeveloperToolErrorTrace "write-file-range" $ Text.pack $ show errMsg)
                     pure $ Left errMsg
                 AccessGranted -> action

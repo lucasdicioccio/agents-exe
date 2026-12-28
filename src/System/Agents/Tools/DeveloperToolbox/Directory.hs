@@ -17,9 +17,10 @@ module System.Agents.Tools.DeveloperToolbox.Directory (
 import Data.Text (Text)
 import qualified Data.Text as Text
 
+import System.Agents.OS.Security.FileScope (scopeErrorText)
 import System.Agents.Base (FileSandboxConfig (..))
 import System.Agents.FileSandbox (AccessResult (..), FileSandbox (..))
-import System.Agents.FileSandbox.Predicate (PathPredicate (AlwaysDeny))
+import System.Agents.FileSandbox.Predicate (PathPredicate (AlwaysDeny), pathErrorText)
 import System.Agents.Tools.ToolFs (ToolFs (..), fsIgnoredPaths, fsValidateRead)
 import System.Agents.Tools.DeveloperToolbox.Types
 import System.Agents.Tools.DirectoryListing (
@@ -84,7 +85,7 @@ listWith canListOneLevel toolbox args = do
                         }
             result <- fs.fsListTree op
             pure $ case result of
-                Left err -> Left $ DirectoryScopeError $ Text.pack $ show err
+                Left err -> Left $ DirectoryScopeError $ scopeErrorText err
                 Right entries -> Right $ (mkListingResult canListOneLevel args entries){listingIgnored = ignored}
 
 {- | Validate a path against the toolbox's file sandbox, if configured.
@@ -111,5 +112,5 @@ checkSandboxPath toolbox path =
                             "Access denied by the file sandbox for '"
                                 <> Text.pack path
                                 <> "' ("
-                                <> Text.pack (show err)
+                                <> pathErrorText err
                                 <> "): only paths inside the sandbox can be listed or searched."

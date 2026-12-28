@@ -39,6 +39,7 @@ import qualified Data.Text as Text
 import Data.Time (diffUTCTime, getCurrentTime)
 import Prod.Tracer (Tracer (..), runTracer)
 
+import System.Agents.Tools.Arguments (quoted)
 import System.Agents.Base (SystemToolCapability (..), SystemToolboxDescription (..), defaultFileSandboxConfig, effectiveFileSandbox)
 import System.Agents.FileSandbox (FileSandbox (..))
 import System.Agents.Tools.SystemToolbox.Session (
@@ -201,7 +202,7 @@ executeQueryWithParams tracer toolbox capabilityName mSessionId mQuery mReadPara
     -- Find the capability
     case capabilityFromName capabilityName of
         Nothing -> do
-            let err = "Unknown capability: " <> capabilityName
+            let err = "Unknown capability: " <> quoted capabilityName
             runTracer tracer (SystemInfoErrorTrace capabilityName err)
             pure $ Left $ SystemInfoError err
         Just capability -> do

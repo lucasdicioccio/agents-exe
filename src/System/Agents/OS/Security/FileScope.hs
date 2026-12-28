@@ -45,6 +45,7 @@ module System.Agents.OS.Security.FileScope (
     -- * Core Types
     FileScope (..),
     ScopeError (..),
+    scopeErrorText,
     PathValidationResult,
 
     -- * Scope Construction
@@ -149,6 +150,18 @@ data ScopeError
     | -- | Invalid glob pattern in scope definition
       InvalidPattern !Text !String
     deriving (Show, Eq)
+
+-- | The error as the caller of a tool (a model, a Lua script) reads it.
+scopeErrorText :: ScopeError -> Text
+scopeErrorText err = case err of
+    PathOutsideScope path -> "the path is outside the ones this tool may use: " <> Text.pack path
+    PathNotAbsolute path -> "the path is not absolute: " <> Text.pack path
+    PathTraversalDetected path _ -> "the path leaves the directories this tool may use: " <> Text.pack path
+    PathNotResolvable path why -> "cannot read " <> Text.pack path <> ": " <> Text.pack why
+    PathDoesNotExist path -> "no such file or directory: " <> Text.pack path
+    PathInvalidCharacters _ -> "the path has characters that are not allowed in one"
+    EmptyScope -> "this tool may use no path"
+    InvalidPattern _ why -> "the paths this tool may use are not set up right: " <> Text.pack why
 
 -- | Result type for path validation operations.
 type PathValidationResult = Either ScopeError FilePath

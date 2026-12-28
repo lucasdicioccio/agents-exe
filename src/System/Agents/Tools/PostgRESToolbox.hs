@@ -129,7 +129,7 @@ import qualified Data.ByteString.Lazy as LByteString
 import Data.CaseInsensitive (mk)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -140,8 +140,10 @@ import Numeric (showHex)
 import Prod.Tracer (Tracer (..), contramap, runTracer)
 
 import qualified System.Agents.HttpClient as HttpClient
+import System.Agents.Tools.Arguments (Arg (..), ArgType (..), checkArguments, invalidArguments, optional, quoted, quotedList)
 import System.Agents.Tools.Activation (Activation)
 import System.Agents.Tools.Base (CallResult (..))
+import System.Agents.Tools.ScriptTypes (scriptArgumentText)
 import System.Agents.Tools.Context (ToolExecutionContext)
 import System.Agents.Tools.EndpointPredicate (
     EndpointPredicate,
@@ -500,8 +502,9 @@ handleToolCall ::
     Value ->
     IO (Either Text (Text, ToolResult))
 handleToolCall tracer toolbox tool args = do
-    case args of
-        Object obj -> do
+    case checkTableArguments (buildToolParameters tool) args of
+        Left problem -> pure $ Left (invalidArguments problem)
+        Right obj -> do
             -- Build query string from structured arguments (for read operations)
             let queryString = buildQueryStringFromArgs obj (buildToolParameters tool)
 
@@ -522,7 +525,26 @@ handleToolCall tracer toolbox tool args = do
                 Left err -> pure $ Left err
                 Right (textResult, toolResult) -> do
                     pure $ Right (textResult, toolResult)
-        _ -> pure $ Left "Tool arguments must be a JSON object"
+
+{- | Check the arguments of a request on a table. Nothing is left out in
+silence: a filter that is ignored widens the request, for a delete to the
+whole table.
+-}
+checkTableArguments :: ToolParameters -> Value -> Either Text Object
+checkTableArguments params args = do
+    given <- checkArguments known args
+    case [name | name <- Map.keys (KeyMap.toMapText given), name `notElem` map argKey known] of
+        [] -> Right given
+        (name : _) ->
+            Left $
+                "there is no argument " <> quoted name <> ", the arguments are " <> quotedList (map argKey known)
+                    <> (if isJust (tpFilters params) then ": a condition on a column goes inside 'filters'" else "")
+  where
+    known =
+        [optional "filters" (ObjectOf Scalar) | isJust (tpFilters params)]
+            <> [optional "subset" (ObjectWith [optional "limit" Scalar, optional "offset" Scalar, optional "columns" TextArg]) | isJust (tpSubset params)]
+            <> [optional "ranking" (ObjectWith [optional "order" TextArg]) | isJust (tpRanking params)]
+            <> [optional "body" AnyValue | isJust (tpRequestBody params)]
 
 -- | Extract request body from arguments.
 extractRequestBody :: Object -> ToolParameters -> Maybe Value
@@ -634,7 +656,7 @@ buildFilterParams filterObj =
   where
     extractValue :: Value -> Maybe Text
     extractValue (String s) = Just s
-    extractValue (Number n) = Just (Text.pack $ show n)
+    extractValue v@(Number _) = scriptArgumentText v
     extractValue (Bool b) = Just (if b then "true" else "false")
     extractValue _ = Nothing
 
@@ -646,7 +668,7 @@ buildSubsetParams :: Object -> Map Text Text
 buildSubsetParams subsetObj =
     let objMap = KeyMap.toMapText subsetObj
         extract key = case Map.lookup key objMap of
-            Just (String s) | not (Text.null s) -> Just s
+            Just v | Just s <- scriptArgumentText v, not (Text.null s) -> Just s
             _ -> Nothing
      in Map.fromList $
             catMaybes

@@ -39,6 +39,7 @@ import qualified Data.Text.Encoding as Text
 import Data.Time (getCurrentTime)
 import Prod.Tracer (Tracer (..), contramap)
 
+import System.Agents.Tools.Arguments (quoted)
 import System.Agents.AgentFactory (AgentDeps, AgentRole (..), buildAgent)
 import qualified System.Agents.AgentFactory as AgentFactory
 import System.Agents.AgentTree (OSAgentNode (..))
@@ -363,8 +364,8 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                 Nothing ->
                     pure $
                         Text.encodeUtf8 $
-                            "no narrowing named '" <> asSlug <> "' has been derived for '" <> Base.slug agent
-                                <> "'; call derive_agent {\"from\": \"" <> Base.slug agent <> "\", \"slug\": \"" <> asSlug <> "\", ...} first"
+                            "no narrowing named " <> quoted asSlug <> " has been derived for '" <> Base.slug agent
+                                <> "'; call derive_agent {\"from\": \"" <> Base.slug agent <> "\", \"slug\": \"" <> Text.take 60 asSlug <> "\", ...} first"
                 Just dn ->
                     proceed
                         (dn.dnBindings ++ fromMaybe [] mBindingsArg)
@@ -379,7 +380,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                 Just mode | mode `elem` callModes -> Right mode
                 _ ->
                     Left $
-                        "agent '" <> Base.slug agent <> "' cannot be called with mode '" <> txt <> "': allowed "
+                        "agent '" <> Base.slug agent <> "' cannot be called with mode " <> quoted txt <> ": allowed "
                             <> Text.intercalate ", " (map callModeText callModes)
 
         proceed :: [AgentBinding] -> Map.Map ParamName BindingValue -> IO CByteString.ByteString

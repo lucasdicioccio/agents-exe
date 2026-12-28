@@ -141,6 +141,7 @@ library agents-lib
                     , System.Agents.Tools.DeveloperToolbox
                     , System.Agents.Tools.DeveloperToolbox.Capabilities
                     , System.Agents.Tools.DeveloperToolbox.Create
+                    , System.Agents.Tools.DeveloperToolbox.Arguments
                     , System.Agents.Tools.DeveloperToolbox.BuildCommand
                     , System.Agents.Tools.DeveloperToolbox.Directory
                     , System.Agents.Tools.DeveloperToolbox.Help
@@ -160,6 +161,7 @@ library agents-lib
                     , System.Agents.Tools.EndpointPredicate
                     , System.Agents.Tools.ExecuteToolCall
                     , System.Agents.Tools.FileSearch
+                    , System.Agents.Tools.Arguments
                     , System.Agents.Tools.IO
                     , System.Agents.Tools.Isolated
                     , System.Agents.Tools.LuaToolbox
@@ -199,6 +201,7 @@ library agents-lib
                     , System.Agents.Tools.Skills.Toolbox
                     , System.Agents.Tools.SqliteToolbox
                     , System.Agents.Tools.SystemToolbox
+                    , System.Agents.Tools.SystemToolbox.Arguments
                     , System.Agents.Tools.SystemToolbox.Attachment
                     , System.Agents.Tools.SystemToolbox.Core
                     , System.Agents.Tools.SystemToolbox.Directory
@@ -704,6 +707,7 @@ test-suite agents-tests
                     , OS.ResourcesTests
                     , PostgRESTParseTest
                     , MediaContentPartTests
+                    , BuiltinToolArgumentTests
                     , ToolOutputUtf8Tests
                     , ToolResultCapTests
                     , OpenAIStreamTests

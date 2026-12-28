@@ -113,6 +113,7 @@ import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.CaseInsensitive as CI
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -121,8 +122,10 @@ import qualified Network.HTTP.Client as HttpClient
 import qualified Network.HTTP.Types as HttpTypes
 import Prod.Tracer (Tracer (..), contramap, runTracer)
 import qualified System.Agents.HttpClient as HttpClient
+import System.Agents.Tools.Arguments (ArgType (..), checkArgumentsAmong, invalidArguments, optional, required)
 import System.Agents.Tools.Activation (Activation)
 import System.Agents.Tools.Base (CallResult (..))
+import System.Agents.Tools.ScriptTypes (scriptArgumentText)
 import System.Agents.Tools.Context (ToolExecutionContext (..))
 import qualified System.Agents.Tools.Params.Types as Params
 import System.Agents.Tools.EndpointPredicate (
@@ -145,6 +148,7 @@ import System.Agents.Tools.OpenAPI.Types (
     Parameter (..),
     Path,
     ToolResult (..),
+    RequestBody (..),
  )
 import qualified System.Agents.Tools.Secrets as Secrets
 
@@ -523,8 +527,9 @@ handleToolCall ::
     Value ->
     IO (Either Text (Text, ToolResult))
 handleToolCall tracer toolbox tool ctx args = do
-    case args of
-        Object obj -> do
+    case checkOperationArguments (toolOperation tool) args of
+        Left problem -> pure $ Left (invalidArguments problem)
+        Right obj -> do
             -- Extract parameters from the JSON object
             let objMap = KeyMap.toMapText obj
             let (pathParams, queryParams, bodyValue) = extractParams objMap (toolOperation tool)
@@ -559,7 +564,21 @@ handleToolCall tracer toolbox tool ctx args = do
                         Right (textResult, toolResult) -> do
                             runTracer tracer $ EndpointResponseTrace (resultStatus toolResult)
                             pure $ Right (textResult, toolResult)
-        _ -> pure $ Left "Tool arguments must be a JSON object"
+
+{- | Check what this side must know to make the request: the parts of the path, a
+body and the query parameters that the API requires, and that every parameter
+is a plain value. The rest is for the API to judge.
+-}
+checkOperationArguments :: Operation -> Value -> Either Text Aeson.Object
+checkOperationArguments op = checkArgumentsAmong ["b"] (map parameter (opParameters op) <> body)
+  where
+    body = [required "b" AnyValue | Just b <- [opRequestBody op], reqBodyRequired b]
+    parameter p = case paramIn p of
+        ParamInPath -> required ("p_" <> paramName p) Scalar
+        ParamInQuery
+            | paramRequired p -> required ("p_" <> paramName p) Scalar
+            | otherwise -> optional ("p_" <> paramName p) Scalar
+        _ -> optional ("p_" <> paramName p) AnyValue
 
 {- | Resolves the secrets sourced from a 'Secrets.ParamSource' against the
 call's parameter values. Returns an error naming the parameter when it is
@@ -590,10 +609,10 @@ extractParams obj op =
         -- Extract path params
         pathParams = Map.foldrWithKey extractPathParam Map.empty obj
           where
-            extractPathParam k (String v) acc
+            extractPathParam k v acc
                 | Just p <- findParam params (Text.drop 2 k)
                 , paramIn p == ParamInPath =
-                    Map.insert (Text.drop 2 k) v acc
+                    Map.insert (Text.drop 2 k) (valueToText v) acc
             extractPathParam _ _ acc = acc
 
         -- Extract query params
@@ -623,7 +642,7 @@ findParam params name =
 -- | Convert a JSON value to Text for query params.
 valueToText :: Value -> Text
 valueToText (String s) = s
-valueToText (Number n) = Text.pack $ show n
+valueToText v@(Number _) = fromMaybe "" (scriptArgumentText v)
 valueToText (Bool b) = if b then "true" else "false"
 valueToText Null = "null"
 valueToText _ = ""

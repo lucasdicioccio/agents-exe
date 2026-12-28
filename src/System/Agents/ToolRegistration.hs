@@ -119,6 +119,7 @@ import System.Agents.Media.Types (decodeMostlyText)
 import qualified System.Agents.MCP.Client as McpClient
 import System.Agents.ToolSchema
 import System.Agents.Tools.Activation (Activation (..))
+import System.Agents.Tools.Arguments (Arg, ArgType (..), argsOfProperties, checkArguments, decodeArguments, invalidArguments, missingArgument, optional, quoted, required)
 import System.Agents.Tools.Base (
     CallResult (..),
     ToolDef (..),
@@ -586,7 +587,7 @@ registerIOScriptInLLM script llmProps =
         matchName io call = getToolName (io2LLMName io) == call.callToolName
 
         tool :: Tool ()
-        tool = ioTool script
+        tool = ioTool (argsOfProperties llmProps) script
 
         find :: ToolCall -> Maybe (Tool ToolCall)
         find call = if matchName script call then Just (mapToolResult (const call) tool) else Nothing
@@ -1544,7 +1545,7 @@ buildSystemToolParams box =
         watchSessionEventsParam =
             ParamProperty
                 { propertyKey = "events"
-                , propertyType = StringParamType
+                , propertyType = OpaqueParamType "array"
                 , propertyDescription = "For watch-session: JSON array of event kinds to forward (e.g. [\"run.stopped\",\"tool.completed\"]); omit to forward every kind"
                 , propertyRequired = False
                 }
@@ -1787,15 +1788,15 @@ showFileTool box =
         }
   where
     run :: Tracer IO Trace -> ToolExecutionContext -> Aeson.Value -> IO (CallResult ())
-    run _tracer ctx (Aeson.Object v) = case KeyMap.lookup "path" v of
-        Just (Aeson.String path) -> do
-            let caption = case KeyMap.lookup "caption" v of
-                    Just (Aeson.String c) -> Just c
+    run _tracer ctx args = case checkArguments [required "path" FilledText, optional "caption" TextArg] args of
+        Left problem -> pure $ SystemToolError () (SystemTools.SystemInfoError (invalidArguments problem))
+        Right v -> do
+            let text key = case KeyMap.lookup key v of
+                    Just (Aeson.String t) -> Just t
                     _ -> Nothing
-            r <- SystemTools.executeShowFile box ctx.ctxSessionSandbox (Text.unpack path) caption
+                path = Text.unpack (Maybe.fromMaybe "" (text "path"))
+            r <- SystemTools.executeShowFile box ctx.ctxSessionSandbox path (text "caption")
             pure $ either (SystemToolError ()) (PresentedFileResult ()) r
-        _ -> pure $ SystemToolError () (SystemTools.MissingParameterError "path")
-    run _ _ _ = pure $ SystemToolError () (SystemTools.SystemInfoError "Arguments must be a JSON object")
 
 -------------------------------------------------------------------------------
 -- Developer Tool Registration
@@ -2461,12 +2462,14 @@ luaTool box =
         }
   where
     call = ()
-    run tracer ctx (Aeson.Object v) = do
-        -- Extract script from arguments
-        case KeyMap.lookup (AesonKey.fromText "script") v of
-            Just (Aeson.String script) -> case callTimeout v of
-              Left err -> pure $ LuaToolError call err
-              Right limit -> do
+    run tracer ctx args =
+        case checkArguments [required "script" TextArg, optional "timeout" (PositiveNumber "a number of seconds")] args of
+            Left problem -> pure $ LuaToolError call (invalidArguments problem)
+            Right v -> do
+                let limit = callTimeout v
+                    script = case KeyMap.lookup "script" v of
+                        Just (Aeson.String txt) -> txt
+                        _ -> ""
                 -- Execute script with portal, passing the parent context and tracer
                 -- The parent context enables OS integration fields to propagate
                 -- to nested subcalls for TUI visibility
@@ -2493,21 +2496,12 @@ luaTool box =
                                     Just txt -> Aeson.object ["values" Aeson..= values, "printed" Aeson..= txt]
                       where
                         values = LuaTools.resultValues execResult
-            _ ->
-                pure $ LuaToolError call "Missing 'script' parameter or invalid type"
-    run _tracer _ctx _ =
-        pure $ LuaToolError call "Arguments must be a JSON object"
 
     -- The time limit the call asks for, in whole seconds
-    callTimeout :: KeyMap.KeyMap Aeson.Value -> Either Text (Maybe Int)
+    callTimeout :: KeyMap.KeyMap Aeson.Value -> Maybe Int
     callTimeout v = case KeyMap.lookup (AesonKey.fromText "timeout") v of
-        Nothing -> Right Nothing
-        Just Aeson.Null -> Right Nothing
-        Just (Aeson.Number n)
-            | seconds > 0 -> Right (Just (ceiling (min 1e9 seconds)))
-          where
-            seconds = Scientific.toRealFloat n :: Double
-        Just _ -> Left "'timeout' must be a number of seconds above 0"
+        Just (Aeson.Number n) -> Just (max 1 (ceiling (min 1e9 (Scientific.toRealFloat n :: Double))))
+        _ -> Nothing
 
 -------------------------------------------------------------------------------
 -- Internal tool builders (copied from Tools to avoid import cycle)
@@ -2565,8 +2559,8 @@ mcpTool toolbox desc =
                 ret <- McpTools.callTool box desc (Just v) (Context.ctxProgressCallback ctx)
                 reportMcpResources ctx ret
                 pure $ ToolBase.mcpCallResult call ret
-    run _tracer _ctx _ = do
-        pure $ McpToolError call ("can only call McpTools with Aeson.Object")
+    run _tracer _ctx other =
+        pure $ McpToolError call (either (Text.unpack . invalidArguments) (const "") (checkArguments [] other))
 
 {- | §6.2: what an MCP call result says it used
 (@_meta["buckette/resources"]@), and whether it failed, to the budget of
@@ -2586,9 +2580,11 @@ reportMcpResources ctx ret = case Context.ctxResourceReporter ctx of
 -- | Builder for a tool based on an IO-tool script-description.
 ioTool ::
     (Aeson.FromJSON a) =>
+    -- | The arguments the tool declares; none: they are not checked
+    [Arg] ->
     IOScript a ByteString ->
     Tool ()
-ioTool script =
+ioTool declared script =
     ToolBase.Tool
         { ToolBase.toolDef = IOTool script.description
         , ToolBase.toolRun = run
@@ -2597,7 +2593,7 @@ ioTool script =
     call = ()
     run tracer ctx v = do
         let adaptTrace = IOToolsTrace . IOTools.adaptTraceInput (const v)
-        ret <- IOTools.runValue (contramap adaptTrace tracer) script ctx v
+        ret <- IOTools.runValue declared (contramap adaptTrace tracer) script ctx v
         case ret of
             Left err -> pure $ IOToolError call err
             Right rsp -> pure $ BlobToolSuccess call rsp Nothing
@@ -2623,9 +2619,9 @@ sqlitePromoteTool box =
 
     run :: Tracer IO Trace -> ToolExecutionContext -> Aeson.Value -> IO (CallResult ())
     run _tracer ctx v =
-        case Aeson.fromJSON v of
-            Aeson.Error err -> pure $ SqliteToolError call (SqliteTools.SqlError $ Text.pack err)
-            Aeson.Success input -> do
+        case checkArguments SqliteTools.promoteArguments v >>= decodeArguments . Aeson.Object of
+            Left problem -> pure $ SqliteToolError call (SqliteTools.SqlError (invalidArguments problem))
+            Right input -> do
                 result <- SqliteTools.promoteSnapshot box ctx input
                 case result of
                     Left err  -> pure $ SqliteToolError call err
@@ -2654,9 +2650,9 @@ sqliteVersionsTool box =
 
     run :: Tracer IO Trace -> ToolExecutionContext -> Aeson.Value -> IO (CallResult ())
     run _tracer ctx v =
-        case Aeson.fromJSON v of
-            Aeson.Error err -> pure $ SqliteToolError call (SqliteTools.SqlError $ Text.pack err)
-            Aeson.Success input -> do
+        case checkArguments SqliteTools.versionsArguments v >>= decodeArguments . Aeson.Object of
+            Left problem -> pure $ SqliteToolError call (SqliteTools.SqlError (invalidArguments problem))
+            Right input -> do
                 result <- SqliteTools.listVersions box ctx input
                 case result of
                     Left err  -> pure $ SqliteToolError call err
@@ -2687,9 +2683,9 @@ sqliteTool box =
 
     run :: Tracer IO Trace -> ToolExecutionContext -> Aeson.Value -> IO (CallResult ())
     run tracer ctx v =
-        case Aeson.fromJSON v of
-            Aeson.Error err -> pure $ SqliteToolError call (SqliteTools.SqlError $ Text.pack err)
-            Aeson.Success input -> do
+        case checkArguments SqliteTools.queryArguments v >>= decodeArguments . Aeson.Object of
+            Left problem -> pure $ SqliteToolError call (SqliteTools.SqlError (invalidArguments problem))
+            Right input -> do
                 result <- SqliteTools.executeQuery (Prod.contramap SqliteToolsTrace tracer) box ctx input
                 case result of
                     Left err  -> pure $ SqliteToolError call err
@@ -2709,10 +2705,13 @@ systemTool box =
             , SystemTools.toolDescriptionDescription = box.toolboxDescription
             , SystemTools.toolDescriptionToolboxName = box.toolboxName
             }
+    declared = map propertyKey (buildSystemToolParams box)
+
     run :: Tracer IO Trace -> ToolExecutionContext -> Aeson.Value -> IO (CallResult ())
-    run tracer ctx (Aeson.Object v) = do
-        case KeyMap.lookup (AesonKey.fromText "capability") v of
-            Just (Aeson.String cap) -> do
+    run tracer ctx args =
+        case SystemTools.checkSystemArguments box declared args of
+            Left err -> pure $ SystemToolError call err
+            Right (cap, v) -> do
                 -- Route based on capability
                 if cap == "attach-file"
                     then handleAttachFile tracer v
@@ -2765,17 +2764,14 @@ systemTool box =
                                             case result of
                                                 Left err -> pure $ SystemToolError call err
                                                 Right rsp -> pure $ SystemToolResult call rsp
-            _ -> pure $ SystemToolError call (SystemTools.SystemInfoError "Missing 'capability' parameter or invalid type")
-    run _tracer _ctx _ = do
-        pure $ SystemToolError call (SystemTools.SystemInfoError "Arguments must be a JSON object")
 
     -- Handle the get-tool-call-status capability
     handleGetToolCallStatus :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
     handleGetToolCallStatus ctx params =
-        case Aeson.fromJSON (Aeson.Object params) :: Aeson.Result SystemTools.GetToolCallStatusParams of
-            Aeson.Error err ->
-                pure $ SystemToolError call (SystemTools.SystemInfoError $ Text.pack err)
-            Aeson.Success statusParams -> do
+        case decodeArguments (Aeson.Object params) of
+            Left problem ->
+                pure $ SystemToolError call (SystemTools.SystemInfoError (invalidArguments problem))
+            Right (statusParams :: SystemTools.GetToolCallStatusParams) -> do
                 result <- ToolCallStatus.getToolCallStatus ctx statusParams
                 case result of
                     Left err -> pure $ SystemToolError call err
@@ -2794,10 +2790,10 @@ systemTool box =
     -- Handle the wait capability (todos/session-mailbox.md, Phase 2)
     handleWait :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
     handleWait ctx params =
-        case Aeson.fromJSON (Aeson.Object params) :: Aeson.Result SystemTools.WaitParams of
-            Aeson.Error err ->
-                pure $ SystemToolError call (SystemTools.SystemInfoError $ Text.pack err)
-            Aeson.Success waitParams -> do
+        case decodeArguments (Aeson.Object params) of
+            Left problem ->
+                pure $ SystemToolError call (SystemTools.SystemInfoError (invalidArguments problem))
+            Right (waitParams :: SystemTools.WaitParams) -> do
                 result <- ToolCallStatus.waitForCallsOrMail ctx waitParams
                 case result of
                     Left err -> pure $ SystemToolError call err
@@ -2807,10 +2803,10 @@ systemTool box =
     -- Handle the send-message capability (todos/session-mailbox.md, Phase 4)
     handleSendMessage :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
     handleSendMessage ctx params =
-        case Aeson.fromJSON (Aeson.Object params) :: Aeson.Result SystemTools.SendMessageParams of
-            Aeson.Error err ->
-                pure $ SystemToolError call (SystemTools.SystemInfoError $ Text.pack err)
-            Aeson.Success sendParams -> do
+        case decodeArguments (Aeson.Object params) of
+            Left problem ->
+                pure $ SystemToolError call (SystemTools.SystemInfoError (invalidArguments problem))
+            Right (sendParams :: SystemTools.SendMessageParams) -> do
                 result <- Mail.sendMessageToSession ctx sendParams
                 case result of
                     Left err -> pure $ SystemToolError call err
@@ -2820,10 +2816,10 @@ systemTool box =
     -- Handle the send-to-tool-call capability (todos/session-mailbox.md, §3)
     handleSendToToolCall :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
     handleSendToToolCall ctx params =
-        case Aeson.fromJSON (Aeson.Object params) :: Aeson.Result SystemTools.SendToToolCallParams of
-            Aeson.Error err ->
-                pure $ SystemToolError call (SystemTools.SystemInfoError $ Text.pack err)
-            Aeson.Success sendParams -> do
+        case decodeArguments (Aeson.Object params) of
+            Left problem ->
+                pure $ SystemToolError call (SystemTools.SystemInfoError (invalidArguments problem))
+            Right (sendParams :: SystemTools.SendToToolCallParams) -> do
                 result <- Mail.sendToToolCall ctx sendParams
                 case result of
                     Left err -> pure $ SystemToolError call err
@@ -2833,10 +2829,10 @@ systemTool box =
     -- Handle the spawn-session capability (todos/session-mailbox.md, Phase 4)
     handleSpawnSession :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
     handleSpawnSession ctx params =
-        case Aeson.fromJSON (Aeson.Object params) :: Aeson.Result SystemTools.SpawnSessionParams of
-            Aeson.Error err ->
-                pure $ SystemToolError call (SystemTools.SystemInfoError $ Text.pack err)
-            Aeson.Success spawnParams -> do
+        case decodeArguments (Aeson.Object params) of
+            Left problem ->
+                pure $ SystemToolError call (SystemTools.SystemInfoError (invalidArguments problem))
+            Right (spawnParams :: SystemTools.SpawnSessionParams) -> do
                 result <- Mail.spawnSession ctx spawnParams
                 case result of
                     Left err -> pure $ SystemToolError call err
@@ -2846,10 +2842,10 @@ systemTool box =
     -- Handle the watch-session capability (todos/session-mailbox.md, Phase 6)
     handleWatchSession :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
     handleWatchSession ctx params =
-        case Aeson.fromJSON (Aeson.Object params) :: Aeson.Result SystemTools.WatchSessionParams of
-            Aeson.Error err ->
-                pure $ SystemToolError call (SystemTools.SystemInfoError $ Text.pack err)
-            Aeson.Success watchParams -> do
+        case decodeArguments (Aeson.Object params) of
+            Left problem ->
+                pure $ SystemToolError call (SystemTools.SystemInfoError (invalidArguments problem))
+            Right (watchParams :: SystemTools.WatchSessionParams) -> do
                 result <- Mail.watchSession ctx watchParams
                 case result of
                     Left err -> pure $ SystemToolError call err
@@ -2875,7 +2871,7 @@ systemTool box =
                     Left err -> pure $ SystemToolError call (SystemTools.SystemInfoError err)
                     Right requestId ->
                         pure $ SystemToolResult call $ SystemTools.QueryResult "compact" (TailCall.compactResult requestId) 0
-            _ -> pure $ SystemToolError call (SystemTools.SystemInfoError "compact needs a non-empty \"summary\"")
+            _ -> pure $ SystemToolError call (SystemTools.MissingParameterError "summary")
 
     -- Handle the budget capability (todos/buckette-integration.md §9): what
     -- the session's run, or the share its caller gave it, may still use.
@@ -2914,10 +2910,10 @@ systemTool box =
     -- Handle the unwatch-session capability (todos/session-mailbox.md, Phase 6)
     handleUnwatchSession :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
     handleUnwatchSession ctx params =
-        case Aeson.fromJSON (Aeson.Object params) :: Aeson.Result SystemTools.UnwatchSessionParams of
-            Aeson.Error err ->
-                pure $ SystemToolError call (SystemTools.SystemInfoError $ Text.pack err)
-            Aeson.Success unwatchParams -> do
+        case decodeArguments (Aeson.Object params) of
+            Left problem ->
+                pure $ SystemToolError call (SystemTools.SystemInfoError (invalidArguments problem))
+            Right (unwatchParams :: SystemTools.UnwatchSessionParams) -> do
                 result <- Mail.unwatchSession ctx unwatchParams
                 case result of
                     Left err -> pure $ SystemToolError call err
@@ -2940,10 +2936,10 @@ systemTool box =
     -- Handle the cancel-tool-call capability
     handleCancel :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
     handleCancel ctx params =
-        case Aeson.fromJSON (Aeson.Object params) :: Aeson.Result SystemTools.CancelToolCallParams of
-            Aeson.Error err ->
-                pure $ SystemToolError call (SystemTools.SystemInfoError $ Text.pack err)
-            Aeson.Success cancelParams -> do
+        case decodeArguments (Aeson.Object params) of
+            Left problem ->
+                pure $ SystemToolError call (SystemTools.SystemInfoError (invalidArguments problem))
+            Right (cancelParams :: SystemTools.CancelToolCallParams) -> do
                 result <- ToolCallStatus.cancelToolCallById ctx cancelParams
                 case result of
                     Left err -> pure $ SystemToolError call err
@@ -2972,7 +2968,7 @@ systemTool box =
                                         pure $ SystemToolError call (SystemTools.SystemInfoError $ "Failed to decode base64: " <> Text.pack err)
                                     Right bytes ->
                                         pure $ BlobToolSuccess call bytes (Just mt)
-            _ -> pure $ SystemToolError call (SystemTools.SystemInfoError "Missing 'filepath' parameter for attach-file capability")
+            _ -> pure $ SystemToolError call (SystemTools.MissingParameterError "filepath")
 
     -- Handle the list-directory capability
     handleListDirectory :: Tracer IO Trace -> Aeson.Object -> IO (CallResult ())
@@ -3010,7 +3006,7 @@ systemTool box =
                                     , SystemTools.commandOutputStderr output
                                     ]
                         pure $ BlobToolSuccess call (Text.encodeUtf8 response) Nothing
-            _ -> pure $ SystemToolError call (SystemTools.SystemInfoError "Missing 'command' parameter for execute-command capability")
+            _ -> pure $ SystemToolError call (SystemTools.MissingParameterError "command")
 
     -- Extract read-session parameters from the tool call arguments
     extractReadSessionParams :: Aeson.Object -> SystemTools.ReadSessionParams
@@ -3082,34 +3078,21 @@ developerToolWith sessionToolbox box =
             , DeveloperTools.toolDescriptionDescription = box.toolboxDescription
             , DeveloperTools.toolDescriptionToolboxName = box.toolboxName
             }
+    declared = map propertyKey (buildDeveloperToolParams box)
+
     run :: Tracer IO Trace -> ToolExecutionContext -> Aeson.Value -> IO (CallResult ())
-    run tracer ctx (Aeson.Object v) = do
-        case KeyMap.lookup (AesonKey.fromText "capability") v of
-            Just (Aeson.String cap) -> do
+    run tracer ctx args =
+        case DeveloperTools.checkDeveloperArguments box declared args of
+            Left err -> pure $ DeveloperToolError call err
+            Right (cap, v) -> do
                 -- @todos/session-sandbox.md@ §9: in a session with a sandbox,
                 -- the files are the instance's.
                 box' <- sessionToolbox ctx
                 executeDeveloperCapability tracer box' cap v
-            _ -> pure $ DeveloperToolError call (DeveloperTools.ValidationError "Missing 'capability' parameter or invalid type")
-    run _tracer _ctx _ = do
-        pure $ DeveloperToolError call (DeveloperTools.ValidationError "Arguments must be a JSON object")
 
-{- | Execute a developer tool capability.
-
-A known capability that this toolbox does not enable is refused before its
-arguments are looked at, so the model learns at once that it can't call it
-(rather than first being told an argument is missing, then on its retry
-that the capability is off).
--}
+-- | Execute an enabled capability, with arguments that were checked.
 executeDeveloperCapability :: Tracer IO Trace -> DeveloperTools.Toolbox -> Text -> Aeson.Object -> IO (CallResult ())
-executeDeveloperCapability tracer box cap params
-    | Just _ <- DeveloperTools.disabledCapability box.toolboxCapabilities cap =
-        pure $ DeveloperToolError () (DeveloperTools.CapabilityNotEnabledError cap)
-    | otherwise = executeEnabledDeveloperCapability tracer box cap params
-
--- | Execute a developer tool capability that is enabled (or unknown).
-executeEnabledDeveloperCapability :: Tracer IO Trace -> DeveloperTools.Toolbox -> Text -> Aeson.Object -> IO (CallResult ())
-executeEnabledDeveloperCapability tracer box cap params = case cap of
+executeDeveloperCapability tracer box cap params = case cap of
     "show-spec" -> do
         case KeyMap.lookup (AesonKey.fromText "spec_name") params of
             Just (Aeson.String specName) -> do
@@ -3117,7 +3100,7 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
                 case result of
                     Left err -> pure $ DeveloperToolError () err
                     Right content -> pure $ DeveloperToolSpecResult () content
-            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'spec_name' parameter")
+            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "spec_name")))
     "read-file-range" -> do
         case KeyMap.lookup (AesonKey.fromText "path") params of
             Just (Aeson.String filePath) -> do
@@ -3134,7 +3117,7 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
                 case result of
                     Left err -> pure $ DeveloperToolError () err
                     Right readResult -> pure $ DeveloperToolReadFileRangeResult () readResult
-            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter")
+            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "path")))
     "write-file-range" -> do
         let mFilePath = case KeyMap.lookup (AesonKey.fromText "path") params of
                 Just (Aeson.String fp) -> Just fp
@@ -3145,33 +3128,16 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
         case (mFilePath, mSessionId) of
             -- 'path' is only required to start a session (or for legacy, session-less calls).
             -- Continuing/committing an existing session uses the path it was started with.
-            (Nothing, Nothing) -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter")
+            (Nothing, Nothing) -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "path")))
             _ -> do
                 let filePath = Maybe.fromMaybe "" mFilePath
                 let ranges = case KeyMap.lookup (AesonKey.fromText "ranges") params of
                         Just (Aeson.String r) -> r
                         _ -> ""
-                -- Parse contentBlocks as an array of strings. Anything else is
-                -- refused: falling back to no blocks would blank the range (or,
-                -- with no ranges, the whole file) instead of writing anything.
-                let mContentBlocks = case KeyMap.lookup (AesonKey.fromText "contentBlocks") params of
-                        Just (Aeson.Array arr)
-                            | all (Maybe.isJust . parseTextValue) (toList arr) ->
-                                Right (Maybe.mapMaybe parseTextValue (toList arr))
-                            | otherwise ->
-                                Left "'contentBlocks' must be an array of strings (one per range), e.g. [\"new text\"]; it contains a non-string element"
-                        Just (Aeson.String _) ->
-                            Left "'contentBlocks' must be an array of strings (one per range), e.g. [\"new text\"], not a bare string"
-                        Just Aeson.Null -> missingBlocks
-                        Just _ ->
-                            Left "'contentBlocks' must be an array of strings (one per range), e.g. [\"new text\"]"
-                        Nothing -> missingBlocks
-                    -- Continuing a session may omit contentBlocks; a one-shot
-                    -- edit or a session start must say what to write.
-                    missingBlocks = case mSessionId of
-                        Just _ -> Right []
-                        Nothing ->
-                            Left (missingContentBlocksMessage ranges)
+                let contentBlocks = case KeyMap.lookup (AesonKey.fromText "contentBlocks") params of
+                        Just (Aeson.Array arr) -> Maybe.mapMaybe parseTextValue (toList arr)
+                        -- only when continuing a session
+                        _ -> []
                 -- Parse optional expected_snapshot_ref for optimistic locking
                 let mExpectedSnapshotRef = case KeyMap.lookup (AesonKey.fromText "expected_snapshot_ref") params of
                         Just (Aeson.String ref) -> Just (DeveloperTools.SnapshotRef ref)
@@ -3179,13 +3145,10 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
                 let mCommit = case KeyMap.lookup (AesonKey.fromText "commit") params of
                         Just (Aeson.Bool c) -> Just c
                         _ -> Nothing
-                case mContentBlocks of
-                    Left msg -> pure $ DeveloperToolError () (DeveloperTools.ValidationError msg)
-                    Right contentBlocks -> do
-                        result <- DeveloperTools.executeWriteFileRangeWith (Prod.contramap DeveloperToolsTrace tracer) box (Text.unpack filePath) ranges contentBlocks mExpectedSnapshotRef mSessionId mCommit
-                        case result of
-                            Left err -> pure $ DeveloperToolError () err
-                            Right writeResult -> pure $ DeveloperToolWriteFileRangeResult () writeResult
+                result <- DeveloperTools.executeWriteFileRangeWith (Prod.contramap DeveloperToolsTrace tracer) box (Text.unpack filePath) ranges contentBlocks mExpectedSnapshotRef mSessionId mCommit
+                case result of
+                    Left err -> pure $ DeveloperToolError () err
+                    Right writeResult -> pure $ DeveloperToolWriteFileRangeResult () writeResult
     "patch-file" -> do
         case KeyMap.lookup (AesonKey.fromText "path") params of
             Just (Aeson.String filePath) -> do
@@ -3199,8 +3162,8 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
                         case result of
                             Left err -> pure $ DeveloperToolError () err
                             Right patchResult -> pure $ DeveloperToolPatchResult () patchResult
-                    _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'patch' parameter")
-            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter")
+                    _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "patch")))
+            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "path")))
     "restore-file" -> do
         case KeyMap.lookup (AesonKey.fromText "path") params of
             Just (Aeson.String filePath) -> do
@@ -3221,8 +3184,8 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
                                             , DeveloperTools.validationError = DeveloperTools.restoreError restoreResult
                                             }
                                         )
-                    _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'snapshot_ref' parameter")
-            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter")
+                    _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "snapshot_ref")))
+            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "path")))
     "help" -> do
         -- Generate and return the help message based on activated capabilities
         let helpText = generateDeveloperToolboxHelp box
@@ -3242,7 +3205,7 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
                 case result of
                     Left err -> pure $ DeveloperToolError () err
                     Right listingResult -> pure $ DeveloperToolDirectoryListingResult () listingResult
-            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError "Missing 'path' parameter: the root directory to traverse, e.g. path='src'.")
+            _ -> pure $ DeveloperToolError () (DeveloperTools.ValidationError (invalidArguments (missingArgument "path")))
     "search-files" ->
         case DeveloperTools.parseSearchParams params of
             Left msg -> pure $ DeveloperToolError () (DeveloperTools.ValidationError msg)
@@ -3261,30 +3224,12 @@ executeEnabledDeveloperCapability tracer box cap params = case cap of
             DeveloperToolError
                 ()
                 ( DeveloperTools.ValidationError $
-                    "Unknown capability: "
-                        <> cap
+                    "This capability cannot be called: "
+                        <> quoted cap
                         <> ". Enabled capabilities: "
                         <> Text.intercalate ", " (map devCapabilityToText box.toolboxCapabilities)
                 )
   where
-    -- The most common write-file-range mistake: 'ranges' without
-    -- 'contentBlocks'. Show both uses (replace and delete) on the call's
-    -- own ranges, with one block per range.
-    missingContentBlocksMessage :: Text -> Text
-    missingContentBlocksMessage rawRanges =
-        let rs = if Text.null (Text.strip rawRanges) then "5" else Text.strip rawRanges
-            n = length (Text.splitOn "," rs)
-            jsonText = Text.decodeUtf8 . toStrict . Aeson.encode
-            example blocks = "{\"ranges\": " <> jsonText rs <> ", \"contentBlocks\": [" <> Text.intercalate ", " blocks <> "]}"
-            newText i = if n == 1 then "new text" else "new text " <> Text.pack (show i)
-         in "Missing 'contentBlocks': write-file-range needs an array of strings, one per range in 'ranges', even to delete lines. "
-                <> "To replace the lines, give the new text: "
-                <> example [jsonText (newText i) | i <- [1 .. n :: Int]]
-                <> " (a block may hold several lines separated by \\n). "
-                <> "To delete the lines, give an empty string per range: "
-                <> example (replicate n "\"\"")
-                <> "."
-
     -- Parse a JSON value as Text, returning Nothing for non-string values
     parseTextValue :: Aeson.Value -> Maybe Text
     parseTextValue (Aeson.String t) = Just t
@@ -3887,7 +3832,7 @@ of @properties@, in order, its schema passed verbatim, required when
 declaredToolParams :: DeclaredToolSpec -> [ParamProperty]
 declaredToolParams spec = case spec.declaredToolInputSchema of
     Aeson.Object o ->
-        let required = case KeyMap.lookup "required" o of
+        let requiredNames = case KeyMap.lookup "required" o of
                 Just (Aeson.Array xs) -> [r | Aeson.String r <- toList xs]
                 _ -> []
             props = case KeyMap.lookup "properties" o of
@@ -3897,7 +3842,7 @@ declaredToolParams spec = case spec.declaredToolInputSchema of
                 { propertyKey = AesonKey.toText k
                 , propertyType = SchemaParamType v
                 , propertyDescription = propDescription v
-                , propertyRequired = AesonKey.toText k `elem` required
+                , propertyRequired = AesonKey.toText k `elem` requiredNames
                 }
             | (k, v) <- props
             ]

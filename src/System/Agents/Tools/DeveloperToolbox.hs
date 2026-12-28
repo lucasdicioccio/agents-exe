@@ -93,6 +93,10 @@ module System.Agents.Tools.DeveloperToolbox (
     defaultSearchMaxResults,
     maxSearchMaxResults,
 
+    -- * Checking a call's arguments
+    checkDeveloperArguments,
+    developerErrorText,
+
     -- * Capability info
     getCapabilityInfo,
     capabilityToName,
@@ -145,6 +149,7 @@ import System.Agents.Tools.DeveloperToolbox.Init
 
 -- Re-export capability execution functions
 
+import System.Agents.Tools.DeveloperToolbox.Arguments
 import System.Agents.Tools.DeveloperToolbox.Create
 import System.Agents.Tools.DeveloperToolbox.BuildCommand
 import System.Agents.Tools.DeveloperToolbox.Directory
