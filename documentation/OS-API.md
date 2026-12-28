@@ -1014,8 +1014,3 @@ atomically $ updateAgentAndToolbox world agentId toolboxId newAgentConfig newToo
 - `ToolCallActivity`, `ToolCallPhase` - background tool-call activity payloads
 - `SessionProgress` - Session progress tracking
 
-### Persistence Types
-- `PersistenceHandle`, `PersistenceBackendType` - Backend types
-- `Persistable` - Persistence typeclass
-- `EntityQuery` - Query specification
-

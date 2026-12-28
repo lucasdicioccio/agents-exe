@@ -99,11 +99,11 @@ Large documentation tasks should be chunked:
 ### By Subsystem
 
 ```
-Chunk 1: Core (Base, Runtime, AgentTree)
+Chunk 1: Core (Base, AgentTree, AgentFactory)
 Chunk 2: Tools (Bash, MCP, OpenAPI, IO)
 Chunk 3: Sessions (Types, Loop, Store)
 Chunk 4: Interfaces (CLI, TUI, MCP Server)
-Chunk 5: Utilities (FileLoader, ExportImport)
+Chunk 5: Utilities (FileLoader, HttpClient)
 ```
 
 ### By Document
@@ -125,7 +125,7 @@ Always update the knowledge base at the end of each iteration:
 UPDATE code_index 
 SET documented_in = 'documentation/architecture.md',
     last_updated = datetime('now')
-WHERE module_name IN ('System.Agents.Base', 'System.Agents.Runtime');
+WHERE module_name IN ('System.Agents.Base', 'System.Agents.AgentTree');
 
 -- If new doc created
 INSERT INTO docs_index (doc_path, title, description, related_modules)
@@ -267,8 +267,8 @@ Next:
 Blockers: None
 
 Context:
-- 12 of 79 modules documented
-- Runtime and AgentTree fully covered
+- 12 modules documented
+- Base and AgentTree fully covered
 - Tools subsystem 60% complete
 ```
 

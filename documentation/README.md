@@ -112,15 +112,16 @@ agents/
 ├── src/
 │   └── System/Agents/
 │       ├── Base.hs          # Core types (Agent, AgentId, ConversationId)
-│       ├── Runtime.hs       # Agent runtime and execution
+│       ├── AgentFactory.hs  # Turns a loaded agent into a runnable one
+│       ├── Host.hs, Host/   # The session runner, for the TUI and the HTTP server
 │       ├── AgentTree.hs     # Multi-agent hierarchy management
 │       ├── Session/         # Session management
 │       ├── Tools/           # Tool system
 │       ├── MCP/             # Model Context Protocol
-│       ├── TUI/             # Terminal UI
 │       ├── CLI/             # Command implementations
 │       └── FileLoader/      # File loading utilities
-├── documentation/                    # Documentation
+├── tui/                     # Terminal UI
+├── documentation/           # Documentation
 └── test/                    # Test suite
 ```
 
@@ -175,7 +176,8 @@ including a runnable mock-LLM demonstrator.
 
 ## Documentation
 
-- [Architecture](architecture.md) - Runtime and core architecture
+- [Architecture](architecture.md) - Layers, agent tree, OS model
+- [OS Model API](OS-API.md) - The entity and component types under `System.Agents.OS`
 - [Tool System](tools.md) - Tool registration and execution
 - [MCP Protocol](mcp.md) - Model Context Protocol integration
 - [Session Management](sessions.md) - Session lifecycle and persistence
@@ -205,8 +207,8 @@ including a runnable mock-LLM demonstrator.
 └──────────────────────┬──────────────────────────────────────┘
                        │
 ┌──────────────────────▼──────────────────────────────────────┐
-│                     Runtime                                  │
-│    (agent execution, tool registration, LLM calls)           │
+│                    AgentFactory                              │
+│         (a loaded agent becomes a runnable one)              │
 └──────────────────────┬──────────────────────────────────────┘
                        │
         ┌──────────────┼──────────────┐

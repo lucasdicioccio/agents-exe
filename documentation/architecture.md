@@ -17,8 +17,8 @@ The framework is built around a layered architecture that separates concerns bet
 │  the same RunnerClient interface -- see tui.md#architecture.    │
 ├────────────────────────────────────────────────────────────────┤
 │                    OS Model Layer                               │
-│  (Entity-Component-System, Resource Management,                 │
-│   Conversation Tracking, Concurrent Access)                     │
+│  (ids, Entity-Component-System, tool-call tracking, events;     │
+│   resource and concurrent-access types)                         │
 ├────────────────────────────────────────────────────────────────┤
 │                    Agent Tree Layer                             │
 │  (multi-agent hierarchy, reference validation, cycle detection) │
@@ -30,7 +30,9 @@ The framework is built around a layered architecture that separates concerns bet
 
 ## OS Model Architecture
 
-The OS Model provides a centralized, ECS-based architecture for managing agents, toolboxes, and resources.
+The OS Model is an ECS-based model of agents, toolboxes, conversations and resources, under `System.Agents.OS`. [OS-API.md](OS-API.md) is its reference.
+
+Running agents use a part of it: the agent tree registers each loaded agent as an entity with its `AgentConfig`, a tool call that runs in the background is an entity with a `ToolCallConfig` and a `ToolCallState`, and `OS.Events` has the events a session publishes. The rest (toolbox components, `OS.Resources`, `OS.Concurrent`) is there for programs built on the library: a running agent keeps its tools in its tree node (`OSAgentNode`), and its sessions in the session store.
 
 ### Entity-Component-System (ECS) Pattern
 
@@ -66,7 +68,7 @@ The OS Model provides a centralized, ECS-based architecture for managing agents,
 
 **Key Design Principles:**
 
-1. **Entities are just IDs**: Lightweight identifiers with phantom types for type safety
+1. **Entities are just IDs**: UUIDs, with a newtype for each kind of entity
 2. **Components are pure data**: Serializable, immutable data structures
 3. **Systems are functions**: Operate on entities with specific component combinations
 4. **Storage is heterogeneous**: Uses `TVar Any` for type erasure with safe casting
@@ -99,63 +101,12 @@ The OS Model provides a centralized, ECS-based architecture for managing agents,
 | `TurnState` | 34 | Turn execution state |
 | `ToolCallConfig` | 35 | Tool call specification |
 | `ToolCallState` | 36 | Tool call execution state |
+| `Lineage` | 37 | The call chain an entity belongs to |
 | `Message` | 38 | Chat messages |
 
-### Resource Lifecycle Flow
+### Resource Scopes
 
-```
-Program Startup
-      │
-      ▼
-┌─────────────┐
-│  Initialize │
-│    World    │
-└──────┬──────┘
-       │
-       ▼
-┌─────────────┐     ┌─────────────┐
-│   Create    │────>│  Register   │
-│   Agents    │     │  Component  │
-└──────┬──────┘     │   Stores    │
-       │            └─────────────┘
-       ▼
-┌─────────────┐     ┌─────────────┐
-│   Create    │────>│  Register   │
-│  Toolboxes  │     │  Resources  │
-└──────┬──────┘     └─────────────┘
-       │
-       ▼
-┌─────────────┐
-│    Bind     │
-│   Agents    │
-│  to Toolboxes│
-└──────┬──────┘
-       │
-       ▼
-    ┌────────┐
-    │ RUNTIME │
-    └────┬───┘
-         │
-    ┌────┴────┬──────────┬──────────┐
-    │         │          │          │
-    ▼         ▼          ▼          ▼
-┌───────┐ ┌───────┐ ┌───────┐ ┌───────┐
-│ Agent │ │ Agent │ │Shared │ │ Shared│
-│   1   │ │   2   │ │SQLite │ │  HTTP │
-│       │ │       │ │  DB   │ │ Pool  │
-└───┬───┘ └───┬───┘ └───┬───┘ └───┬───┘
-    │         │         │         │
-    └─────────┴─────────┴─────────┘
-              │
-              ▼
-       ┌─────────────┐
-       │  Cleanup    │
-       │   Scope     │
-       │ (on destroy)│
-       └─────────────┘
-```
-
-**Resource Scopes:**
+`OS.Resources` gives a resource a scope, and cleans it up with that scope:
 
 1. **Program Scope**: Global resources (HTTP connection pools, shared caches)
 2. **Agent Scope**: Per-agent resources (sandbox directories, agent-specific state)
@@ -241,17 +192,17 @@ Lineage Stack
 ┌─────────────────────────────────────┐
 │ LineageFrame                        │
 │ ├─ frameType: ToolCallFrame         │
-│ ├─ frameEntityId: <tool-call-id>    │
+│ ├─ frameId: <tool-call-id>          │
 │ └─ frameTimestamp: <time>           │
 ├─────────────────────────────────────┤
 │ LineageFrame                        │
 │ ├─ frameType: TurnFrame             │
-│ ├─ frameEntityId: <turn-id>         │
+│ ├─ frameId: <turn-id>               │
 │ └─ frameTimestamp: <time>           │
 ├─────────────────────────────────────┤
 │ LineageFrame                        │
 │ ├─ frameType: ConversationFrame     │
-│ ├─ frameEntityId: <conversation-id> │
+│ ├─ frameId: <conversation-id>       │
 │ └─ frameTimestamp: <time>           │
 └─────────────────────────────────────┘
 ```
@@ -262,46 +213,14 @@ Lineage Stack
 - Audit trail for accounting
 - Context for subagent calls
 
-### Persistence Layer
+### Persistence
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│                    Persistence Backends                       │
-├──────────────────────────────────────────────────────────────┤
-│                                                               │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐     │
-│  │ In-Memory│  │   File   │  │  SQLite  │  │PostgreSQL│     │
-│  │ (Dev/Test)│  │(Compat) │  │ (Local)  │  │(Production)    │
-│  └────┬─────┘  └────┬─────┘  └────┬─────┘  └────┬─────┘     │
-│       │             │             │             │            │
-│       └─────────────┴──────┬──────┴─────────────┘            │
-│                            │                                 │
-│                            ▼                                 │
-│                   ┌─────────────────┐                        │
-│                   │  Unified API    │                        │
-│                   │ (persist, load) │                        │
-│                   └─────────────────┘                        │
-│                                                               │
-└──────────────────────────────────────────────────────────────┘
-
-SQLite Schema (simplified)
-┌──────────────────────────────────────────────────────────────┐
-│  entities (id, entity_type, created_at)                      │
-│  components (entity_id, component_type, data)                │
-│  events (id, timestamp, type, data, entity_id)               │
-│  messages (conversation_id, timestamp, role, content)        │
-│  tool_calls (turn_id, timestamp, name, input, output)        │
-└──────────────────────────────────────────────────────────────┘
-```
-
-### Architecture Benefits
-
-1. **Shared Resources**: Multiple agents can share toolboxes (e.g., same SQLite database)
-2. **Resource Pooling**: HTTP connections pooled across all agents
-3. **Better Lifecycle Management**: Explicit scopes with predictable cleanup
-4. **Foundation for Web API**: Centralized state enables HTTP server interface
-5. **Durable Persistence**: Built-in persistence layer with multiple backends
-6. **Thorough Lineage Tracking**: Complete call chains for debugging
+Components live in memory only. What outlasts a process is a session, stored
+through a `SessionBackend` (`System.Agents.SessionStore`): files, SQLite, or
+several places at once; `agents-postgres` adds Postgres. The database that
+`withHost` opens also keeps what goes with sessions: deferred tool calls, mail,
+watches, stored agents and sandboxes. See [sessions.md](sessions.md) and
+[agents-server.md](agents-server.md).
 
 ## Core Types
 
@@ -334,7 +253,7 @@ data Agent = Agent
 ### OS Types (`System.Agents.OS.Core`)
 
 ```haskell
--- Phantom-typed entity IDs
+-- Entity IDs, a newtype for each kind
 newtype AgentId = AgentId EntityId
 newtype ToolboxId = ToolboxId EntityId
 newtype ConversationId = ConversationId EntityId
@@ -361,7 +280,7 @@ The `AgentTree` module manages multi-agent hierarchies and handles agent discove
 ### Tree Structure
 
 Agents form a directed graph where:
-- **Parent-child edges**: Discovered from tool directory hierarchy
+- **Parent-child edges**: Agent files found in the tool directories (`toolDirectory`, and the directories of `bashToolboxes`)
 - **Extra reference edges**: Explicit references via `extraAgents`
 
 ```
@@ -383,11 +302,15 @@ Agents form a directed graph where:
 
 ### Subagent Wiring
 
-The Agent Tree system supports dynamic tool registration via STM TVars:
+Each loaded agent holds its tools in a `TVar`. Once every agent is created, `wireAgentTools` adds to each one a tool per helper agent:
 
 ```haskell
--- OS-native agents use STM TVar for mutable tool storage
-wireAgentTools :: Props -> AgentConfigGraph -> Map AgentSlug OSAgentNode -> IO ()
+wireAgentTools ::
+    Props ->
+    AgentConfigGraph ->
+    Map AgentSlug OSAgentNode ->
+    (AgentSlug, AgentConfigNode) ->
+    IO [LoadingError]
 ```
 
 ## Conversation Flow
@@ -416,21 +339,24 @@ Tools are registered with the LLM via the `ToolRegistration` type:
 
 ```haskell
 data ToolRegistration = ToolRegistration
-    { toolName :: Text
-    , toolDescription :: Text
-    , toolParameters :: Value  -- JSON Schema
-    , toolExecutor :: Value -> IO ToolResult
+    { innerTool :: Tool ()                        -- What the tool is, and how to run it
+    , declareTool :: ToolDescription              -- Name, text and parameters the model sees
+    , findTool :: ToolCall -> Maybe (Tool ToolCall) -- The tool, if the call is for this one
+    , toolActivation :: Maybe Activation          -- When the tool is offered to the model
     }
 ```
 
 ### Tool Sources
 
-1. **BashToolbox**: Executable scripts in the tool directory
-2. **McpToolbox**: MCP servers providing dynamic tool lists
-3. **OpenAPIToolbox**: REST API operations from OpenAPI specs
-4. **IOTools**: Haskell functions embedded in the runtime
-5. **SystemToolbox**: Builtin system information tools
-6. **Subagent Tools**: Other agents exposed as callable tools
+1. **Script tools**: Executables in the tool directories
+2. **MCP servers**: Tools listed by each server
+3. **OpenAPI and PostgREST toolboxes**: REST API operations, from the API's spec
+4. **Builtin toolboxes**: `SqliteToolbox`, `SystemToolbox`, `DeveloperToolbox`, `LuaToolbox`, and `DeclaredToolbox` for tools whose calls something else answers
+5. **Skills**: Instructions and scripts from skill sources
+6. **Helper agents**: Other agents exposed as callable tools
+7. **IO tools**: Haskell functions, the framework's own or those of a program that embeds agents
+
+See [tools.md](tools.md).
 
 ## Libraries and executables
 
@@ -449,25 +375,53 @@ Programs that embed agents depend on `agents-lib` only.
 
 ## Module Dependencies
 
+The main ones; names are under `System.Agents`.
+
 ```
-Main
-  ├── AgentTree
-  │     ├── Base
-  │     ├── FileLoader
-  │     └── OS.Core
-  ├── CLI.*
-  │     └── AgentTree
-  ├── TUI
+Main (app/)
+  ├── CLI.OneShot            run
+  │     └── OneShot
+  │           ├── AgentFactory
+  │           └── Session.Loop
+  ├── CLI.McpServer          mcp-server
+  │     └── MCP.Server
+  │           ├── AgentFactory
+  │           └── Session.Loop
+  ├── CLI.TUI                tui
   │     ├── Host, Host.Runner, Host.Client (RunnerClient)
-  │     └── Session (pure views only: usage, signals, trajectory)
-  ├── MCP.Server
-  │     └── AgentTree
-  └── ExportImport.*
-  
+  │     └── TUI.Core
+  └── AgentsServer.*         serve (examples/agents-server/)
+        └── Host, Host.Runner, Host.Client (RunnerClient)
+
+Host.Runner
+  ├── Host                   loaded agents, the database and its stores
+  ├── AgentFactory
+  ├── Session.Step, Session.Async.Engine
+  └── OS.Events
+
+AgentFactory                 buildAgent: a loaded agent becomes a runnable one
+  ├── AgentTree
+  │     ├── Base, FileLoader
+  │     ├── AgentTree.ToolLoader
+  │     ├── ToolRegistration
+  │     └── OS.Core
+  ├── Session.OpenAI, LLMs.OpenAI
+  └── ToolPortal
+
+Session.Loop
+  └── Session.Step
+        └── OS.Conversation.ToolCalls
+
 OS Layer
   ├── OS.Core
   │     ├── OS.Core.Types
   │     └── OS.Core.World
+  ├── OS.Agents, OS.AgentTree, OS.AgentHandle
+  ├── OS.Events
+  ├── OS.Conversation
+  │     ├── OS.Conversation.Types
+  │     ├── OS.Conversation.Lineage
+  │     └── OS.Conversation.ToolCalls
   ├── OS.Resources
   │     ├── OS.Resources.Types
   │     ├── OS.Resources.Sqlite
@@ -476,10 +430,7 @@ OS Layer
   ├── OS.Concurrent
   │     ├── OS.Concurrent.Types
   │     └── OS.Concurrent.Locks
-  ├── OS.Conversation
-  │     ├── OS.Conversation.Types
-  │     └── OS.Conversation.Lineage
-  └── OS.Agents
+  └── OS.Security.FileScope
 ```
 
 ## Key Design Decisions
@@ -487,7 +438,7 @@ OS Layer
 1. **STM for Concurrency**: Tool reloading and subagent wiring use STM for thread-safe updates
 2. **ECS Pattern**: Enables flexible composition and powerful queries
 3. **Explicit Resource Management**: Predictable cleanup with explicit scopes
-4. **Phantom Types**: Type safety for entity IDs without runtime overhead
+4. **Newtyped IDs**: Type safety for entity IDs without runtime overhead
 5. **Type Erasure**: `Any` for heterogeneous storage with safe casting via Component typeclass
 6. **Tracer Pattern**: All side effects are traced for observability
 7. **Two-Phase Initialization**: Agent shells created first, then wired together to support cycles
