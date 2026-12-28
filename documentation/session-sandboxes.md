@@ -306,9 +306,10 @@ what is the runtime itself, or a network call from it, stays on the host.
 
 | tool | where |
 |---|---|
-| bash tools, v1 and v2 (`oneshot`, `stream`, `service`), skill scripts | inside, through `podman exec`, in `workdir`; the tools' directories are mounted read-only at the same paths |
+| bash tools, v1 and v2 (`oneshot`, `stream`, `service`) | inside, through `podman exec`, in `workdir`; the tools' directories are mounted read-only at the same paths |
 | Developer Toolbox (read, write, patch, search, directory, the build command), the Lua `fs` module | on the container's files, one `podman exec` per operation |
 | MCP servers | inside, one per session, started at its first call (`"runs": "sandbox"`, the default); their tool list is read at load from a short-lived probe container of the same image |
+| skills' scripts | on the host, with the server's account and environment |
 | System, SQLite, OpenAPI and PostgREST tools, helper calls | on the host |
 
 `"runs": "host"` on a bash toolbox entry or an MCP server entry keeps it on
@@ -544,7 +545,7 @@ alone. The sizes shown per snapshot (`size_bytes`) are still those of the whole
 image.
 
 **What these options do not cover.** They bound the container. A tool marked
-`"runs": "host"`, an MCP server on the host, and the system, SQLite and OpenAPI
+`"runs": "host"`, an MCP server on the host, the scripts of skills, and the system, SQLite and OpenAPI
 tools run as the server's account, outside it: restrict who may store agents
 (`--admin-owners`).
 

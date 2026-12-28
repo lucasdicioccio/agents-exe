@@ -51,6 +51,7 @@ sections are part of a longer guide, which explains the why.
 - [Keep a value secret](/docs-parameters-and-bindings.html#secrets)
 - [Hand a helper a narrowed set of tools](/docs-parameters-and-bindings.html#narrowing-sub-agents-at-call-time)
 - [Run slow tools in the background](/docs-async-tool-calls.html#enabling-it), with [retries, timeouts and approval hooks](/docs-async-tool-calls.html#wrappers)
+- [Let a tool open only the addresses its session was given](/docs-async-tool-calls.html#only-addresses-the-session-was-given)
 
 ## Serve agents over HTTP
 
@@ -65,7 +66,7 @@ sections are part of a longer guide, which explains the why.
 - [Turn on authentication](/docs-agents-server.html#authentication), and [give a browser access to one session only](/docs-agents-server.html#session-tokens-and-sealed-sessions)
 - [Give each owner their own LLM keys](/docs-agents-server.html#api-keys-per-owner), or [let each person type theirs](/docs-agents-server.html#a-key-each-person-types)
 - [Use an endpoint that needs no key](/docs-agents-server.html#unauthenticated-llm-endpoints)
-- [Listen on a Unix socket only](/docs-agents-server.html#on-a-unix-socket-only)
+- [Listen on a Unix socket only](/docs-agents-server.html#on-a-unix-socket-only), or [serve HTTPS without a proxy](/docs-agents-server.html#https-with-its-own-certificate)
 - [Store agents over the API](/docs-agents-server.html#storing-agents)
 - [Run it as a systemd service](/docs-agents-server.html#running-as-a-service)
 
@@ -87,6 +88,7 @@ sections are part of a longer guide, which explains the why.
 
 ## Budgets
 
+- [Limit what one run may do, without a budget service](/docs-budgets.html#limits-of-one-run-without-buckette-runlimits)
 - [Set up a fleet's budget once](/docs-budgets.html#setting-up-with-budget-init)
 - [Give an agent a budget](/docs-budgets.html#the-agent-budget)
 - [Check that the budget is wired](/docs-budgets.html#checking)
@@ -94,6 +96,7 @@ sections are part of a longer guide, which explains the why.
 ## Develop agents
 
 - [The build, check and run loop](/docs-ITERATIVE-WORKFLOW.html)
+- [An example agent: summaries of web pages, on a schedule](/docs-web-summarizer.html)
 - [Attach files in the TUI](/docs-tui.html#file-attachments)
 - [Answer pending tool calls in the TUI](/docs-tui.html#pending-calls)
 

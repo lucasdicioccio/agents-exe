@@ -279,9 +279,9 @@ and the agent loads a skill's body when it needs it.
 
 *agents-exe:* the same progressive disclosure, following the
 [agentskills.io](https://agentskills.io) format: a skill directory with a
-`SKILL.md` and scripts; at first the agent sees only tools to list,
-describe and enable skills, and enabling one makes its script tools
-appear ([skills](/docs-tools.html)).
+`SKILL.md` and scripts; at first the agent sees only the skills' names, and
+turning one on gives it a tool that returns the instructions and one tool per
+script ([skills](/docs-tools.html#skills-system)).
 
 ### Learning skills
 

@@ -189,17 +189,18 @@ data ScriptInfo = ScriptInfo
     { scriptArgs :: [ScriptArg]
     , scriptSlug :: Text
     , scriptDescription :: Text
-    , scriptEmptyResultBehavior :: Maybe EmptyResultBehavior
-    , scriptOutputMediaType :: Maybe Text  -- NEW: Media type for binary output
+    , scriptEmptyResultBehavior :: Maybe ScriptEmptyResultBehavior
+    , scriptOutputMediaType :: Maybe Text  -- Media type for binary output
+    -- and the fields for subcommands and protocol 2, see binary-tool.md
     }
 
 data ScriptArg = ScriptArg
     { argName :: Text
     , argDescription :: Text
-    , argType :: Text
-    , argBackingType :: Text
-    , argArity :: Text  -- "single", "optional", "multiple"
-    , argMode :: Text   -- "dashdashspace", "space", etc.
+    , argTypeString :: Text
+    , argBackingTypeString :: Text
+    , argTypeArity :: ScriptArgArity          -- "single" or "optional"
+    , argCallingMode :: ScriptArgCallingMode  -- "dashdashspace", "dashdashequal", "positional", "stdin" or "env"
     }
 ```
 
@@ -2326,29 +2327,18 @@ The Skills system provides procedural knowledge and executable capabilities via 
 
 ### Overview
 
-Skills are packages of related functionality that can be dynamically enabled/disabled during a session. They implement progressive disclosure:
+A skill is a directory with instructions and scripts. It gives the model nothing
+until the model turns it on:
 
-1. **Initially**: Only metadata tools are visible (describe, enable, disable, list)
-2. **After enable**: Script tools become available for execution
+1. **At first** the model sees only the meta tools `meta_activate_tool`, whose
+   description lists the names of the skills that are off, and
+   `meta_discover_tools`.
+2. **After** `meta_activate_tool` with `{"toolgroup": "skill:pdf-processing"}`,
+   its next request also has the skill's describe tool and its script tools.
 
-```
-Session Start
-      │
-      ▼
-┌─────────────┐
-│ skill_list  │  ← Always available
-│ skill_desc  │  ← Always available
-│ skill_enable│  ← Always available
-└──────┬──────┘
-       │
-       ▼ (user calls skill_enable_pdf-processing)
-┌─────────────┐
-│ skill_list  │
-│ skill_desc  │
-│ skill_enable│
-│ skill_pdf_* │  ← NEW: Script tools now visible
-└─────────────┘
-```
+Each skill is a toolgroup, `skill:{name}`, like the one a tool with an on-demand
+`activation` belongs to. See
+[Turning Toolgroups On and Off](#turning-toolgroups-on-and-off).
 
 ### Skill Structure
 
@@ -2383,7 +2373,7 @@ This skill provides tools for working with PDF documents.
 
 ## Usage
 
-Enable the skill, then use the available script tools...
+Extract the text first, then...
 ```
 
 ### Skill Types (`System.Agents.Tools.Skills.Types`)
@@ -2397,7 +2387,7 @@ data Skill = Skill
     { skillMetadata :: SkillMetadata
     , skillInstructions :: Text
     , skillPath :: FilePath
-    , skillScripts :: [ScriptInfo]
+    , skillScripts :: [ScriptDescription]  -- path, and what `describe` answered
     , skillReferences :: [ReferenceInfo]
     }
 
@@ -2409,67 +2399,29 @@ data SkillMetadata = SkillMetadata
     , smCompatibility :: Maybe Text
     , smMetadata :: Map Text Text
     }
-
--- | Script following the describe/run protocol
-data ScriptInfo = ScriptInfo
-    { siName :: ScriptName
-    , siPath :: FilePath
-    , siDescription :: Maybe Text
-    , siArgs :: [ScriptArgInfo]
-    }
-```
-
-### Skill State
-
-```haskell
--- | Session state tracking which skills and scripts are enabled
-newtype SkillsSessionState = SkillsSessionState
-    { sssActiveSkills :: Map SkillName SkillScriptsState
-    }
-
--- | Script state within a skill
-type SkillScriptsState = Map ScriptName ScriptState
-data ScriptState = Enabled | Disabled
-
--- | Monoid instance for folding over session turns
-instance Monoid SkillsSessionState where
-    mempty = SkillsSessionState Map.empty
-    -- Later state overrides earlier state
-```
-
-### Toolbox Integration (`System.Agents.Tools.Skills.Toolbox`)
-
-```haskell
--- | Compute all available skill tools from session state
-computeSkillTools :: SkillsStore -> Session -> [ToolRegistration]
-computeSkillTools store session =
-    let state = foldSession session
-        -- Always available
-        metaTools = concatMap makeMetaTools (allSkills store)
-        -- Available only when enabled
-        scriptTools = 
-            concatMap (makeScriptToolsForSkill state store) 
-                      (sssActiveSkills state)
-     in listTool ++ metaTools ++ scriptTools
-
--- Tool naming convention
-skill2LLMName :: Text -> SkillName -> ToolName
--- skill_describe_pdf-processing
--- skill_enable_pdf-processing
--- skill_pdf-processing_extract-text
 ```
 
 ### Generated Tools
 
-For each skill, these tools are generated:
+For each skill, these tools exist while `skill:{name}` is on:
 
-| Tool | Purpose | Always Available |
-|------|---------|------------------|
-| `skill_list` | List all skills | Yes |
-| `skill_describe_{name}` | Get skill metadata | Yes |
-| `skill_enable_{name}` | Enable skill scripts | Yes |
-| `skill_disable_{name}` | Disable skill scripts | Yes |
-| `skill_{name}_{script}` | Execute script | No (requires enable) |
+| Tool | Purpose |
+|------|---------|
+| `skill_describe_{name}` | The skill's metadata, its instructions (the text of `SKILL.md`), and the names of its scripts and references. No arguments |
+| `skill_{name}_{script}` | Runs a script; `{script}` is its file name without the extension |
+
+* A script answers `describe` and `run` as a [bash tool](binary-tool.md) does. It
+  is a v1 tool: subcommands and protocol 2 do not apply. A script whose
+  `describe` fails is left out.
+* References are listed by name; no tool reads them.
+* Scripts run on the host, also when the session has a
+  [sandbox](session-sandboxes.md#what-runs-inside-what-stays-on-the-host).
+
+`System.Agents.Tools.Skills.Toolbox` makes these tools
+(`skillToToolRegistrations`). Which groups are on is read from the session's own
+calls (`System.Agents.Tools.Activation.Session`). Sessions stored before skills
+became toolgroups still work: their `skill_enable_{name}` and
+`skill_disable_{name}` calls count as turning the group on and off.
 
 ### Skill Sources
 
@@ -2481,20 +2433,20 @@ data SkillSource
     | SkillGitRepo GitUrl (Maybe Subdirectory)  -- Git repository
 ```
 
+A directory is searched for `SKILL.md` files, at any depth. A relative one starts
+from the directory `agents-exe` runs in, not from the agent file's.
+
+Two settings are read but do not work yet: an agent with a `SkillGitRepo` source
+(`{"url": ..., "subdir": ...}`) does not load, so clone the repository and name
+its directory; and `autoEnableSkills` turns nothing on.
+
 Configuration:
 
 ```json
 {
   "skillSources": [
-    { "tag": "SkillDirectory", "contents": "./skills" },
-    { "tag": "SkillGitRepo", 
-      "contents": { 
-        "url": "https://github.com/org/skills-repo",
-        "subdir": "pdf-tools"
-      }
-    }
-  ],
-  "autoEnableSkills": ["core-utils"]
+    { "tag": "SkillDirectory", "contents": "./skills" }
+  ]
 }
 ```
 
@@ -2902,7 +2854,7 @@ Tools are named according to their type and toolbox:
 | Lua | `lua_{toolbox}_execute` | `lua_utils_execute` |
 | IO | `io_{slug}` | `io_calculator` |
 | IO (Agent) | `io_prompt_agent_{slug}` | `io_prompt_agent_helper` |
-| Skill (meta) | `skill_{action}_{name}` | `skill_describe_pdf-processing` |
+| Skill (describe) | `skill_describe_{name}` | `skill_describe_pdf-processing` |
 | Skill (script) | `skill_{name}_{script}` | `skill_pdf-processing_extract-text` |
 
 ## Combining Tool Sources
@@ -2941,7 +2893,7 @@ newRuntime ... = do
     
     -- Skills tools from skill sources
     skillsStore <- loadSkillsFromSources skillSources
-    let skillsTools = computeSkillTools skillsStore session
+    let skillsTools = concatMap skillToToolRegistrations (allSkills skillsStore)
     
     -- Combine all
     let allTools = ioTools ++ bashTools ++ mcpTools ++ openApiTools ++ 
@@ -3190,7 +3142,6 @@ data PortalError
   "skillSources": [
     { "tag": "SkillDirectory", "contents": "./skills" }
   ],
-  "autoEnableSkills": ["core-utils"],
   "extraAgents": [
     {"slug": "helper", "path": "./helper.json"}
   ]

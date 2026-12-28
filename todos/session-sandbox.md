@@ -1,9 +1,11 @@
 # Spec: sessions that carry a sandbox (podman, later a VM) in lockstep
 
 Status: built by the core delivery (projectz feature 6a5feef2,
-https://github.com/lucasdicioccio/agents-exe/pull/670), with three
+https://github.com/lucasdicioccio/agents-exe/pull/670), with four
 additions since: recovering a stuck sandbox (#684, §8), browsing a sandbox's
-files from the web UI (#697, §10) and `capAdd` (#700, §3); proposal of
+files from the web UI (#697, §10), `capAdd` (#700, §3) and the operator's
+limits on mounts, network and disk (#717, §3). Not as written: the scripts of
+skills run on the host (§9). Proposal of
 2026-12-09, from an owner request in the project chat (projectz feature
 fbea7ad2). The code references were
 checked against `main` at `06e9656`; functions are named rather than line
@@ -705,7 +707,7 @@ to the host, one entry at a time.
 |---|---|---|
 | Bash tools, v1 and v2 `oneshot` and `stream` | inside | the tool's directory is mounted read-only at the same path; `prepareLaunch`'s result is wrapped by `sbExec`. `describe` and `check` still run on the host, at load, as today |
 | Bash `service` tools | inside | the same; the handle stays in `globalProcessRegistry` on the host, which holds the exec's pipes. `stopSessionProcesses` is unchanged |
-| skill scripts | inside | as bash tools |
+| skill scripts | inside | as bash tools. *Not built: they run on the host* |
 | Developer Toolbox files, search, directory | inside | a small file interface, below |
 | Developer Toolbox build command | inside | `sbExec` |
 | Lua tools | the interpreter on the host; its `fs` module through the same file interface | the Lua `fs` module is moved onto `ToolFs` in the core delivery (§10) |

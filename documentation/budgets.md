@@ -12,10 +12,7 @@ To cap what one run of an agent may spend, no buckette is needed: see
 Everything here is **optional and off by default**. Without a `buckette`
 configuration no budget code runs, and nothing changes for agents without a
 `budget` field. The design is `todos/buckette-integration.md`; this page is
-how to use what is built (delivery 1: configuration, reporting, run
-reservations, waiting, `ask` and `degrade`, `check --probe`; delivery 2:
-tool budgets). Sub-agent delegation and the `budget` command are later
-deliveries.
+how to use it.
 
 ## Limits of one run, without buckette: `runLimits`
 
