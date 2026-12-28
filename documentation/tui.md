@@ -353,19 +353,14 @@ Parent Agent (TUI visible)
 │ turnAgentRuntimeIntoIOTool
 │ (OneShotTool.hs)        │
 │                         │
-│ 1. Insert into OS World │
-│    - ConversationConfig │
-│    - ConversationState  │
-│    - Lineage (parent)   │
-│                         │
-│ 2. Emit SubcallStarted  │◄── OSEvent
+│ 1. Emit SubcallStarted  │◄── OSEvent
 │    (parentId, convId)   │
 │                         │
-│ 3. Run sub-agent        │
+│ 2. Run sub-agent        │
 │                         │
-│ 4. Emit SubcallProgress │◄── OSEvent (after each step)
+│ 3. Emit SubcallProgress │◄── OSEvent (after each step)
 │                         │
-│ 5. Emit SubcallCompleted│◄── OSEvent (on success)
+│ 4. Emit SubcallCompleted│◄── OSEvent (on success)
 │    or SubcallFailed     │◄── OSEvent (on error)
 └──────────┬──────────────┘
            │

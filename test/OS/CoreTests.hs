@@ -17,14 +17,17 @@ module OS.CoreTests (
 ) where
 
 import Control.Concurrent.STM (atomically)
+import Control.Exception (displayException, try)
 import Data.Aeson (FromJSON, ToJSON, Value (..), decode, encode)
 import Data.Hashable (hash)
+import Data.List (isInfixOf)
 import Data.Proxy (Proxy (..))
 import Data.Text (Text)
 import Data.Time (UTCTime, getCurrentTime)
+import Data.Typeable (typeRep)
 import GHC.Generics (Generic)
 import Test.Tasty (TestTree, testGroup)
-import Test.Tasty.HUnit (testCase, assertEqual, assertBool, (@?=))
+import Test.Tasty.HUnit (testCase, assertEqual, assertBool, assertFailure, (@?=))
 
 import System.Agents.OS.Core
 
@@ -189,6 +192,18 @@ worldTests = testGroup "World"
         mComp <- atomically $ getComponent @TestComponent world' eid
         assertEqual "Should retrieve same component" (Just comp) mComp
     
+    , testCase "setComponent for an unregistered store throws, naming the component" $ do
+        world <- atomically newWorld
+        -- The World registering returns has the store; the old value has not.
+        _ <- atomically $ registerComponentStore world (Proxy @TestComponent)
+        eid <- createEntity
+        result <- try . atomically $ setComponent world eid (TestComponent 42 "test")
+        case result of
+            Right () -> assertFailure "the write was lost without a word"
+            Left err -> do
+                err @?= ComponentStoreMissing (typeRep (Proxy @TestComponent))
+                assertBool "the message names the type" ("TestComponent" `isInfixOf` displayException err)
+
     , testCase "getComponent returns Nothing for unregistered store" $ do
         world <- atomically newWorld
         eid <- createEntity

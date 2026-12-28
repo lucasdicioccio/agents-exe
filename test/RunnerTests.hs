@@ -3,6 +3,7 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
 
 -- | Tests for the session runner and the host.
 module RunnerTests (
@@ -30,7 +31,7 @@ module RunnerTests (
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (concurrently)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar)
-import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO, writeTVar)
+import Control.Concurrent.STM (atomically, flushTQueue, newTVarIO, readTVarIO, writeTVar)
 import Control.Exception (bracket)
 import Control.Monad (void, when)
 import Data.List (group, sortOn)
@@ -67,6 +68,9 @@ import qualified System.Agents.Base as Base
 import System.Agents.Host
 import System.Agents.Host.Coordination (noCoordination)
 import System.Agents.Host.Runner
+import System.Agents.OS.Conversation (ToolCallConfig (..), registerToolCallComponents)
+import System.Agents.OS.Core.World (allEntitiesWithComponent, getComponent, newWorld)
+import System.Agents.OS.Events (OSEmission (..), newQueueEmitter)
 import System.Agents.OneShot (oneShotSpawnSession, newSpawnEnv, SpawnEnv (..))
 import System.Agents.Session.Async (ContinuationStore (..), mkSqliteContinuationStore)
 import System.Agents.Session.Base hiding (SessionProgress (..))
@@ -74,7 +78,8 @@ import System.Agents.Session.Mailbox (Mailbox (..), MailboxInfo (..), MailRouter
 import System.Agents.Session.MailStore (mkSqliteMailStore)
 import System.Agents.Session.WatchStore (mkSqliteWatchStore)
 import System.Agents.SessionStore hiding (listSessions)
-import System.Agents.ToolRegistration (ToolRegistration, registerIOScriptInLLM, registerSystemTools)
+import System.Agents.ToolRegistration (ToolRegistration (..), registerIOScriptInLLM, registerSystemTools)
+import System.Agents.Tools.Base (CallResult (..), toolRun)
 import qualified System.Agents.Tools.SystemToolbox as SystemTools
 import qualified System.Agents.Tools.IO as IOTools
 import System.Agents.Tools.Context (ToolExecutionContext (..), ToolPortal, ToolResult (..), mkMinimalContext)
@@ -131,6 +136,8 @@ tests =
         , testCase "a background call reports tool.started and tool.completed events" toolCallEventsTest
         , testCase "a background call reports tool.progressed events through ctxEmit" toolCallProgressedEventsTest
         , testCase "a sub-agent call reports subcall.started and subcall.completed on the parent's stream" subcallEventsTest
+        , testCase "in-tool helpers under an OS World: both levels are reported, and a call's entity names its child" (nestedInToolHelpersTest False)
+        , testCase "in-tool helpers under an OS World: a failing helper is a failed call, reported once per level" (nestedInToolHelpersTest True)
         , testCase "a sub-agent call to a declared helper runs it as a real session (smParent, tool result)" subcallAsSessionTest
         , testCase "send-to-tool-call reaches a helper that still works on its call" sendToToolCallTest
         , testCase "cancelling the parent's run cancels the child session it started" subcallCancelChildTest
@@ -1853,6 +1860,50 @@ subcallEventsTest = do
         assertBool ("subcall.completed among " <> show kinds) ("subcall.completed" `elem` kinds)
   where
     childCall = openAICall "call_1" "io_prompt_agent_child" "{\"what\": \"help\"}"
+
+{- | A helper that calls a helper, both run in-tool (no runner hook in the
+context, as in the @session@ commands), under the caller's OS World. That
+World has stores for tool calls only, as in every program, and
+'System.Agents.OS.Core.World.setComponent' throws on any other type: so
+this also holds helper runs to writing nothing that would be lost. Both runs
+are reported through 'ctxEmit', and the entity of the child's call names the
+grandchild's session.
+-}
+nestedInToolHelpersTest :: Bool -> Assertion
+nestedInToolHelpersTest failing = do
+    grandchild <- testNode "{\"slug\": \"grandchild\"}"
+    child <- testNode "{\"slug\": \"child\", \"executionMode\": \"asynchronous\", \"toolCallPolicyConfig\": {\"default\": {\"tag\": \"runSync\"}, \"rules\": []}}"
+    host <- testHost [] $ \node c -> case Base.slug node.osNodeConfig of
+        "child" -> firstThen [openAICall "call_1" "io_prompt_agent_grandchild" "{\"what\": \"help\"}"] c
+        _ | failing -> ioError (userError "the model is gone")
+        _ -> mockCompletion c
+    agentId <- AgentId <$> nextRandom
+    let helper node caller = OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps node caller agentId (Base.plainHelperRef Nothing True)
+    atomically $ writeTVar child.osNodeTools [helper grandchild "child"]
+    world <- atomically $ newWorld >>= registerToolCallComponents
+    (queue, emitter) <- newQueueEmitter
+    let ctx =
+            (mkMinimalContext (SessionId UUID.nil) (Base.ConversationId UUID.nil) (TurnId UUID.nil) (\_ _ -> error "portal not used"))
+                { Ctx.ctxWorld = Just world
+                , Ctx.ctxEmit = Just emitter
+                }
+    result <- toolRun (innerTool (helper child "parent")) silent ctx (Aeson.object ["what" Aeson..= ("help" :: Text)])
+    case result of
+        BlobToolSuccess _ bs _ -> bs @?= "done"
+        other -> assertFailure ("expected the child's answer, got: " <> show other)
+    emissions <- atomically $ flushTQueue queue
+    [(slug, depth) | EmitSubcallStarted _ _ slug depth <- emissions] @?= [("child", 0), ("grandchild", 1)]
+    let started = [(parent, sid) | EmitSubcallStarted parent sid _ _ <- emissions]
+        completed = [sid | EmitSubcallCompleted sid _ <- emissions]
+        failed = [sid | EmitSubcallFailed sid _ <- emissions]
+    case started of
+        [(root, childSid), (parent, grandchildSid)] -> do
+            root @?= SessionId UUID.nil
+            parent @?= childSid
+            (completed, failed) @?= if failing then ([childSid], [grandchildSid]) else ([grandchildSid, childSid], [])
+            configs <- atomically $ allEntitiesWithComponent @ToolCallConfig world >>= traverse (getComponent @ToolCallConfig world)
+            [(c.tcToolName, c.tcChildSessionId) | Just c <- configs] @?= [("io_prompt_agent_grandchild", Just grandchildSid)]
+        other -> assertFailure ("expected two started helpers, got " <> show other)
 
 {- | Phase 5 (@todos/os-as-standalone-server.md@ G10): with the helper
 declared in the caller's own tree ('osNodeChildren', so

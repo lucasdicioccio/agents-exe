@@ -231,8 +231,8 @@ The context is designed to be:
   When present, tools can invoke other tools through this callback.
 * 'ctxAllowedTools' - Whitelist of tool names allowed in this context.
   Empty list means all tools are allowed (backward compatibility).
-* 'ctxWorld' - Optional OS World for ECS operations. When present, subcalls
-  can insert conversations into the OS for TUI visibility.
+* 'ctxWorld' - Optional OS World for ECS operations. When present, each
+  tool call is an entity in it, which the tool-call status tools read.
 * 'ctxEmit' - Optional emission hook. When present, subcalls emit events to
   notify a runner (or other local consumer) of their lifecycle.
 * 'ctxParentConversation' - Optional parent conversation ID for subcalls.
@@ -287,9 +287,9 @@ data ToolExecutionContext = ToolExecutionContext
     checked before invoking tools through the portal.
     -}
     , ctxWorld :: Maybe World
-    {- ^ Optional OS World for ECS operations. When present, tools can
-    insert entities and components into the OS. This enables subcall
-    conversations to be visible in the TUI.
+    {- ^ Optional OS World for ECS operations. When present, each tool
+    call is an entity in it, which the tool-call status tools read. A
+    sub-agent's run is reported through 'ctxEmit', not here.
     -}
     , ctxEmit :: Maybe (OSEmission -> IO ())
     {- ^ Optional hook (@todos/os-as-standalone-server.md@, Phase 2c\/3c):

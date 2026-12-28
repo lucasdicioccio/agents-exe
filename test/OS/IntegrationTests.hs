@@ -88,7 +88,8 @@ oneShotScenarioTests =
                 w'' <- registerComponentStore w' (Proxy @AgentState)
                 w''' <- registerComponentStore w'' (Proxy @ConversationConfig)
                 w'''' <- registerComponentStore w''' (Proxy @ConversationState)
-                registerComponentStore w'''' (Proxy @TurnConfig)
+                w''''' <- registerComponentStore w'''' (Proxy @TurnConfig)
+                registerComponentStore w''''' (Proxy @TurnState)
 
             -- Create agent
             agentId <- createTestAgent world "test-agent"
@@ -124,8 +125,10 @@ oneShotScenarioTests =
             world <- atomically $ do
                 w <- newWorld
                 w' <- registerComponentStore w (Proxy @AgentConfig)
-                w'' <- registerComponentStore w' (Proxy @ToolboxConfig)
-                registerComponentStore w'' (Proxy @ToolboxBinding)
+                w'' <- registerComponentStore w' (Proxy @AgentState)
+                w''' <- registerComponentStore w'' (Proxy @ToolboxConfig)
+                w'''' <- registerComponentStore w''' (Proxy @ToolboxState)
+                registerComponentStore w'''' (Proxy @ToolboxBinding)
 
             -- Create toolbox
             tbId <- createTestToolbox world "test-toolbox" ToolboxTypeBash
@@ -230,10 +233,12 @@ conversationForkTests =
         , testCase "Forked conversation shares history" $ do
             world <- atomically $ do
                 w <- newWorld
-                w' <- registerComponentStore w (Proxy @ConversationConfig)
-                w'' <- registerComponentStore w' (Proxy @ConversationState)
-                w''' <- registerComponentStore w'' (Proxy @TurnConfig)
-                registerComponentStore w''' (Proxy @TurnState)
+                w' <- registerComponentStore w (Proxy @AgentConfig)
+                w'' <- registerComponentStore w' (Proxy @AgentState)
+                w''' <- registerComponentStore w'' (Proxy @ConversationConfig)
+                w'''' <- registerComponentStore w''' (Proxy @ConversationState)
+                w''''' <- registerComponentStore w'''' (Proxy @TurnConfig)
+                registerComponentStore w''''' (Proxy @TurnState)
 
             -- Create conversation with turns
             agentId <- createTestAgent world "history-agent"

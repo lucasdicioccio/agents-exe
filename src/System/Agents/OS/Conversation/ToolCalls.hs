@@ -108,7 +108,7 @@ UUID so that the call can later be looked up by its session id.
 
 The caller should ensure that the tool-call component stores are
 registered in the world (see 'ensureToolCallComponents'). If the stores
-are missing, 'World.setComponent' will silently do nothing.
+are missing, 'World.setComponent' throws 'World.ComponentStoreMissing'.
 -}
 createToolCallEntity ::
     World ->
