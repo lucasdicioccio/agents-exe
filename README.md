@@ -86,7 +86,7 @@ Agents-exe uses a layered architecture with a modern Entity-Component-System (EC
 - **Durable Persistence**: Pluggable persistence layer (SQLite, PostgreSQL, file-based)
 - **Complete Lineage Tracking**: Full call chains for debugging and accounting
 
-See [documentation/architecture.md](documentation/architecture.md) for detailed architecture documentation and [documentation/MIGRATION-OS.md](documentation/MIGRATION-OS.md) for migration guidance.
+See [documentation/architecture.md](documentation/architecture.md) for detailed architecture documentation.
 
 ## Quick Start
 
@@ -447,41 +447,38 @@ kitchen-sink serve --srcDir website/src --outDir website/www --servMode DEV --ht
 
 The code is designed to be usable as a Haskell library.
 
-### Example: Using the OS Model
+### Example: Running an Agent
+
+`System.Agents.Host.withHost` loads agent files and opens a SQLite database
+for the sessions; `System.Agents.Host.Runner` runs them. The library to depend
+on is `agents:agents-lib`.
 
 ```haskell
-import System.Agents.OS
-import System.Agents.OS.Core
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+import Prod.Tracer (silent)
+import System.Agents.Host (defaultHostConfig, withHost)
+import System.Agents.Host.Runner
+import System.Agents.SessionStore (SessionMeta (..))
 
 main :: IO ()
 main = do
-    -- Initialize the OS
-    os <- initializeOS defaultConfig
-
-    -- Create a shared SQLite toolbox
-    tbConfig <- createToolboxConfig SqliteToolboxType "shared-db" 
-        (object ["path" .= "./data.db"])
-    tbId <- createToolbox os tbConfig
-    
-    -- Create agents that share the toolbox
-    agent1 <- createAgent os (testAgentConfig 
-        { agentToolboxBindings = [tbId] })
-    agent2 <- createAgent os (testAgentConfig 
-        { agentToolboxBindings = [tbId] })
-    
-    -- Run conversations
-    runOSM os $ do
-        conv1 <- startConversation agent1 defaultConvConfig
-        result1 <- runConversationTurn conv1 "Hello, agent 1!"
-        
-        conv2 <- startConversation agent2 defaultConvConfig
-        result2 <- runConversationTurn conv2 "Hello, agent 2!"
-        
-        -- Both agents can access the same database!
-        pure (result1, result2)
+    -- agent files, API keys file (Nothing: no keys), database
+    let cfg = defaultHostConfig ["weather.json"] (Just "keys.json") "agents.db"
+    withHost cfg silent $ \host ->
+        withSessionRunner host $ \runner -> do
+            -- "weather" is the agent's slug
+            Right meta <- createSession runner "weather" (NewMessage "Weather in Paris?" [] False) (Just UntilBlocked)
+            -- wait at most 120 seconds for the run to stop
+            Right (stopped, _) <- awaitRun runner meta.smSessionId 120
+            print stopped.smStatus
 ```
 
-See [documentation/OS-API.md](documentation/OS-API.md) for the complete API reference.
+See [Embedding the runner in your own program](documentation/agents-server.md#embedding-the-runner-in-your-own-program)
+for the other operations and for clients that also work over HTTP, and
+[documentation/OS-API.md](documentation/OS-API.md) for the lower-level
+`System.Agents.OS` modules.
 
 ### Coding Style Guidelines
 
@@ -607,7 +604,6 @@ Absent this file, agents load from `~/.config/agents-exe/default`.
 
 - [Architecture Overview](documentation/architecture.md) - Detailed architecture documentation
 - [OS API Reference](documentation/OS-API.md) - Complete API documentation for the OS model
-- [Migration Guide](documentation/MIGRATION-OS.md) - Guide for migrating from old Runtime to new OS model
 - [CLI Commands](documentation/cli-commands.md) - Detailed CLI documentation
 - [TUI Guide](documentation/tui.md) - Terminal UI documentation
 - [MCP Documentation](documentation/mcp.md) - Model Context Protocol integration
@@ -649,7 +645,6 @@ Absent this file, agents load from `~/.config/agents-exe/default`.
 - [x] Concurrent access patterns (exclusive, read-write, pool)
 - [x] Conversation and lineage tracking
 - [x] Persistence layer (SQLite, file-based)
-- [x] Runtime compatibility layer
 - [ ] Full TUI/OneShot OS integration
 - [ ] Web API foundation
 - [ ] Distributed OS (multi-node support)

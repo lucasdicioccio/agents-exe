@@ -2412,10 +2412,10 @@ import System.Agents.SessionStore (SessionMeta (..))
 
 main :: IO ()
 main = do
-    let cfg = defaultHostConfig ["weather.json"] "keys.json" "agents.db"
+    let cfg = defaultHostConfig ["weather.json"] (Just "keys.json") "agents.db"
     withHost cfg silent $ \host ->
         withSessionRunner host $ \runner -> do
-            Right meta <- createSession runner "weather" (NewMessage "Weather in Paris?" []) (Just UntilBlocked)
+            Right meta <- createSession runner "weather" (NewMessage "Weather in Paris?" [] False) (Just UntilBlocked)
             Right (stopped, _) <- awaitRun runner meta.smSessionId 120
             print stopped.smStatus
 ```
