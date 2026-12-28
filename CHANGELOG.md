@@ -107,6 +107,16 @@
 - See documentation/tools.md (Requests Without an Answer)
 - Library: `HttpClient.Failure`; the functions of `HttpClient.Runtime` throw its `HttpFailed` instead of http-client's `HttpException`
 
+#### Attached files: sent once, and kept in the session by `run`
+- **Fixed:** a file attached to a message (`serve`, `agents-server`, `tui`, `session start`) was in every request two times, in the one that asked and in all later ones. It is there once, so a conversation with images costs less. Text files and PDFs were concerned too. Sessions stored by an earlier version hold the file once, and gain from it with their next message
+- **Fixed:** `agents-exe run -m FILE` did not put its files into the session, and stopped sending them after the first tool call of the run. They are now stored with their prompt: `run --session-file` can ask about them again without `-m`, and the model has them during the whole run
+- The same command again after a failed run does not store the files twice. With other files, or without `-m`, the files of the message that has no answer are replaced, which is the way out when the provider refuses one; a line on stderr says so
+- **Fixed:** with `--session-sandbox`, a command given a third time after two failed runs added its prompt again
+- **What to check:** a session file written by `run -m` now holds the content of the attached files, in base64, and so does the copy in the sessions directory. The files are part of each later request, and of its price
+- A session file that an earlier version wrote after a `run -m` does not hold the files, and cannot be repaired: attach them again with the next question
+- See documentation/sessions.md (Resuming a Session)
+- Library: `OneShot.FrameEnv` has `feMedia`; `Session.NewPrompt.withPromptMedia`; `LlmCompletion.completeMedia` is for one request only, and its media are added to those of `completeQuery`
+
 #### Turning toolgroups on and off answers with its own result, and turning off works
 - **Fixed:** `meta_activate_tool` answered `Tool not found: meta_activate_tool. Did you mean meta_deactivate_tool?` when it turned on the last group that was off (so always with one skill or toolgroup), although it had worked. With more groups it answered `Error: Unknown toolgroup '...'`. `meta_deactivate_tool` had the same two wrong answers. They now answer `Toolgroup '...' activated` and `Toolgroup '...' deactivated`
 - **Fixed:** a toolgroup turned on in an earlier reply of the model could not be turned off: the session's first call about a group decided, not its last. `meta_deactivate_tool` now hides the group's tools, until the group is turned on again. The tool list of `serve` (`active`) follows

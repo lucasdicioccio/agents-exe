@@ -13,8 +13,10 @@ import qualified Data.Text.Encoding as Text
 import Test.Tasty
 import Test.Tasty.HUnit
 
+import qualified System.Agents.LLMs.OpenAI as OpenAI
 import System.Agents.Media.Types (MediaAttachment (..))
-import System.Agents.Session.OpenAI (mediaContentPart)
+import System.Agents.Session.Base
+import System.Agents.Session.OpenAI (buildOpenAIPayload, mediaContentPart)
 
 tests :: TestTree
 tests =
@@ -27,6 +29,8 @@ tests =
         , testCase "a charset does not hide the type" charsetTest
         , testCase "bytes that are not UTF-8 are not inlined" binaryTest
         , testCase "unknown types keep the old behaviour" unknownTest
+        , testCase "each attached file is once in a request, whatever the provider" onceTest
+        , testCase "the additional files of a completion follow the query's" additionalTest
         ]
 
 attach :: Text -> Text -> Maybe Text -> MediaAttachment
@@ -95,3 +99,45 @@ contains haystack needle =
 lacks :: Text -> Text -> Assertion
 lacks haystack needle =
     assertBool (Text.unpack (needle <> " unexpectedly in " <> haystack)) (not (needle `Text.isInfixOf` haystack))
+
+-- | An image, a second one, a text and a PDF, each found by its own text.
+files :: [(MediaAttachment, Text)]
+files =
+    [ (attach "image/png" "picture-one" (Just "1.png"), base64 "picture-one")
+    , (attach "image/jpeg" "picture-two" Nothing, base64 "picture-two")
+    , (attach "text/plain" "words of the note" (Just "note.txt"), "words of the note")
+    , (attach "application/pdf" "%PDF-1.4" (Just "r.pdf"), base64 "%PDF-1.4")
+    ]
+
+request :: OpenAI.ModelFlavor -> Maybe UserQuery -> [(LlmToolCall, UserToolResponse)] -> [Turn] -> [MediaAttachment] -> Text
+request flavor query responses history extra =
+    encoded (buildOpenAIPayload "m" flavor False (LlmCompletion (SystemPrompt "s") [] query responses history extra Nothing))
+
+{- | The message being asked, the same message in the history of a follow-up,
+and in the history of the request that answers a tool call.
+-}
+onceTest :: Assertion
+onceTest = sequence_ [check flavor r | flavor <- [OpenAI.OpenAIv1, OpenAI.MistralV1, OpenAI.KimiV1, OpenAI.ClaudeV1], r <- requests flavor]
+  where
+    query = UserQuery "look" (map fst files)
+    turn = UserTurn (UserTurnContent (SystemPrompt "s") [] (Just query) [] []) Nothing
+    partial = PartialUserTurn (PartialUserTurnContent (SystemPrompt "s") [] (Just query) [] [] False) Nothing
+    call = LlmToolCall (Aeson.object ["id" Aeson..= ("c" :: Text)])
+    requests flavor =
+        [ ("asked", request flavor (Just query) [] [] [])
+        , ("follow-up", request flavor (Just (UserQuery "and?" [])) [] [turn] [])
+        , ("follow-up on a turn left open", request flavor (Just (UserQuery "and?" [])) [] [partial] [])
+        , ("tool call", request flavor Nothing [(call, TextResponse "r")] [turn] [])
+        ]
+    check flavor (label, body) =
+        mapM_ (\(_, content) -> assertEqual (label <> ", " <> show flavor <> ", " <> Text.unpack content) 1 (Text.count content body)) files
+
+additionalTest :: Assertion
+additionalTest = do
+    let (own, extra) = splitAt 1 files
+        body = request OpenAI.OpenAIv1 (Just (UserQuery "look" (map fst own))) [] [] (map fst extra)
+        places = [Text.length (fst (Text.breakOn content body)) | (_, content) <- files]
+    mapM_ (\(_, content) -> Text.count content body @?= 1) files
+    places == foldr insertSorted [] places @? "in the order they were given"
+  where
+    insertSorted x xs = let (a, b) = span (< x) xs in a <> (x : b)

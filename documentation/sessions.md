@@ -573,8 +573,16 @@ or is killed leaves the conversation up to there. A file that holds something
 else than a session, or half of one, is refused and left as it is; a missing
 or empty one starts a new session.
 
-Files attached with `--media` go with the prompt of their own run. The session
-does not keep them, so attach them again for a later question about them.
+Files attached with `--media` are stored in the session with their prompt, as
+the server does with those of a message. The model gets them again with each
+later question, so do not attach them a second time. The file holds their whole
+content in base64, and they are part of the price of every request.
+
+When a run failed before the model answered, the same command again does not
+store its files twice. The same prompt with other files, or with none, replaces
+the files of the message without an answer; do this when the provider refused
+one. In a session file written by an earlier version the files are missing:
+attach them again to ask about them.
 
 In a program, `System.Agents.OneShot.runOneShotWithConfig` does the same with
 the session given as `initialSession`; `System.Agents.Session.NewPrompt` says

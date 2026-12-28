@@ -181,6 +181,10 @@ agents-exe run -m "image/jpeg;/path/to/photo.jpg" --prompt "Analyze this photo"
 
 **Size Limit:** 50MB per file
 
+With `--session-file`, the files are stored in the session with the prompt, so
+a later `run` on it can ask about them without `-m`
+([sessions.md](sessions.md#resuming-a-session)).
+
 **Examples:**
 
 ```bash

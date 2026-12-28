@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -50,6 +51,13 @@ tests =
         , testCase "the same prompt twice is asked twice" samePromptTest
         , testCase "no prompt on a finished session: an error, the file as it was" noPromptTest
         , testCase "attached files go with the new prompt" mediaTest
+        , testCase "attached files are kept with their prompt for later questions" mediaKeptTest
+        , testCase "attached files are still sent after a tool call" mediaToolTest
+        , testCase "after a failed run, the same command does not store its files twice" mediaRetryTest
+        , testCase "after a failed run, the same prompt with other files replaces them" mediaReplacedTest
+        , testCase "a failed run of an older version gets the files of the same command" mediaOldTest
+        , testCase "attached files without a prompt are not stored twice" mediaAloneTest
+        , testCase "a compaction keeps the files of the run, as before" mediaCompactedTest
         , testCase "after a failed run, the same prompt is not added twice" retryTest
         , testCase "after a failed run, another prompt is added to the open turn" otherPromptTest
         , testCase "after a failed run, no prompt asks the open turn again" resumeTest
@@ -82,6 +90,7 @@ withEnv check = withSystemTempDirectory "agents-run-file" $ \dir -> do
         check (Env dir node requests fails)
 
 {- | The model: @answer-N@ to the N-th request, or an error when told to fail.
+A last message that ends in @usetool@ is answered with a tool call.
 -}
 model :: IORef [Aeson.Value] -> IORef Bool -> Wai.Application
 model requests fails req respond = do
@@ -100,10 +109,19 @@ model requests fails req respond = do
                                 Aeson..= [ Aeson.object
                                             [ "index" Aeson..= (0 :: Int)
                                             , "finish_reason" Aeson..= ("stop" :: Text)
-                                            , "message" Aeson..= Aeson.object ["role" Aeson..= ("assistant" :: Text), "content" Aeson..= ("answer-" <> Text.pack (show n))]
+                                            , "message"
+                                                Aeson..= Aeson.object
+                                                    ( ["role" Aeson..= ("assistant" :: Text), "content" Aeson..= ("answer-" <> Text.pack (show n))]
+                                                        <> ["tool_calls" Aeson..= [call] | wantsTool body, let LlmToolCall call = lookupCall]
+                                                    )
                                             ]
                                          ]
                             ]
+
+  where
+    wantsTool body = case messagesOf <$> Aeson.decode body of
+        Just asked@(_ : _) -> "usetool" `Text.isInfixOf` snd (last asked)
+        _ -> False
 
 -- | Read a file and close it: the tests write it again.
 readStrict :: FilePath -> IO LByteString.ByteString
@@ -193,12 +211,104 @@ noPromptTest = withEnv $ \env -> do
     after @?= before
     asks env 1
 
+png, jpeg :: MediaAttachment
+png = MediaAttachment "image/png" "iVBORw0KGgo=" Nothing
+jpeg = MediaAttachment "image/jpeg" "/9j/4AAQ" (Just "b.jpg")
+
+-- | The files of each message of the stored session, oldest first, in the query and in the mail it came from.
+keptFiles :: Env -> IO [([MediaAttachment], [MediaAttachment])]
+keptFiles env = do
+    sess <- stored env
+    pure
+        [ (maybe [] (.queryMedia) query, concat [q.queryMedia | e <- mail, UserMessage q <- [e.envBody]])
+        | (query, mail) <- reverse (concatMap message sess.turns)
+        , query /= Nothing
+        ]
+  where
+    message = \case
+        UserTurn c _ -> [(c.userQuery, c.userMail)]
+        PartialUserTurn p _ -> [(p.pUserQuery, p.pUserMail)]
+        LlmTurn _ _ -> []
+
 mediaTest :: Assertion
 mediaTest = withEnv $ \env -> do
     _ <- runFile env [] "first"
-    _ <- runFile env [MediaAttachment "image/png" "iVBORw0KGgo=" Nothing] "look"
+    _ <- runFile env [png] "look"
     asked <- lastAsked env
     drop 2 asked @?= [("user", "look <image>")]
+
+mediaKeptTest :: Assertion
+mediaKeptTest = withEnv $ \env -> do
+    _ <- runFile env [png, jpeg] "look"
+    keptFiles env >>= (@?= [([png, jpeg], [png, jpeg])])
+    _ <- runFile env [] "its colour?"
+    asked <- lastAsked env
+    asked @?= [("user", "look <image> <image>"), ("assistant", "answer-1"), ("user", "its colour?")]
+    -- attached to a later question, a file goes with that one
+    _ <- runFile env [png] "and this?"
+    again <- lastAsked env
+    drop 2 again @?= [("user", "its colour?"), ("assistant", "answer-2"), ("user", "and this? <image>")]
+
+mediaToolTest :: Assertion
+mediaToolTest = withEnv $ \env -> do
+    _ <- runFile env [png] "usetool"
+    asks env 2
+    asked <- lastAsked env
+    map fst asked @?= ["user", "assistant", "tool"]
+    take 1 asked @?= [("user", "usetool <image>")]
+
+mediaRetryTest :: Assertion
+mediaRetryTest = withEnv $ \env -> do
+    failing env (runFile env [png, jpeg] "look")
+    failing env (runFile env [png, jpeg] "look")
+    keptFiles env >>= (@?= [([png, jpeg], [png, jpeg])])
+    -- without a prompt the open message is asked as it is
+    failing env (runFile env [] "")
+    open <- lastAsked env
+    open @?= [("user", "look <image> <image>")]
+    _ <- runFile env [png, jpeg] "look"
+    asked <- lastAsked env
+    asked @?= [("user", "look <image> <image>")]
+    keptFiles env >>= (@?= [([png, jpeg], [png, jpeg])])
+
+-- | A file the provider refuses must not stay in the conversation for good.
+mediaReplacedTest :: Assertion
+mediaReplacedTest = withEnv $ \env -> do
+    failing env (runFile env [png] "first")
+    failing env (runFile env [jpeg] "second")
+    failing env (runFile env [] "second")
+    keptFiles env >>= (@?= [([png], [png])])
+    _ <- runFile env [jpeg, jpeg] "second"
+    keptFiles env >>= (@?= [([png, jpeg, jpeg], [png, jpeg, jpeg])])
+    sess <- stored env
+    sum [Text.count "second" q.queryText | UserTurn c _ <- sess.turns, Just q <- [c.userQuery]] @?= 1
+
+mediaOldTest :: Assertion
+mediaOldTest = withEnv $ \env -> do
+    -- what the older version stored of a run with -m: the text alone
+    failing env (runFile env [] "look")
+    _ <- runFile env [png] "look"
+    asked <- lastAsked env
+    asked @?= [("user", "look <image>")]
+    keptFiles env >>= (@?= [([png], [png])])
+
+mediaAloneTest :: Assertion
+mediaAloneTest = withEnv $ \env -> do
+    failing env (runFile env [png] "")
+    failing env (runFile env [png] "")
+    keptFiles env >>= (@?= [([png], [png])])
+
+mediaCompactedTest :: Assertion
+mediaCompactedTest = withEnv $ \env0 -> do
+    node <- testNode ("{\"modelUrl\": \"" <> Text.unpack env0.envNode.osNodeConfig.modelUrl <> "\", \"apiKeyId\": \"\", \"compaction\": {\"trigger\": {\"contextBytes\": 1}}}")
+    let env = env0{envNode = node}
+    _ <- runFile env [] "first"
+    _ <- runFile env [png] "look"
+    asks env 3
+    requests <- map (drop 1 . messagesOf) <$> readIORef env.envRequests
+    let images = Text.count "<image>" . Text.concat . map snd
+    map length requests @?= [1, 1, 1]
+    map images requests @?= [0, 1, 1]
 
 retryTest :: Assertion
 retryTest = withEnv $ \env -> do
@@ -315,8 +425,9 @@ sandboxTest = withEnv $ \env0 -> do
             pure [t | Aeson.Object m <- drop 1 (toList ms), Just (Aeson.String t) <- [KeyMap.lookup "content" m]]
     _ <- sandboxed "first"
     failing env (sandboxed "second")
+    failing env (sandboxed "second")
     txt <- sandboxed "second"
-    txt @?= "answer-3"
+    txt @?= "answer-4"
     asked <- lastUser
     length asked @?= 3
     let newest = last asked
@@ -327,6 +438,7 @@ alreadyAskedTest :: Assertion
 alreadyAskedTest = do
     sess0 <- Session [] <$> newSessionId <*> pure Nothing <*> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0 <*> pure Nothing
     let user q = UserTurn (UserTurnContent (SystemPrompt "s") [] (Just (UserQuery q [])) [] []) Nothing
+        pictured q = UserTurn (UserTurnContent (SystemPrompt "s") [] (Just (UserQuery q [MediaAttachment "image/png" "" Nothing])) [] []) Nothing
         results = UserTurn (UserTurnContent (SystemPrompt "s") [] Nothing [(lookupCall, TextResponse "r")] []) Nothing
         llm cs = LlmTurn (LlmTurnContent (LlmResponse (Just "a") Nothing Aeson.Null Nothing) cs) Nothing
         is q ts = alreadyAsked (UserQuery q []) sess0{turns = ts}
@@ -338,6 +450,8 @@ alreadyAskedTest = do
     not (is "" [user ""]) @? "no prompt"
     image "q" [user "q"] @? "the image goes with the open message"
     not (image "q" [results, llm [lookupCall], user "q"]) @? "no message the image could go with"
+    image "q" [results, llm [lookupCall], pictured "q"] @? "the message has the image already"
+    is "q" [results, llm [lookupCall], pictured "q"] @? "the model has seen the image"
 
 loadTest :: Assertion
 loadTest = withEnv $ \env -> do
