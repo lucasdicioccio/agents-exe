@@ -158,7 +158,8 @@ toolSchemaTest = do
         single = tool (HelperRef Nothing True [CallDetached] ReportFinal Nothing)
     -- Exactly the schema of before call modes.
     keys plain @?= ["what", "bindings", "with", "as"]
-    plain.declareTool.toolDescriptionText @?= "asks a prompt to the expert agent: reviewer"
+    -- The model knows what the helper is for, from its announce.
+    plain.declareTool.toolDescriptionText @?= "asks a prompt to the expert agent: reviewer - a test agent"
     keys choice @?= ["what", "bindings", "with", "as", "mode"]
     [p.propertyType | p <- choice.declareTool.toolDescriptionParamProperties, p.propertyKey == "mode"] @?= [EnumParamType ["return", "detached"]]
     -- One allowed mode: nothing to choose, no argument.

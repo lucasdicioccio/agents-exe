@@ -52,7 +52,7 @@ module System.Agents.OneShot (
 import Control.Concurrent.Async (Async, async, cancel)
 import qualified Control.Applicative as Applicative
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, retry)
-import Control.Exception (Exception, SomeAsyncException, SomeException, catch, displayException, finally, fromException, onException, throwIO, try)
+import Control.Exception (Exception, SomeAsyncException, SomeException, catch, finally, fromException, onException, throwIO, try)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUIDv4
@@ -100,7 +100,7 @@ import System.Agents.Tools.Bindings.Types (Binding (..), BindingValue (..), Scop
 import qualified System.Agents.Tools.Helpers as Helpers
 import qualified System.Agents.Tools.TailCall as TailCall
 import System.Agents.Session.Continue
-import System.Agents.Session.Async.Engine (shutdownAsyncEngine)
+import System.Agents.Session.Async.Engine (exceptionText, shutdownAsyncEngine)
 import System.Agents.SessionStore (SessionStore)
 import qualified System.Agents.SessionStore as SessionStore
 import System.Agents.Budget.Agents (checkBudgetNeeds)
@@ -904,7 +904,7 @@ oneShotSpawnSession env ownSid node slug narrowing text =
                             throwIO e
                         | otherwise -> do
                             setStatus "failed" sess
-                            report StatusFailed (Just (Text.pack (displayException e))) sess
+                            report StatusFailed (Just (exceptionText e)) sess
                     Right (Right paused) -> setStatus "waiting_external" paused
                     Right (Left (_, finalSession)) -> do
                         setStatus "idle" finalSession

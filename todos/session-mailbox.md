@@ -322,7 +322,7 @@ may always interrupt; a session may interrupt its descendants; peers may not
 | `Interrupt` mail arrives while the step is… | effect |
 |---|---|
 | attached to engine calls (R3a) | all attached calls are detached; the LLM is asked at once, with the mail and placeholders. This is `^Z` then talk. |
-| in the `wait` tool (R3b) | `wait` returns `{"woken_by": "mail"}`; any priority does this |
+| in the `wait` tool (R3b) | `wait` returns `{"woken_by": "mail"}`; any priority does this. The mail is in the same user turn |
 | in an inline call (no entity, no engine) | nothing until it returns; `StopRun` cancels the thread |
 | in an LLM completion (R4), `interruptCompletions: true` | the completion is cancelled; the head `UserTurn` is **amended** with the mail (the LLM never answered it, so no turn is lost) and asked again |
 | in an LLM completion, default | delivered at the next R1/R2 |

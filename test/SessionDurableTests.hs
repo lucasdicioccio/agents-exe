@@ -15,8 +15,10 @@ import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, takeMVar)
 import Control.Concurrent.STM (atomically)
-import Control.Monad (void)
+import Control.Exception (throwIO, try)
+import Control.Monad (forM_, void)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Maybe (isJust)
 import Data.Text (Text)
@@ -31,6 +33,8 @@ import Test.Tasty.HUnit
 import System.Agents.Base (ConversationId (..))
 import System.Agents.Media.Types (ContentPart (..))
 import qualified System.Agents.Base as Base
+import System.Agents.Budget.Run (BudgetRefused (..), Refusal (..), RefusalReason (..), RefusalStage (..))
+import System.Agents.Budget.Types (RefusalAction (..))
 import System.Agents.CLI.SessionDurable (
     applyAgentDurableConfig,
     buildToolCallPolicy,
@@ -170,6 +174,23 @@ mkSessionWithCalls calls =
         , sessionExecutionMode = Just Asynchronous
         , mailCursor = 0
         }
+
+-- | A tool that posts mail to the mailbox while it runs.
+mailingTool :: Mailbox -> Outgoing -> ctx -> LlmToolCall -> IO UserToolResponse
+mailingTool mb mail _ctx call = do
+    _ <- expectRight =<< mb.mbSend mail
+    pure $ TextResponse ("done:" <> callName call)
+
+-- | Check the synchronous and the asynchronous step.
+forEachMode :: (Agent (LlmTurnContent, Session) -> IO ()) -> IO ()
+forEachMode check = mapM_ check [mkSyncAgent defaultToolCallPolicy, mkAsyncAgent defaultToolCallPolicy]
+
+noArgs :: Aeson.Value
+noArgs = Aeson.String "{}"
+
+-- | The session a step left to go on with.
+yielded :: (a, Either r Session) -> IO Session
+yielded = either (const (assertFailure "expected a yielded session" >> fail "unreachable")) pure . snd
 
 -- | A brand-new session with no turns at all.
 mkFreshSession :: Session
@@ -328,6 +349,52 @@ sessionMailboxTests =
                         Nothing -> assertFailure "expected a separate user query carrying the mail"
                     map snd content.userToolResponses @?= [TextResponse "done:t1", TextResponse "done:t2"]
                 other -> assertFailure $ "expected a user turn, got " <> show other
+        , testCase "mail that arrives while a round's calls run comes with their results, once" $
+            forEachMode $ \base -> do
+                mb <- newInMemoryMailbox
+                let agent = base{ctxMailbox = Just mb, toolCall = mailingTool mb (userMessageOutgoing "hello from mail")}
+                session <- yielded =<< runStepM testConvId agent (mkSessionWithCalls [mkCallWithArgs "t1" noArgs])
+                case session.turns of
+                    (UserTurn content _ : _) -> do
+                        map snd content.userToolResponses @?= [TextResponse "done:t1"]
+                        fmap (Text.count "hello from mail" . (.queryText)) content.userQuery @?= Just 1
+                        length content.userMail @?= 1
+                    other -> assertFailure $ "expected a user turn, got " <> show other
+                atomically (mb.mbUnread session.mailCursor) >>= \left -> length left @?= 0
+        , testCase "an interrupt that arrives while a round's calls run is shown once" $ do
+            mb <- newInMemoryMailbox
+            hold <- newEmptyMVar :: IO (MVar ())
+            let interrupt = (userMessageOutgoing "hello from mail"){outPriority = Interrupt}
+                agent = (mkAsyncAgent defaultToolCallPolicy){ctxMailbox = Just mb, toolCall = \ctx call -> mailingTool mb interrupt ctx call <* takeMVar hold}
+            session <- yielded =<< runStepM testConvId agent (mkSessionWithCalls [mkCallWithArgs "t1" noArgs])
+            partial <- maybe (assertFailure "expected a partial turn" >> fail "unreachable") pure (getPartialTurn session)
+            fmap (Text.count "hello from mail" . (.queryText)) partial.pUserQuery @?= Just 1
+        , testCase "mail for the loop's driver is left unread after a round's calls" $
+            forM_ [Control StopRun, ContinuationResult (ContinuationToken nil) (TextResponse "approved")] $ \body ->
+                forEachMode $ \base -> do
+                    mb <- newInMemoryMailbox
+                    let agent = base{ctxMailbox = Just mb, toolCall = mailingTool mb (userMessageOutgoing ""){outBody = body}}
+                    session <- yielded =<< runStepM testConvId agent (mkSessionWithCalls [mkCallWithArgs "t1" noArgs])
+                    left <- atomically (mb.mbUnread session.mailCursor)
+                    [e.envBody | e <- left, e.envBody == body] @?= [body]
+        , testCase "a tool that throws fails its call, not the run" $
+            forEachMode $ \base -> do
+                let agent = base{toolCall = \_ call -> if callName call == "bad" then throwIO (userError "no such model") else pure (TextResponse "fine")}
+                session <- yielded =<< runStepM testConvId agent (mkSessionWithCalls [mkCallWithArgs "bad" noArgs, mkCallWithArgs "good" noArgs])
+                case session.turns of
+                    (UserTurn content _ : _) -> case map snd content.userToolResponses of
+                        [TextResponse bad, good] -> do
+                            assertBool ("says why: " <> Text.unpack bad) ("no such model" `Text.isInfixOf` bad)
+                            assertBool ("no call stack: " <> Text.unpack bad) (not ("CallStack" `Text.isInfixOf` bad))
+                            good @?= TextResponse "fine"
+                        other -> assertFailure ("expected two results, got " <> show other)
+                    other -> assertFailure $ "expected a user turn, got " <> show other
+        , testCase "a budget's refusal inside a tool still stops the run" $ do
+            let agent = (mkSyncAgent defaultToolCallPolicy){toolCall = \_ _ -> throwIO (BudgetRefused (Refusal ReasonRunLimit MidRun ActStop mempty mempty Nothing Nothing "test"))}
+            outcome <- try (runStepM testConvId agent (mkSessionWithCalls [mkCallWithArgs "t1" noArgs]))
+            case outcome of
+                Left (BudgetRefused _) -> pure ()
+                Right _ -> assertFailure "expected the refusal to go through"
         , testCase "mailInToolResult does not affect a plain user turn with no tool calls" $ do
             mb <- newInMemoryMailbox
             _ <- expectRight =<< mb.mbSend (userMessageOutgoing "hello from mail")

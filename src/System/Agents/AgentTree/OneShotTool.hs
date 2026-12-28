@@ -22,7 +22,7 @@ module System.Agents.AgentTree.OneShotTool (
 ) where
 
 import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO)
-import Control.Exception (SomeAsyncException, SomeException, catch, displayException, finally, fromException, throwIO)
+import Control.Exception (Exception (..), SomeAsyncException, catch, finally, fromException, throwIO)
 import Control.Monad (forM_)
 import Data.Aeson ((.=))
 import Data.Dynamic (toDyn)
@@ -64,6 +64,7 @@ import System.Agents.OS.Core.Types (
 import System.Agents.OS.Core.World (World, setComponent)
 import qualified System.Agents.OS.Core.World as OSWorld
 import System.Agents.OS.Events (OSEmission (..))
+import System.Agents.Session.Async.Engine (exceptionText)
 import System.Agents.Session.Base (
     Agent (..),
     CallMode (..),
@@ -283,25 +284,29 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                 <> "\"what\" is all the helper gets, and its answer is the session's answer. Call it alone in its turn"
 
     toolText = case callModes of
-        [CallReturn] -> "asks a prompt to the expert agent: " <> Base.slug agent
-        [mode] -> "asks a prompt to the expert agent: " <> Base.slug agent <> " (" <> describeMode mode <> ")"
-        _ -> "asks a prompt to the expert agent: " <> Base.slug agent <> " (see \"mode\" for what the call may mean)"
+        [CallReturn] -> asks
+        [mode] -> asks <> " (" <> describeMode mode <> ")"
+        _ -> asks <> " (see \"mode\" for what the call may mean)"
+    asks = "asks a prompt to the expert agent: " <> Base.slug agent <> itsJob
+    -- What the helper is for, by its own announce.
+    itsJob = case Text.strip (Base.announce agent) of
+        "" -> ""
+        txt -> " - " <> txt
 
     -- Define the parameter properties for the LLM tool schema
     props =
         [ ParamProperty
             { propertyKey = "what"
             , propertyType = StringParamType
-            , propertyDescription = "the prompt to call the specialized-agent with"
+            , propertyDescription = "the request, with all it needs: the agent sees only this text"
             , propertyRequired = True
             }
         , ParamProperty
             { propertyKey = "bindings"
             , propertyType = OpaqueParamType "array"
             , propertyDescription =
-                "narrows some of this helper's own open tool arguments, or one of its "
-                    <> "own helpers' (see describe_agent): [{\"agent\": \"<path below this helper, "
-                    <> "or omitted for the helper itself, or \\\"**\\\" for it and everything below>\", "
+                "fixes tool arguments of this helper, or of its own helpers (see describe_agent): "
+                    <> "[{\"agent\": \"<path below this helper; omit for itself; \\\"**\\\" for it and all below>\", "
                     <> "\"tool\": \"<glob, optional>\", \"arg\": \"<name>\", "
                     <> "\"value\": {\"tag\": \"Literal\", \"contents\": <json>} | {\"tag\": \"Param\", \"contents\": \"<your own parameter name>\"}}]"
             , propertyRequired = False
@@ -310,8 +315,8 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
             { propertyKey = "with"
             , propertyType = OpaqueParamType "object"
             , propertyDescription =
-                "fills some of this helper's own parameters for this call only: "
-                    <> "{\"<helper's parameter name>\": {\"tag\": \"Literal\", \"contents\": <json>} | "
+                "fills parameters of this helper for this call: "
+                    <> "{\"<parameter name>\": {\"tag\": \"Literal\", \"contents\": <json>} | "
                     <> "{\"tag\": \"Param\", \"contents\": \"<your own parameter name>\"}}"
             , propertyRequired = False
             }
@@ -319,9 +324,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
             { propertyKey = "as"
             , propertyType = StringParamType
             , propertyDescription =
-                "reuses a narrowing saved earlier in this session with derive_agent {\"from\": \""
-                    <> Base.slug agent
-                    <> "\", \"slug\": \"<name>\", ...}, by that name; its bindings/with apply before this call's own"
+                "name of bindings/with saved with derive_agent, applied before this call's own"
             , propertyRequired = False
             }
         ]
@@ -550,7 +553,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                     case fromException e of
                         Just (_ :: SomeAsyncException) -> throwIO e
                         Nothing -> pure ()
-                    pure $ Left (Text.pack $ displayException (e :: SomeException))
+                    pure $ Left (exceptionText e)
                 )
         case outcome of
             Right resultText -> do
@@ -558,7 +561,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                 pure $ Text.encodeUtf8 resultText
             Left errMsg -> do
                 traverse_ (\emitFn -> emitFn (EmitSubcallFailed childSessionId errMsg)) mEmit
-                error $ Text.unpack errMsg
+                throwIO $ SubAgentFailed (Base.slug agent) errMsg
 
     runSubAgentInTool ::
         ToolExecutionContext ->
@@ -735,6 +738,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
         -- Session.run uses Base.ConversationId
         result <-
             runSubAgentWithEventEmission
+                (Base.slug agent)
                 subcallBaseConvId
                 session0
                 agentWithQuery
@@ -746,6 +750,13 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
         -- Return the result
         pure $ Text.encodeUtf8 result
 
+-- | A helper whose run failed: thrown so that its call is a failed call.
+data SubAgentFailed = SubAgentFailed Base.AgentSlug Text
+    deriving (Show)
+
+instance Exception SubAgentFailed where
+    displayException (SubAgentFailed slug why) = Text.unpack $ "the agent " <> slug <> " failed: " <> why
+
 {- | Run the sub-agent with event emission for TUI visibility.
 
 This function wraps the agent's step function to emit progress events after each
@@ -755,6 +766,7 @@ would only see the start and end events, not the intermediate progress.
 Uses Base.ConversationId throughout, converting to OS types only for World operations.
 -}
 runSubAgentWithEventEmission ::
+    Base.AgentSlug ->
     Base.ConversationId ->
     Session ->
     Agent (LlmTurnContent, Session) ->
@@ -764,7 +776,7 @@ runSubAgentWithEventEmission ::
     -- | Progress callback of the calling tool call, if it runs in the background
     Maybe (Aeson.Value -> IO ()) ->
     IO Text
-runSubAgentWithEventEmission baseConvId session0 agent mWorld mEmit mReportProgress = do
+runSubAgentWithEventEmission slug baseConvId session0 agent mWorld mEmit mReportProgress = do
     let childSessionId = SessionStore.conversationIdToSessionId baseConvId
     -- Report progress to the calling tool call, if it runs in the
     -- background. There is no runner event for a sub-agent's step-by-step
@@ -803,7 +815,7 @@ runSubAgentWithEventEmission baseConvId session0 agent mWorld mEmit mReportProgr
                                 _ -> ""
                         pure $ Right (Delegation.stoppedCallText refusal produced)
                     Nothing -> do
-                        let errMsg = Text.pack $ displayException (e :: SomeException)
+                        let errMsg = exceptionText e
                         pure $ Left errMsg
             )
 
@@ -832,7 +844,7 @@ runSubAgentWithEventEmission baseConvId session0 agent mWorld mEmit mReportProgr
     -- Return result or re-throw error
     case result of
         Right resultText -> pure resultText
-        Left errMsg -> error $ Text.unpack errMsg
+        Left errMsg -> throwIO $ SubAgentFailed slug errMsg
 
 {- | Progress payload describing where a sub-agent is, reported to the
 calling tool call.

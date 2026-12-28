@@ -67,6 +67,7 @@ module System.Agents.Session.Async.Engine (
     cancelToolCall,
     cancelToolCallAnyEngine,
     shutdownAsyncEngine,
+    exceptionText,
 
     -- * Notices
     maxNoticesPerCall,
@@ -76,7 +77,7 @@ import Control.Concurrent (QSem, newQSem, signalQSem, waitQSem)
 import Control.Concurrent.Async (Async, async, cancel, poll, waitAnyCatch)
 import Control.Concurrent.STM (STM, TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import System.IO.Unsafe (unsafePerformIO)
-import Control.Exception (SomeAsyncException, SomeException, bracket_, catch, displayException, finally, fromException, throwIO)
+import Control.Exception (SomeAsyncException, SomeException (..), bracket_, catch, displayException, finally, fromException, throwIO)
 import Control.Monad (forM, forM_, void, when)
 import Data.Aeson (Value, object, toJSON, (.=))
 import qualified Data.Aeson as Aeson
@@ -620,6 +621,14 @@ runCallWithTimeout engine ctx call =
                 Just result -> result
                 Nothing -> Left (CallTimedOut seconds)
 
+{- | What a tool's exception tells the model: its message, without the call
+stacks GHC adds to it.
+-}
+exceptionText :: SomeException -> Text
+exceptionText (SomeException e) =
+    Text.strip . fst . Text.breakOn "CallStack (from HasCallStack)" . fst . Text.breakOn "HasCallStack backtrace:" $
+        Text.pack (displayException e)
+
 -- | Run the executor and catch any synchronous exception. Asynchronous
 -- exceptions (e.g. from 'cancel') are rethrown so cancellation stops the call.
 runCall ::
@@ -633,7 +642,7 @@ runCall engine ctx call =
     handler :: SomeException -> IO (Either CallFailure UserToolResponse)
     handler e = case fromException e of
         Just (_ :: SomeAsyncException) -> throwIO e
-        Nothing -> pure $ Left (CallThrew (Text.pack $ displayException e))
+        Nothing -> pure $ Left (CallThrew (exceptionText e))
 
 -- | The ids and tool name a trace about this call carries.
 callInfo :: ToolExecutionContext -> TrackedToolCall -> AsyncCallInfo

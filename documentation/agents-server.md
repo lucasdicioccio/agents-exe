@@ -576,15 +576,20 @@ exactly what it was. With more than one mode the tool gains an optional
 argument. `tail` is parsed and refused when called: it comes with tail calls
 and compaction (`todos/helper-call-modes.md`, Delivery 2).
 
+The tool's description names the helper and gives its `announce`: write there
+what the helper is for, in a sentence, since that is what the caller's model
+chooses by. The helper sees only the call's `what`, not the caller's
+conversation.
+
 * **`return`**: the helper runs to its final answer, which is the tool
-  result. The child session has `"relation": "call"`. This is the sub-agent
+  result. When its run fails, the call fails and the caller's model reads why. The child session has `"relation": "call"`. This is the sub-agent
   call described above, under any `toolCallPolicyConfig` disposition.
 * **`detached`**: the helper runs in a session of its own next to the
   caller's. The call returns at once:
 
   ```json
   { "mode": "detached", "session_id": "9c1e...", "agent": "reviewer",
-    "status": "running", "note": "This helper runs alongside you. ..." }
+    "status": "running", "note": "This helper is at work on your request, alongside you. ..." }
   ```
 
   The child session has `"relation": "detached"`. There are no `subcall.*`
@@ -612,7 +617,7 @@ file. In a tool list they carry the `io_` prefix of every built-in tool, as
   | `send` | `session`, `text`, `expects_reply`?, `interrupt`? | a receipt and the helper's status; the text is the helper's next message. `interrupt` follows the parent's `interruptScope` (default `children`, so it is allowed) |
   | `status` | `session` | status, turn count, the start of its last answer |
   | `stop` | `session` | cancels the helper's run; the session stays |
-  | `wait` | `timeout_seconds`? | waits for mail, such as a helper's answer (the `wait` capability, for agents that do not list it) |
+  | `wait` | `timeout_seconds`? | waits for mail, such as a helper's answer (the `wait` capability, for agents that do not list it): `{"woken_by": "mail"}` or `{"woken_by": "timeout"}`. The mail follows in the same turn |
 
 **From a Lua script.** A Lua toolbox whose `AllowedTools` lists them can
 call `io_prompt_agent_<slug>` (`return` or `detached`), `io_helpers` and

@@ -84,9 +84,9 @@ detachedHelperHeader child parent parentAgent =
         <> " of session "
         <> sessionText parent
         <> maybe "" (\slug -> " (agent \"" <> slug <> "\")") parentAgent
-        <> ".\n Your final answers are sent to that session as mail. To write to it before\n"
-        <> " you are done, or to ask it a question, use io_message_parent. It may write to\n"
-        <> " you, and interrupt you, at any time.]\n\n"
+        <> ".\n Your final answers are sent to that session as mail: to reply to its mail, just\n"
+        <> " answer. To write to it before you are done, or to ask it a question, use\n"
+        <> " io_message_parent. It may write to you, and interrupt you, at any time.]\n\n"
 
 -- | What a @detached@ call returns, at once (§4.1).
 detachedCallResult :: Text -> SessionId -> Aeson.Value
@@ -97,8 +97,8 @@ detachedCallResult slug child =
         , "agent" .= slug
         , "status" .= ("running" :: Text)
         , "note"
-            .= ( "This helper runs alongside you. Its answers arrive as mail. Write to it with io_helpers {\"op\": \"send\"}; "
-                    <> "wait for its mail with io_helpers {\"op\": \"wait\"}." ::
+            .= ( "This helper is at work on your request, alongside you. Its answers arrive as mail: wait for them with "
+                    <> "io_helpers {\"op\": \"wait\"}. Write to it again with io_helpers {\"op\": \"send\"}." ::
                     Text
                )
         ]
@@ -131,7 +131,7 @@ messageParentTool = registerIOScriptInLLM script props
             ( IOTools.IOScriptDescription
                 messageParentToolName
                 ( "writes to the session you are a detached helper of, before you are done: a progress note, a partial result, "
-                    <> "or a question. Your final answer of each run reaches it by itself, so do not repeat it here."
+                    <> "or a question. Not for replies to its mail: your final answer of each run reaches it by itself."
                 )
             )
             run
@@ -206,7 +206,7 @@ helpersTool = registerIOScriptInLLM script props
                     <> "op \"send\" (session, text, expects_reply?, interrupt?): writes to one; it is its next message. "
                     <> "op \"status\" (session): its status, turn count and the start of its last answer. "
                     <> "op \"stop\" (session): stops its current run; the session stays. "
-                    <> "op \"wait\" (timeout_seconds?): waits for mail, such as a helper's answer. "
+                    <> "op \"wait\" (timeout_seconds?): waits for mail, such as a helper's answer, which you get right after the result. "
                     <> "A helper's final answers reach you as mail by themselves."
                 )
             )
@@ -215,7 +215,7 @@ helpersTool = registerIOScriptInLLM script props
         [ ParamProperty "op" (EnumParamType ["list", "send", "status", "stop", "wait"]) "the operation" True
         , ParamProperty "session" StringParamType "for send, status, stop: the helper's session id" False
         , ParamProperty "text" StringParamType "for send: the message" False
-        , ParamProperty "expects_reply" BoolParamType "for send: true when you need an answer (default false)" False
+        , ParamProperty "expects_reply" BoolParamType "for send: seldom needed, its answers reach you by themselves (default false)" False
         , ParamProperty "interrupt" BoolParamType "for send: true to interrupt the helper in what it is doing (default false)" False
         , ParamProperty "timeout_seconds" NumberParamType "for wait: how long to wait at most (default 30)" False
         ]

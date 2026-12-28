@@ -9,6 +9,7 @@ module System.Agents.Session.Step where
 import Control.Applicative ((<|>))
 import Control.Concurrent.Async (race)
 import Control.Concurrent.STM (STM, TVar, atomically, orElse, registerDelay, readTVar, retry)
+import Control.Exception (SomeAsyncException, fromException, throwIO, try)
 import Control.Monad (filterM, forM, forM_, unless, void, when)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as LByteString
@@ -24,6 +25,7 @@ import qualified System.Timeout
 import Data.Void (Void)
 
 import System.Agents.Base (ConversationId)
+import System.Agents.Budget.Run (BudgetRefused)
 import qualified System.Agents.OS.Conversation as OSConv
 import qualified System.Agents.OS.Conversation.ToolCalls as TCT
 import System.Agents.OS.Core.Types (EntityId)
@@ -89,17 +91,19 @@ runStepMSync convId agent sess =
                 (uQuery0, blockForLate) <- askUserQuery ctx agent0' missing sess0
                 (sessLate0, lateBefore) <- collectLateResultsBefore ctx agent0'.ctxMailbox agent0'.ctxAsyncYieldStrategy blockForLate missing.missingToolCalls sess0
                 let shouldBlockForMail = blockForLate && null lateBefore && null missing.missingToolCalls
-                (sessMail0, mailEnvelopes) <- receiveMailForTurn agent0' shouldBlockForMail sessLate0
-                let mMailBlock = mailQuery mailEnvelopes
+                (sessMail0, mailBefore) <- receiveMailForTurn agent0' shouldBlockForMail sessLate0
                 -- Execute tool calls with optional OS entity tracking
                 tracked <- traverse (mkReadyTrackedCall ctx agent0') missing.missingToolCalls
                 trackedWithEntities <- refuseCalls ctx agent0' sess0 =<< ensureTrackedCallEntities ctx tracked
                 resultsWithTracked <- traverse (executeTrackedCallWithEntity agent0' ctx) trackedWithEntities
                 let toolResponses0 = map fst resultsWithTracked
+                (sessMail1, mailAfter) <- if null trackedWithEntities then pure (sessMail0, []) else receiveMailAfterCalls agent0' sessMail0
+                let mailEnvelopes = mailBefore ++ mailAfter
+                    mMailBlock = mailQuery mailEnvelopes
                 -- Late results are collected once this round's calls ran, so a
                 -- result the model just read with get-tool-call-status is
                 -- known to be read (see 'collectLateResultsBefore').
-                (sessMail, lateAfter) <- collectLateResults ctx agent0'.ctxAsyncYieldStrategy False sessMail0
+                (sessMail, lateAfter) <- collectLateResults ctx agent0'.ctxAsyncYieldStrategy False sessMail1
                 let uQueryBase = mergeUserQueries uQuery0 (lateResultsQuery (lateBefore ++ lateAfter))
                 -- Design §5 "What the LLM sees" (@todos/os-as-standalone-
                 -- server.md@): a provider that rejects a user message right
@@ -352,14 +356,17 @@ executeTrackedCalls ctx agent sess replaceHead sPrompt sTools uQuery mailEnvelop
     -- An interrupt detaches every attached call at once and is folded into
     -- this same turn (R1's mail-rendering, reused rather than duplicated),
     -- so the LLM sees both the placeholders and why they appeared ("^Z then
-    -- talk"). A non-interrupt outcome (a deadline, or the yield strategy)
-    -- leaves mail for the next ordinary receive point.
-    (sessMailed, uQueryMailed, mailEnvelopes') <-
+    -- talk"). Otherwise, once a call of this round is over, the mail that came
+    -- while it ran goes to the LLM together with its result: it is what a
+    -- @wait@ woken by mail announces. Either way it is merged below, once.
+    (sessMailed, moreMail) <-
         if attachOutcome.awoInterrupted
-            then do
-                (sessMail, moreMail) <- receiveMailForTurn agent False sess
-                pure (sessMail, mergeUserQueries uQuery (mailQuery moreMail), mailEnvelopes ++ moreMail)
-            else pure (sess, uQuery, mailEnvelopes)
+            then receiveMailForTurn agent False sess
+            else
+                if any (isFinalToolCallState . tcState) processedOrdered
+                    then receiveMailAfterCalls agent sess
+                    else pure (sess, [])
+    let mailEnvelopes' = mailEnvelopes ++ moreMail
 
     -- Background calls from earlier turns that finished by now are delivered
     -- with this turn. Collected after this round's calls ran, so a result the
@@ -367,7 +374,7 @@ executeTrackedCalls ctx agent sess replaceHead sPrompt sTools uQuery mailEnvelop
     -- 'collectLateResultsBefore').
     (sess', uQuery') <- do
         (sessLate, late) <- collectLateResults ctx agent.ctxAsyncYieldStrategy False sessMailed
-        pure (sessLate, mergeUserQueries uQueryMailed (lateResultsQuery late))
+        pure (sessLate, mergeUserQueries uQuery (lateResultsQuery late))
 
     -- Decide whether we can emit a full user turn or need a partial one.
     let content = PartialUserTurnContent sPrompt sTools uQuery' processedOrdered mailEnvelopes' False
@@ -496,7 +503,7 @@ executeInlineTrackedCall ::
 executeInlineTrackedCall agent ctx c = do
     let tc = ccCall c
     (result, tc') <- executeTrackedCallWithEntity agent ctx tc
-    pure $ tc'{tcState = Completed, tcResult = Just result, tcPolicy = AppliedPolicy (ccFullDisposition c) Nothing}
+    pure $ tc'{tcResult = Just result, tcPolicy = AppliedPolicy (ccFullDisposition c) Nothing}
 
 {- | Start a batch of engine calls in the background (D4: every non-deferred
 disposition, not only 'RunAsync').
@@ -1208,16 +1215,44 @@ receiveMailForTurn agent shouldBlock sess =
         case received of
             [] -> pure (sess0, [])
             _ -> do
-                -- A finished call the stepper delivers itself is read past,
-                -- not rendered (see 'deliveredByStepper').
-                envelopes <- filterM (fmap not . deliveredByStepper agent sess0) received
-                let sess1 = sess0{mailCursor = maximum (map envSeq received)}
+                (sess1, envelopes) <- readPast agent sess0 received
                 case envelopes of
                     [] | shouldBlock -> go mb sess1
                     [] -> pure (sess1, [])
                     _ -> do
                         sess' <- applyContinuationMail agent envelopes sess1
                         pure (sess', envelopes)
+
+{- | Move the session's cursor past this mail, and keep what is to be
+rendered: a finished call the stepper delivers itself is not (see
+'deliveredByStepper').
+-}
+readPast :: Agent r -> Session -> [Envelope] -> IO (Session, [Envelope])
+readPast agent sess received = do
+    envelopes <- filterM (fmap not . deliveredByStepper agent sess) received
+    pure (sess{mailCursor = maximum (sess.mailCursor : map envSeq received)}, envelopes)
+
+{- | The mail that came while a round's tool calls ran, for the same user turn
+as their results. Without it a @wait@ woken by mail tells the LLM that there
+is mail, and the mail itself comes one completion later.
+
+Mail for the driver of the loop, which it reads between two steps, is left
+alone, with all that is unread beside it: 'Control' mail (see
+'applyControlMail'), and the result of a deferred call, which may be a call
+of this very round that no turn holds yet.
+-}
+receiveMailAfterCalls :: Agent r -> Session -> IO (Session, [Envelope])
+receiveMailAfterCalls agent sess = case agent.ctxMailbox of
+    Nothing -> pure (sess, [])
+    Just mb -> do
+        unread <- atomically (mbUnread mb sess.mailCursor)
+        if any forDriver unread then pure (sess, []) else readPast agent sess unread
+  where
+    forDriver :: Envelope -> Bool
+    forDriver e = case e.envBody of
+        Control _ -> True
+        ContinuationResult _ _ -> True
+        _ -> False
 
 {- | Whether an envelope only announces a tool call whose result the stepper
 delivers by itself.
@@ -1572,7 +1607,7 @@ processTrackedCall ctx agent tc = do
   where
     executeAndComplete disp = do
         (result, tc') <- executeTrackedCallWithEntity agent ctx tc
-        pure $ tc'{tcState = Completed, tcResult = Just result, tcPolicy = AppliedPolicy disp Nothing}
+        pure $ tc'{tcResult = Just result, tcPolicy = AppliedPolicy disp Nothing}
 
     deferCall disp = do
         token <- newContinuationToken
@@ -1687,16 +1722,29 @@ executeTrackedCallWithEntity _agent _ctx tc
     | tcState tc == Completed, Just result <- tcResult tc = pure (result, tc)
 executeTrackedCallWithEntity agent ctx tc = do
     -- Start execution in the OS world
-    case (Ctx.ctxWorld ctx, tcEntityId tc) of
-        (Just world, Just eid) -> TCT.startToolCall world eid
+    onEntity TCT.startToolCall
+    -- Execute the call (with optional cache lookup). A tool that throws fails
+    -- its call and not the run, as with the async engine; only a budget's
+    -- refusal, which is meant to stop the run, goes through.
+    outcome <- try (executeTrackedCallWithCache agent ctx tc)
+    case outcome of
+        Right result -> do
+            -- Mark completion in the OS world
+            onEntity $ \world eid -> TCT.completeToolCall world eid (Aeson.toJSON result)
+            pure (result, tc{tcState = Completed, tcResult = Just result})
+        Left e
+            | isJust (fromException e :: Maybe SomeAsyncException) -> throwIO e
+            | isJust (fromException e :: Maybe BudgetRefused) -> throwIO e
+            | otherwise -> do
+                let why = Engine.exceptionText e
+                    result = TextResponse ("tool call failed: " <> why)
+                onEntity $ \world eid -> TCT.failToolCall world eid why
+                pure (result, tc{tcState = Failed, tcResult = Just result})
+  where
+    onEntity :: (World -> EntityId -> IO ()) -> IO ()
+    onEntity act = case (Ctx.ctxWorld ctx, tcEntityId tc) of
+        (Just world, Just eid) -> act world eid
         _ -> pure ()
-    -- Execute the call (with optional cache lookup)
-    result <- executeTrackedCallWithCache agent ctx tc
-    -- Mark completion in the OS world
-    case (Ctx.ctxWorld ctx, tcEntityId tc) of
-        (Just world, Just eid) -> TCT.completeToolCall world eid (Aeson.toJSON result)
-        _ -> pure ()
-    pure (result, tc{tcState = Completed, tcResult = Just result})
 
 {- | Execute a tracked call with optional cache lookup.
 

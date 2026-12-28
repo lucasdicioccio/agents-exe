@@ -1059,7 +1059,7 @@ describeAgentTool configNodes osNodes directHelpers =
         IOTools.IOScript
             ( IOTools.IOScriptDescription
                 "describe_agent"
-                "describes a helper's open (not yet bound) parameters and tool arguments, and its own helpers below it, recursively"
+                "only needed to narrow a helper: describes its open (not yet bound) parameters and tool arguments, and its own helpers below it, recursively"
             )
             runDescribe
 
@@ -1205,7 +1205,7 @@ deriveAgentTool directHelpers =
         IOTools.IOScript
             ( IOTools.IOScriptDescription
                 "derive_agent"
-                "saves a bindings/with narrowing of one of this agent's own helpers under a name, for the rest of this session; prompt_agent_<from> accepts it back with \"as\": \"<slug>\""
+                "only needed to repeat the same bindings/with in several calls of a helper: saves them under a name for the rest of this session; prompt_agent_<from> accepts it back with \"as\": \"<slug>\""
             )
             runDerive
 

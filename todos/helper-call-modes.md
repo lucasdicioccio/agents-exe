@@ -206,9 +206,9 @@ G4):
 
 ```
 [detached helper session 9c1e... of session 41aa... (agent "lead").
- Your final answers are sent to that session as mail. To write to it before
- you are done, or to ask it a question, use message_parent. It may write to
- you, and interrupt you, at any time.]
+ Your final answers are sent to that session as mail: to reply to its mail, just
+ answer. To write to it before you are done, or to ask it a question, use
+ message_parent. It may write to you, and interrupt you, at any time.]
 ```
 
 ### 4.3 The tools each side gets
@@ -269,7 +269,7 @@ recipient's model sees it. This table applies to both directions.
 | the recipient is... | `Normal` mail | `Interrupt` mail |
 |---|---|---|
 | running, in an LLM completion | folded into the next user turn (R1) | the same, or the completion is cancelled and re-asked when the agent sets `interruptCompletions` (R4) |
-| running, waiting on attached tool calls | at the next R1, after the calls | the calls are detached and the LLM is asked at once (R3a) |
+| running, waiting on attached tool calls | with the calls' results | the calls are detached and the LLM is asked at once (R3a) |
 | running, inside `wait` | `wait` returns `woken_by: mail` | the same |
 | idle or ready, no run | **new: a run is started (`UntilBlocked`) when the sender's kind is in the recipient's `wakeOn`**; otherwise queued until something else starts a run | as `Normal` |
 | paused | as today: woken only with `resumeOnAnyMail` and a matching `wakeOn` | as `Normal` |
