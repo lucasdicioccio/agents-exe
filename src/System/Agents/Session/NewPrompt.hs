@@ -16,13 +16,16 @@ module System.Agents.Session.NewPrompt (
     promptPlace,
     placeNewPrompt,
     alreadyAsked,
+    withPromptMedia,
     placeNotice,
 ) where
 
-import Data.Maybe (isJust, listToMaybe)
+import qualified Data.List as List
+import Data.Maybe (isJust, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 
+import System.Agents.Media.Types (MediaAttachment)
 import System.Agents.Session.Base
 import System.Agents.Session.Step (amendHeadTurnWithMail, calculateUserTurnByteUsage, mailQuery, receiveMailForTurn)
 
@@ -85,14 +88,17 @@ placeNewPrompt agent sess = case promptPlace sess of
 answer yet, as after a run that failed and is started again with the same
 command. Adding it again would ask twice.
 
-With media, only when the open turn has a message for them to go with: the
-model gets a run's media with the message of the turn it answers.
+The media may differ while the message is in the turn to be answered:
+'withPromptMedia' then changes them. A message further back, which the model
+answered with tool calls, must have them already. A prompt of media alone is
+the same when the message has these media.
 -}
 alreadyAsked :: UserQuery -> Session -> Bool
-alreadyAsked (UserQuery text media) sess =
-    not (Text.null wanted)
-        && maybe False same newest
-        && (null media || openMessage)
+alreadyAsked (UserQuery text media) sess = case newest of
+    Nothing -> False
+    Just sent
+        | Text.null wanted -> not (null media) && sent.queryMedia == media
+        | otherwise -> same (Text.strip sent.queryText) && (null media || openMessage || sent.queryMedia == media)
   where
     wanted = Text.strip text
     -- a run's prompt may follow a line about its sandbox
@@ -106,14 +112,53 @@ alreadyAsked (UserQuery text media) sess =
         UserTurn content _ -> fromTurn content.userMail content.userQuery
         PartialUserTurn partial _ -> fromTurn partial.pUserMail partial.pUserQuery
         LlmTurn _ _ -> []
-    fromTurn :: [Envelope] -> Maybe UserQuery -> [Text]
-    fromTurn mail query = case [Text.strip q.queryText | e <- reverse mail, UserMessage q <- [e.envBody]] of
-        [] -> [Text.strip q.queryText | Just q <- [query]]
-        sent -> sent
+    fromTurn :: [Envelope] -> Maybe UserQuery -> [UserQuery]
+    fromTurn mail query
+        | any (isUserMessage . (.envBody)) mail = mapMaybe sentByUser (reverse mail)
+        | otherwise = [q | Just q <- [query]]
+    isUserMessage = \case
+        UserMessage _ -> True
+        _ -> False
     openMessage = case sess.turns of
         (UserTurn content _ : _) -> isJust content.userQuery
         (PartialUserTurn partial _ : _) -> isJust partial.pUserQuery
         _ -> False
+
+-- | The message a user sent. A run's own line about its sandbox is not one.
+sentByUser :: Envelope -> Maybe UserQuery
+sentByUser e = case (e.envFrom, e.envBody) of
+    (FromUser _, UserMessage q) -> Just q
+    _ -> Nothing
+
+{- | The session with these media on its newest message, in place of the ones
+it had, for a prompt that was 'alreadyAsked': the same command again may have
+other files (one the provider refused is left out), and a session of an
+earlier version was stored without them. Only a message in the turn to be
+answered changes; what the model has seen stays.
+-}
+withPromptMedia :: [MediaAttachment] -> Session -> Session
+withPromptMedia media sess = case sess.turns of
+    (UserTurn content usage : rest)
+        | Just query <- content.userQuery ->
+            let (query', mail') = change query content.userMail
+             in sess{turns = UserTurn content{userQuery = Just query', userMail = mail'} usage : rest}
+    (PartialUserTurn partial usage : rest)
+        | Just query <- partial.pUserQuery ->
+            let (query', mail') = change query partial.pUserMail
+             in sess{turns = PartialUserTurn partial{pUserQuery = Just query', pUserMail = mail'} usage : rest}
+    _ -> sess
+  where
+    -- The turn's query ends in its newest message, and so do its media.
+    change :: UserQuery -> [Envelope] -> (UserQuery, [Envelope])
+    change query mail = case break (isJust . sentByUser) (reverse mail) of
+        (later, newest : earlier)
+            | Just sent <- sentByUser newest ->
+                ( query{queryMedia = withoutLast sent.queryMedia query.queryMedia <> media}
+                , reverse earlier <> [newest{envBody = UserMessage sent{queryMedia = media}}] <> reverse later
+                )
+        _ -> (query{queryMedia = media}, mail)
+    withoutLast :: [MediaAttachment] -> [MediaAttachment] -> [MediaAttachment]
+    withoutLast old whole = maybe whole reverse (List.stripPrefix (reverse old) (reverse whole))
 
 {- | What a run says about a session that its last run left unfinished:
 where the prompt goes. The arguments are the place, whether there is a new

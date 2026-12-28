@@ -164,7 +164,7 @@ data OneShotConfig = OneShotConfig
     , thinkingOutput :: ThinkingOutput
     -- ^ Where to output thinking content (defaults to 'ThinkingNone')
     , mediaAttachments :: [MediaAttachment]
-    -- ^ Optional media attachments for multi-modal LLM queries
+    -- ^ Files attached to the prompt. The session keeps them with it.
     , runSandbox :: Maybe SandboxManager
     {- ^ @--session-sandbox@ (@todos/session-sandbox.md@ §10): the root
     session's sandbox, its records in memory and in the session file.
@@ -211,9 +211,12 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
         place = promptPlace stored
         -- A new session is always asked, even with an empty prompt.
         hasPrompt = place == PlaceFirst || not (Text.null (Text.strip query)) || not (null config.mediaAttachments)
-        asked = hasPrompt && alreadyAsked (UserQuery query config.mediaAttachments) stored
+        prompt = UserQuery query config.mediaAttachments
+        asked = hasPrompt && alreadyAsked prompt stored
+        toContinue = if asked then withPromptMedia config.mediaAttachments stored else stored
     when (place == PlaceNext && not hasPrompt) $ throwIO NothingToSend
     for_ (placeNotice place hasPrompt asked) (Text.hPutStrLn stderr)
+    when (toContinue /= stored) $ Text.hPutStrLn stderr "the files attached to it are now those of this command."
 
     -- @todos/session-sandbox.md@ §10: the root session's sandbox. Its file
     -- carries the records, so it is written here rather than by the agent.
@@ -226,7 +229,7 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
             for_ sandboxFile $ \(mgr, path) -> for_ (progressSession progress) (writeSessionWithSandbox mgr.smStore path)
         hook = (\mgr -> Sandbox.hookFor mgr (length . (.turns) <$> readIORef latest) sid) <$> config.runSandbox
         build node' = do
-            built <- nodeToAgentWithThinking store agentPath config.thinkingOutput config.mediaAttachments convId tracer loadedApiKeys node'
+            built <- nodeToAgentWithThinking store agentPath config.thinkingOutput convId tracer loadedApiKeys node'
             pure (agentWithSessionProgress track built){ctxSessionSandbox = hook}
     agent1 <- build node
 
@@ -238,15 +241,15 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
     -- already are via 'withEngineShutdown' inside 'runUntilBlocked'.
     spawnEnv <- newSpawnEnv store tracer loadedApiKeys
     let message = case (notice, hasPrompt && not asked) of
-            (Just line, True) -> Just (line <> "\n\n" <> query)
-            (Just line, False) -> Just line
-            (Nothing, True) -> Just query
+            (Just line, True) -> Just (FromUser Nothing, prompt{queryText = line <> "\n\n" <> query})
+            (Just line, False) -> Just (FromSystem "sandbox", UserQuery line [])
+            (Nothing, True) -> Just (FromUser Nothing, prompt)
             (Nothing, False) -> Nothing
     agentWithQuery <-
-        agentWithMessage stored.mailCursor (flip UserQuery [] <$> message) $
+        agentWithMessage stored.mailCursor message $
             agentWithSessionProgress (config.onSessionProgress convId) $
                 agent1
-    session0 <- placeNewPrompt agentWithQuery stored
+    session0 <- placeNewPrompt agentWithQuery toContinue
     -- @todos/helper-call-modes.md@ §7.6: the root session of a run can be
     -- tail-called and compacted; 'runUntilBlockedWith' does the swap.
     frame <- newRunFrame node
@@ -259,6 +262,7 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
                 , feConvId = convId
                 , feSpawn = spawnEnv
                 , feFrame = frame
+                , feMedia = config.mediaAttachments
                 , feOnArchive = \archiveId n -> for_ config.runSandbox $ \mgr -> Sandbox.archiveSnapshot mgr sid archiveId n
                 }
 
@@ -411,6 +415,10 @@ data FrameEnv = FrameEnv
     , feConvId :: ConversationId
     , feSpawn :: SpawnEnv
     , feFrame :: RunFrame
+    , feMedia :: [MediaAttachment]
+    {- ^ The files of this run's prompt: each new frame, and the summary a
+    compaction asks for, gets them again.
+    -}
     , feOnArchive :: SessionId -> Int -> IO ()
     {- ^ An archive was stored (its id, and how many turns it has): the
     session's sandbox records a snapshot on it (@todos/session-sandbox.md@ §7).
@@ -539,7 +547,9 @@ oneShotFrameSwitch env = FrameSwitch{fsContinue = continue, fsCompact = compact}
                 , info.miRelation == Just RelationDetached
                 ]
             header = continuationHeader archiveId (Just (Base.slug fromNode.osNodeConfig)) (length sess.turns) helpers
-            query = mergeUserQueries (Just (UserQuery (header <> "\n\n" <> prompt) [])) (mailQuery kept)
+            carried = mailQuery kept
+            files = filter (`notElem` maybe [] (.queryMedia) carried) env.feMedia
+            query = mergeUserQueries (Just (UserQuery (header <> "\n\n" <> prompt) files)) carried
             turn =
                 UserTurn
                     (UserTurnContent sPrompt sTools query [] kept)
@@ -588,7 +598,7 @@ oneShotFrameSwitch env = FrameSwitch{fsContinue = continue, fsCompact = compact}
                 pure (extractResponseText llmTurn.llmResponse)
             Nothing -> do
                 sPrompt <- agent.sysPrompt
-                (response, _) <- agent.complete (LlmCompletion sPrompt [] (Just (UserQuery request [])) [] [] [] Nothing)
+                (response, _) <- agent.complete (LlmCompletion sPrompt [] (Just (UserQuery request env.feMedia)) [] [] [] Nothing)
                 pure (extractResponseText response)
 
 {- | JSON report printed when a one-shot run stops on deferred tool calls.
@@ -726,15 +736,13 @@ nodeToAgent ::
     OSAgentNode ->
     IO (Agent (LlmTurnContent, Session))
 nodeToAgent store mPath convId tracer loadedApiKeys node =
-    nodeToAgentWithThinking store mPath ThinkingNone [] convId tracer loadedApiKeys node
+    nodeToAgentWithThinking store mPath ThinkingNone convId tracer loadedApiKeys node
 
--- | Converts an OSAgentNode into an Agent with configurable thinking output and media support.
+-- | Converts an OSAgentNode into an Agent with configurable thinking output.
 nodeToAgentWithThinking ::
     SessionStore ->
     Maybe FilePath ->
     ThinkingOutput ->
-    -- | Media attachments for multi-modal queries
-    [MediaAttachment] ->
     ConversationId ->
     -- | The tracer for logging
     Tracer IO Trace ->
@@ -742,7 +750,7 @@ nodeToAgentWithThinking ::
     LoadedApiKeys ->
     OSAgentNode ->
     IO (Agent (LlmTurnContent, Session))
-nodeToAgentWithThinking store mPath thinkingOut mediaAttachs convId tracer loadedApiKeys node = do
+nodeToAgentWithThinking store mPath thinkingOut convId tracer loadedApiKeys node = do
     agent <- buildAgent tracer (fileAgentDeps store loadedApiKeys) RootAgent convId node
     pure $
         agentWithSessionProgress (filepathStoreCallback mPath) $
@@ -758,9 +766,6 @@ nodeToAgentWithThinking store mPath thinkingOut mediaAttachs convId tracer loade
                                 _ -> pure ()
                         _ -> pure ()
                     pure action
-                , complete = \completion ->
-                    -- Inject media attachments into the completion
-                    agent.complete completion{completeMedia = mediaAttachs}
                 }
 
 {- | Creates a callback that stores session progress to a file.
@@ -784,17 +789,17 @@ left untouched for embedders that still rely on it with
 @ctxMailbox = Nothing@.
 -}
 agentSetQuery :: forall r. UserQuery -> Agent r -> IO (Agent r)
-agentSetQuery query = agentWithMessage 0 (Just query)
+agentSetQuery query = agentWithMessage 0 (Just (FromUser Nothing, query))
 
 {- | 'agentSetQuery' for a session that has read mail up to this cursor in an
 earlier run, or with no message at all. The mailbox is there either way: the
 run's own mail (tail calls, helpers' reports) goes through it.
 -}
-agentWithMessage :: forall r. Cursor -> Maybe UserQuery -> Agent r -> IO (Agent r)
-agentWithMessage cursor mQuery agent = do
+agentWithMessage :: forall r. Cursor -> Maybe (Sender, UserQuery) -> Agent r -> IO (Agent r)
+agentWithMessage cursor mMessage agent = do
     mb <- newInMemoryMailboxFrom cursor
-    for_ mQuery $ \query ->
-        mb.mbSend Outgoing{outId = Nothing, outFrom = FromUser Nothing, outPriority = Normal, outHops = 0, outBody = UserMessage query}
+    for_ mMessage $ \(sender, query) ->
+        mb.mbSend Outgoing{outId = Nothing, outFrom = sender, outPriority = Normal, outHops = 0, outBody = UserMessage query}
     pure agent{ctxMailbox = Just mb}
 
 {- | Register an agent's own mailbox on the router under its session id

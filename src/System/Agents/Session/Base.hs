@@ -340,7 +340,10 @@ data LlmCompletion = LlmCompletion
     , completeToolResponses :: [(LlmToolCall, UserToolResponse)]
     , completeConversationHistory :: [Turn]
     , completeMedia :: [MediaAttachment]
-    -- ^ Additional media attachments for multi-modal LLMs
+    {- ^ Media to send after those of 'completeQuery', for this request only.
+    Without a query (the request answers tool calls) they are not sent. What
+    belongs to the conversation goes into the query, which the session keeps.
+    -}
     , completeSessionId :: Maybe SessionId
     -- ^ Optional session ID for prompt caching (used as prompt_cache_key)
     }

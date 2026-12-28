@@ -457,13 +457,7 @@ buildOpenAIPayloadWith toolResultCap modelName flavor streaming = buildPayload
                     [ "role" .= ("system" :: Text)
                     , "content" .= sysPromptTxt
                     ]
-            mQuery = comp.completeQuery
-            -- Include media from both the query and the completion attachments
-            mediaAttachments =
-                case mQuery of
-                    Nothing -> comp.completeMedia
-                    Just (UserQuery _ userMedia) -> userMedia ++ comp.completeMedia
-            userMsg = userQueryToMessages mQuery mediaAttachments
+            userMsg = userQueryToMessages comp.completeQuery comp.completeMedia
             toolResponses = comp.completeToolResponses
             toolMsgs = concatMap toolResponseToMessages toolResponses
             histMsgs = historyToMessages comp.completeConversationHistory
@@ -482,12 +476,7 @@ buildOpenAIPayloadWith toolResultCap modelName flavor streaming = buildPayload
             Aeson.Success rsp -> [Aeson.Object rsp.chosenMessage]
     turnToMessages (UserTurn turn _mUsage) =
         let
-            mQuery = turn.userQuery
-            -- Extract media from the query
-            mediaAttachments = case mQuery of
-                Nothing -> []
-                Just (UserQuery _ media) -> media
-            userMsg = userQueryToMessages mQuery mediaAttachments
+            userMsg = userQueryToMessages turn.userQuery []
             toolResponses = turn.userToolResponses
             toolMsgs = concatMap toolResponseToMessages toolResponses
          in
@@ -497,39 +486,23 @@ buildOpenAIPayloadWith toolResultCap modelName flavor streaming = buildPayload
         -- for calls that were still running when the LLM saw this turn
         let
             (mQuery, toolResponses) = partialTurnForLlm turn
-            -- Extract media from the query
-            mediaAttachments = case mQuery of
-                Nothing -> []
-                Just (UserQuery _ media) -> media
-            userMsg = userQueryToMessages mQuery mediaAttachments
+            userMsg = userQueryToMessages mQuery []
             toolMsgs = concatMap toolResponseToMessages toolResponses
          in
             toolMsgs ++ userMsg
 
-    -- Convert a UserQuery and media attachments to OpenAI message format
-    -- Supports multi-modal content with text and images
+    -- Convert a UserQuery to OpenAI message format: its text and its own
+    -- media, then the additional media, which are not to repeat them.
     userQueryToMessages :: Maybe UserQuery -> [MediaAttachment] -> [Aeson.Value]
-    userQueryToMessages Nothing [] = []
-    userQueryToMessages mQuery mediaAttachments =
-        case mQuery of
-            Nothing -> []
-            Just (UserQuery text [])
-                | null mediaAttachments ->
-                    -- Text-only query with no media
-                    [ Aeson.object
-                        [ "role" .= ("user" :: Text)
-                        , "content" .= text
-                        ]
-                    ]
-            Just (UserQuery text userMedia) ->
-                -- Multi-modal query with text and media
-                let allMedia = userMedia ++ mediaAttachments
-                    contentParts = buildContentParts text allMedia
-                 in [ Aeson.object
-                        [ "role" .= ("user" :: Text)
-                        , "content" .= contentParts
-                        ]
-                    ]
+    userQueryToMessages Nothing _ = []
+    userQueryToMessages (Just (UserQuery text userMedia)) additional =
+        [ Aeson.object
+            [ "role" .= ("user" :: Text)
+            , case userMedia ++ additional of
+                [] -> "content" .= text
+                allMedia -> "content" .= buildContentParts text allMedia
+            ]
+        ]
 
     -- Build content parts array for multi-modal messages
     -- The text part comes first, followed by all media attachments
