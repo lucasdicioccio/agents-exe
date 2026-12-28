@@ -1939,15 +1939,16 @@ message.
 `fork` (its own instance, from a snapshot of the caller's taken at the
 call; its writes do not reach the caller), `fresh` (its own instance from
 its own `sessionSandbox`, or the caller's spec) or `none` (no sandbox;
-refused at load for a helper with bash tools or a `sessionSandbox` of its
-own, when the tree has any). A tail call or a continue into another agent
+refused at load for a helper with bash tools, skills with scripts or a
+`sessionSandbox` of its own, when the tree has any). A tail call or a continue into another agent
 keeps the session's sandbox; when that agent declares a different one, the
 server logs `sandbox.declaration_ignored`.
 
 **What runs inside.** Bash tools (v1 and v2 `oneshot`, `stream` and
 `service`) run through `podman exec` in the instance, in `workdir`. The
 directories of the agent's bash tools are mounted read-only at the same
-paths. Only the variables a tool's call sets on top of the server's
+paths. The scripts of skills run the same way, and the directory of each
+skill that has scripts is mounted too. Only the variables a tool's call sets on top of the server's
 environment (its envdir, `environment`, arguments, the session variables)
 are passed, through the exec, never at create: a snapshot keeps the
 container's configuration, and no secret is in it. Two variables are
@@ -1965,8 +1966,7 @@ short-lived probe container of the same image, the server starts at the
 session's first call to it, stops with the instance and starts again after.
 `"runs": "host"` on an MCP server or a bash tools entry keeps it on the
 host (an MCP server then shared by every session, as without a sandbox).
-System, SQLite, OpenAPI and PostgREST tools and the scripts of skills run on the
-host.
+System, SQLite, OpenAPI and PostgREST tools run on the host.
 
 **For the model.** The System Toolbox capability `sandbox` gives `status`
 (the record, snapshots and limits) and `snapshot` with a `label`, a restore

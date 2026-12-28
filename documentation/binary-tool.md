@@ -674,8 +674,8 @@ for (`AGENT_AGENT_ID`, `AGENT_SESSION_JSON`) is unset, not inherited.
 The scripts of skills get `AGENT_SESSION_ID`, `AGENT_CONVERSATION_ID`,
 `AGENT_TURN_ID` and `AGENT_AGENT_ID` too, next to the environment of
 `agents-exe` and their `env`-mode arguments. They do not get
-`AGENT_SESSION_JSON`, and they run on the host, also when the session has a
-sandbox.
+`AGENT_SESSION_JSON`. When the session has a sandbox they run inside it, as
+described next.
 
 Inside a session sandbox the tool runs through `podman exec` in the
 session's container, at the same path (its directory is mounted

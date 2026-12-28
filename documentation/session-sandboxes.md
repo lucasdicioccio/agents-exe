@@ -309,12 +309,25 @@ what is the runtime itself, or a network call from it, stays on the host.
 | bash tools, v1 and v2 (`oneshot`, `stream`, `service`) | inside, through `podman exec`, in `workdir`; the tools' directories are mounted read-only at the same paths |
 | Developer Toolbox (read, write, patch, search, directory, the build command), the Lua `fs` module | on the container's files, one `podman exec` per operation |
 | MCP servers | inside, one per session, started at its first call (`"runs": "sandbox"`, the default); their tool list is read at load from a short-lived probe container of the same image |
-| skills' scripts | on the host, with the server's account and environment |
+| skills' scripts | inside, like bash tools; the directory of each skill that has scripts is mounted read-only (see below) |
 | System, SQLite, OpenAPI and PostgREST tools, helper calls | on the host |
 
 `"runs": "host"` on a bash toolbox entry or an MCP server entry keeps it on
 the host (an MCP server then shared by every session, as without a
 sandbox), for a tool that has to talk to a host service.
+
+**The scripts of skills run inside**, like bash tools: through `podman exec`,
+in `workdir`, with none of the server's variables, so a script finds the
+image's programs and the container's files, and a path in its arguments is a
+path in the container. The whole directory of a skill that has scripts is
+mounted read-only at its own path (symbolic links resolved), so a script can
+read the files next to it; a script that is itself a link to a file elsewhere is
+not found. Skills have no `"runs": "host"`: make a script that needs the host a
+bash tool. The directories are mounted when the session is created. In a session
+created before the skill was added, or that reached the skill's agent by a tail
+call, calling the script answers that it was not run. When the
+sandbox cannot start, the call fails; it never runs on the host instead. As for
+bash tools, `describe` runs on the host when the agent loads.
 
 **Secrets stay out of snapshots.** A commit records the container's
 configuration, its environment included. So nothing secret is given at
@@ -545,7 +558,7 @@ alone. The sizes shown per snapshot (`size_bytes`) are still those of the whole
 image.
 
 **What these options do not cover.** They bound the container. A tool marked
-`"runs": "host"`, an MCP server on the host, the scripts of skills, and the system, SQLite and OpenAPI
+`"runs": "host"`, an MCP server on the host, and the system, SQLite and OpenAPI
 tools run as the server's account, outside it: restrict who may store agents
 (`--admin-owners`).
 

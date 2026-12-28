@@ -4,8 +4,8 @@ Status: built by the core delivery (projectz feature 6a5feef2,
 https://github.com/lucasdicioccio/agents-exe/pull/670), with four
 additions since: recovering a stuck sandbox (#684, §8), browsing a sandbox's
 files from the web UI (#697, §10), `capAdd` (#700, §3) and the operator's
-limits on mounts, network and disk (#717, §3). Not as written: the scripts of
-skills run on the host (§9). Proposal of
+limits on mounts, network and disk (#717, §3). The scripts of skills ran on
+the host until #743 (§9). Proposal of
 2026-12-09, from an owner request in the project chat (projectz feature
 fbea7ad2). The code references were
 checked against `main` at `06e9656`; functions are named rather than line
@@ -707,7 +707,7 @@ to the host, one entry at a time.
 |---|---|---|
 | Bash tools, v1 and v2 `oneshot` and `stream` | inside | the tool's directory is mounted read-only at the same path; `prepareLaunch`'s result is wrapped by `sbExec`. `describe` and `check` still run on the host, at load, as today |
 | Bash `service` tools | inside | the same; the handle stays in `globalProcessRegistry` on the host, which holds the exec's pipes. `stopSessionProcesses` is unchanged |
-| skill scripts | inside | as bash tools. *Not built: they run on the host* |
+| skill scripts | inside | as bash tools |
 | Developer Toolbox files, search, directory | inside | a small file interface, below |
 | Developer Toolbox build command | inside | `sbExec` |
 | Lua tools | the interpreter on the host; its `fs` module through the same file interface | the Lua `fs` module is moved onto `ToolFs` in the core delivery (§10) |
@@ -719,7 +719,9 @@ outside (one that talks to a host service, or reads an `envdir`-provisioned
 credential the sandbox should not see as a file). An MCP server entry has
 the same key with the same two values (§9.2). The default for a session
 with a sandbox is `sandbox`. The tool list a model sees does not change
-either way.
+either way. Skills have no such key: their scripts run inside (built in
+projectz feature 305de2a0; they ran on the host before). What is mounted for
+them is the whole skill directory, read-only.
 
 **Tool `runtime` fields inside.** `envdir` and `environment` are read on
 the host and passed through `podman exec --env`. `rundir` is created

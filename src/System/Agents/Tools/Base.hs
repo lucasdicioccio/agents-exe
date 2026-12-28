@@ -21,7 +21,6 @@ import System.Agents.Tools.LuaToolbox.Catalog (LuaFunction (..), LuaModule (..),
 import qualified System.Agents.Tools.McpToolbox as McpTools
 import System.Agents.Tools.OpenAPI.Types (ToolResult)
 import qualified System.Agents.Tools.PostgREST.Types as PostgRESTypes
-import qualified System.Agents.Tools.Skills.Types as Skills
 import qualified System.Agents.Tools.SqliteToolbox as SqliteTools
 import qualified System.Agents.Tools.SystemToolbox as SystemTools
 
@@ -60,8 +59,8 @@ data ToolDef
       LuaTool !Text ![LuaModule]
     | -- | Meta tool: operation type (activate, deactivate, discover, skill-describe, skill-script)
       MetaTool !Text
-    | -- | Skill script tool: contains ScriptInfo from describe output
-      SkillScriptTool !Skills.ScriptInfo
+    | -- | Skill script tool: the script's path and its describe output
+      SkillScriptTool !BashTools.ScriptDescription
     | {- | A tool declared by schema only, in the named declared toolbox: its
       calls are always deferred, so it has nothing to run
       ("System.Agents.Base.DeclaredToolboxDescription").

@@ -105,6 +105,7 @@ import System.Agents.Tools.Base (Tool (..), ToolDef (..))
 import System.Agents.Tools.Isolated (toolIsolationFromSpec)
 import System.Agents.Tools.ScriptRuntime (SandboxMechanism (..), ScriptRuntime (..), ToolRuntimeConfig (..), getToolRuntimeConfig)
 import System.Agents.Tools.ScriptTypes (ScriptDescription (..), scriptRuntimeOf)
+import System.Agents.Tools.Skills.Toolbox (skillDirectoryOfScript)
 import System.Posix.Unistd (getSystemID, nodeName)
 import System.Directory (canonicalizePath)
 import System.FilePath (takeDirectory)
@@ -871,7 +872,7 @@ sessionSandboxSetup f =
 -- | What a session of an agent tree needs inside its sandbox.
 data SandboxNeeds = SandboxNeeds
     { snToolDirs :: [FilePath]
-    -- ^ Directories of bash tools, mounted read-only at the same path.
+    -- ^ Directories of bash tools, and of skills that have scripts, mounted read-only at the same path.
     , snBwrap :: Bool
     -- ^ A tool asks for @runtime.sandbox@: bwrap runs inside (§9.1).
     }
@@ -887,9 +888,11 @@ nodeSandboxNeeds node = do
         onHost sd = any (\p -> sd.scriptPath == p || takeDirectory sd.scriptPath == p) hostRuns
         scripts = [d | r <- regs, BashTool d <- [r.innerTool.toolDef], not (onHost d)]
         dirs = nub [takeDirectory sd.scriptPath | sd <- scripts]
+        skillScripts = [d | r <- regs, SkillScriptTool d <- [r.innerTool.toolDef]]
         bwrap = or [isJust rt.runtimeSandbox | sd <- scripts, Just rt <- [scriptRuntimeOf sd.scriptInfo]]
     canon <- mapM (\d -> either (const d) id <$> (try (canonicalizePath d) :: IO (Either IOException FilePath))) dirs
-    pure (SandboxNeeds (nub canon) bwrap)
+    skillDirs <- mapM skillDirectoryOfScript skillScripts
+    pure (SandboxNeeds (nub (canon <> skillDirs)) bwrap)
 
 
 {- | The bash tool sources of an agent that run on the host
@@ -926,7 +929,7 @@ checkSandboxNeeds mgr toolRuntime root = do
             (h : _) -> do
                 needs <- nodeSandboxNeeds h
                 pure
-                    [ "agent " <> Base.slug node.osNodeConfig <> ": extraAgents " <> Base.extraAgentSlug r <> ": sandbox: none is only for a helper with no tool that needs a sandbox, and this one has bash tools or a sessionSandbox"
+                    [ "agent " <> Base.slug node.osNodeConfig <> ": extraAgents " <> Base.extraAgentSlug r <> ": sandbox: none is only for a helper with no tool that needs a sandbox, and this one has bash tools, skills with scripts or a sessionSandbox"
                     | not (null needs.snToolDirs) || isJust (Base.sessionSandbox h.osNodeConfig)
                     ]
             [] -> pure []
@@ -939,10 +942,10 @@ checkSandboxNeeds mgr toolRuntime root = do
                 Nothing -> pure []
                 Just m -> do
                     asked <- either id (const []) <$> operatorRefusals m.smConfig [] spec
-                    -- its bash tools' directories are mounted too, read-only
+                    -- its bash tools' and skills' directories are mounted too, read-only
                     own <- readTVarIO m.smOwnDirs
                     tools <- resolveMounts m.smConfig.scHostMounts own [SandboxMount d d False | d <- needs.snToolDirs]
-                    pure (asked <> either (map (<> ". It holds bash tools of this agent, and is mounted for them")) (const []) tools)
+                    pure (asked <> either (map (<> ". It holds bash tools or a skill of this agent, and is mounted for them")) (const []) tools)
             pure $ case mgr of
                 Nothing -> ["agent " <> slug <> ": sessionSandbox: this host has no session sandbox backend (start it with --session-sandbox podman)"]
                 Just m ->
