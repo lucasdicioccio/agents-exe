@@ -386,6 +386,21 @@ OpenAPI tools convert REST API specifications into LLM-callable tools.
 This description can also carry a `Bindings` list, same as a bash toolbox —
 see [Parameters, Bindings & Narrowing Sub-Agents](parameters-and-bindings.md).
 
+### Requests Without an Answer
+
+When the API cannot be reached, or the connection fails before there is an
+answer, the call fails with a sentence that names the host and the cause:
+
+```
+tool call failed: could not reach api.example.com: connection refused
+tool call failed: api.example.com did not answer in time
+```
+
+The headers, the query string and the body of the request are never in it, nor
+in the session, the traces or the logs: they can hold the keys of the toolbox.
+The same goes for PostgREST tools, for Lua's `http` functions and for the calls
+to the model.
+
 ### Conversion Process
 
 ```haskell

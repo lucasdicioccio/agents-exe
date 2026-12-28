@@ -39,6 +39,7 @@ import qualified Network.HTTP.Types as HttpTypes
 
 import System.Agents.Budget.Ledger
 import System.Agents.Budget.Types (Amounts)
+import System.Agents.HttpClient.Failure (describeException)
 
 data HttpLedgerConfig = HttpLedgerConfig
     { hlUrl :: Text
@@ -166,7 +167,7 @@ request cfg mgr method path body = attempt (max 0 cfg.hlRetries)
     once = do
         built <- try (Http.parseRequest (Text.unpack (Text.dropWhileEnd (== '/') cfg.hlUrl <> path)))
         case built of
-            Left (e :: SomeException) -> pure (Left (LedgerConfigError "bad_url" (Text.pack (show e))))
+            Left (e :: SomeException) -> pure (Left (LedgerConfigError "bad_url" (describeException e)))
             Right req0 -> do
                 let req =
                         req0

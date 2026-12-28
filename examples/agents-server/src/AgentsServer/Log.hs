@@ -155,11 +155,11 @@ failureReasonLimit = 4096
 {- | A failure reason (a session's @status_detail@) as logged: secrets
 scrubbed, then cut to 'failureReasonLimit' characters.
 
-The detail is usually an exception shown whole. http-client already
-prints an @Authorization@ header as @<REDACTED>@; this also blanks the
-value of any other credential header written as a Haskell pair
-(@("x-api-key","…")@) and any @Bearer@ token, in case some other layer
-put one in the text.
+The detail is usually the text of an exception. A failed HTTP request is a
+sentence without the request ("System.Agents.HttpClient.Failure"); this blanks
+the value of a credential header written as a Haskell pair
+(@("x-api-key","…")@) and any @Bearer@ token, in case some other layer, or a
+session stored by an older version, put one in the text.
 -}
 failureReason :: Text -> Text
 failureReason = bound . redactBearer . redactHeaders
@@ -221,12 +221,12 @@ text (the reason is all a @session.failed@ event carries):
 failureCategory :: Text -> Text
 failureCategory reason
     | reason == "narrowing_lost" = "narrowing_lost"
-    | has "ConnectionFailure" || has "ConnectionTimeout" || has "Connection refused" = "llm_connection"
-    | has "ResponseTimeout" = "llm_timeout"
+    | has "ConnectionFailure" || has "ConnectionTimeout" || has "Connection refused" || has "could not reach " = "llm_connection"
+    | has "ResponseTimeout" || has " did not answer in time" = "llm_timeout"
     | has "LLM API call failed: HTTP error" && contextOverflow = "llm_context_overflow"
     | has "LLM API call failed: HTTP error" || has "StatusCodeException" = "llm_http_status"
     | has "Failed to parse LLM response" || has "json decode body error" = "llm_bad_response"
-    | has "LLM API call failed" || has "LLM stream error" || has "HttpExceptionRequest" = "llm_error"
+    | has "LLM API call failed" || has "LLM stream error" || has "HttpExceptionRequest" || (has "the request to " && has " failed: ") = "llm_error"
     | has "ConcurrentModification" = "conflict"
     | "budget_" `Text.isPrefixOf` reason || has "BudgetRefused" = "budget_refused"
     | has "AsyncCancelled" || has "thread killed" = "cancelled"

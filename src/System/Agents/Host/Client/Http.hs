@@ -83,6 +83,7 @@ import UnliftIO.Exception (tryAny)
 
 import System.Agents.Host.Client (RunnerClient (..), Subscription (..))
 import System.Agents.Host.Runner (ReplayUnavailable (..))
+import System.Agents.HttpClient.Failure (failureCause)
 import System.Agents.Protocol
 import System.Agents.Session.Base (ContinuationToken (..), SessionId (..), messageIdText, sessionRelationText, sessionStatusText)
 import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..))
@@ -257,8 +258,7 @@ roundTrip t req parser =
 -}
 describeException :: SomeException -> Text
 describeException e = case fromException e of
-    Just (Http.HttpExceptionRequest _ content) -> Text.pack (show content)
-    Just (Http.InvalidUrlException url reason) -> Text.pack ("invalid URL " <> url <> ": " <> reason)
+    Just http -> failureCause http
     Nothing -> Text.pack (displayException e)
 
 -- | An error answer: the 'RunnerError' its code names, or a 'TransportError'.

@@ -2375,11 +2375,10 @@ and, when known, `session_id`:
 Prompts, LLM payloads, HTTP headers, and API keys are never logged.
 
 `session.failed` says why the run failed. `reason` is the text the
-session's `status_detail` holds (usually the exception, shown whole), with
-credentials blanked: http-client already prints an `Authorization` header
-as `<REDACTED>`, and the log also blanks other credential headers
-(`Proxy-Authorization`, `X-Api-Key`, `Api-Key`, `Cookie`, `Set-Cookie`)
-and any `Bearer` token. It keeps at most 4096 characters, then says how
+session's `status_detail` holds. A request without an answer is a sentence
+with the host and the cause, never the request itself. In any other text the
+log blanks credential headers (`Authorization`, `Proxy-Authorization`,
+`X-Api-Key`, `Api-Key`, `Cookie`, `Set-Cookie`) and any `Bearer` token. It keeps at most 4096 characters, then says how
 many more were cut. `category` is a short cause read off that text:
 
 | `category` | The run failed because |
@@ -2399,7 +2398,7 @@ many more were cut. `category` is a short cause read off that text:
 
 ```json
 {"ts":"…","kind":"session.failed","session_id":"4ed4…","category":"llm_connection",
- "reason":"HttpExceptionRequest Request {… requestHeaders = [(\"Authorization\",\"<REDACTED>\"),…] …} (ConnectionFailure Network.Socket.connect: <socket: 23>: does not exist (Connection refused))"}
+ "reason":"could not reach llm.example.com:8000: connection refused"}
 ```
 
 ---

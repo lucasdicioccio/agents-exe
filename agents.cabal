@@ -249,6 +249,7 @@ library agents-lib
                     , System.Agents.SessionStore
                     , System.Agents.Protocol
                     , System.Agents.HttpClient
+                    , System.Agents.HttpClient.Failure
                     , System.Agents.HttpLogger
                     , System.Agents.AgentFactory
                     , System.Agents.AgentStore
@@ -288,6 +289,7 @@ library agents-lib
                       contravariant,
                       crypto-api,
                       crypton,
+                      crypton-connection,
                       data-default,
                       deepseq,
                       direct-sqlite,
@@ -329,6 +331,7 @@ library agents-lib
                       temporary,
                       text,
                       time,
+                      tls,
                       tramaj-hs,
                       unix,
                       unliftio,
@@ -709,6 +712,7 @@ test-suite agents-tests
                     , MediaContentPartTests
                     , BuiltinToolArgumentTests
                     , ToolOutputUtf8Tests
+                    , HttpFailureTests
                     , ToolResultCapTests
                     , OpenAIStreamTests
                     , ProtocolTests
@@ -785,6 +789,8 @@ test-suite agents-tests
                       unordered-containers,
                       uuid,
                       vector,
+                      http-client,
+                      http-client-tls,
                       http-types,
                       network,
                       wai,
