@@ -18,6 +18,8 @@ module System.Agents.AgentTree.Trace (
 
     -- * Tracing
     TreeTrace (..),
+    treeWarning,
+    tellingWarnings,
 
     -- * Re-export Agent type for field access (without constructor to avoid name shadowing)
     Agent,
@@ -40,7 +42,10 @@ module System.Agents.AgentTree.Trace (
     autoEnableSkills,
 ) where
 
+import Data.Foldable (for_)
 import qualified Data.Set as Set
+import Data.Text (Text)
+import Prod.Tracer (Tracer (..), runTracer)
 import qualified System.FilePath as FilePath
 
 import System.Agents.Base (
@@ -82,6 +87,7 @@ import qualified System.Agents.Tools.OpenAPIToolbox as OpenAPIToolbox
 import qualified System.Agents.Tools.OpenAPIToolbox as OpenApiToolbox
 import qualified System.Agents.Tools.PostgRESToolbox as PostgREST
 import qualified System.Agents.Tools.PostgRESToolbox as PostgRESToolbox
+import qualified System.Agents.Tools.Skills.Source as SkillsSource
 import qualified System.Agents.Tools.SqliteToolbox as SqliteToolbox
 import qualified System.Agents.Tools.SystemToolbox as SystemToolbox
 
@@ -109,6 +115,17 @@ data TreeTrace
     | LuaToolboxTrace LuaToolbox.Trace
     | ToolLoaderTrace ToolLoader.Trace
     deriving (Show)
+
+{- | What the person who starts an agent should hear although it loads, in one
+sentence.
+-}
+treeWarning :: TreeTrace -> Maybe Text
+treeWarning (ToolLoaderTrace (ToolLoader.SkillsSourceTrace t)) = SkillsSource.traceWarning t
+treeWarning _ = Nothing
+
+-- | Also say the warnings among the events of a tracer.
+tellingWarnings :: (Text -> IO ()) -> Tracer IO TreeTrace -> Tracer IO TreeTrace
+tellingWarnings say tracer = Tracer $ \t -> for_ (treeWarning t) say >> runTracer tracer t
 
 -- | Configuration tree from file loading (intermediate structure)
 data AgentConfigTree = AgentConfigTree

@@ -397,7 +397,7 @@ handleOneShot tracer sessionStore apiKeysFile processParams templateLibraries ag
                 { AgentTree.apiKeys = apiKeys
                 , AgentTree.apiKeysFile = apiKeysFile
                 , AgentTree.rootAgentFile = agentFilePath
-                , AgentTree.interactiveTracer = Prod.contramap AgentTreeTrace tracer
+                , AgentTree.interactiveTracer = AgentTree.tellingWarnings (\w -> Text.IO.hPutStrLn stderr ("warning: " <> w)) (Prod.contramap AgentTreeTrace tracer)
                 , AgentTree.agentToTool = OneShotTool.turnAgentRuntimeIntoIOTool (Prod.contramap OneShotToolTrace tracer) (AgentFactory.fileAgentDeps sessionStore apiKeys)
                 , AgentTree.sessionCatalog = SessionStore.fileCatalog sessionStore
                 , AgentTree.processParams = processParams

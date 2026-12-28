@@ -12,7 +12,7 @@ import GHC.IO.Handle (Handle)
 import Prod.Tracer (Tracer (..))
 import System.IO (stderr)
 
-import System.Agents.AgentTree (AgentConfigTree (..), TreeTrace (..))
+import System.Agents.AgentTree (AgentConfigTree (..), TreeTrace (..), treeWarning)
 
 traceUsefulPromptStderr :: Tracer IO TreeTrace
 traceUsefulPromptStderr = traceUsefulPromptHandle stderr
@@ -20,6 +20,7 @@ traceUsefulPromptStderr = traceUsefulPromptHandle stderr
 traceUsefulPromptHandle :: Handle -> Tracer IO TreeTrace
 traceUsefulPromptHandle h = Tracer f
   where
+    f t | Just w <- treeWarning t = Text.hPutStrLn h ("warning: " <> w)
     f (McpTrace _ tr) =
         Text.hPutStrLn h (Text.pack $ show tr)
     f (OpenAPITrace _ tr) =

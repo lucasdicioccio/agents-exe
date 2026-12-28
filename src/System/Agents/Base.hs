@@ -2041,7 +2041,8 @@ resolveBuiltinToolboxSandbox named toolbox =
 Skills provide procedural knowledge and executable capabilities via
 progressive disclosure. The agent configuration specifies:
 - skillSources: Where to load skills from (local directories, git repos)
-- autoEnableSkills: Skills to turn on at session start (read, no effect yet)
+- autoEnableSkills: Skills that are on from a session's first request, until the
+  model turns them off; one that no source has is a loading error
 
 Example configuration:
 
@@ -2056,7 +2057,8 @@ Example configuration:
 @
 
 Progressive disclosure:
-- Each skill is a toolgroup named "skill:{name}", off at first
+- Each skill is a toolgroup named "skill:{name}", off at first unless
+  autoEnableSkills names it
 - After meta_activate_tool is called with that toolgroup, skill_describe_{name}
   and the script tools (skill_{name}_{script}) become available
 - Tool availability is computed as a pure function of Session history

@@ -11,7 +11,7 @@ in different contexts (program, conversation, tool-call scopes).
 
 Activation modes allow tools to be:
 - Always visible (always activated)
-- On-demand (activated via a toolgroup trigger)
+- On-demand (activated via a toolgroup trigger), off or on at first
 - Available for first N steps only (with optional stickiness)
 -}
 module System.Agents.Tools.Activation (
@@ -24,7 +24,7 @@ module System.Agents.Tools.Activation (
     ToolboxSessionState (..),
 ) where
 
-import Data.Aeson (FromJSON, ToJSON, (.:), (.=))
+import Data.Aeson (FromJSON, ToJSON, (.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -45,6 +45,10 @@ data Activation
       AlwaysActivated
     | -- | Tool is activated on-demand via a toolgroup trigger
       OnDemandActivated !Text
+    | {- | The same, but the toolgroup is on until the session turns it off
+      (the skills of @autoEnableSkills@)
+      -}
+      OnDemandEnabled !Text
     deriving (Show, Eq, Ord, Generic)
 
 -- | Custom JSON encoding with tagged objects
@@ -55,6 +59,13 @@ instance ToJSON Activation where
             [ "tag" .= ("on-demand" :: Text)
             , "toolgroup" .= toolgroup
             ]
+    -- readers that do not know "enabled" still see an on-demand toolgroup
+    toJSON (OnDemandEnabled toolgroup) =
+        Aeson.object
+            [ "tag" .= ("on-demand" :: Text)
+            , "toolgroup" .= toolgroup
+            , "enabled" .= True
+            ]
 
 -- | Custom JSON parsing supporting string and tagged object formats
 instance FromJSON Activation where
@@ -62,7 +73,9 @@ instance FromJSON Activation where
     parseJSON (Aeson.Object obj) = do
         tag <- obj .: "tag"
         case (tag :: Text) of
-            "on-demand" -> OnDemandActivated <$> obj .: "toolgroup"
+            "on-demand" -> do
+                enabled <- obj .:? "enabled" .!= False
+                (if enabled then OnDemandEnabled else OnDemandActivated) <$> obj .: "toolgroup"
             _ -> fail $ "Unknown Activation tag: " ++ Text.unpack tag
     parseJSON _ = fail "Activation must be a string \"always\" or a tagged object"
 

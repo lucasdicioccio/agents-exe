@@ -191,6 +191,7 @@ library agents-lib
                     , System.Agents.Tools.ScriptTypes
                     , System.Agents.Tools.Secrets
                     , System.Agents.Tools.Skills.Types
+                    , System.Agents.Tools.Skills.Git
                     , System.Agents.Tools.Skills.Parser
                     , System.Agents.Tools.Skills.Source
                     , System.Agents.Tools.Skills.Toolbox
@@ -722,6 +723,7 @@ test-suite agents-tests
                     , SessionMetadataTests
                     , SessionPrintTests
                     , SkillsTests
+                    , SkillSourcesTests
                     , BudgetTests
                     , RunLimitsTests
                     , DelegationTests

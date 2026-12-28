@@ -2381,8 +2381,8 @@ The Skills system provides procedural knowledge and executable capabilities via 
 
 ### Overview
 
-A skill is a directory with instructions and scripts. It gives the model nothing
-until the model turns it on:
+A skill is a directory with instructions and scripts. Unless `autoEnableSkills`
+names it, it gives the model nothing until the model turns it on:
 
 1. **At first** the model sees only the meta tools `meta_activate_tool`, whose
    description lists the names of the skills that are off, and
@@ -2488,11 +2488,46 @@ data SkillSource
 ```
 
 A directory is searched for `SKILL.md` files, at any depth. A relative one starts
-from the directory `agents-exe` runs in, not from the agent file's.
+from the directory `agents-exe` runs in, not from the agent file's. When two
+sources have a skill of the same name, the later source wins.
 
-Two settings are read but do not work yet: an agent with a `SkillGitRepo` source
-(`{"url": ..., "subdir": ...}`) does not load, so clone the repository and name
-its directory; and `autoEnableSkills` turns nothing on.
+**Skills that are on from the start.** The skills named in `autoEnableSkills`
+are on from a session's first request, without a call of `meta_activate_tool`.
+The model can turn one off, and on again. A name that no source has is an error,
+and the agent does not load.
+
+**Git repositories.** `url` is an `https://`, `ssh://` or `file://` address,
+`user@host:path`, or the path of a local repository; `subdir`, a directory inside
+the repository, limits the search to it. The skills are those of the latest
+commit of the default branch.
+
+* **Trust.** Loading the agent runs every script of these skills once
+  (`describe`), with the account and environment of `agents-exe`, and a new commit
+  is used without a question. Name only repositories whose authors you trust. To
+  stay at one commit, clone the repository yourself and name its directory in a
+  `SkillDirectory`.
+* **When it is read.** Each time an agent loads: at the start of a command or a
+  server, and for a template agent also when a session is created. So a server
+  gets a new commit when it restarts.
+* **Where it is kept.** In `$XDG_CACHE_HOME/agents-exe/skills`
+  (`~/.cache/agents-exe/skills`), a directory per repository and commit. Old
+  commits are not deleted, because a running agent or a session's sandbox can
+  still use them. Delete the directory when no agent runs, and the next load
+  clones again.
+* **Offline.** When the repository cannot be reached within 30 seconds (or cloned
+  within 5 minutes), the files of the last load are used, with a warning. If there
+  are none, the agent does not load, and the message has what `git` said.
+* **Private repositories.** `git` runs with your configuration, credential helpers
+  and ssh agent, but cannot ask for a password or to confirm a host key: it fails
+  instead. An address with a password in it works; messages show it as `***`.
+* **Refused:** `http://` and `git://`, where anybody on the way could replace the
+  scripts, transports that run a command (`ext::`), an address that starts with a
+  dash, a `subdir` that leaves the repository, and a repository with a symbolic
+  link that leads out of it.
+* **Not fetched:** submodules. The user's git hooks do not run.
+* **With a session sandbox** whose host mounts are limited
+  (`--session-sandbox-allow-mount`), allow the cache directory too: an agent
+  whose skills have scripts outside the allowed directories does not load.
 
 Configuration:
 
@@ -2518,6 +2553,7 @@ group is on. An agent that has toolgroups gets these meta tools:
 
 - The state comes from the session's own calls: the last call about a group
   decides. A new session starts with every group off
+  but those of `autoEnableSkills`
 - The tools the model is offered change with its next request
 - A call is answered also when the tool is no longer offered after it, as
   when it turns on the only group. Turning on a group that is on, or off one

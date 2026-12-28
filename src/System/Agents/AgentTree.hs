@@ -56,6 +56,8 @@ module System.Agents.AgentTree (
 
     -- * Tracing
     TreeTrace (..),
+    treeWarning,
+    tellingWarnings,
 
     -- * Utility functions
     readOpenApiKeysFile,
