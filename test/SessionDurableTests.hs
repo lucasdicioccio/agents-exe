@@ -841,6 +841,7 @@ minimalBaseAgent =
         , Base.asyncCallTimeoutSeconds = Nothing
         , Base.bindings = Nothing
         , Base.parameters = Nothing
+        , Base.narrowableHelpers = Nothing
         , Base.pauseCancelsCalls = Nothing
         , Base.resumeOnAnyMail = Nothing
         , Base.interruptCompletions = Nothing

@@ -5,6 +5,7 @@
 
 module System.Agents.Base where
 
+import Control.Applicative ((<|>))
 import Data.Aeson (FromJSON (..), ToJSON (..), (.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as AesonKey
@@ -180,9 +181,10 @@ data ExtraAgentRef
     {- ^ Whether an ancestor above the agent that owns this reference may
     narrow this helper (or anything below it) via @describe_agent@ /
     @bindings@ on @prompt_agent_*@ (@todos/tool-partial-application.md@, §8,
-    Phase 6). Default: 'True'. When 'False', @describe_agent@ shows only
-    this helper's announce, and any binding addressed at it (or below) is
-    refused.
+    Phase 6). Default: the referring agent's @narrowableHelpers@, else
+    'True'. When 'False', @prompt_agent_\<slug\>@ has no arguments to narrow
+    with, @describe_agent@ shows only this helper's announce, and any
+    binding addressed at it (or below) is refused.
     -}
     , extraAgentCallModes :: Maybe [CallMode]
     {- ^ @call-modes@ (@todos/helper-call-modes.md@ §2): what a call to this
@@ -211,6 +213,12 @@ resolveCallModes fromRef fromAgent = case (fromRef, fromAgent) of
     (_, Just modes@(_ : _)) -> modes
     _ -> [CallReturn]
 
+{- | Whether a helper may be narrowed: its reference's @narrowable@, else the
+referring agent's @narrowableHelpers@, else yes.
+-}
+resolveNarrowable :: Maybe Bool -> Maybe Bool -> Bool
+resolveNarrowable fromRef fromAgent = fromMaybe True (fromRef <|> fromAgent)
+
 {- | What one agent's reference to a helper says about calling it, as the
 @prompt_agent_\<slug\>@ tool needs it.
 -}
@@ -220,7 +228,7 @@ data HelperRef = HelperRef
     'Nothing' for a child reached through a toolDirectory.
     -}
     , hrNarrowable :: Bool
-    -- ^ Whether the reference is narrowable (§8, Phase 6): 'True' for a toolDirectory child.
+    -- ^ Whether this helper may be narrowed (§8, Phase 6), see 'resolveNarrowable'.
     , hrCallModes :: [CallMode]
     -- ^ The allowed call modes, default first; never empty ('resolveCallModes').
     , hrReport :: HelperReportMode
@@ -2483,6 +2491,13 @@ data Agent
     , maxDetachedHelpers :: Maybe Int
     {- ^ @todos/helper-call-modes.md@ §4.6: how many live (not deleted)
     detached helper sessions one session of this agent may have. Default 8.
+    -}
+    , narrowableHelpers :: Maybe Bool
+    {- ^ Whether every helper of this agent whose reference has no
+    @narrowable@ may be narrowed ('resolveNarrowable'). 'False' takes the
+    narrowing arguments off the helpers' tools, and @describe_agent@ and
+    @derive_agent@ with them when no helper is left to narrow. Default
+    'True' when unset.
     -}
     , compaction :: Maybe CompactionConfig
     {- ^ @todos/helper-call-modes.md@ §6: when and how the runner compacts a

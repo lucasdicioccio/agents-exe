@@ -226,8 +226,9 @@ turnAgentRuntimeIntoIOTool ::
     {- | What the reference to this helper says. Its @with@
     (@todos/tool-partial-application.md@, §7) fills the child's parameters
     from the caller's 'ctxParams' at call time. When it is not narrowable
-    (§8, Phase 6), any @bindings@/@with@ on this call, and any inherited
-    binding addressed at this agent or below, are refused. Its call modes
+    (§8, Phase 6), the tool has no @bindings@/@with@/@as@; a call that
+    passes one all the same is refused, and any inherited binding addressed
+    at this agent or below is left out. Its call modes
     (@todos/helper-call-modes.md@ §2) say what a call may mean: with more
     than one the tool takes a @mode@ argument, with exactly one the schema
     is the one it always was.
@@ -301,33 +302,41 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
             , propertyDescription = "the request, with all it needs: the agent sees only this text"
             , propertyRequired = True
             }
-        , ParamProperty
-            { propertyKey = "bindings"
-            , propertyType = OpaqueParamType "array"
-            , propertyDescription =
-                "fixes tool arguments of this helper, or of its own helpers (see describe_agent): "
-                    <> "[{\"agent\": \"<path below this helper; omit for itself; \\\"**\\\" for it and all below>\", "
-                    <> "\"tool\": \"<glob, optional>\", \"arg\": \"<name>\", "
-                    <> "\"value\": {\"tag\": \"Literal\", \"contents\": <json>} | {\"tag\": \"Param\", \"contents\": \"<your own parameter name>\"}}]"
-            , propertyRequired = False
-            }
-        , ParamProperty
-            { propertyKey = "with"
-            , propertyType = OpaqueParamType "object"
-            , propertyDescription =
-                "fills parameters of this helper for this call: "
-                    <> "{\"<parameter name>\": {\"tag\": \"Literal\", \"contents\": <json>} | "
-                    <> "{\"tag\": \"Param\", \"contents\": \"<your own parameter name>\"}}"
-            , propertyRequired = False
-            }
-        , ParamProperty
-            { propertyKey = "as"
-            , propertyType = StringParamType
-            , propertyDescription =
-                "name of bindings/with saved with derive_agent, applied before this call's own"
-            , propertyRequired = False
-            }
         ]
+            ++ narrowingProps
+
+    -- What narrows the helper, offered only when the call may do so. The
+    -- call still reads and refuses these arguments otherwise.
+    narrowingProps
+        | not narrowable = []
+        | otherwise =
+            [ ParamProperty
+                { propertyKey = "bindings"
+                , propertyType = OpaqueParamType "array"
+                , propertyDescription =
+                    "fixes tool arguments of this helper, or of its own helpers (see describe_agent): "
+                        <> "[{\"agent\": \"<path below this helper; omit for itself; \\\"**\\\" for it and all below>\", "
+                        <> "\"tool\": \"<glob, optional>\", \"arg\": \"<name>\", "
+                        <> "\"value\": {\"tag\": \"Literal\", \"contents\": <json>} | {\"tag\": \"Param\", \"contents\": \"<your own parameter name>\"}}]"
+                , propertyRequired = False
+                }
+            , ParamProperty
+                { propertyKey = "with"
+                , propertyType = OpaqueParamType "object"
+                , propertyDescription =
+                    "fills parameters of this helper for this call: "
+                        <> "{\"<parameter name>\": {\"tag\": \"Literal\", \"contents\": <json>} | "
+                        <> "{\"tag\": \"Param\", \"contents\": \"<your own parameter name>\"}}"
+                , propertyRequired = False
+                }
+            , ParamProperty
+                { propertyKey = "as"
+                , propertyType = StringParamType
+                , propertyDescription =
+                    "name of bindings/with saved with derive_agent, applied before this call's own"
+                , propertyRequired = False
+                }
+            ]
 
     -- Create the IO script that wraps the agent
     io =

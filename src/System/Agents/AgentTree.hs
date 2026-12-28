@@ -299,13 +299,22 @@ data AgentConfigNode = AgentConfigNode
     entry here: it gets process values and defaults only.
     -}
     , nodeExtraNarrowable :: Map AgentSlug Bool
-    {- ^ Whether each extra-agents entry may be narrowed by an ancestor
-    above this node (@todos/tool-partial-application.md@, §8, Phase 6),
-    keyed by the referenced agent's slug. Absent (and any child reached
-    through 'nodeChildren') means 'True'.
+    {- ^ The @narrowable@ of each extra-agents entry
+    (@todos/tool-partial-application.md@, §8, Phase 6), keyed by the
+    referenced agent's slug. Absent for an entry without one, and for a
+    child reached through 'nodeChildren'. Read it with 'helperNarrowable'.
     -}
     }
     deriving (Show)
+
+{- | Whether a node's helper may be narrowed: as its reference says, else as
+the node's agent says for all its helpers (@narrowableHelpers@).
+-}
+helperNarrowable :: AgentConfigNode -> AgentSlug -> Bool
+helperNarrowable node helperSlug =
+    AgentsBase.resolveNarrowable
+        (Map.lookup helperSlug node.nodeExtraNarrowable)
+        (AgentsBase.narrowableHelpers node.nodeConfig)
 
 -- | Validation error types
 data ReferenceError
@@ -894,8 +903,8 @@ wireAgentTools props graph nodeMap (nodeSlug, node) =
     case Map.lookup nodeSlug nodeMap of
         Nothing -> pure [] -- Should not happen
         Just osNode -> do
-            -- Look up child nodes (no reference site, so no 'with', always narrowable)
-            let validChildren = [(childNode, Nothing, True) | childSlug <- node.nodeChildren, Just childNode <- [Map.lookup childSlug nodeMap]]
+            -- Look up child nodes (no reference site, so no 'with')
+            let validChildren = [(childNode, Nothing, helperNarrowable node childSlug) | childSlug <- node.nodeChildren, Just childNode <- [Map.lookup childSlug nodeMap]]
 
             -- Look up extra agent nodes
             -- Partition extra refs to skip self-references during wiring
@@ -908,7 +917,7 @@ wireAgentTools props graph nodeMap (nodeSlug, node) =
                         SelfReferenceDetected nodeSlug node.nodeFile nodeSlug
 
             let validExtras =
-                    [ (extraNode, Map.lookup refSlug node.nodeExtraWith, Map.findWithDefault True refSlug node.nodeExtraNarrowable)
+                    [ (extraNode, Map.lookup refSlug node.nodeExtraWith, helperNarrowable node refSlug)
                     | refSlug <- otherExtraRefs
                     , Just extraNode <- [Map.lookup refSlug nodeMap]
                     ]
@@ -953,22 +962,24 @@ wireAgentTools props graph nodeMap (nodeSlug, node) =
 
             -- describe_agent (§8.2, Phase 6): one tool per agent that has
             -- helpers, letting its own model discover what is still open
-            -- below any one of them.
+            -- below any one of them. An agent none of whose helpers may be
+            -- narrowed gets neither this tool nor derive_agent.
             let directHelpers =
                     Map.fromList
                         [ (slug (osNodeConfig helperNode), (narrowable, mWith))
                         | (helperNode, mWith, narrowable) <- allHelpers
                         ]
+                canNarrow = any fst directHelpers
             let describeTools =
                     [ describeAgentTool graph.graphNodes nodeMap directHelpers
-                    | not (Map.null directHelpers)
+                    | canNarrow
                     ]
 
             -- derive_agent (§8.4): sugar over the same helpers, letting the
             -- model save a narrowing under a name for the rest of the session.
             let deriveTools =
                     [ deriveAgentTool directHelpers
-                    | not (Map.null directHelpers)
+                    | canNarrow
                     ]
 
             -- Atomically append helper tools to the node's tools TVar
@@ -1137,7 +1148,7 @@ describeAgentTool configNodes osNodes directHelpers =
                 helpersJSON <-
                     mapM
                         ( \childSlug ->
-                            let childNarrowable = Map.findWithDefault True childSlug cfgNode.nodeExtraNarrowable
+                            let childNarrowable = helperNarrowable cfgNode childSlug
                                 childWith = Map.lookup childSlug cfgNode.nodeExtraWith
                              in if not childNarrowable
                                     then pure $ notNarrowableJSON childSlug
