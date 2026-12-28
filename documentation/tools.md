@@ -2153,7 +2153,7 @@ Simply use the module name directly (e.g., `json.encode()`, `text.split()`).
 | `json` | `json.encode`, `json.decode` | JSON manipulation |
 | `http` | `http.get(url, {headers = {...}})`, `http.post(url, body, {headers = {...}})`, `http.request({method = ..., url = ..., headers = {...}, body = ...})` | HTTP requests (host-restricted). They return `{status, headers, body}`, with the header names in lowercase. The body is a string. Headers go inside `headers`; any other option, or a table as the body, is refused before anything is sent |
 | `time` | `time.now`, `time.sleep`, `time.format`, `time.diff` | Time utilities |
-| `fs` | `fs.read(path)`, `fs.write(path, content)`, `fs.patch(path, old, new)`, `fs.list(dir)`, `fs.exists`, `fs.isdir`, `fs.isfile`, `fs.mkdir` | File system (sandboxed) |
+| `fs` | `fs.search(path, text, around)`, `fs.read(path)`, `fs.read(path, first, last)`, `fs.write(path, content)`, `fs.patch(path, old, new)`, `fs.list(dir)`, `fs.exists`, `fs.isdir`, `fs.isfile`, `fs.mkdir` | File system (sandboxed) |
 | `text` | `text.split`, `text.trim`, `text.upper`, `text.lower`, `text.find`, `text.gsub`, `text.startswith`, `text.endswith`, `text.len`, `text.sub` | String utilities, on exact text. For a pattern use Lua's own `string.gsub`, `string.match` |
 | `tools` | `tools.call(name, arguments)`, `tools.list()` | Tool portal integration |
 
@@ -2269,8 +2269,45 @@ local files = fs.list("./scripts")               -- Must be in sandbox
 local exists = fs.exists("./README.md")          -- Must be in sandbox
 ```
 
+**Find lines, and read a part of a file:**
+
+What a script returns goes into the conversation, so return the lines that are
+needed rather than a whole file:
+
+```lua
+local found, err = fs.search("app.conf", "ttl", 2)  -- 2 more lines on each side
+if not found then return {error = err} end
+return found
+-- [{line = 203, text = "ttl = 300", around = "[cache]\n# seconds\nttl = 300\nmax_entries = 1000\n"}]
+```
+
+| Call | Result |
+|------|--------|
+| `fs.search(file, text)` | Array of `{line, text}`, one for each line that contains `text`, in order; `{}` when none does |
+| `fs.search(directory, text)` | The same for every file under the directory, each match with its `path` too |
+| `fs.search(path, text, n)` | Each match also has `around`: its line with up to `n` lines (0 to 100) before and after it |
+| `fs.read(path, first, last)` | Lines `first` to `last`, counted from 1, both included. Without `last`, up to the end; a `last` past the end stops there |
+
+- `text` is exact text, case included, and never a pattern. It must be part of
+  one line. When nothing was found and `text` looks like a pattern, a message
+  that says so follows the empty array. For a pattern, search for a word of the
+  line, then use `string.match` on each `text`.
+- `text`, `around` and the lines `fs.read` gives are the file's own bytes, so
+  they can be the `old` of `fs.patch`. The line break after the last line is
+  not included.
+- A search in a directory leaves out hidden files, binary files, files the
+  sandbox refuses, and what `.gitignore` ignores (outside a git work tree:
+  build and vendor directories), as search-files of the developer toolbox does.
+  When nothing was found and files were left out as ignored, refused or too
+  large, a message after the empty array says so. To search an ignored file or
+  directory, give its path.
+- These give `nil` and a message: a file that is missing, binary (search) or
+  too large (256 MiB without an `fsbMaxFileSize`), a directory given to
+  `fs.read`, a `first` past the end of the file, a `last` before `first`, and a
+  search whose result would take more than 64 MiB.
+
 **Sandbox Validation:**
-- `fs.read`: Validates read permission via `validateFileRead`
+- `fs.read`, `fs.search`: Validates read permission via `validateFileRead`, and the size against `fsbMaxFileSize`. A search in a directory checks each file
 - `fs.write`: Validates write permission via `validateFileWrite`
 - `fs.list`, `fs.exists`, `fs.isdir`, `fs.isfile`: Validates access permission
 - `fs.mkdir`: Validates write permission on parent directory

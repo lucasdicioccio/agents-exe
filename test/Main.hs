@@ -86,6 +86,7 @@ import qualified SqliteRestoreFromTests
 import qualified LuaToolboxHttpTests
 import qualified LuaToolboxHttpDenylistTests
 import qualified LuaToolboxArgumentTests
+import qualified LuaToolboxFileLinesTests
 import qualified LuaToolboxOutputTests
 import qualified LuaToolboxTimeLimitTests
 -- Import OS Core ECS tests
@@ -224,6 +225,7 @@ tests =
         , LuaToolboxHttpDenylistTests.luaToolboxHttpDenylistTests
         , LuaToolboxArgumentTests.luaToolboxArgumentTests
         , LuaToolboxTimeLimitTests.luaToolboxTimeLimitTests
+        , LuaToolboxFileLinesTests.tests
         , LuaToolboxOutputTests.luaToolboxOutputTests
         , DeveloperToolboxTests.tests
         , DeveloperToolboxWriteRangeTests.tests

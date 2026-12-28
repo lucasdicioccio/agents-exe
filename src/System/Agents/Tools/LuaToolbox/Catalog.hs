@@ -79,6 +79,7 @@ enabledModules config =
         , [ luaModule
                 "fs"
                 [ ("read", "'path'")
+                , ("search", "'path', 'text'")
                 , ("write", "'path', 'content'")
                 , ("patch", "'path', 'old text', 'new text'")
                 , ("list", "'directory'")

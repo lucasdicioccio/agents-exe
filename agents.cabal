@@ -158,6 +158,7 @@ library agents-lib
                     , System.Agents.Tools.DirectoryListing
                     , System.Agents.Tools.EndpointPredicate
                     , System.Agents.Tools.ExecuteToolCall
+                    , System.Agents.Tools.FileSearch
                     , System.Agents.Tools.IO
                     , System.Agents.Tools.Isolated
                     , System.Agents.Tools.LuaToolbox
@@ -684,6 +685,7 @@ test-suite agents-tests
                     , LuaToolboxHttpDenylistTests
                     , LuaToolboxArgumentTests
                     , LuaToolboxTimeLimitTests
+                    , LuaToolboxFileLinesTests
                     , LuaToolboxOutputTests
                     , MailboxTests
                     , McpImplementationTests
