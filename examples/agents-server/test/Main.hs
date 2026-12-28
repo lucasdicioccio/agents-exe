@@ -2646,7 +2646,7 @@ failureReasonLogTest = withSystemTempDirectory "agents-server-failreason" $ \dir
     case ofKind "session.failed" of
         [failed] -> do
             let reason = textField "reason" failed
-            assertBool ("a reason naming the connection failure, got " <> show reason) ("ConnectionFailure" `Text.isInfixOf` reason)
+            assertBool ("a reason naming the connection failure, got " <> show reason) ("could not reach 127.0.0.1" `Text.isInfixOf` reason && "connection refused" `Text.isInfixOf` reason)
             field "category" failed @?= "llm_connection"
             assertBool "a session id" (textField "session_id" failed /= "")
         other -> assertFailure ("expected one session.failed line, got " <> show other)
@@ -2673,6 +2673,9 @@ failureReasonUnitTest = do
     map
         failureCategory
         [ shown
+        , "could not reach api.example.com: connection refused"
+        , "api.example.com did not answer in time"
+        , "the request to api.example.com failed: the connection was closed without an answer"
         , "user error (LLM API call failed: HTTP error: Status {statusCode = 500, statusMessage = \"Internal Server Error\"})"
         , "user error (Failed to parse LLM response: key not found)"
         , "narrowing_lost"
@@ -2682,7 +2685,7 @@ failureReasonUnitTest = do
         , "user error (LLM API call failed: HTTP error: 400 Bad Request: This model's maximum context length is 8192 tokens.)"
         , "user error (LLM API call failed: HTTP error: 400 Bad Request: invalid tool schema)"
         ]
-        @?= ["llm_connection", "llm_http_status", "llm_bad_response", "narrowing_lost", "tool_error", "other", "llm_context_overflow", "llm_context_overflow", "llm_http_status"]
+        @?= ["llm_connection", "llm_connection", "llm_timeout", "llm_error", "llm_http_status", "llm_bad_response", "narrowing_lost", "tool_error", "other", "llm_context_overflow", "llm_context_overflow", "llm_http_status"]
 
 -------------------------------------------------------------------------------
 -- --socket

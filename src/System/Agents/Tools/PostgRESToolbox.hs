@@ -140,6 +140,7 @@ import Numeric (showHex)
 import Prod.Tracer (Tracer (..), contramap, runTracer)
 
 import qualified System.Agents.HttpClient as HttpClient
+import System.Agents.HttpClient.Failure (HttpFailed (..), hidingRequest, urlWithoutSecrets)
 import System.Agents.Tools.Arguments (Arg (..), ArgType (..), checkArguments, invalidArguments, optional, quoted, quotedList)
 import System.Agents.Tools.Activation (Activation)
 import System.Agents.Tools.Base (CallResult (..))
@@ -437,21 +438,21 @@ fetchSpecFromUrl ::
     Text ->
     IO (Either InitializationError LByteString.ByteString)
 fetchSpecFromUrl tracer runtime resolvedSecrets url = do
-    runTracer tracer (FetchingSpecTrace url)
+    runTracer tracer (FetchingSpecTrace (urlWithoutSecrets url))
 
     -- Apply secrets to headers and query string for the initial request
     let secretHeaders = Secrets.applySecretsToHeaders resolvedSecrets Map.empty
     let secretQueryParams = Secrets.applySecretsToQueryString resolvedSecrets Map.empty
 
     -- Build and execute the request with secrets applied
-    result <- try $ do
+    result <- try $ hidingRequest $ do
         let urlWithQuery = url <> buildQueryString secretQueryParams
         req <- buildRequest GET urlWithQuery secretHeaders Nothing
         HttpClient.runRequest runtime (contramap FetchingSpecFromUrlTrace tracer) req
 
     case result of
-        Left (e :: HttpClient.HttpException) ->
-            pure $ Left $ NetworkError (Text.pack $ show e)
+        Left (HttpFailed why) ->
+            pure $ Left $ NetworkError why
         Right (Left err) ->
             pure $ Left $ NetworkError (Text.pack $ show err)
         Right (Right response) ->
@@ -564,7 +565,7 @@ executeRequest ::
     IO (Either Text (Text, ToolResult))
 executeRequest tracer runtime method url headers mbody = do
     -- Build request based on method
-    req <- buildRequest method url headers mbody
+    req <- hidingRequest $ buildRequest method url headers mbody
 
     -- Execute the request
     result <- HttpClient.runRequest runtime (contramap ExecuteRequest tracer) req

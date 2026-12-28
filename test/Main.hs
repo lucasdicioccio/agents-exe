@@ -119,6 +119,7 @@ import qualified SessionMetadataTests
 import qualified ContinuationConsistencyTests
 import qualified MediaContentPartTests
 import qualified BuiltinToolArgumentTests
+import qualified HttpFailureTests
 import qualified ToolOutputUtf8Tests
 import qualified ToolResultCapTests
 import qualified OpenAIStreamTests
@@ -247,6 +248,7 @@ tests =
         , MediaContentPartTests.tests
         , BuiltinToolArgumentTests.tests
         , ToolOutputUtf8Tests.tests
+        , HttpFailureTests.tests
         , ToolResultCapTests.tests
         , OpenAIStreamTests.tests
         , ProtocolTests.tests

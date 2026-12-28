@@ -20,12 +20,32 @@ import Network.HTTP.Client.TLS as TlsHttpClient
 import Network.HTTP.Types as HttpTypes
 import Prod.Tracer (Tracer, runTracer)
 
+import System.Agents.HttpClient.Failure (hidingRequest, sending)
+
 -------------------------------------------------------------------------------
 data Trace
     = RunRequest
         (HttpClient.Request)
         (HttpClient.Response LByteString.ByteString)
-    deriving (Show)
+
+{- | The method, the address without its query, the status and the size: the
+headers and the query hold keys, and a response holds its request.
+-}
+instance Show Trace where
+    showsPrec d (RunRequest req rsp) =
+        showParen (d > 10) $
+            showString "RunRequest "
+                . showString (Text.unpack (Text.decodeUtf8Lenient (HttpClient.method req)))
+                . showString (if HttpClient.secure req then " https://" else " http://")
+                . showString (Text.unpack (Text.decodeUtf8Lenient (HttpClient.host req)))
+                . showString ":"
+                . shows (HttpClient.port req)
+                . showString (Text.unpack (Text.decodeUtf8Lenient (HttpClient.path req)))
+                . showString " -> "
+                . shows (HttpTypes.statusCode (HttpClient.responseStatus rsp))
+                . showString " ("
+                . shows (LByteString.length (HttpClient.responseBody rsp))
+                . showString " bytes)"
 
 -------------------------------------------------------------------------------
 data ScoopError
@@ -40,6 +60,10 @@ The runtime provides:
 
 The 'runRequest' function is essential for OpenAPI toolbox execution where
 custom headers need to be passed per-request.
+
+A request that gets no answer throws
+'System.Agents.HttpClient.Failure.HttpFailed', never http-client's exception,
+whose text holds the request with its keys.
 -}
 data Runtime = Runtime
     { get :: Tracer IO Trace -> Text -> IO (Either ScoopError (HttpClient.Response LByteString.ByteString))
@@ -97,26 +121,26 @@ httpsClientApi :: Token -> Manager -> Runtime
 httpsClientApi token manager =
     Runtime getF postF runRequestF postStreamF
   where
-    getF tracer u = do
+    getF tracer u = hidingRequest $ do
         let modHeaders = addHeaders defaultHeaders . addBasicTokenAuth token
         req <- modHeaders <$> HttpClient.parseRequest (Text.unpack u)
-        rsp <- HttpClient.httpLbs req manager
+        rsp <- sending req $ HttpClient.httpLbs req manager
         runTracer tracer $ RunRequest req rsp
         pure $ Right rsp
-    postF tracer u mbodyVal = do
+    postF tracer u mbodyVal = hidingRequest $ do
         let modHeaders = (\r -> r{HttpClient.method = "POST"}) . addHeaders defaultHeaders . addBasicTokenAuth token
         let modbody = maybe id (\val -> \r -> r{HttpClient.requestBody = HttpClient.RequestBodyLBS (Aeson.encode val)}) mbodyVal
         req <- modbody . modHeaders <$> HttpClient.parseRequest (Text.unpack u)
-        rsp <- HttpClient.httpLbs req manager
+        rsp <- sending req $ HttpClient.httpLbs req manager
         runTracer tracer $ RunRequest req rsp
         pure $ Right rsp
 
     postStreamF :: Tracer IO Trace -> Text -> Maybe Aeson.Value -> (HttpClient.BodyReader -> IO a) -> IO (Either ScoopError (HttpTypes.Status, Either LByteString.ByteString a))
-    postStreamF tracer u mbodyVal readBody = do
+    postStreamF tracer u mbodyVal readBody = hidingRequest $ do
         let modHeaders = (\r -> r{HttpClient.method = "POST"}) . addHeaders defaultHeaders . addBasicTokenAuth token
         let modbody = maybe id (\val -> \r -> r{HttpClient.requestBody = HttpClient.RequestBodyLBS (Aeson.encode val)}) mbodyVal
         req <- modbody . modHeaders <$> HttpClient.parseRequest (Text.unpack u)
-        HttpClient.withResponse req manager $ \rsp -> do
+        sending req $ HttpClient.withResponse req manager $ \rsp -> do
             runTracer tracer $ RunRequest req (LByteString.empty <$ rsp)
             let status = HttpClient.responseStatus rsp
             if HttpTypes.statusIsSuccessful status
@@ -125,10 +149,10 @@ httpsClientApi token manager =
 
     -- \| Execute a fully-built request, adding auth headers but preserving
     -- all other request properties (method, body, custom headers).
-    runRequestF tracer customReq = do
+    runRequestF tracer customReq = hidingRequest $ do
         -- Add auth headers to the existing request headers
         let reqWithAuth = addBasicTokenAuthToReq token customReq
-        rsp <- HttpClient.httpLbs reqWithAuth manager
+        rsp <- sending reqWithAuth $ HttpClient.httpLbs reqWithAuth manager
         runTracer tracer $ RunRequest reqWithAuth rsp
         pure $ Right rsp
 

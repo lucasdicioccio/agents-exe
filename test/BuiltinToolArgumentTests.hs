@@ -300,7 +300,7 @@ unreadable :: ToolRegistration -> Aeson.Value -> IO [Text]
 unreadable reg args =
     try (answers reg args) >>= \case
         Left e
-            | "HttpExceptionRequest" `Text.isInfixOf` Text.pack (displayException e) -> pure []
+            | "could not reach 127.0.0.1:9" `Text.isInfixOf` Text.pack (displayException e) -> pure []
             | otherwise -> throwIO (e :: SomeException)
         Right (model, script) ->
             pure [nameOf reg <> " " <> jsonText args <> " gives " <> t <> "\n  with " <> w | t <- [model, script], w <- internalWords, w `Text.isInfixOf` t]

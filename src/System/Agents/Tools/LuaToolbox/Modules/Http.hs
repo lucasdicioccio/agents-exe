@@ -59,6 +59,7 @@ import qualified Network.Socket as NS
 import Network.URI (URI (..), parseURI, uriAuthority, uriRegName)
 import Prod.Tracer (Tracer (..), runTracer)
 import System.Agents.Base (LuaHttpMode (..))
+import System.Agents.HttpClient.Failure (describeException)
 import System.Agents.Tools.LuaToolbox.Stop (Stop, bounded)
 import System.Agents.Tools.LuaToolbox.Utils (argBytes, argText, decodeLenient, pushModuleFunction)
 
@@ -457,7 +458,7 @@ performRequest tracer stop config manager reqMethod url opts reqBody = do
 
     case result of
         Left (e :: SomeException) -> do
-            let errMsg = Text.pack $ show e
+            let errMsg = describeException e
             liftIO $ traceOutcome 0 (Just errMsg) Nothing
             Lua.pushnil
             Lua.pushstring (Text.encodeUtf8 errMsg)

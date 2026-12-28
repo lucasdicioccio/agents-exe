@@ -67,6 +67,14 @@
 
 ### New Features
 
+#### A failed HTTP request no longer shows its keys
+- **Security, fixed:** when the server of an OpenAPI or PostgREST toolbox could not be reached (connection refused, unknown host, TLS, timeout), the model got the whole request as text, with the headers and the query string. A key sent in a header other than `Authorization`, such as `X-API-Key`, or in the query was in it in clear. It went to the model's provider, into the stored session and into the server's log. The tool now answers `could not reach api.example.com: connection refused` or `api.example.com did not answer in time`
+- **Security, fixed:** when an agent loaded such a description from a URL, the request with its key was printed on stderr or in the `--log-file`, even when that worked. The traces now show the method, the address without its query, the status and the size
+- **What to do:** sessions stored by an earlier version keep the old text. Look for `HttpExceptionRequest` in session files and databases, and replace the keys found next to it
+- The same sentences are used for the calls to the model, so for a session's `status_detail` and the `reason` of `session.failed` (its categories are the same), and for Lua's `http` functions. A script or an alert that looks for `ConnectionFailure` or `ResponseTimeout` in these texts must look for the new ones
+- See documentation/tools.md (Requests Without an Answer)
+- Library: `HttpClient.Failure`; the functions of `HttpClient.Runtime` throw its `HttpFailed` instead of http-client's `HttpException`
+
 #### Turning toolgroups on and off answers with its own result, and turning off works
 - **Fixed:** `meta_activate_tool` answered `Tool not found: meta_activate_tool. Did you mean meta_deactivate_tool?` when it turned on the last group that was off (so always with one skill or toolgroup), although it had worked. With more groups it answered `Error: Unknown toolgroup '...'`. `meta_deactivate_tool` had the same two wrong answers. They now answer `Toolgroup '...' activated` and `Toolgroup '...' deactivated`
 - **Fixed:** a toolgroup turned on in an earlier reply of the model could not be turned off: the session's first call about a group decided, not its last. `meta_deactivate_tool` now hides the group's tools, until the group is turned on again. The tool list of `serve` (`active`) follows
