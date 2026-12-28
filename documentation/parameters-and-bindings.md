@@ -273,8 +273,10 @@ sub-agent's own process value or default.
 
 ## Narrowing sub-agents at call time
 
-Every sub-agent reachable through `extraAgents` or a `toolDirectory` gets a
-`prompt_agent_<slug>` tool, described by the sub-agent's `announce`. An agent
+Every sub-agent reachable through `extraAgents` or a `toolDirectory` gets one
+`prompt_agent_<slug>` tool, described by the sub-agent's `announce` (see
+[Helpers in a tool directory](advanced-configuration.md#helpers-in-a-tool-directory)).
+An agent
 can also partially apply a sub-agent's *own* tools — or one of *its*
 sub-agents', arbitrarily deep — for one call, without touching any file. This
 is off by default; its agent file asks for it:

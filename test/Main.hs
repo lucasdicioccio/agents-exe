@@ -130,6 +130,7 @@ import qualified ProtocolTests
 import qualified RunnerCoordinationTests
 import qualified RunnerTests
 import qualified HelperCallModesTests
+import qualified HelperDiscoveryTests
 import qualified SessionSandboxLimitsTests
 import qualified SessionSandboxOwnershipTests
 import qualified SessionSandboxTests
@@ -260,6 +261,7 @@ tests =
         , ProtocolTests.tests
         , RunnerTests.tests
         , HelperCallModesTests.tests
+        , HelperDiscoveryTests.tests
         , SessionSandboxTests.tests
         , SessionSandboxLimitsTests.tests
         , SessionSandboxOwnershipTests.tests
