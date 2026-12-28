@@ -161,7 +161,8 @@ Each step of a session has one sandbox step, taken under the session's lock:
 
 **Idle** means: no run on the session or on a session sharing its sandbox,
 no background tool call running in it, and no live `service` process
-started in it (unless `idle.ignoreServices` is true). A live dev server
+started in it (unless `idle.ignoreServices` is true), on this server or on
+another that [shares the database](#servers-that-share-a-database-and-a-machine). A live dev server
 therefore holds the sandbox up until its own idle timeout stops it.
 
 **What the model is told.** Whenever a run starts on another instance than
@@ -477,11 +478,10 @@ server's, and stays.
   own: sessions recorded under another host id are then refused with `409
   sandbox_elsewhere`, and nothing of theirs is touched.
 - **Servers that share one Postgres database** share its id. On one machine
-  with the same host id, they share the sandboxes too: none removes what
-  another uses for a run, but a `service` process or a background call of one
-  does not hold the sandbox up for another's idle timer. Give each server its
-  own `--session-sandbox-host-id` to keep them apart. On different machines the
-  host names already do. Two servers on one SQLite file are not supported.
+  with the same host id, they share the sandboxes too: see
+  [below](#servers-that-share-a-database-and-a-machine). On different machines
+  the host names keep them apart. Two servers on one SQLite file are not
+  supported.
 - **`agents-exe run`** keeps an id in the session file, next to the records.
   A copy of the file gets another one.
 
@@ -509,6 +509,40 @@ podman rmi localhost/agents-exe/<session>:snap_<id>
 
 Do not use `podman rmi -f` or `podman system prune` for this: they also remove
 the containers that use an image, or every stopped one.
+
+#### Servers that share a database and a machine
+
+Any of them may run a session in its sandbox, and any of them may stop a sandbox
+that is idle, whichever started it. Before its idle check or its shutdown
+stops one, a server asks the database whether another server uses it:
+
+- a run holds the session's run lease, as in [several servers on one
+  database](agents-server.md#several-servers-on-one-database);
+- a `service` process or a background call that goes on after its run is known
+  only to the server that started it. That server notes the use in the table
+  `sandbox_uses` when the run ends, and renews the note every 10 seconds until
+  the process or the call is over. With `idle.ignoreServices`, a service is not
+  noted.
+
+A note that is not renewed expires after 30 seconds, so the sandboxes of a
+server that died are stopped by the others, `idle.afterSeconds` after the last
+run or after the session was taken over. A server cut off from the
+database for that long counts as dead too: another one may then stop the
+container under its services. As at any idle stop, the files are kept.
+
+A server that shuts down stops the sandboxes that no other server uses, its own
+services in them included. Stopping a sandbox by request (`POST
+.../sandbox/stop`), deleting its session and the limit on disk space do not wait
+for anyone.
+
+**Servers of an earlier version** neither write the notes nor read them.
+While one shares the database and the machine, it may still stop a sandbox
+under another's service, and its own services are not protected from the
+others. Upgrade all of them. The table is made by the first new server that
+starts, and an earlier version ignores it, so they need not stop together, unless
+they are from before databases had ids (see above). Until then, a
+`--session-sandbox-host-id` for each server keeps their sandboxes apart (a
+session then runs only on the server that has its sandbox).
 
 ### `agents-exe run`
 

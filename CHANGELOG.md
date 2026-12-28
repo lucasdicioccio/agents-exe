@@ -789,6 +789,14 @@
 
 ### Bug Fixes
 
+#### Session sandboxes: servers on one Postgres database no longer stop a sandbox that another one's service uses
+- **Fixed:** of several servers that share a Postgres database and a machine, the idle check or the shutdown of one stopped the container in which a `service` process or a background call of another was still running, once the run that started it was over. The server that has such a process or call now notes it in the database, and the others leave the sandbox running
+- **Fixed:** the sandbox of a session whose server died in a run could stay up until a server was restarted. The server that takes the session over now starts its idle timer. A note expires 30 seconds after its server stopped renewing it, so a dead server holds nothing up
+- **When upgrading:** a new table, `sandbox_uses`, is made at the first start, on Postgres and SQLite. Servers of an earlier version go on working next to new ones, but neither write nor read the notes: until all are upgraded, they may still stop a sandbox under another's service, and theirs are not protected
+- One server, a database for each server, and `agents-exe run` behave as before. There is no new option
+- See documentation/session-sandboxes.md (Servers that share a database and a machine)
+- Library: `SandboxStore` has `sstUse`, `sstUnuse` and `sstUses`, with `SandboxUse`; `SandboxManager` has `smProcesses` and `smUseLock`; `Manager.noteUses`, `addUse`, `endUses`, `usedElsewhere`, `deadServerSince`
+
 #### Session sandboxes: a second server on the machine no longer deletes the first one's containers and snapshots
 - **Data loss, fixed:** at start, a server with `--session-sandbox podman` removed every session container and snapshot on the machine that its own database did not know. A second server with another `--db`, a test server or a new database was enough to delete the sandboxes of all the others, running ones included. Each database now has an id of its own, written on what it makes, and a server only removes what its own database made
 - **When upgrading:** containers and snapshots from before keep working under the server whose database knows them. The others are kept, and named in a `sandbox.kept` log line with the command that removes them. A server of an earlier version still deletes them at its start: stop and upgrade every server on the machine before starting any

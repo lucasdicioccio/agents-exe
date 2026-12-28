@@ -20,6 +20,7 @@ module System.Agents.SessionSandbox.Store (
     SnapshotReason (..),
     snapshotReasonText,
     SandboxStore (..),
+    SandboxUse (..),
     StoreIdentity (..),
     newStoreId,
     mkSqliteSandboxStore,
@@ -31,6 +32,7 @@ module System.Agents.SessionSandbox.Store (
     redactRecord,
 ) where
 
+import Control.Monad (forM_)
 import Control.Exception (IOException, SomeException, bracket, try)
 import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
@@ -43,7 +45,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEnc
-import Data.Time (UTCTime)
+import Data.Time (NominalDiffTime, UTCTime, addUTCTime, getCurrentTime)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUIDv4
 import Database.SQLite.Simple (Connection, Only (..), execute, execute_, query, query_, withImmediateTransaction, (:.) (..))
@@ -285,7 +287,31 @@ data SandboxStore = SandboxStore
     -- ^ What was noted and not forgotten since.
     , sstForget :: Text -> IO ()
     -- ^ It exists no more.
+    , sstUse :: Text -> NominalDiffTime -> [SessionId] -> IO ()
+    {- ^ Note that this server (by its name) uses the sandboxes of these
+    owners, for the given time from now. Again: for longer. A note that
+    expired is kept for a day ('useExpired').
+    -}
+    , sstUnuse :: Text -> [SessionId] -> IO ()
+    -- ^ This server uses no sandbox but those of these owners.
+    , sstUses :: SessionId -> IO [SandboxUse]
+    -- ^ The servers noted as using this owner's sandbox, the expired ones included.
     }
+
+{- | A server uses a sandbox for something that outlives its runs: a service
+process, a background call. The server renews the note; one that died does not.
+-}
+data SandboxUse = SandboxUse
+    { useServer :: Text
+    , useUntil :: UTCTime
+    , useExpired :: Bool
+    -- ^ By the store's clock, which all its servers share.
+    }
+    deriving (Show, Eq)
+
+-- | How long a note of use is kept after it expired.
+useKept :: NominalDiffTime
+useKept = 86400
 
 {- | Which store this is. The id is made once, kept in the database, and
 written as a label on every container and snapshot: two databases never have
@@ -313,11 +339,14 @@ mkMemorySandboxStoreAs identity = do
     made <- newTVarIO Map.empty
     recs <- newTVarIO Map.empty
     snaps <- newTVarIO Map.empty
+    uses <- newTVarIO (Map.empty :: Map.Map (SessionId, Text) UTCTime)
     pure
         SandboxStore
             { sstGet = \sid -> Map.lookup sid <$> readTVarIO recs
             , sstPut = \sid r -> atomically $ modifyTVar' recs (Map.insert sid r)
-            , sstDelete = \sid -> atomically $ modifyTVar' recs (Map.delete sid)
+            , sstDelete = \sid -> atomically $ do
+                modifyTVar' recs (Map.delete sid)
+                modifyTVar' uses (Map.filterWithKey (\(s, _) _ -> s /= sid))
             , sstList = Map.toList <$> readTVarIO recs
             , sstSessions = Map.keysSet <$> readTVarIO recs
             , sstPutSnapshot = \row -> atomically $ modifyTVar' snaps (Map.insert row.snapId row)
@@ -327,6 +356,15 @@ mkMemorySandboxStoreAs identity = do
             , sstMade = \n t -> atomically $ modifyTVar' made (Map.insert n t)
             , sstMadeNames = readTVarIO made
             , sstForget = \n -> atomically $ modifyTVar' made (Map.delete n)
+            , sstUse = \server ttl owners -> do
+                now <- getCurrentTime
+                let fresh = Map.fromList [((s, server), addUTCTime ttl now) | s <- owners]
+                atomically $ modifyTVar' uses (Map.union fresh . Map.filter (> addUTCTime (negate useKept) now))
+            , sstUnuse = \server owners -> atomically $ modifyTVar' uses (Map.filterWithKey (\(s, by) _ -> by /= server || s `elem` owners))
+            , sstUses = \sid -> do
+                now <- getCurrentTime
+                noted <- readTVarIO uses
+                pure [SandboxUse by t (t < now) | ((s, by), t) <- Map.toList noted, s == sid]
             }
 
 initializeSandboxSchema :: Connection -> IO ()
@@ -376,6 +414,16 @@ initializeSandboxSchema conn =
                 [sql| CREATE TABLE IF NOT EXISTS sandbox_made (
                     name TEXT PRIMARY KEY,
                     made_at TIMESTAMP NOT NULL
+                ) |]
+        , -- which servers use a sandbox outside their runs ('sstUse')
+          Migration 3 $ \c ->
+            execute_
+                c
+                [sql| CREATE TABLE IF NOT EXISTS sandbox_uses (
+                    session_id TEXT NOT NULL,
+                    server TEXT NOT NULL,
+                    used_until TIMESTAMP NOT NULL,
+                    PRIMARY KEY (session_id, server)
                 ) |]
         ]
 
@@ -465,7 +513,9 @@ mkSqliteSandboxStore conn = do
                     [sql| INSERT INTO session_sandboxes (session_id, record, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
                           ON CONFLICT(session_id) DO UPDATE SET record = excluded.record, updated_at = excluded.updated_at |]
                     (sidText sid, encodeRecord r)
-            , sstDelete = \sid -> execute conn [sql| DELETE FROM session_sandboxes WHERE session_id = ? |] (Only (sidText sid))
+            , sstDelete = \sid -> do
+                execute conn [sql| DELETE FROM session_sandboxes WHERE session_id = ? |] (Only (sidText sid))
+                execute conn [sql| DELETE FROM sandbox_uses WHERE session_id = ? |] (Only (sidText sid))
             , sstList = do
                 rows <- query_ conn [sql| SELECT session_id, record FROM session_sandboxes |] :: IO [(Text, Text)]
                 pure [(SessionId u, r) | (s, t) <- rows, Just u <- [UUID.fromText s], Just r <- [decodeRecord t]]
@@ -493,6 +543,19 @@ mkSqliteSandboxStore conn = do
             , sstMade = \n t -> execute conn [sql| INSERT OR REPLACE INTO sandbox_made (name, made_at) VALUES (?, ?) |] (n, t)
             , sstMadeNames = Map.fromList <$> query_ conn [sql| SELECT name, made_at FROM sandbox_made |]
             , sstForget = \n -> execute conn [sql| DELETE FROM sandbox_made WHERE name = ? |] (Only n)
+            , sstUse = \server ttl owners -> do
+                now <- getCurrentTime
+                forM_ owners $ \s ->
+                    execute conn [sql| INSERT OR REPLACE INTO sandbox_uses (session_id, server, used_until) VALUES (?, ?, ?) |] (sidText s, server, addUTCTime ttl now)
+                execute conn [sql| DELETE FROM sandbox_uses WHERE used_until < ? |] (Only (addUTCTime (negate useKept) now))
+            , sstUnuse = \server owners -> do
+                noted <- query conn [sql| SELECT session_id FROM sandbox_uses WHERE server = ? |] (Only server) :: IO [Only Text]
+                forM_ [s | Only s <- noted, s `notElem` map sidText owners] $ \s ->
+                    execute conn [sql| DELETE FROM sandbox_uses WHERE session_id = ? AND server = ? |] (s, server)
+            , sstUses = \sid -> do
+                now <- getCurrentTime
+                rows <- query conn [sql| SELECT server, used_until FROM sandbox_uses WHERE session_id = ? ORDER BY server |] (Only (sidText sid))
+                pure [SandboxUse by t (t < now) | (by, t) <- rows]
             }
   where
     sidText (SessionId u) = UUID.toText u

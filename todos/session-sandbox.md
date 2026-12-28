@@ -685,6 +685,15 @@ new id. Snapshots are dropped with `podman rmi`, never `-f`, which removes the
 containers that use the image. `documentation/session-sandboxes.md`, "Several
 servers on one machine", is the user's view.
 
+**Who uses a container.** Servers that share a database and a host id share the
+instances, so an idle check or a shutdown asks about the other servers. A run
+is known by its lease. A service process or a background call that outlives
+its run is known to its own process alone, which notes it in `sandbox_uses`
+(owner session, server, until when): in `releaseRun`, before the lease goes, and
+at each heartbeat, for the lease's duration on the database's clock. The
+servers that died are those whose note expired. No note is written without
+coordination (SQLite, `run`).
+
 **Recovering a stuck sandbox** (built after the core delivery). A session
 stuck in `failed` or `ready` on its sandbox is recovered by an operator
 (`GET`/`POST /v1/sessions/:id/sandbox/recover`, the chat page's panel,
