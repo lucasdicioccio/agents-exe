@@ -119,15 +119,16 @@ agents/
 ├── src/
 │   └── System/Agents/
 │       ├── Base.hs          # Core types (Agent, AgentId, ConversationId)
-│       ├── Runtime.hs       # Agent runtime and execution
+│       ├── AgentFactory.hs  # Turns a loaded agent into a runnable one
+│       ├── Host.hs, Host/   # The session runner, for the TUI and the HTTP server
 │       ├── AgentTree.hs     # Multi-agent hierarchy management
 │       ├── Session/         # Session management
 │       ├── Tools/           # Tool system
 │       ├── MCP/             # Model Context Protocol
-│       ├── TUI/             # Terminal UI
 │       ├── CLI/             # Command implementations
 │       └── FileLoader/      # File loading utilities
-├── documentation/                    # Documentation
+├── tui/                     # Terminal UI
+├── documentation/           # Documentation
 └── test/                    # Test suite
 ```
 
@@ -158,8 +159,8 @@ Agents can reference other agents via:
 Sessions are automatically saved and can be resumed:
 
 ```bash
-# Resume a session
-agents-exe run --agent-file agent.json --session-file session.json
+# Go on with a session
+agents-exe run --agent-file agent.json --session-file session.json -p "And then?"
 
 # Print session history
 agents-exe session-print session.json
@@ -187,7 +188,9 @@ See [Durable Workflows How-To](/docs-durable-workflows-howto.html ) for a full w
 
 ## Documentation
 
-- [Architecture](/docs-architecture.html ) - Runtime and core architecture
+- [Architecture](/docs-architecture.html ) - Layers, agent tree, OS model
+
+- [OS Model API](/docs-OS-API.html ) - The entity and component types under `System.Agents.OS`
 
 - [Tool System](/docs-tools.html ) - Tool registration and execution
 
@@ -197,7 +200,7 @@ See [Durable Workflows How-To](/docs-durable-workflows-howto.html ) for a full w
 
 - [Session Sandboxes](/docs-session-sandboxes.html ) - A podman container per session, snapshotted when idle, restored on resume
 
-- [Budgets](/docs-budgets.html ) - Optional buckette budgets for a fleet of agents
+- [Budgets](/docs-budgets.html ) - Limits of one run in the agent file (`runLimits`), and optional buckette budgets for a fleet of agents
 
 - [Agent Templates](/docs-agent-templates.html ) - Write an agent file as a tramaj program: shared sandboxes and toolboxes, values picked by the operator
 
@@ -233,8 +236,8 @@ See [Durable Workflows How-To](/docs-durable-workflows-howto.html ) for a full w
 └──────────────────────┬──────────────────────────────────────┘
                        │
 ┌──────────────────────▼──────────────────────────────────────┐
-│                     Runtime                                  │
-│    (agent execution, tool registration, LLM calls)           │
+│                    AgentFactory                              │
+│         (a loaded agent becomes a runnable one)              │
 └──────────────────────┬──────────────────────────────────────┘
                        │
         ┌──────────────┼──────────────┐

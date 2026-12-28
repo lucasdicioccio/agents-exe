@@ -1,9 +1,11 @@
-<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Spec: sessions that carry a sandbox (podman, later a VM) in lockstep</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/specs-session-sandbox.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: built by the core delivery (projectz feature 6a5feef2,"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Spec: sessions that carry a sandbox (podman, later a VM) in lockstep"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: built by the core delivery (projectz feature 6a5feef2,"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Spec: sessions that carry a sandbox (podman, later a VM) in lockstep"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/specs-session-sandbox.html"><meta property="og:description" content="Status: built by the core delivery (projectz feature 6a5feef2,"><meta name="article:published_time" content="2026-12-26T21:40:31Z"><meta name="article:modified_time" content="2026-12-26T21:40:31Z"><meta name="ks:article_json" content="/agents-exe/json/specs-session-sandbox.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/specs-session-sandbox.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-26T21:40:31Z","datePublished":"2026-12-26T21:40:31Z","description":"Status: built by the core delivery (projectz feature 6a5feef2,","headline":"Spec: sessions that carry a sandbox (podman, later a VM) in lockstep","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/specs-session-sandbox.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><a href="/agents-exe/sponsors.html" class="sponsors-link">Sponsors</a><div id="search-box" data-base-path="/agents-exe"><script type="text/javascript" src="/agents-exe/js/search-box.js" async></script></div></nav><div class="main"><article><header class="heading"><h1>Spec: sessions that carry a sandbox (podman, later a VM) in lockstep</h1><p>On <span>Sat, 26 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 6493 words, 7 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/specs-session-mailbox.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">16/18</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/specs-tramaj-serve-ui.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/session-sandbox.md"><code>todos/session-sandbox.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Spec: sessions that carry a sandbox (podman, later a VM) in lockstep</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/specs-session-sandbox.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="specs, spec, design"><meta name="description" content="Status: built by the core delivery (projectz feature 6a5feef2,"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Spec: sessions that carry a sandbox (podman, later a VM) in lockstep"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="Status: built by the core delivery (projectz feature 6a5feef2,"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Spec: sessions that carry a sandbox (podman, later a VM) in lockstep"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/specs-session-sandbox.html"><meta property="og:description" content="Status: built by the core delivery (projectz feature 6a5feef2,"><meta name="article:published_time" content="2026-12-28T13:35:18Z"><meta name="article:modified_time" content="2026-12-28T13:35:18Z"><meta name="ks:article_json" content="/agents-exe/json/specs-session-sandbox.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/specs-session-sandbox.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-28T13:35:18Z","datePublished":"2026-12-28T13:35:18Z","description":"Status: built by the core delivery (projectz feature 6a5feef2,","headline":"Spec: sessions that carry a sandbox (podman, later a VM) in lockstep","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/specs-session-sandbox.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="specs"><meta name="article:tag" content="spec"><meta name="article:tag" content="design"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><a href="/agents-exe/sponsors.html" class="sponsors-link">Sponsors</a><div id="search-box" data-base-path="/agents-exe"><script type="text/javascript" src="/agents-exe/js/search-box.js" async></script></div></nav><div class="main"><article><header class="heading"><h1>Spec: sessions that carry a sandbox (podman, later a VM) in lockstep</h1><p>On <span>Mon, 28 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 6741 words, 7 code snippets, 0 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/specs-session-mailbox.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/specs.html"><span class="topic-name">specs</span><span class="topic-count">16/18</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/specs-tramaj-serve-ui.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/todos/session-sandbox.md"><code>todos/session-sandbox.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
 <h2 id="spec-sessions-that-carry-a-sandbox-podman-later-a-vm-in-lockstep">Spec: sessions that carry a sandbox (podman, later a VM) in lockstep</h2>
 <p>Status: built by the core delivery (projectz feature 6a5feef2,
-https://github.com/lucasdicioccio/agents-exe/pull/670), with three
+https://github.com/lucasdicioccio/agents-exe/pull/670), with four
 additions since: recovering a stuck sandbox (#684, §8), browsing a sandbox’s
-files from the web UI (#697, §10) and <code>capAdd</code> (#700, §3); proposal of
+files from the web UI (#697, §10), <code>capAdd</code> (#700, §3) and the operator’s
+limits on mounts, network and disk (#717, §3). The scripts of skills ran on
+the host until #743 (§9). Proposal of
 2026-12-09, from an owner request in the project chat (projectz feature
 fbea7ad2). The code references were
 checked against <code>main</code> at <code>06e9656</code>; functions are named rather than line
@@ -90,12 +92,12 @@ a second.
 <li><strong><code>agents-exe run</code></strong> keeps the records of its root session and archives,
 and their snapshot rows, in the session file under a <code>sandbox</code> key, and
 its containers carry a store label of their own (<code>agents-exe-run</code>), so a
-server’s reconciliation leaves them alone. Two limits of this front-end,
+server’s reconciliation leaves them alone. One limit of this front-end,
 for the owner to know: helpers run in-tool under <code>run</code> and share the
 root’s instance (a reference’s <code>sandbox</code> mode applies under the server
-only); and <code>run --session-file</code> on a finished session prints its last
-answer without a new run (unchanged behaviour), so a restore is seen by
-the model when the file holds an unfinished session.
+only). <code>run --session-file</code> on a finished session printed its last answer
+without a new run until projectz feature 32d19a09; its prompt is now the
+next turn, and the restore line goes with it.
 </li>
 </ul>
 <h3 id="goal">Goal</h3>
@@ -307,12 +309,14 @@ through every step of §5.</p>
 <span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>    ,<span class="ot"> sbStatus ::</span> <span class="dt">InstanceRef</span> <span class="ot">-&gt;</span> <span class="dt">IO</span> <span class="dt">InstanceStatus</span></span>
 <span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>    ,<span class="ot"> sbList ::</span> <span class="dt">IO</span> [(<span class="dt">InstanceRef</span>, <span class="dt">InstanceLabels</span>)]</span>
 <span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>    <span class="co">-- ^ Every instance this host created, for reconciliation (§8).</span></span>
-<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a>    ,<span class="ot"> sbSnapshot ::</span> <span class="dt">InstanceRef</span> <span class="ot">-&gt;</span> <span class="dt">SnapshotKind</span> <span class="ot">-&gt;</span> <span class="dt">SnapshotName</span> <span class="ot">-&gt;</span> <span class="dt">IO</span> (<span class="dt">Either</span> <span class="dt">SandboxError</span> <span class="dt">SnapshotRef</span>)</span>
-<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>    ,<span class="ot"> sbDropSnapshot ::</span> <span class="dt">SnapshotRef</span> <span class="ot">-&gt;</span> <span class="dt">IO</span> (<span class="dt">Either</span> <span class="dt">SandboxError</span> ())</span>
-<span id="17"><a href="#17" aria-hidden="true" tabindex="-1"></a>    ,<span class="ot"> sbExec ::</span> <span class="dt">InstanceRef</span> <span class="ot">-&gt;</span> <span class="dt">ExecRequest</span> <span class="ot">-&gt;</span> <span class="dt">Launch</span></span>
-<span id="18"><a href="#18" aria-hidden="true" tabindex="-1"></a>    <span class="co">-- ^ The host command that runs this argv inside, with the given</span></span>
-<span id="19"><a href="#19" aria-hidden="true" tabindex="-1"></a>    <span class="co">-- environment, working directory and stdin.</span></span>
-<span id="20"><a href="#20" aria-hidden="true" tabindex="-1"></a>    }</span></code></pre></div></div><p><code>sbExec</code> returns a <code>ScriptRuntime.Launch</code>, the value <code>prepareLaunch</code>
+<span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a>    ,<span class="ot"> sbInstanceLabels ::</span> <span class="dt">InstanceRef</span> <span class="ot">-&gt;</span> <span class="dt">IO</span> <span class="dt">LabelsFound</span></span>
+<span id="16"><a href="#16" aria-hidden="true" tabindex="-1"></a>    <span class="co">-- ^ Whose it is (§8, &quot;Whose a container is&quot;); also for snapshots.</span></span>
+<span id="17"><a href="#17" aria-hidden="true" tabindex="-1"></a>    ,<span class="ot"> sbSnapshot ::</span> <span class="dt">InstanceRef</span> <span class="ot">-&gt;</span> <span class="dt">SnapshotKind</span> <span class="ot">-&gt;</span> <span class="dt">SnapshotName</span> <span class="ot">-&gt;</span> [(<span class="dt">Text</span>, <span class="dt">Text</span>)] <span class="ot">-&gt;</span> <span class="dt">IO</span> (<span class="dt">Either</span> <span class="dt">SandboxError</span> <span class="dt">SnapshotRef</span>)</span>
+<span id="18"><a href="#18" aria-hidden="true" tabindex="-1"></a>    ,<span class="ot"> sbDropSnapshot ::</span> <span class="dt">SnapshotRef</span> <span class="ot">-&gt;</span> <span class="dt">IO</span> (<span class="dt">Either</span> <span class="dt">SandboxError</span> ())</span>
+<span id="19"><a href="#19" aria-hidden="true" tabindex="-1"></a>    ,<span class="ot"> sbExec ::</span> <span class="dt">InstanceRef</span> <span class="ot">-&gt;</span> <span class="dt">ExecRequest</span> <span class="ot">-&gt;</span> <span class="dt">Launch</span></span>
+<span id="20"><a href="#20" aria-hidden="true" tabindex="-1"></a>    <span class="co">-- ^ The host command that runs this argv inside, with the given</span></span>
+<span id="21"><a href="#21" aria-hidden="true" tabindex="-1"></a>    <span class="co">-- environment, working directory and stdin.</span></span>
+<span id="22"><a href="#22" aria-hidden="true" tabindex="-1"></a>    }</span></code></pre></div></div><p><code>sbExec</code> returns a <code>ScriptRuntime.Launch</code>, the value <code>prepareLaunch</code>
 already produces: every code path that starts a tool process today takes a
 <code>Launch</code> or a <code>CreateProcess</code>, so the sandbox is one more wrapper around
 the command, like <code>bwrap</code> and run-as. Nothing above the interface knows
@@ -605,8 +609,23 @@ it does not stop someone else’s instance.</p>
 <tr><td><code>running</code></td><td>running</td><td>adopted; the idle timer is armed</td></tr>
 <tr><td><code>running</code> or <code>stopped</code></td><td>stopped</td><td>state <code>stopped</code> (the disk is intact; processes are not)</td></tr>
 <tr><td><code>running</code> or <code>stopped</code></td><td>unknown</td><td><code>lost</code>: the next run restores from the newest snapshot and tells the model (§6.3); with no snapshot, it starts from the image and says so. A snapshot the record names and the backend no longer has fails the run (nothing is pulled, nothing else is started): <code>discard</code> is the way on</td></tr>
-<tr><td>nothing (no session)</td><td>an instance with this store's label</td><td>removed, and traced. Snapshots with no row are dropped the same way, but only when they carry this store's label and their session has no record here: an image of a session that still has a record is kept (<code>kept</code> in the report)</td></tr>
+<tr><td>nothing (no session)</td><td>an instance this store made at least 10 minutes ago</td><td>removed, and traced, at start and every 10 minutes. Snapshots with no row are dropped the same way, but only when this store made them and their session has no record here: an image of a session that still has a record is kept (<code>kept</code> in the report)</td></tr>
 </table>
+<p><strong>Whose a container is.</strong> Host and session ids do not say which server made a
+container: until the store id was the database’s own, a second server with
+another database removed the first one’s sandboxes at start as strays. Each
+store now has an id (<code>StoreIdentity</code>: a row of the database, or of the session
+file under <code>run</code>, whose <code>agents-exe-run</code> label is gone), written as the label
+<code>agents-exe.store</code>, and notes each name before making it (<code>sandbox_made</code>). <code>SessionSandbox.Ownership.guarded</code>
+wraps every backend the manager uses, and refuses to start, stop, commit or
+remove what is not provably the store’s: its label is another’s, or is the
+<code>default</code> of earlier versions and no record names it. A sweep removes only what
+has the store’s label <strong>and</strong> is noted <strong>and</strong> has no record: the note is what
+keeps the containers a restored backup does not know. A copy of a database is
+told by where it is (path and inode, or cluster and database oid) and gets a
+new id. Snapshots are dropped with <code>podman rmi</code>, never <code>-f</code>, which removes the
+containers that use the image. <code>documentation/session-sandboxes.md</code>, “Several
+servers on one machine”, is the user’s view.</p>
 <p><strong>Recovering a stuck sandbox</strong> (built after the core delivery). A session
 stuck in <code>failed</code> or <code>ready</code> on its sandbox is recovered by an operator
 (<code>GET</code>/<code>POST /v1/sessions/:id/sandbox/recover</code>, the chat page’s panel,
@@ -627,8 +646,9 @@ server that takes over a run (<code>takeOverExpired</code>) asks <code>sandboxPl
 naming the host, and the session waits for it: this server cannot use the
 instance, and cannot restore it either, since the only snapshot store is
 local. Reconciliation at start touches only instances and snapshots whose
-host label is this server’s, so two servers sharing a store never remove
-each other’s. <code>Movable</code>, the answer that would let another host restore
+host label is this server’s, so two servers sharing a store on two hosts never
+remove each other’s; on one host they share them, and what one is making is
+too young to be an orphan for the other. <code>Movable</code>, the answer that would let another host restore
 from a fetched snapshot, exists in the type and is never returned yet.</p>
 <p><strong>Narrowing and secrets.</strong> Unchanged. Secret parameter values reach a tool
 as today, in its environment or arguments, now through <code>sbExec</code>; they are
@@ -654,7 +674,9 @@ outside (one that talks to a host service, or reads an <code>envdir</code>-provi
 credential the sandbox should not see as a file). An MCP server entry has
 the same key with the same two values (§9.2). The default for a session
 with a sandbox is <code>sandbox</code>. The tool list a model sees does not change
-either way.</p>
+either way. Skills have no such key: their scripts run inside (built in
+projectz feature 305de2a0; they ran on the host before). What is mounted for
+them is the whole skill directory, read-only.</p>
 <p><strong>Tool <code>runtime</code> fields inside.</strong> <code>envdir</code> and <code>environment</code> are read on
 the host and passed through <code>podman exec --env</code>. <code>rundir</code> is created
 inside. <code>timeout</code> and <code>cancel</code> apply to the host-side exec, which forwards

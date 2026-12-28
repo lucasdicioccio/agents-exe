@@ -33,6 +33,8 @@ One task per line, each linked to the section that does it. Most of these sectio
 
 - [Run slow tools in the background](/docs-async-tool-calls.html#enabling-it ), with [retries, timeouts and approval hooks](/docs-async-tool-calls.html#wrappers )
 
+- [Let a tool open only the addresses its session was given](/docs-async-tool-calls.html#only-addresses-the-session-was-given )
+
 
 ## Serve agents over HTTP
 
@@ -58,7 +60,7 @@ One task per line, each linked to the section that does it. Most of these sectio
 
 - [Use an endpoint that needs no key](/docs-agents-server.html#unauthenticated-llm-endpoints )
 
-- [Listen on a Unix socket only](/docs-agents-server.html#on-a-unix-socket-only )
+- [Listen on a Unix socket only](/docs-agents-server.html#on-a-unix-socket-only ), or [serve HTTPS without a proxy](/docs-agents-server.html#https-with-its-own-certificate )
 
 - [Store agents over the API](/docs-agents-server.html#storing-agents )
 
@@ -93,6 +95,8 @@ One task per line, each linked to the section that does it. Most of these sectio
 
 ## Budgets
 
+- [Limit what one run may do, without a budget service](/docs-budgets.html#limits-of-one-run-without-buckette-runlimits )
+
 - [Set up a fleet's budget once](/docs-budgets.html#setting-up-with-budget-init )
 
 - [Give an agent a budget](/docs-budgets.html#the-agent-budget )
@@ -103,6 +107,8 @@ One task per line, each linked to the section that does it. Most of these sectio
 ## Develop agents
 
 - [The build, check and run loop](/docs-ITERATIVE-WORKFLOW.html )
+
+- [An example agent: summaries of web pages, on a schedule](/docs-web-summarizer.html )
 
 - [Attach files in the TUI](/docs-tui.html#file-attachments )
 

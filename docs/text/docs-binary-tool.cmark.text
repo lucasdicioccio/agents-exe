@@ -67,8 +67,8 @@ Each argument in the `args` array has the following fields:
 <tr><th>Field</th><th>Type</th><th>Required</th><th>Description</th></tr>
 <tr><td><code>name</code></td><td>String</td><td>Yes</td><td>Argument name (used in JSON input)</td></tr>
 <tr><td><code>description</code></td><td>String</td><td>Yes</td><td>Description for the LLM</td></tr>
-<tr><td><code>type</code></td><td>String</td><td>Yes</td><td>Semantic type (e.g., "string", "number")</td></tr>
-<tr><td><code>backing_type</code></td><td>String</td><td>Yes</td><td>Implementation type (e.g., "string")</td></tr>
+<tr><td><code>type</code></td><td>String</td><td>Yes</td><td>Semantic type (e.g., "string", "number"); in the schema the model gets for a skill's script</td></tr>
+<tr><td><code>backing_type</code></td><td>String</td><td>Yes</td><td>Implementation type (e.g., "string"); in the schema the model gets for a bash tool</td></tr>
 <tr><td><code>arity</code></td><td>String</td><td>Yes</td><td>"single" or "optional"</td></tr>
 <tr><td><code>mode</code></td><td>String</td><td>Yes</td><td>How to pass the argument (see below)</td></tr>
 </table>
@@ -84,9 +84,40 @@ The `mode` field determines how arguments are passed to the script:
 <tr><td><code>positional</code></td><td>Added as consecutive arguments</td><td><code>script run value</code></td></tr>
 <tr><td><code>dashdashspace</code></td><td>Added as <code>--name value</code> (two args)</td><td><code>script run --name value</code></td></tr>
 <tr><td><code>dashdashequal</code></td><td>Added as <code>--name=value</code> (one arg)</td><td><code>script run --name=value</code></td></tr>
+<tr><td><code>env</code></td><td>Set as an environment variable: the name in upper case, <code>-</code> turned into <code>_</code></td><td><code>NAME=value script run</code></td></tr>
 <tr><td><code>stdin</code></td><td>Concatenated to stdin with blank separators</td><td><code>echo "value" \| script run</code></td></tr>
 </table>
 ```
+
+### When Names Collide
+
+An `env`-mode argument **replaces** a variable of the same name that `agents-exe` was started with, in every kind of tool: bash tools (with or without `runtime`, `oneshot`, `stream` and `service`, on the host and in a session sandbox) and skills' scripts. The script gets one entry per name, so what it reads does not depend on the language it is written in. An optional argument that the call leaves out leaves the inherited variable as it is. Of two arguments that make the same name (`my-arg` and `my_arg`), the last one declared wins.
+
+So don't name an `env` argument `path`, `home` or `lang` unless you mean to replace that variable: with `path`, the value takes the place of `PATH`, and a script that starts with `#!/usr/bin/env bash` no longer finds `bash`. Name it `file-path`, or use another mode.
+
+### Argument Values
+
+A script receives text. In every mode, for bash tools and for the scripts of skills, and whatever `type` and `backing_type` say:
+
+```html
+<table>
+<tr><th>JSON value in the call</th><th>The script gets</th></tr>
+<tr><td><code>"a b"</code>, <code>"3.0"</code></td><td>the string as it is: <code>a b</code>, <code>3.0</code></td></tr>
+<tr><td><code>3</code>, <code>3.0</code>, <code>1e3</code></td><td><code>3</code>, <code>3</code>, <code>1000</code></td></tr>
+<tr><td><code>1.5</code>, <code>0.00001</code></td><td><code>1.5</code>, <code>0.00001</code></td></tr>
+<tr><td><code>true</code>, <code>false</code></td><td><code>true</code>, <code>false</code></td></tr>
+<tr><td><code>null</code></td><td>nothing, as when the argument is absent</td></tr>
+<tr><td>an array or an object</td><td>the call is refused, the script does not run</td></tr>
+</table>
+```
+
+So an argument may be declared `number`, `integer` or `boolean`; the value is not checked against that type, which is the script's job. A number beyond the range of a double (exponent past 400) keeps its exponent, such as `1.0e500`. The refusal names the argument:
+
+```
+invalid arguments: argument 'weight_kg': expected a string, a number or a boolean (declared type: number), but got an array
+```
+
+To take a list or an object, declare a `string` and say in its description that it holds JSON text.
 
 ## Subcommands
 
@@ -313,7 +344,7 @@ A v2 tool may say how it wants to be run, in the spirit of a systemd unit or a d
 </table>
 ```
 
-The environment a tool sees, from lowest to highest precedence: the `agents-exe` environment, the session context variables, the envdir, `environment`, then the tool's own `env`-mode arguments.
+The environment a tool sees, from lowest to highest precedence: the `agents-exe` environment, the session context variables, the envdir, `environment`, then the tool's own `env`-mode arguments. See [When Names Collide](#when-names-collide ).
 
 **run_as.** `setpriv` and `runuser` need `agents-exe` to run as root (or with `CAP_SETUID`/`CAP_SETGID`); `sudo` runs `sudo -n --preserve-env -u USER [-g GROUP]`, so the sudoers rule must allow it without a password and with `SETENV` (the envdir travels in the environment, never on the command line). The rundir is created by the `agents-exe` user: give the tool's user access to it.
 
@@ -415,7 +446,7 @@ The model sees one tool, `bash_web_read`, with the description of the active bac
 
 - **The operator's override.** `agents-exe --backend web_read=read-curl` (repeatable) moves the named backend first. A name no backend has is ignored, so a stale override never hides a working backend.
 
-- **Results name their backend.** A text result starts with a `[backend read-curl]` line; an error is a `ScriptBackendError` naming the capability and the backend. A failed call is not retried on the next backend: the model sees the failure. A binary (media) result is left as it is.
+- **Results name their backend.** A text result starts with a `[backend read-curl]` line; an error names the capability and the backend. A failed call is not retried on the next backend: the model sees the failure. A binary (media) result is left as it is.
 
 
 `agents-exe check --probe` reports a capability with every backend probed, in the order they are tried, and the active one:
@@ -453,11 +484,15 @@ When a tool is executed within a session, `agents-exe` passes session context vi
 <tr><td><code>AGENT_CONVERSATION_ID</code></td><td>UUID of the conversation</td><td><code>6ba7b810-9dad-11d1-80b4-00c04fd430c8</code></td></tr>
 <tr><td><code>AGENT_TURN_ID</code></td><td>UUID of the current turn</td><td><code>7c8b9d20-beef-22e2-91c5-11d15fe541d9</code></td></tr>
 <tr><td><code>AGENT_AGENT_ID</code></td><td>UUID of the executing agent (if available)</td><td><code>a1b2c3d4-e5f6-7890-abcd-ef1234567890</code></td></tr>
-<tr><td><code>AGENT_SESSION_JSON</code></td><td>Full session serialized as JSON (when requested)</td><td><code>{...}</code></td></tr>
+<tr><td><code>AGENT_SESSION_JSON</code></td><td>Full session serialized as JSON. <strong>Not set by <code>agents-exe</code></strong>, see [below](#note-on-session-json)</td><td><code>{...}</code></td></tr>
 <tr><td><code>AGENT_SANDBOX</code></td><td><code>1</code> when the tool runs inside its session's sandbox (a podman container, see <code>documentation/agents-server.md</code>, Session sandboxes)</td><td><code>1</code></td></tr>
 <tr><td><code>AGENT_SANDBOX_WORKDIR</code></td><td>The sandbox's working directory, where the tool runs</td><td><code>/work</code></td></tr>
 </table>
 ```
+
+These variables replace those `agents-exe` was itself started with. When a tool of one session starts another `agents-exe`, the inner session's tools get the inner session's identifiers; a variable the inner session has no value for (`AGENT_AGENT_ID`, `AGENT_SESSION_JSON`) is unset, not inherited.
+
+The scripts of skills get `AGENT_SESSION_ID`, `AGENT_CONVERSATION_ID`, `AGENT_TURN_ID` and `AGENT_AGENT_ID` too, next to the environment of `agents-exe` and their `env`-mode arguments. They do not get `AGENT_SESSION_JSON`. When the session has a sandbox they run inside it, as described next.
 
 Inside a session sandbox the tool runs through `podman exec` in the session's container, at the same path (its directory is mounted read-only), and receives only the variables its call sets (the context variables above, its envdir, `environment` and `env`-mode arguments), not the server's own environment. `runtime.sandbox` is enforced by bwrap inside the container, which the image has to provide. A cancel (a timeout, a stop, a cancelled run) reaches the process inside and its children, as on the host. A tool that must stay on the host (one that talks to the host's services, say) is loaded from a bash tools entry with `"runs": "host"`:
 
@@ -536,14 +571,16 @@ fi
 
 ### Note on Session JSON
 
-The `AGENT_SESSION_JSON` variable is only set when the full session context is available and requested. It contains the complete serialized session, which can be large. Tools should:
+No `agents-exe` command sets `AGENT_SESSION_JSON`, and no setting of an agent file turns it on. Only a Haskell program that builds its agent with the library and sets `includeFullSession = True` in the agent's `contextConfig` passes it. Even then a long session does not fit: Linux refuses to start a program with an environment variable over 128 KB. So a tool should:
 
-- .1 Check if the variable is set before using it
+- .1 Work without the variable, and check if it is set before using it
 
 - .1 Handle potentially large JSON payloads efficiently
 
 - .1 Consider using `jq` or similar for parsing
 
+
+A tool that wants the session in order to know whether the address it is asked to open came from the user or was made up by the model does not need it: `agents-exe` can check that before it starts the tool. See [Only addresses the session was given](/docs-async-tool-calls.html#only-addresses-the-session-was-given ).
 
 ## Complete Example Tool
 

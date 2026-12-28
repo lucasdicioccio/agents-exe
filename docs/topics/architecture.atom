@@ -373,6 +373,9 @@ forks the session or creates a new one.
 &lt;li&gt;Authentication is off unless &lt;code&gt;--auth-tokens&lt;/code&gt; is given. The server binds
 to &lt;code&gt;127.0.0.1&lt;/code&gt; by default, which any local program can reach; &lt;code&gt;--socket PATH --no-tcp&lt;/code&gt; leaves a Unix socket as the only way in.
 &lt;/li&gt;
+&lt;li&gt;HTTPS without a proxy (&lt;code&gt;--acme-domain&lt;/code&gt;, certificates from an ACME server)
+has been tried against a test server only.
+&lt;/li&gt;
 &lt;/ul&gt;
 &lt;h3 id="read-next"&gt;Read next&lt;/h3&gt;
 &lt;ul&gt;

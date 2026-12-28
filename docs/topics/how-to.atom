@@ -32,6 +32,8 @@ sections are part of a longer guide, which explains the why.&lt;/p&gt;
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/agents-exe/docs-async-tool-calls.html#enabling-it"&gt;Run slow tools in the background&lt;/a&gt;, with &lt;a href="/agents-exe/docs-async-tool-calls.html#wrappers"&gt;retries, timeouts and approval hooks&lt;/a&gt;
 &lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-async-tool-calls.html#only-addresses-the-session-was-given"&gt;Let a tool open only the addresses its session was given&lt;/a&gt;
+&lt;/li&gt;
 &lt;/ul&gt;
 &lt;h3 id="serve-agents-over-http"&gt;Serve agents over HTTP&lt;/h3&gt;
 &lt;ul&gt;
@@ -57,7 +59,7 @@ sections are part of a longer guide, which explains the why.&lt;/p&gt;
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/agents-exe/docs-agents-server.html#unauthenticated-llm-endpoints"&gt;Use an endpoint that needs no key&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;&lt;a href="/agents-exe/docs-agents-server.html#on-a-unix-socket-only"&gt;Listen on a Unix socket only&lt;/a&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-agents-server.html#on-a-unix-socket-only"&gt;Listen on a Unix socket only&lt;/a&gt;, or &lt;a href="/agents-exe/docs-agents-server.html#https-with-its-own-certificate"&gt;serve HTTPS without a proxy&lt;/a&gt;
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/agents-exe/docs-agents-server.html#storing-agents"&gt;Store agents over the API&lt;/a&gt;
 &lt;/li&gt;
@@ -92,6 +94,8 @@ sections are part of a longer guide, which explains the why.&lt;/p&gt;
 &lt;/ul&gt;
 &lt;h3 id="budgets"&gt;Budgets&lt;/h3&gt;
 &lt;ul&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-budgets.html#limits-of-one-run-without-buckette-runlimits"&gt;Limit what one run may do, without a budget service&lt;/a&gt;
+&lt;/li&gt;
 &lt;li&gt;&lt;a href="/agents-exe/docs-budgets.html#setting-up-with-budget-init"&gt;Set up a fleet’s budget once&lt;/a&gt;
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/agents-exe/docs-budgets.html#the-agent-budget"&gt;Give an agent a budget&lt;/a&gt;
@@ -102,6 +106,8 @@ sections are part of a longer guide, which explains the why.&lt;/p&gt;
 &lt;h3 id="develop-agents"&gt;Develop agents&lt;/h3&gt;
 &lt;ul&gt;
 &lt;li&gt;&lt;a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html"&gt;The build, check and run loop&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;a href="/agents-exe/docs-web-summarizer.html"&gt;An example agent: summaries of web pages, on a schedule&lt;/a&gt;
 &lt;/li&gt;
 &lt;li&gt;&lt;a href="/agents-exe/docs-tui.html#file-attachments"&gt;Attach files in the TUI&lt;/a&gt;
 &lt;/li&gt;
@@ -329,9 +335,9 @@ file’s system prompt.&lt;/p&gt;
 and the agent loads a skill’s body when it needs it.&lt;/p&gt;
 &lt;p&gt;&lt;em&gt;agents-exe:&lt;/em&gt; the same progressive disclosure, following the
 &lt;a href="https://agentskills.io"&gt;agentskills.io&lt;/a&gt; format: a skill directory with a
-&lt;code&gt;SKILL.md&lt;/code&gt; and scripts; at first the agent sees only tools to list,
-describe and enable skills, and enabling one makes its script tools
-appear (&lt;a href="/agents-exe/docs-tools.html"&gt;skills&lt;/a&gt;).&lt;/p&gt;
+&lt;code&gt;SKILL.md&lt;/code&gt; and scripts; at first the agent sees only the skills’ names, and
+turning one on gives it a tool that returns the instructions and one tool per
+script (&lt;a href="/agents-exe/docs-tools.html#skills-system"&gt;skills&lt;/a&gt;).&lt;/p&gt;
 &lt;h4 id="learning-skills"&gt;Learning skills&lt;/h4&gt;
 &lt;p&gt;&lt;em&gt;In the post (Hermes):&lt;/em&gt; after a long session, a review agent decides
 whether to write or update a skill from what was done.&lt;/p&gt;

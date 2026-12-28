@@ -21,6 +21,9 @@ agents-exe [GLOBAL_OPTS] COMMAND [COMMAND_OPTS]
 <tr><td><code>--log-file FILE</code></td><td><code>agents-logfile</code></td><td>Raw log output file</td></tr>
 <tr><td><code>--log-http URL</code></td><td>-</td><td>HTTP endpoint for JSON logs</td></tr>
 <tr><td><code>--log-json-file FILE</code></td><td>-</td><td>Local JSON log file</td></tr>
+<tr><td><code>--set NAME=VALUE</code>, <code>--set-json NAME=JSON</code></td><td>-</td><td>Give a parameter a value; repeatable. See [parameters-and-bindings.md](/docs-parameters-and-bindings.html)</td></tr>
+<tr><td><code>--pin NAME=VALUE</code>, <code>--pin-json NAME=JSON</code></td><td>-</td><td>Like <code>--set</code>, but the value cannot be overridden; repeatable</td></tr>
+<tr><td><code>--params-file FILE</code></td><td>-</td><td>JSON file of <code>{"name": value, ...}</code> parameter values; repeatable. Flags win over a file</td></tr>
 <tr><td><code>--envdir-root DIR</code></td><td>-</td><td>Directory of the envdirs bash tools may declare (<code>runtime.envdir</code>). See [binary-tool.md](/docs-binary-tool.html#protocol-v2-runtime)</td></tr>
 <tr><td><code>--run-as-mechanism setpriv\|sudo\|runuser</code></td><td>-</td><td>How bash tools declaring <code>runtime.run_as</code> are run as their user</td></tr>
 <tr><td><code>--sandbox bwrap\|landlock\|auto</code></td><td>-</td><td>How bash tools declaring <code>runtime.sandbox</code> are confined</td></tr>
@@ -80,6 +83,8 @@ An agent does not load when it, or one of its helpers, names an `apiKeyId` that 
 
 `"apiKeyId": ""` is an agent without a key. Every command that loads agents (`run`, `tui`, `serve`, `mcp-server`, `session`, `tool-call`) refuses a missing key the same way.
 
+A tool name in an agent's [`runLimits`](/docs-budgets.html#limits-of-one-run-without-buckette-runlimits ) that the agent has no tool for gets a `warning:` line; it does not change the exit code.
+
 An agent with an `apiKeyParam` asks the person for the key instead, on `serve` only ([agents-server.md](/docs-agents-server.html#a-key-each-person-types )). It does not load when the parameter is not a required `secret` one of scope `session` without a default, when `apiKeyId` is not `""`, or when anything else in the agent reads the parameter.
 
 **Example:**
@@ -108,7 +113,7 @@ agents-exe run [OPTIONS]
 ```html
 <table>
 <tr><th>Option</th><th>Description</th></tr>
-<tr><td><code>--session-file FILE</code></td><td>Resume from existing session</td></tr>
+<tr><td><code>--session-file FILE</code></td><td>Keep the conversation in this file, and go on from it when it exists (see below)</td></tr>
 <tr><td><code>--thinking TARGET</code></td><td>Output thinking: <code>none</code>, <code>stdout</code>, <code>stderr</code> (default: <code>none</code>)</td></tr>
 <tr><td><code>-m, --media MEDIA</code></td><td>Attach media file (can be specified multiple times)</td></tr>
 <tr><td><code>--prompt TEXT</code></td><td>Initial prompt text</td></tr>
@@ -124,6 +129,12 @@ agents-exe run [OPTIONS]
 <tr><td><code>--session-xl FILE</code></td><td>Inject session at maximum verbosity</td></tr>
 </table>
 ```
+
+Without a prompt option, `run` reads the prompt from standard input.
+
+**Going on with a session:**
+
+With `--session-file`, the prompt is the next message of the conversation in the file, and the new answer is printed and stored there. Without a prompt (`< /dev/null`), a session whose last message was answered is an error (exit 1, the file is not touched), and one that was cut short goes on where it stopped. A file that holds something else than a session is refused (exit 1). A run that fails keeps the conversation and the prompt: give the same command again to retry. [Resuming a Session](/docs-sessions.html#resuming-a-session ) has every case.
 
 **Asynchronous tool calls:**
 
@@ -178,8 +189,8 @@ agents-exe run --agent-file agent.json --file prompt.txt
 # Shell command output as prompt
 agents-exe run --agent-file agent.json --shell "git diff"
 
-# Resume session
-agents-exe run --agent-file agent.json --session-file session.json
+# Ask the next question of a stored conversation
+agents-exe run --agent-file agent.json --session-file session.json --prompt "And then?"
 
 # Use alias
 agents-exe run --agent-file agent.json --alias code-review --file changes.patch
@@ -583,6 +594,7 @@ agents-exe session-index [OPTIONS]
 <tr><td><code>--status</code></td><td>Show index status (default)</td></tr>
 <tr><td><code>--clean</code></td><td>Remove the search index</td></tr>
 <tr><td><code>--db-path PATH</code></td><td>Path to search index database (default: <code>.agents-search.db</code>)</td></tr>
+<tr><td><code>--sessions-db PATH</code></td><td>SQLite sessions database to include (default: <code>agents-server.db</code> next to the sessions directory, when it exists)</td></tr>
 <tr><td><code>--include-tool-outputs</code></td><td>Include tool outputs in the index</td></tr>
 </table>
 ```
@@ -643,6 +655,7 @@ agents-exe session-search [OPTIONS] "QUERY"
 <table>
 <tr><th>Option</th><th>Description</th></tr>
 <tr><td><code>--db-path PATH</code></td><td>Path to search index database</td></tr>
+<tr><td><code>--sessions-db PATH</code></td><td>SQLite sessions database to include (default: <code>agents-server.db</code> next to the sessions directory, when it exists)</td></tr>
 <tr><td><code>--after DATE</code></td><td>Filter sessions after date (YYYY-MM-DD)</td></tr>
 <tr><td><code>--before DATE</code></td><td>Filter sessions before date (YYYY-MM-DD)</td></tr>
 <tr><td><code>--tool TOOLNAME</code></td><td>Filter by tool name (can specify multiple)</td></tr>
@@ -966,6 +979,7 @@ The API keys file is optional: when `--api-keys` is not given and the default `s
 <tr><td><code>--cors-origin ORIGIN</code></td><td>(none)</td><td>Allow this origin to call the server cross-origin; repeatable, or <code>*</code> for any (needs no <code>--auth-tokens</code>)</td></tr>
 <tr><td><code>--socket PATH</code></td><td>(none)</td><td>Also listen on this Unix domain socket, in addition to <code>--bind</code>/<code>--port</code> (or alone, with <code>--no-tcp</code>); created <code>0600</code>, a stale file removed at start, closed and unlinked on shutdown. The socket is the local trust boundary: no bearer token beyond <code>--auth-tokens</code>.</td></tr>
 <tr><td><code>--no-tcp</code></td><td>off</td><td>Listen on <code>--socket</code> only: no TCP port is opened, <code>--bind</code>/<code>--port</code> are not used. Refused at startup without <code>--socket</code></td></tr>
+<tr><td><code>--acme-domain DOMAIN</code>, <code>--acme-contact EMAIL</code>, <code>--acme-directory letsencrypt\|letsencrypt-staging\|URL</code>, <code>--acme-state-dir DIR</code></td><td>(none)</td><td>Serve HTTPS with a certificate the server gets and renews itself; all four go together. Also <code>--acme-challenge tls-alpn-01\|http-01</code>, <code>--acme-http-port PORT</code>, <code>--acme-public-port PORT</code>. Read [HTTPS with its own certificate](/docs-agents-server.html#https-with-its-own-certificate) first: DNS, ports, file permissions</td></tr>
 <tr><td><code>--owner-api-keys OWNER=FILE</code></td><td>(none)</td><td>This owner's sessions call the LLM with the keys in <code>FILE</code> instead of the shared ones; repeatable (needs <code>--auth-tokens</code>)</td></tr>
 <tr><td><code>--isolate-tools docker:IMAGE\|process:PATH</code></td><td>(none)</td><td>Run bash and MCP tool calls outside the server, in a worker you provide</td></tr>
 <tr><td><code>--session-sandbox podman</code> and <code>--session-sandbox-*</code></td><td>off</td><td>A podman container per session for agents that declare <code>sessionSandbox</code>; see [Session sandboxes](#session-sandboxes) below</td></tr>
@@ -1004,7 +1018,7 @@ agents-exe serve --socket /run/agents-exe/agents.sock --no-tcp
 <tr><td><code>--session-sandbox-snapshot-max-age SECONDS</code></td><td>no limit</td><td>Age after which an unreferenced snapshot is dropped</td></tr>
 <tr><td><code>--session-sandbox-max-running N</code></td><td><code>8</code></td><td>Sandboxes running at once on this host</td></tr>
 <tr><td><code>--session-sandbox-disk-quota-mb N</code></td><td>not limited</td><td>Disk all snapshots on this host add to their images</td></tr>
-<tr><td><code>--session-sandbox-host-id ID</code></td><td>the hostname</td><td>This machine's sandbox host id</td></tr>
+<tr><td><code>--session-sandbox-host-id ID</code></td><td>the hostname</td><td>This machine's sandbox host id; servers with a database each need none ([details](/docs-session-sandboxes.html#several-servers-on-one-machine))</td></tr>
 <tr><td><code>--session-sandbox-file-max-mb N</code></td><td><code>20</code></td><td>Largest file the web UI's sandbox file browser reads</td></tr>
 <tr><td><code>--session-sandbox-allow-cap CAP</code></td><td>none</td><td>A Linux capability an agent's <code>sessionSandbox.capAdd</code> may add; repeatable</td></tr>
 <tr><td><code>--session-sandbox-no-host-mounts</code></td><td>any allowed</td><td>Refuse every host directory in a container</td></tr>
@@ -1049,6 +1063,7 @@ cat payload.json | agents-exe check-tool-call --tool TOOLPATH
 <table>
 <tr><th>Option</th><th>Description</th></tr>
 <tr><td><code>-t, --tool TOOLPATH</code></td><td>Path to the tool script to validate against</td></tr>
+<tr><td><code>--command SUBCOMMAND</code></td><td>Subcommand to validate against, for a tool whose <code>describe</code> lists [<code>commands</code>](/docs-binary-tool.html#subcommands)</td></tr>
 </table>
 ```
 
@@ -1689,9 +1704,6 @@ The `sessions` section configures multi-location session storage:
 ```html
 <table>
 <tr><th>Variable</th><th>Description</th></tr>
-<tr><td><code>AGENTS_API_KEY</code></td><td>Default API key (overrides file)</td></tr>
-<tr><td><code>AGENTS_CONFIG_DIR</code></td><td>Config directory path</td></tr>
-<tr><td><code>AGENTS_LOG_LEVEL</code></td><td>Logging verbosity</td></tr>
 <tr><td><code>AGENT_MD_VIEWER</code></td><td>External markdown viewer for TUI session viewing</td></tr>
 </table>
 ```
@@ -1702,13 +1714,9 @@ The `sessions` section configures multi-location session storage:
 <table>
 <tr><th>Code</th><th>Meaning</th></tr>
 <tr><td><code>0</code></td><td>Success</td></tr>
-<tr><td><code>1</code></td><td>General error</td></tr>
-<tr><td><code>2</code></td><td>Invalid arguments</td></tr>
-<tr><td><code>3</code></td><td>Configuration error</td></tr>
-<tr><td><code>4</code></td><td>Agent loading error</td></tr>
-<tr><td><code>5</code></td><td>Tool execution error</td></tr>
-<tr><td><code>10</code></td><td>Export error</td></tr>
-<tr><td><code>11</code></td><td>Import error</td></tr>
+<tr><td><code>1</code></td><td>Error, such as wrong options or an agent that does not load</td></tr>
+<tr><td><code>2</code></td><td>A buckette configuration that does not hold, a failed <code>budget</code> command, or what [<code>check --probe</code>](#check) found</td></tr>
+<tr><td><code>75</code></td><td><code>run</code> and <code>session</code>: a [budget or a run's limit](/docs-budgets.html) stopped the run; its session is kept</td></tr>
 </table>
 ```
 
@@ -1718,7 +1726,7 @@ The `sessions` section configures multi-location session storage:
 
 ```bash
 # 1. Initialize new agent
-agents-exe new agent my-assistant
+agents-exe new agent my-assistant ./my-assistant.json
 
 # 2. Create a custom tool
 agents-exe new tool file-reader python ./tools/file-reader

@@ -2,620 +2,121 @@ _Generated from [`documentation/AI-CONTEXT.md`](https://github.com/lucasdiciocci
 
 # AI Context - Working on the Agents Framework
 
-    **READ THIS FIRST** when invoked on this codebase.
+What a coding agent needs before changing this repository: where the code is, how to build and test it, and what goes with a change. The source and `agents.cabal` win over any document, this one included.
 
+`agents-exe` runs LLM agents described in JSON (or `.tramaj`) files. Agents call tools (scripts, MCP servers, OpenAPI and PostgREST APIs, SQLite, Lua, skills) and each other. The same agents run one-shot, in a terminal UI, over HTTP and as an MCP server. It is written in Haskell.
 
-## Immediate First Steps
-
-When you're invoked on this project, run these queries immediately:
-
-```sql
--- 1. What is this project?
-SELECT * FROM project_overview;
-
--- 2. What docs exist?
-SELECT doc_path, title FROM docs_index ORDER BY doc_path;
-
--- 3. What's the module structure?
-SELECT module_name, purpose, documented_in 
-FROM code_index 
-ORDER BY filepath;
-
--- 4. Check for recent changes
-SELECT * FROM code_index 
-WHERE module_name LIKE '%OS%' 
-ORDER BY filepath;
-```
-
-## Project Snapshot
-
-**Agents** is a Haskell framework for AI agent orchestration with:
-
-- **NEW (2026-03)**: ECS-based OS Model for agent management
-
-- Multi-agent hierarchies (agents can call other agents as tools)
-
-- Tool system: bash scripts, MCP servers, OpenAPI specs
-
-- Session persistence
-
-- TUI + CLI + MCP server interfaces
-
-- OpenAI-compatible LLM integration
-
-
-### Architecture Overview
-
-```
-┌────────────────────────────────────────────────────────────────┐
-│                    Interface Layer                              │
-│  (CLI commands, TUI, MCP server, HTTP endpoints)                │
-├────────────────────────────────────────────────────────────────┤
-│                    OS Model Layer     [NEW]                     │
-│  (Entity-Component-System, Resource Management,                 │
-│   Conversation Tracking, Concurrent Access)                     │
-├────────────────────────────────────────────────────────────────┤
-│                    Agent Tree Layer                             │
-│  (multi-agent hierarchy, reference validation, cycle detection) │
-├────────────────────────────────────────────────────────────────┤
-│                    Foundation Layer                             │
-│  (sessions, tools, LLM integration, file loading)               │
-└────────────────────────────────────────────────────────────────┘
-```
-
-**Key architectural pattern**: The **OS Model** (Entity-Component-System) now manages agents, toolboxes, and resources, replacing the legacy Runtime-per-agent model.
-
-## Critical Files
+## Layout
 
 ```html
 <table>
-<tr><th>File</th><th>Why It Matters</th></tr>
-<tr><td><code>src/System/Agents/OS.hs</code></td><td><strong>NEW</strong>: Main OS module, exports ECS-based agent management</td></tr>
-<tr><td><code>src/System/Agents/OS/Core.hs</code></td><td><strong>NEW</strong>: Core ECS types: <code>World</code>, <code>EntityId</code>, <code>Component</code></td></tr>
-<tr><td><code>src/System/Agents/OS/Agents.hs</code></td><td><strong>NEW</strong>: OS-native agent creation and management</td></tr>
-<tr><td><code>src/System/Agents/OS/Compat/Runtime.hs</code></td><td><strong>NEW</strong>: Migration bridge from old Runtime to new OS</td></tr>
-<tr><td><code>src/System/Agents/Base.hs</code></td><td>Core types: <code>Agent</code>, <code>AgentId</code>, <code>ConversationId</code>, <code>ExtraAgentRef</code></td></tr>
-<tr><td><code>src/System/Agents/AgentTree.hs</code></td><td>Multi-agent discovery, cycle detection, reference validation</td></tr>
-<tr><td><code>src/System/Agents/Runtime/Runtime.hs</code></td><td>Legacy Runtime (deprecated, use OS model)</td></tr>
-<tr><td><code>app/Main.hs</code></td><td>CLI entry point - all commands defined here</td></tr>
-<tr><td><code>agents.cabal</code></td><td>Dependencies, build config</td></tr>
+<tr><th>Path</th><th>Contents</th></tr>
+<tr><td><code>agents.cabal</code></td><td>Every library, executable and test suite</td></tr>
+<tr><td><code>src/</code></td><td><code>agents-lib</code>: agents, tools, sessions, the runner, most CLI commands</td></tr>
+<tr><td><code>tui/</code></td><td><code>agents-tui</code>: the terminal UI and <code>spectate</code>, on brick and vty</td></tr>
+<tr><td><code>postgres/</code></td><td><code>agents-postgres</code>: session stores in Postgres</td></tr>
+<tr><td><code>examples/agents-server/</code></td><td>The HTTP server and its web page; <code>agents-exe serve</code> runs the same code</td></tr>
+<tr><td><code>app/Main.hs</code></td><td><code>agents-exe</code>: every command and option is parsed here</td></tr>
+<tr><td><code>agq/</code></td><td><code>agq</code>, a separate tool that turns issues into agent runs ([README](https://github.com/lucasdicioccio/agents-exe/blob/main/agq/README.md))</td></tr>
+<tr><td><code>cbits/</code></td><td>The C parts: limits on Lua scripts, the Landlock launcher</td></tr>
+<tr><td><code>test/</code></td><td><code>agents-tests</code>, and the terminal UI's end-to-end suite in <code>test/tui-e2e/</code></td></tr>
+<tr><td><code>checks/</code></td><td>Python end-to-end checks against a built binary ([README](https://github.com/lucasdicioccio/agents-exe/blob/main/checks/lib/README.md))</td></tr>
+<tr><td><code>documentation/</code></td><td>The guides and references</td></tr>
+<tr><td><code>todos/</code></td><td>Design specs; the <code>Status:</code> line at the top says what was built</td></tr>
+<tr><td><code>website/</code>, <code>docs/</code></td><td>The site's source, and the published site, which is generated: don't edit <code>docs/</code></td></tr>
 </table>
 ```
 
-## Documentation Map
+## Where to start reading
 
-```
-documentation/
-├── README.md              # Start here for overview
-├── architecture.md        # System design, data flow, module relationships
-├── OS-API.md              # [NEW] OS Model API reference
-├── MIGRATION-OS.md        # [NEW] Migration guide: Runtime -> OS
-├── CHANGELOG-OS-MIGRATION.md # [NEW] Recent changes summary
-├── tools.md               # Tool registration (bash/MCP/OpenAPI/IO)
-├── mcp.md                 # Model Context Protocol integration
-├── sessions.md            # Session persistence and lifecycle
-├── tui.md                 # Terminal UI (Brick library)
-├── cli-commands.md        # All CLI commands reference
-├── export-import.md       # Tool sharing (tar.gz/git)
-├── file-loader.md         # JSON loading, section extraction
-├── AI-CONTEXT.md          # This file
-└── ai-assistant-guidelines.md # Detailed reference
-```
-
-## The OS Model (Entity-Component-System)
-
-The **OS Model** is the new architectural foundation (Phase 2+):
-
-### Core Concepts
-
-```haskell
--- Entity: Just a unique ID
-newtype EntityId = EntityId UUID
-newtype AgentId = AgentId EntityId
-newtype ToolboxId = ToolboxId EntityId
-
--- Component: Pure data attached to entities
-data AgentConfig = AgentConfig
-    { agentName :: Text
-    , agentModel :: ModelConfig
-    , agentSystemPrompt :: Text
-    , agentToolboxBindings :: [ToolboxBindingSpec]
-    }
-
-data AgentState = AgentState
-    { agentStatus :: AgentStatus
-    , agentCurrentConversation :: Maybe ConversationId
-    , agentCreatedAt :: UTCTime
-    }
-
--- World: Container for all component stores
-newtype World = World 
-    { componentStores :: HashMap ComponentTypeId (TVar Any) 
-    }
-```
-
-### Basic Usage
-
-```haskell
-import System.Agents.OS
-
--- Initialize world with component stores
-world <- atomically $ do
-    w <- newWorld
-    w' <- registerComponentStore w (Proxy @AgentConfig)
-    registerComponentStore w' (Proxy @AgentState)
-
--- Create agent
-let config = AgentConfig
-    { agentName = "my-agent"
-    , agentModel = ModelConfig "openai" "url" "gpt-4" "key"
-    , agentSystemPrompt = "You are helpful"
-    , agentToolboxBindings = []
-    }
-result <- createAgent world config
-```
-
-### Migration Phases
-
-```
-PhaseOldOnly (REMOVED) ──> PhaseDual ──> PhaseNewOnly
-    (Legacy only)          (Both)        (OS only)
-```
-
-**Current**: PhaseDual is the default, with PhaseNewOnly available.
-
-### Resource Scopes
-
-Resources have explicit lifetimes:
-
-- .1 **Program Scope**: Global resources (HTTP pools)
-
-- .1 **Agent Scope**: Per-agent resources
-
-- .1 **Toolbox Scope**: Per-toolbox resources (SQLite)
-
-- .1 **Conversation Scope**: Per-conversation resources
-
-- .1 **Turn Scope**: Temporary turn resources
-
-- .1 **ToolCall Scope**: Single-use resources
-
-
-### Concurrent Access Patterns
+All under `src/System/Agents/`.
 
 ```html
 <table>
-<tr><th>Pattern</th><th>Use Case</th><th>Implementation</th></tr>
-<tr><td><code>ExclusiveAccess</code></td><td>Lua interpreters</td><td>TMVar</td></tr>
-<tr><td><code>ReadWriteAccess</code></td><td>SQLite (WAL mode)</td><td>RWLock</td></tr>
-<tr><td><code>PoolAccess</code></td><td>HTTP connections</td><td>TBQueue</td></tr>
-<tr><td><code>StatelessAccess</code></td><td>Immutable data</td><td>None</td></tr>
+<tr><th>File</th><th>What it does</th></tr>
+<tr><td><code>Base.hs</code></td><td>The agent file as Haskell types (<code>Agent</code>, <code>ExtraAgentRef</code>, the toolbox descriptions) and its JSON</td></tr>
+<tr><td><code>FileLoader.hs</code>, <code>AgentTree.hs</code></td><td>Read the agent files; load an agent with its helpers and tools</td></tr>
+<tr><td><code>AgentFactory.hs</code></td><td><code>buildAgent</code>: the one place where a loaded agent becomes a runnable one</td></tr>
+<tr><td><code>Session/Types.hs</code>, <code>Session/Step.hs</code></td><td>A session's turns and statuses; what one step does</td></tr>
+<tr><td><code>Session/OpenAI.hs</code>, <code>LLMs/OpenAI.hs</code></td><td>The model calls</td></tr>
+<tr><td><code>Host.hs</code></td><td><code>withHost</code>: loaded agents, the SQLite database and its stores, for a long-lived process</td></tr>
+<tr><td><code>Host/Runner.hs</code></td><td>The session runner: creates, runs, resumes and forks sessions, and publishes their events</td></tr>
+<tr><td><code>Host/Client.hs</code>, <code>Protocol.hs</code></td><td><code>RunnerClient</code>, in-process or over HTTP, and the types and JSON it speaks</td></tr>
+<tr><td><code>SessionStore.hs</code></td><td>Where sessions are kept: files, SQLite, or several places at once</td></tr>
+<tr><td><code>SessionSandbox/Manager.hs</code></td><td>A session's own container: start, snapshot, restore</td></tr>
+<tr><td><code>ToolRegistration.hs</code>, <code>Tools/</code></td><td>How a tool is offered to the model, and each kind of tool</td></tr>
+<tr><td><code>OneShot.hs</code></td><td><code>run</code>, and helper agents called as tools</td></tr>
+<tr><td><code>OS/</code></td><td>Ids, components and the <code>World</code> that agent trees and tool calls are recorded in; events</td></tr>
 </table>
 ```
 
-## Knowledge Base Schema
+The terminal UI and the HTTP server both go through `withHost` and the session runner. `run`, the `session` commands and `mcp-server` don't use the runner: they build their agents with `buildAgent` and step the session themselves. A change to how sessions run may have to work on both paths.
 
-The SQLite knowledge base (`agents_kb.sqlite`) tracks state:
+`System.Agents.Runtime` is an empty, deprecated placeholder.
 
-```sql
--- Key tables:
---   project_overview  - project metadata
---   code_index        - 108 Haskell modules with docs linkage
---   docs_index        - 15+ documentation files
---   commits_seen      - git commits already processed
+## Build and test
 
--- Common queries:
--- Find OS modules:
-SELECT * FROM code_index WHERE filepath LIKE '%OS%';
-
--- Find where a module is documented:
-SELECT documented_in FROM code_index 
-WHERE module_name = 'System.Agents.OS.Core';
-
--- Check documentation coverage:
-SELECT 
-    COUNT(*) as total_modules,
-    SUM(CASE WHEN documented_in IS NOT NULL THEN 1 ELSE 0 END) as documented
-FROM code_index;
+```sh
+cabal build all
+cabal run agents-exe -- --help
+cabal test                                             # every suite but agents-tui-e2e
+cabal test agents-tests --test-options='-p "Skills"'   # the groups and cases whose name matches
 ```
-
-## Module-to-Doc Mapping
 
 ```html
 <table>
-<tr><th>If working on...</th><th>Update...</th></tr>
-<tr><td><code>System.Agents.OS.*</code></td><td><code>documentation/OS-API.md</code></td></tr>
-<tr><td><code>System.Agents.OS.Compat*</code></td><td><code>documentation/MIGRATION-OS.md</code></td></tr>
-<tr><td><code>System.Agents.Base</code></td><td><code>documentation/architecture.md</code>, <code>documentation/README.md</code></td></tr>
-<tr><td><code>System.Agents.Runtime*</code></td><td><code>documentation/architecture.md</code> (legacy)</td></tr>
-<tr><td><code>System.Agents.AgentTree*</code></td><td><code>documentation/architecture.md</code></td></tr>
-<tr><td><code>System.Agents.Tools.*</code></td><td><code>documentation/tools.md</code></td></tr>
-<tr><td><code>System.Agents.MCP.*</code></td><td><code>documentation/mcp.md</code></td></tr>
-<tr><td><code>System.Agents.Session*</code></td><td><code>documentation/sessions.md</code></td></tr>
-<tr><td><code>System.Agents.TUI.*</code></td><td><code>documentation/tui.md</code></td></tr>
-<tr><td><code>System.Agents.CLI.*</code></td><td><code>documentation/cli-commands.md</code></td></tr>
-<tr><td><code>app/Main.hs</code></td><td><code>documentation/cli-commands.md</code></td></tr>
-<tr><td><code>System.Agents.ExportImport*</code></td><td><code>documentation/export-import.md</code></td></tr>
-<tr><td><code>System.Agents.FileLoader*</code></td><td><code>documentation/file-loader.md</code></td></tr>
+<tr><th>Suite</th><th>Covers</th></tr>
+<tr><td><code>agents-tests</code></td><td><code>src/</code> and <code>tui/</code></td></tr>
+<tr><td><code>agents-server-tests</code></td><td>The HTTP server</td></tr>
+<tr><td><code>agents-postgres-tests</code></td><td>The Postgres stores. Starts its own server, or uses <code>AGENTS_TEST_POSTGRES_URL</code>; skipped without either</td></tr>
+<tr><td><code>agq-tests</code></td><td><code>agq</code></td></tr>
+<tr><td><code>agents-tui-e2e</code></td><td>The terminal UI in a pseudo-terminal; only with <code>-ftui-e2e</code>, see [tui.md](/docs-tui.html#screenshots-and-end-to-end-tests)</td></tr>
 </table>
 ```
 
-## Code Patterns to Recognize
+Tests use scripted models: none needs an API key.
 
-### Pattern: ECS Component Definition
+## Conventions
 
-```haskell
--- Define component type
-newtype ComponentTypeId = ComponentTypeId { unComponentTypeId :: Int }
+- Most components build with `-Wall -Werror`: a warning breaks the build.
 
-class Component a where
-    componentId :: Proxy a -> ComponentTypeId
+- A new library module goes into `exposed-modules` in `agents.cabal`; a new test module into the suite's `other-modules`, and its tests into the tree in `test/Main.hs`.
 
--- Create a component
-instance Component MyComponent where
-    componentId _ = ComponentTypeId 100  -- Unique ID
+- Plain `IO`, no monad transformer stack. Qualified imports rather than prefixed names. Record fields are read with a dot (`meta.smStatus`).
 
--- Use with world
-atomically $ do
-    setComponent world eid myComponent
-    mComp <- getComponent @MyComponent world eid
-```
+- Log with `Prod.Tracer`: a function takes a `Tracer IO SomeTrace` and callers adapt it with `contramap`. Don't print: under `mcp-server`, stdout is the protocol's stream.
 
-### Pattern: OS Agent Creation
-
-```haskell
--- OS model approach
-import System.Agents.OS
-
-result <- createAgent world $ AgentConfig
-    { agentName = "my-agent"
-    , agentModel = ModelConfig "openai" "url" "gpt-4" "key"
-    , agentSystemPrompt = "You are helpful"
-    , agentToolboxBindings = []
-    }
-
-case result of
-    Left err -> handleError err
-    Right agentId -> do
-        -- Agent created successfully
-```
-
-### Pattern: Resource Management
-
-```haskell
-import System.Agents.OS.Resources
-
--- Create registry
-registry <- atomically newResourceRegistry
-let ctx = ResourceContext [ProgramScope] registry
-
--- Create resource
-rid <- createResource ctx (SqliteResource config) $ \rid -> do
-    conn <- openConnection config
-    pure ResourceHandle
-        { handleId = rid
-        , handleCleanup = closeConnection conn
-        , handleAccess = \f -> f (SqliteAccessor conn)
-        }
-
--- Cleanup
-cleanupScope registry (AgentScope agentId)
-```
-
-### Pattern: Migration Compatibility
-
-```haskell
--- During migration, use compatibility layer
-import System.Agents.OS.Compat.Runtime
-
-result <- initializeWithMigration defaultMigrationConfig
-case result of
-    Right os -> do
-        -- Use new OS with compatibility bridge
-        bridge <- newRuntimeBridge agentId os
-        runWithBridge bridge $ do
-            tools <- listTools
-            callTool "my-tool" args
-    _ -> error "Migration not configured"
-```
-
-### Pattern: Tracer Usage
-
-```haskell
--- All operations are traced
-import Prod.Tracer
-
-data MyTrace = Started | Completed | Failed String
-
-myFunction :: Tracer IO MyTrace -> IO ()
-myFunction tracer = do
-    runTracer tracer Started
-    result <- try operation
-    case result of
-        Right _ -> runTracer tracer Completed
-        Left e  -> runTracer tracer (Failed $ show e)
-```
-
-### Pattern: Concurrent Access with STM
-
-```haskell
--- SQLite with concurrent reads (WAL mode)
-result <- runResourceM ctx $ withRead rid $ do
-    queryDatabase sql
-
--- Lua with exclusive access
-result <- runResourceM ctx $ withExclusive luaRid $ do
-    runLuaScript script
-
--- HTTP with connection pool
-result <- runResourceM ctx $ withPooled httpRid $ do
-    makeHttpRequest req
-```
-
-## Key Types Reference
-
-### OS Model Types
-
-```haskell
--- ECS Core
-newtype EntityId = EntityId UUID
-newtype AgentId = AgentId EntityId
-newtype ToolboxId = ToolboxId EntityId
-newtype ConversationId = ConversationId EntityId
-
--- Agent Components
-data AgentConfig = AgentConfig
-    { agentName :: Text
-    , agentModel :: ModelConfig
-    , agentSystemPrompt :: Text
-    , agentToolboxBindings :: [Text]
-    }
-
-data AgentState = AgentState
-    { agentStatus :: AgentStatus
-    , agentCurrentConversation :: Maybe ConversationId
-    , agentCreatedAt :: UTCTime
-    }
-
--- Resource Management
-data ResourceScope
-    = ScopeGlobal
-    | ScopeAgent AgentId
-    | ScopeConversation ConversationId
-
-data AccessPattern
-    = ExclusiveAccess      -- TMVar
-    | ReadWriteAccess      -- RWLock
-    | PoolAccess Int       -- TBQueue
-    | StatelessAccess      -- No lock
-```
-
-### Legacy Types (Still Supported)
-
-```haskell
--- Original Runtime types
-data Agent = Agent
-    { slug :: Text
-    , apiKeyId :: Text
-    , flavor :: Text
-    , modelUrl :: Text
-    , modelName :: Text
-    , systemPrompt :: [Text]
-    , toolDirectory :: FilePath
-    , mcpServers :: Maybe [McpServerDescription]
-    , extraAgents :: Maybe [ExtraAgentRef]
-    }
-
-data ExtraAgentRef = ExtraAgentRef
-    { extraAgentSlug :: Text
-    , extraAgentPath :: FilePath
-    }
-```
-
-## Git Workflow
-
-When documentation work spans multiple invocations:
-
-- .1 **First invocation**: Plan, gather info, create initial docs
-
-- .1 **Intermediate**: Continue where left off, check `commits_seen`
-
-- .1 **Final**: Update all indices, ensure consistency
+- Session files and databases written by older versions must stay readable.
 
 
-Always include a summary line as the **first line of response**.
+## What goes with a change
 
-## Testing Documentation
+- `CHANGELOG.md`: an entry under the unreleased version for what users or library users notice, with the document and section that describe it.
 
-Verify docs are correct by checking:
+- The document of the part you changed:
 
-- .1 Type definitions match source code
-
-- .1 File paths in examples exist
-
-- .1 JSON examples are valid
-
-- .1 Module names are correct (use `bash_grep-files` to verify)
-
-
-### Running Tests
-
-```console
-# All tests
-cabal test
-
-# OS-specific tests
-cabal test --test-option=--pattern="OS"
-
-# Benchmarks
-cabal bench
-```
-
-## Red Flags
-
-Watch for these issues:
 
 ```html
 <table>
-<tr><th>Issue</th><th>Action</th></tr>
-<tr><td>Undocumented OS modules</td><td>Add to <code>code_index</code>, update <code>documentation/OS-API.md</code></td></tr>
-<tr><td>Docs referencing wrong modules</td><td>Update <code>docs_index.related_modules</code></td></tr>
-<tr><td>Missing migration guidance</td><td>Update <code>documentation/MIGRATION-OS.md</code></td></tr>
-<tr><td>Broken code examples</td><td>Fix or mark as "illustrative"</td></tr>
-<tr><td>New CLI commands not in <code>cli-commands.md</code></td><td>Add with examples</td></tr>
-<tr><td>Commits not tracked</td><td>Process and insert to <code>commits_seen</code></td></tr>
+<tr><th>Changed</th><th>Document</th></tr>
+<tr><td><code>app/Main.hs</code>, <code>src/System/Agents/CLI/</code></td><td>[cli-commands.md](/docs-cli-commands.html), and the command reference in the [README](https://github.com/lucasdicioccio/agents-exe/blob/main/README.md)</td></tr>
+<tr><td><code>examples/agents-server/</code>, <code>Host.hs</code>, <code>Host/</code></td><td>[agents-server.md](/docs-agents-server.html)</td></tr>
+<tr><td><code>Session/</code>, <code>SessionStore.hs</code></td><td>[sessions.md](/docs-sessions.html), [async-tool-calls.md](/docs-async-tool-calls.html)</td></tr>
+<tr><td><code>SessionSandbox/</code></td><td>[session-sandboxes.md](/docs-session-sandboxes.html)</td></tr>
+<tr><td><code>Tools/</code>, <code>ToolRegistration.hs</code></td><td>[tools.md](/docs-tools.html); script tools: [binary-tool.md](/docs-binary-tool.html)</td></tr>
+<tr><td><code>Tools/Bindings.hs</code>, <code>Tools/Params.hs</code></td><td>[parameters-and-bindings.md](/docs-parameters-and-bindings.html)</td></tr>
+<tr><td><code>Budget/</code></td><td>[budgets.md](/docs-budgets.html)</td></tr>
+<tr><td><code>MCP/</code></td><td>[mcp.md](/docs-mcp.html)</td></tr>
+<tr><td><code>FileLoader/</code></td><td>[file-loader.md](/docs-file-loader.html); templates: [agent-templates.md](/docs-agent-templates.html)</td></tr>
+<tr><td><code>tui/</code></td><td>[tui.md](/docs-tui.html)</td></tr>
+<tr><td><code>AgentTree.hs</code>, <code>Base.hs</code></td><td>[architecture.md](/docs-architecture.html)</td></tr>
+<tr><td><code>OS/</code></td><td>[OS-API.md](/docs-OS-API.html)</td></tr>
 </table>
 ```
 
-## Quick Queries
+- The spec in `todos/`, when the work follows one: update its `Status:` line.
 
-```sql
--- Find all OS-related modules:
-SELECT module_name, filepath 
-FROM code_index 
-WHERE module_name LIKE '%OS%' OR filepath LIKE '%OS%'
-ORDER BY filepath;
-
--- Find all documentation:
-SELECT doc_path, title FROM docs_index ORDER BY doc_path;
-
--- Check documentation coverage:
-SELECT 
-    COUNT(*) as total,
-    SUM(CASE WHEN documented_in IS NOT NULL THEN 1 ELSE 0 END) as documented,
-    ROUND(100.0 * SUM(CASE WHEN documented_in IS NOT NULL THEN 1 ELSE 0 END) / COUNT(*), 1) as pct
-FROM code_index;
-
--- Find modules by documentation file:
-SELECT module_name, filepath 
-FROM code_index 
-WHERE documented_in = 'documentation/OS-API.md'
-ORDER BY module_name;
-```
-
-## Working with Cabal
-
-The project uses `agents.cabal`. Key stanzas:
-
-```cabal
--- Library exports modules under System.Agents
-library
-    exposed-modules:
-        System.Agents
-        System.Agents.OS           -- NEW
-        System.Agents.OS.Core      -- NEW
-        System.Agents.OS.Agents    -- NEW
-        System.Agents.Base
-        System.Agents.Runtime
-        ...
-
--- Executable is app/Main.hs
-executable agents-exe
-    main-is: Main.hs
-    hs-source-dirs: app
-    build-depends: agents, ...
-
--- Test suite
-test-suite agents-tests
-    other-modules:
-        OS.CoreTests
-        OS.IntegrationTests
-        OS.CompatibilityTests
-        ...
-
--- Benchmarks
-benchmark os-benchmarks
-    main-is: OSBenchmarks.hs
-    hs-source-dirs: bench
-```
-
-## Common Import Patterns
-
-```haskell
--- OS Model (New)
-import System.Agents.OS
-import System.Agents.OS.Core
-import System.Agents.OS.Agents
-import System.Agents.OS.Compat.Runtime
-
--- Core types
-import System.Agents.Base
-
--- Legacy Runtime (being deprecated)
-import System.Agents.Runtime
-import qualified System.Agents.Runtime.Runtime as Runtime
-
--- Agent tree
-import qualified System.Agents.AgentTree as AgentTree
-import qualified System.Agents.OS.AgentTree as OSAgentTree
-
--- Tools
-import qualified System.Agents.Tools.Bash as Bash
-import qualified System.Agents.Tools.BashToolbox as BashToolbox
-
--- Sessions
-import qualified System.Agents.Session.Base as Session
-
--- Tracing
-import Prod.Tracer
-
--- STM for concurrency
-import Control.Concurrent.STM
-```
-
-## Summary Checklist
-
-Before finishing work:
-
-- [ ] Summary line included (first line of response)
-
-- [ ] Knowledge base tables updated if needed
-
-- [ ] New OS modules added to `code_index`
-
-- [ ] New documentation files added to `docs_index`
-
-- [ ] Documentation created/updated for changes
-
-- [ ] Cross-references checked
-
-- [ ] Code examples verified
-
-
-## Emergency Contacts
-
-If completely lost:
-
-- .1 Read `documentation/README.md` for overview
-
-- .1 Check `documentation/CHANGELOG-OS-MIGRATION.md` for recent changes
-
-- .1 Read `documentation/MIGRATION-OS.md` for migration guidance
-
-- .1 Look at `src/System/Agents/OS.hs` for OS entry point
-
-- .1 Check `app/Main.hs` for current command structure
-
-- .1 Query `code_index` for module purposes
-
-
-Remember: This is a well-structured Haskell project in transition from Runtime-per-agent to ECS-based OS model. Follow the types, follow the imports, and you'll find your way.
-
-## Recent Changes (March 2026)
-
-See `documentation/CHANGELOG-OS-MIGRATION.md` for detailed change log.
-
-Key highlights:
-
-- **27 new OS modules** added for ECS-based architecture
-
-- **PhaseOldOnly removed** - now only PhaseDual and PhaseNewOnly
-
-- **Full compatibility layer** for gradual migration
-
-- **New documentation**: OS-API.md, MIGRATION-OS.md
-
-- **New tests**: Integration, Compatibility, benchmarks
+- A new file in `documentation/` appears on the site by itself; give it a place in the sidebar in `doc_place` in `website/scripts/sync-repo-docs.sh`.
 
 
 

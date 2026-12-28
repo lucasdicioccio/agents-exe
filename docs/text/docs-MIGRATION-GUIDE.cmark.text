@@ -2,32 +2,15 @@ _Generated from [`documentation/MIGRATION-GUIDE.md`](https://github.com/lucasdic
 
 # Migration Guide
 
-The migration from Runtime-per-agent to OS-native ECS architecture is **COMPLETE**.
+History: the move from one Runtime per agent to the OS model (`System.Agents.OS.*`) is finished.
 
-## Status
+The old Runtime, the compatibility layer between the two (`System.Agents.OS.Compat`) and the migration phases are no longer in the code, so there is nothing to migrate and no phase to choose. What is left of `System.Agents.Runtime` is a placeholder that says it is deprecated.
 
-All legacy Runtime code has been removed. The system now uses OS-native structures exclusively.
+- [Architecture](/docs-architecture.html ): how the parts fit together now.
 
-## Migration Complete
+- [OS API reference](/docs-OS-API.html ): the `System.Agents.OS.*` modules.
 
-- Phase 1 (Dual Mode): COMPLETE
+- [Embedding the runner](/docs-agents-server.html#embedding-the-runner-in-your-own-program ): running agents from a Haskell program.
 
-- Phase 2+ (New-Only): COMPLETE
-
-- Final Phase (Cleanup): COMPLETE
-
-
-## Current Architecture
-
-The system now uses:
-
-- `System.Agents.OS.Core` - ECS world and components
-
-- `System.Agents.OS.Agents` - OS-native agent management
-
-- `System.Agents.AgentTree` - OS-native agent tree loading
-
-
-See `documentation/OS-API.md` for the complete API reference.
 
 
