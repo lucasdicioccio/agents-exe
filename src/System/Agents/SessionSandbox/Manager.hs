@@ -37,6 +37,11 @@ module System.Agents.SessionSandbox.Manager (
     ownerOf,
     ensureRunning,
     armIdle,
+    noteUses,
+    addUse,
+    endUses,
+    usedElsewhere,
+    deadServerSince,
     idleTick,
     stopNow,
     snapshotNow,
@@ -122,7 +127,7 @@ import System.Agents.SessionSandbox.Podman (labelBwrap, labelSession)
 import System.Agents.SessionSandbox.Spec
 import System.Agents.SessionSandbox.Store
 import System.Agents.Tools.ScriptRuntime (Launch (..), setVariables)
-import System.Agents.Tools.ScriptService (finalizeSessionProcesses, globalProcessRegistry)
+import System.Agents.Tools.ScriptService (ProcessRegistry, finalizeSessionProcesses, globalProcessRegistry)
 
 -------------------------------------------------------------------------------
 -- Configuration
@@ -315,6 +320,10 @@ data SandboxManager = SandboxManager
     backend has: a snapshot a recovery has committed and not yet recorded
     would look like a stray to it.
     -}
+    , smProcesses :: ProcessRegistry
+    -- ^ The service processes this server started; 'globalProcessRegistry' but in tests of several servers.
+    , smUseLock :: MVar ()
+    -- ^ Held while the uses of this server are read and noted ('noteUses').
     }
 
 newSandboxManager :: SandboxConfig -> SandboxHosts -> SandboxStore -> IO SandboxManager
@@ -330,6 +339,8 @@ newSandboxManager cfg hosts st = do
         <*> newTVarIO []
         <*> pure owner
         <*> newTVarIO Set.empty
+        <*> newMVar ()
+        <*> pure globalProcessRegistry
         <*> newMVar ()
 
 -- | The label of what this manager makes.
@@ -717,6 +728,35 @@ armIdle mgr sid =
                 Just r -> mgr.smStore.sstPut owner r{recLastRunEnded = Just now}
                 Nothing -> pure ()
 
+{- | Note in the store which sandboxes of this host this server uses outside
+its runs, for the given time, and take back the notes of the others. The
+action finds their owners. A note made by 'addUse' meanwhile waits, so this
+never takes it back.
+-}
+noteUses :: SandboxManager -> Text -> NominalDiffTime -> IO [SessionId] -> IO ()
+noteUses mgr server ttl findOwners = withMVar mgr.smUseLock $ \() -> do
+    owners <- findOwners
+    if null owners then pure () else mgr.smStore.sstUse server ttl owners
+    mgr.smStore.sstUnuse server owners
+
+-- | Note one more owner whose sandbox this server uses.
+addUse :: SandboxManager -> Text -> NominalDiffTime -> SessionId -> IO ()
+addUse mgr server ttl owner = withMVar mgr.smUseLock $ \() -> mgr.smStore.sstUse server ttl [owner]
+
+-- | This server uses no sandbox any more.
+endUses :: SandboxManager -> Text -> IO ()
+endUses mgr server = withMVar mgr.smUseLock $ \() -> mgr.smStore.sstUnuse server []
+
+-- | Whether another server than this one noted that it uses the owner's sandbox, and still does.
+usedElsewhere :: SandboxManager -> Text -> SessionId -> IO Bool
+usedElsewhere mgr server owner = any (\u -> u.useServer /= server && not u.useExpired) <$> mgr.smStore.sstUses owner
+
+{- | Whether another server used this owner's sandbox after its last run, and
+stopped renewing the note: it died, and what it ran there with it.
+-}
+deadServerSince :: SandboxManager -> Text -> SessionId -> SandboxRecord -> IO Bool
+deadServerSince mgr server owner r = any (\u -> u.useServer /= server && u.useExpired && maybe True (<= u.useUntil) r.recLastRunEnded) <$> mgr.smStore.sstUses owner
+
 {- | Apply @idle.then@ to every running sandbox of this host whose timer
 expired (§5.1). The callback says whether a sandbox is idle: 'Nothing'
 while something holds it up (a run of the owner or of a session sharing
@@ -808,7 +848,7 @@ with @stopped: <reason>@. Returns them as @tool id@.
 stopProcessesIn :: SandboxManager -> SessionId -> Text -> IO [Text]
 stopProcessesIn mgr owner reason = do
     recs <- mgr.smStore.sstList
-    stopped <- concat <$> mapM (finalizeSessionProcesses globalProcessRegistry reason) (owner : [s | (s, r) <- recs, r.recSharedFrom == Just owner])
+    stopped <- concat <$> mapM (finalizeSessionProcesses mgr.smProcesses reason) (owner : [s | (s, r) <- recs, r.recSharedFrom == Just owner])
     pure [tool <> " " <> pid | (tool, pid) <- stopped]
 
 {- | Stop the per-session MCP servers of every session using the owner's
@@ -1239,13 +1279,14 @@ deleteSandboxes mgr dryRun sessions = do
 {- | At server shutdown, each running instance is treated as idle with
 @afterSeconds: 0@, within a bound (§5); what is left is found again at the
 next start. The callback says which are not this server's to stop: another
-server of the same store and host runs a session in them.
+server of the same store and host uses them. It is asked again right before
+each stop, since the ones before may take a while.
 -}
 shutdownSandboxes :: SandboxManager -> (SessionId -> SandboxRecord -> IO Bool) -> NominalDiffTime -> IO ()
 shutdownSandboxes mgr inUse bound = do
     recs <- mgr.smStore.sstList
     running <- filterM (fmap not . uncurry inUse) [(sid, r) | (sid, r) <- recs, isNothing r.recSharedFrom, r.recState == SbRunning, r.recHost == mgr.smHosts.shLocal]
-    _ <- timeout (round (realToFrac bound * 1000000 :: Double)) $ forM_ running $ \(sid, _) -> do
+    _ <- timeout (round (realToFrac bound * 1000000 :: Double)) $ forM_ running $ \(sid, r0) -> inUse sid r0 >>= \taken -> if taken then pure () else do
         _ <- idleStep mgr sid ReasonShutdown Nothing
         -- nothing measures an instance once the server is gone, so with a limit
         -- none is left running (idle.then: keep, or a snapshot that failed)

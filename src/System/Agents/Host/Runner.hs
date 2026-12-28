@@ -195,7 +195,7 @@ import System.Agents.Protocol (
     runnerErrorMessage,
  )
 import System.Agents.Session.Async (ContinuationStore (..))
-import System.Agents.Session.Async.Engine (exceptionText, shutdownAsyncEngine)
+import System.Agents.Session.Async.Engine (exceptionText, runsInThisProcess, shutdownAsyncEngine)
 import System.Agents.Session.AgentConfig (matchGlob)
 import System.Agents.Session.Base hiding (SessionProgress (..))
 import System.Agents.Session.Continue
@@ -341,6 +341,10 @@ data LiveSession = LiveSession
     restart or an eviction; the secret ones are lost then, and a client
     must resupply them, or the next run that needs one fails with
     'MissingRequiredParams' (@todos/tool-partial-application.md@, Phase 4).
+    -}
+    , lsCallsGone :: TVar Bool
+    {- ^ Set when this session was taken over from a server that died: the
+    calls its turns show as running are not, until a run starts them again.
     -}
     , lsParamsHydrated :: TVar Bool
     -- ^ Whether 'hydrateParams' has run for this 'LiveSession'.
@@ -541,9 +545,12 @@ shutdownSessionRunner runner = do
     cancelTracked runner
     -- @todos/session-sandbox.md@ §5: each running instance is treated as
     -- idle, within a bound; what is left is found again at the next start.
-    -- One that another server runs a session in is that server's to stop.
-    for_ runner.srHost.hostSandbox $ \mgr ->
-        Sandbox.shutdownSandboxes mgr (\owner _ -> sandboxUsers mgr owner >>= fmap or . mapM (heldElsewhere runner)) 30
+    -- One that another server uses is that server's to stop. This server's
+    -- own notes go first: of two that shut down together, one stops it.
+    for_ runner.srHost.hostSandbox $ \mgr -> do
+        when runner.srHost.hostCoordination.coEnabled $
+            guarded runner (Sandbox.endUses mgr runner.srHost.hostCoordination.coInstance)
+        Sandbox.shutdownSandboxes mgr (\owner _ -> sandboxUsedElsewhere runner mgr owner) 30
   where
     -- Not under the lock while cancelling: the run takes it to store its steps.
     leaveRunning :: LiveSession -> Async () -> IO ()
@@ -640,6 +647,7 @@ getLive runner sid = do
             <*> newTVarIO now
             <*> newTVarIO False
             <*> newTVarIO Map.empty
+            <*> newTVarIO False
             <*> newTVarIO False
             <*> newTVarIO False
             <*> newTVarIO Nothing
@@ -1898,7 +1906,9 @@ startRun runner live mode overlay sess0 meta =
                             -- The run's first step waits for this lock, so lsRun is set
                             -- before the run can finish and clear it.
                             handle <- spawnTracked runner $ runLoop runner live mode agent
-                            atomically $ writeTVar live.lsRun (Just handle)
+                            atomically $ do
+                                writeTVar live.lsRun (Just handle)
+                                writeTVar live.lsCallsGone False
                             pure (Right meta')
 
   where
@@ -3905,6 +3915,7 @@ recoverSession runner sid = withLive runner sid $ \live -> do
                         | otherwise = sessionStatusOf stored
                 store runner live meta stored status detail >>= \case
                     Right _ -> do
+                        atomically $ writeTVar live.lsCallsGone True
                         if narrowingLost
                             then do
                                 runTracer runner.srHost.hostTracer $ HostNarrowingLost meta.smSessionId
@@ -3938,10 +3949,18 @@ acquireRun runner sid
 
 {- | Give the session's run lease back. A failure (the database is
 unreachable) is traced and otherwise ignored: the lease expires by itself.
+
+The lease held the session's sandbox up for the other servers. What the run
+leaves behind in it does from here, so that is noted first.
 -}
 releaseRun :: SessionRunner -> SessionId -> IO ()
 releaseRun runner sid =
-    when coordination.coEnabled $
+    when coordination.coEnabled $ do
+        for_ runner.srHost.hostSandbox $ \mgr -> guarded runner $ do
+            owned <- Sandbox.ownerOf mgr sid
+            for_ owned $ \(owner, r) -> do
+                used <- usesSandboxHere runner mgr r sid
+                when used $ Sandbox.addUse mgr coordination.coInstance runner.srLeaseTtl owner
         guarded runner (coordination.coRelease sid)
   where
     coordination = runner.srHost.hostCoordination
@@ -3984,13 +4003,14 @@ heartbeatInterval :: NominalDiffTime -> Int
 heartbeatInterval ttl = max 50_000 (round (realToFrac ttl * 1_000_000 / 3 :: Double))
 
 {- | One round of what a runner does periodically when other processes share
-its database: renew the leases of the runs it has, stop the runs whose lease
+its database: renew the leases of the runs it has and the notes of the
+sandboxes it uses ('noteSandboxUses'), stop the runs whose lease
 another process took, pick up their mail, and take over the sessions whose
 owner stopped renewing ('takeOverExpired'). Runs every third of
 'rcLeaseTtl'; exported so that tests need not wait for it.
 -}
 heartbeat :: SessionRunner -> IO ()
-heartbeat runner = guarded runner $ do
+heartbeat runner = noteSandboxUses runner >> guarded runner (do
     lives <- Map.elems <$> readTVarIO runner.srLive
     running <- fmap catMaybes $ forM lives $ \live -> fmap ((,) live) <$> readTVarIO live.lsRun
     unless (null running) $ do
@@ -3999,7 +4019,7 @@ heartbeat runner = guarded runner $ do
             if live.lsSessionId `elem` held
                 then syncMail live
                 else abandonRun runner live handle
-    void $ takeOverExpired runner
+    void $ takeOverExpired runner)
   where
     coordination = runner.srHost.hostCoordination
 
@@ -4013,6 +4033,8 @@ takeOverExpired runner = do
     expired <- runner.srHost.hostCoordination.coExpired
     taken <- catMaybes <$> mapM (recoverSession runner) expired
     unless (null taken) $ runTracer runner.srHost.hostTracer $ HostTookOverSessions taken
+    -- Their runs ended with the server that had them, which did not say so.
+    for_ runner.srHost.hostSandbox $ \mgr -> forM_ taken $ guarded runner . Sandbox.armIdle mgr
     pure taken
 
 {- | Stop a run whose lease another process took, without storing anything:
@@ -4312,36 +4334,91 @@ sandboxUsers mgr owner = do
 
 {- | One pass of the idle step (§5.1): a sandbox is idle when no session
 using it runs, has a background call running, or (unless the agent says
-@idle.ignoreServices@) a live service process.
+@idle.ignoreServices@) a live service process. The other servers of the
+database count too: by the lease of a run, and by the notes of the rest
+('noteSandboxUses').
 -}
 sandboxIdleTick :: SessionRunner -> IO [SessionId]
 sandboxIdleTick runner = case runner.srHost.hostSandbox of
     Nothing -> pure []
     Just mgr -> Sandbox.idleTick mgr $ \owner r -> do
         users <- sandboxUsers mgr owner
-        held <- or <$> mapM (holds r) users
+        here <- or <$> mapM (holds mgr r owner) users
+        held <- if here then pure True else sandboxUsedElsewhere runner mgr owner
         if held
             then pure Nothing
             else Just . maybe 0 (length . (.turns) . fst) <$> getSession runner owner
   where
-    holds :: SandboxRecord -> SessionId -> IO Bool
-    holds r s = do
+    holds :: Sandbox.SandboxManager -> SandboxRecord -> SessionId -> SessionId -> IO Bool
+    holds mgr r owner s = do
         live <- lookupLive runner s
         active <- maybe (pure False) (fmap isJust . readTVarIO . (.lsRun)) live
-        elsewhere <- if active then pure False else heldElsewhere runner s
-        calls <- case live of
-            Nothing -> pure False
-            Just l -> maybe False (sessionHasRunningCalls . fst) <$> readTVarIO l.lsLatest
-        services <-
+        used <- if active then pure True else usesSandboxHere runner mgr r s
+        if used then pure True else maybe (pure False) (mayRunCalls mgr r owner) live
+    -- Calls that the session shows as running, though not in this process:
+    -- another server may run them, one of an earlier version that notes
+    -- nothing included. Not when that server is known to have died.
+    mayRunCalls :: Sandbox.SandboxManager -> SandboxRecord -> SessionId -> LiveSession -> IO Bool
+    mayRunCalls mgr r owner live = do
+        calls <- liveRunningCalls live
+        if null calls
+            then pure False
+            else
+                if not coordination.coEnabled
+                    then pure True
+                    else do
+                        gone <- readTVarIO live.lsCallsGone
+                        dead <- if gone then pure True else Sandbox.deadServerSince mgr coordination.coInstance owner r
+                        pure (not dead)
+    coordination = runner.srHost.hostCoordination
+
+-- | The calls that a session's latest version shows as running.
+liveRunningCalls :: LiveSession -> IO [ToolCallId]
+liveRunningCalls live =
+    maybe [] (\(sess, _) -> [tc.tcId | PartialUserTurn partial _ <- sess.turns, tc <- partial.pTrackedToolCalls, tc.tcState == Running])
+        <$> readTVarIO live.lsLatest
+
+{- | Whether this process runs something in the session's sandbox that may
+outlive its run: a background call, or a live service process unless the
+agent says @idle.ignoreServices@. The record is the owner's.
+-}
+usesSandboxHere :: SessionRunner -> Sandbox.SandboxManager -> SandboxRecord -> SessionId -> IO Bool
+usesSandboxHere runner mgr r s = do
+    calls <- lookupLive runner s >>= maybe (pure []) liveRunningCalls
+    called <- or <$> mapM runsInThisProcess calls
+    if called
+        then pure True
+        else
             if r.recSpec.specIdleIgnoreServices
                 then pure False
-                else do
-                    hs <- sessionHandles globalProcessRegistry s
-                    or <$> mapM (fmap (not . isFinal) . handleStatus) hs
-        pure (active || elsewhere || calls || services)
-    sessionHasRunningCalls :: Session -> Bool
-    sessionHasRunningCalls sess =
-        or [tc.tcState == Running | PartialUserTurn partial _ <- sess.turns, tc <- partial.pTrackedToolCalls]
+                else sessionHandles mgr.smProcesses s >>= fmap (any (not . isFinal)) . mapM handleStatus
+
+{- | Whether another server uses this owner's sandbox: it runs a session in it,
+or noted that something it started there still runs.
+-}
+sandboxUsedElsewhere :: SessionRunner -> Sandbox.SandboxManager -> SessionId -> IO Bool
+sandboxUsedElsewhere runner mgr owner
+    | not coordination.coEnabled = pure False
+    | otherwise = do
+        running <- sandboxUsers mgr owner >>= fmap or . mapM (heldElsewhere runner)
+        if running then pure True else Sandbox.usedElsewhere mgr coordination.coInstance owner
+  where
+    coordination = runner.srHost.hostCoordination
+
+{- | Tell the other servers of the database which sandboxes this one uses
+outside its runs, for as long as a run lease lasts: only this process knows of
+its background calls and service processes.
+-}
+noteSandboxUses :: SessionRunner -> IO ()
+noteSandboxUses runner =
+    when coordination.coEnabled $ for_ runner.srHost.hostSandbox $ \mgr ->
+        guarded runner $ Sandbox.noteUses mgr coordination.coInstance runner.srLeaseTtl $ do
+            recs <- mgr.smStore.sstList
+            let owners = Map.fromList [(s, r) | (s, r) <- recs, isNothing r.recSharedFrom, isJust r.recInstance, r.recHost == mgr.smHosts.shLocal]
+                users = [(owner, r, s) | (s, own) <- recs, let owner = fromMaybe s own.recSharedFrom, Just r <- [Map.lookup owner owners]]
+            Set.toList . Set.fromList . map (\(owner, _, _) -> owner) <$> filterM (\(_, r, s) -> usesSandboxHere runner mgr r s) users
+  where
+    coordination = runner.srHost.hostCoordination
 
 -- | @GET /v1/sessions/:id/sandbox@.
 sessionSandboxStatus :: SessionRunner -> SessionId -> IO (Either RunnerError (Maybe Aeson.Value))

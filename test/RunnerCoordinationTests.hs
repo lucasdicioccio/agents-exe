@@ -10,22 +10,26 @@ leases and signals of Postgres are tested in @agents-postgres-tests@.
 -}
 module RunnerCoordinationTests (tests) where
 
-import System.Agents.SessionSandbox.Store (mkMemorySandboxStore)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, tryPutMVar)
-import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, stateTVar)
+import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, stateTVar, writeTVar)
 import Control.Monad (void)
+import qualified Data.Aeson as Aeson
 import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Time (NominalDiffTime)
 import Database.SQLite.Simple (open)
 import Prod.Tracer (silent)
+import System.Directory (getPermissions, setOwnerExecutable, setPermissions)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import System.Timeout (timeout)
 import Test.Tasty
 import Test.Tasty.HUnit
 
 import AgentFactoryTests (mockCompletion, testNode)
-import RunnerTests (expectRight, message, waitUntil)
+import RunnerTests (backgroundAll, currentSession, expectRight, firstThen, gatedTool, hasBackgroundCall, message, slowCall, waitUntil)
 import System.Agents.AgentFactory (AgentDeps (..), Completion, SessionSink (..), defaultAgentDeps)
 import qualified System.Agents.Base as Base
 import System.Agents.AgentTree (LoadedApiKeys (..), OSAgentNode (..))
@@ -37,7 +41,15 @@ import System.Agents.Session.Base hiding (SessionProgress (..))
 import System.Agents.Session.Mailbox (MailStore (..), WatchRequest (..))
 import System.Agents.Session.MailStore (mkSqliteMailStore)
 import System.Agents.Session.WatchStore (mkSqliteWatchStore)
+import System.Agents.SessionSandbox.Backend (SandboxHostId (..), singleHost)
+import System.Agents.SessionSandbox.Fake (FakeSandbox (..), fakeSandbox)
+import System.Agents.SessionSandbox.Manager (SandboxManager (..), defaultSandboxConfig, newSandboxManager, recordOf)
+import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SandboxUse (..), mkMemorySandboxStore)
 import System.Agents.SessionStore hiding (listSessions)
+import qualified System.Agents.Tools.Bash as Bash
+import System.Agents.Tools.Context (mkMinimalContext)
+import System.Agents.Tools.ScriptRuntime (defaultToolRuntimeConfig)
+import qualified System.Agents.Tools.ScriptService as Svc
 
 tests :: TestTree
 tests =
@@ -48,6 +60,15 @@ tests =
         , testCase "a runner that lost its lease stops its run at the next heartbeat" abandonTest
         , testCase "recovery at startup leaves the sessions another runner holds" recoveryLeavesHeldTest
         , testCase "another runner's writes are reported here, and a watch forwards them once" forwardedEventsTest
+        , testGroup
+            "their sandboxes"
+            [ testCase "a background call of one keeps its sandbox up through the other's idle check and shutdown" backgroundCallHoldsTest
+            , testCase "so does a service process, from the end of the run that started it" serviceHoldsTest
+            , testCase "a service that idle.ignoreServices excludes is not noted" ignoredServiceTest
+            , testCase "a server that shuts down stops the sandbox only it used" ownShutdownTest
+            , testCase "a note that is not renewed holds nothing up, nor do the calls of the server that died" deadServerTest
+            , testCase "a server that died in a run: once the session is taken over, its sandbox is stopped" deadInRunTest
+            ]
         ]
 
 -- | The run is another runner's: no second run, no delete, and a message becomes mail.
@@ -173,6 +194,175 @@ forwardedEventsTest = do
         [kind | WatchedEvent _ kind _ <- map (.envBody) mail] @?= ["run.stopped"]
   where
     expectEvent next = timeout 5000000 next >>= maybe (assertFailure "no event in time") pure
+
+-- | Two servers of one machine and database, each with a manager and a process registry of its own.
+withSandboxes :: Text -> String -> (Cluster -> (Text -> Completion -> IO Host) -> SandboxManager -> IO a) -> IO a
+withSandboxes slug settings k = do
+    node <- testNode ("{\"slug\": \"" <> show' slug <> "\", " <> drop 1 settings)
+    cluster <- (\c -> c{clNode = node}) <$> newCluster
+    fs <- fakeSandbox (SandboxHostId "here") "default"
+    let manager = newSandboxManager defaultSandboxConfig (singleHost fs.fsBackend) cluster.clStores.hsSandboxes
+        server name complete = do
+            mgr <- manager
+            registry <- Svc.newProcessRegistry
+            host <- clusterHost cluster name complete
+            -- the tools of the tests start their processes in the global one, as server "a"
+            pure host{hostSandbox = Just (if name == "a" then mgr else mgr{smProcesses = registry})}
+    k cluster server =<< manager
+  where
+    show' = filter (/= '"') . show
+
+-- | Idle at once, and stopped then.
+sandboxKey :: String -> String
+sandboxKey more = "\"sessionSandbox\": {\"image\": \"img\", \"idle\": {\"afterSeconds\": 0, \"then\": \"stop\"" <> more <> "}}"
+
+stateOf :: SandboxManager -> SessionId -> IO (Maybe SandboxState)
+stateOf mgr sid = fmap (.recState) <$> recordOf mgr sid
+
+-- | Who is noted as using the sandbox, and whether the note expired.
+usesOf :: SandboxManager -> SessionId -> IO [(Text, Bool)]
+usesOf mgr sid = map (\u -> (u.useServer, u.useExpired)) <$> mgr.smStore.sstUses sid
+
+-- | The other server looks for idle sandboxes, shuts down, and has stopped nothing.
+leftAlone :: IO Host -> SandboxManager -> SessionId -> Assertion
+leftAlone other mgr sid = do
+    host <- other
+    withRunner host $ \runner -> sandboxIdleTick runner >>= (@?= [])
+    stateOf mgr sid >>= (@?= Just SbRunning)
+
+-- | The other server finds the sandbox idle, and stops it.
+stoppedBy :: IO Host -> SandboxManager -> SessionId -> Assertion
+stoppedBy other mgr sid = do
+    host <- other
+    withRunner host $ \runner -> waitUntil $ sandboxIdleTick runner >> (== Just SbStopped) <$> stateOf mgr sid
+
+-- | A session of @a@ whose run has ended, with a call still running.
+withBackgroundCall :: SessionRunner -> IO SessionId
+withBackgroundCall runner = do
+    meta <- expectRight =<< createSession runner "test-agent" (message "go") (Just StepOnce)
+    let sid = meta.smSessionId
+    _ <- expectRight =<< awaitRun runner sid 5
+    _ <- expectRight =<< resume runner sid StepOnce Map.empty
+    (_, active) <- expectRight =<< awaitRun runner sid 5
+    active @?= False
+    hasBackgroundCall <$> currentSession runner sid >>= assertBool "a call runs in the background"
+    pure sid
+
+backgroundCallHoldsTest :: Assertion
+backgroundCallHoldsTest = withSandboxes "test-agent" ("{" <> sandboxKey "" <> ", " <> drop 1 backgroundAll) $ \cluster server mgr -> do
+    gate <- newEmptyMVar
+    atomically $ writeTVar cluster.clNode.osNodeTools [gatedTool gate]
+    hostA <- server "a" (firstThen [slowCall])
+    withRunner hostA $ \runnerA -> do
+        sid <- withBackgroundCall runnerA
+        -- noted when the run ended, before any heartbeat
+        usesOf mgr sid >>= (@?= [("a", False)])
+        leftAlone (server "b" mockCompletion) mgr sid
+        heartbeat runnerA
+        leftAlone (server "b" mockCompletion) mgr sid
+        putMVar gate ()
+        waitUntil $ heartbeat runnerA >> null <$> usesOf mgr sid
+        stoppedBy (server "b" mockCompletion) mgr sid
+
+-- | Start a service process for the session, as a tool of its run would.
+withService :: SessionId -> (IO () -> IO a) -> IO a
+withService sid k = withSystemTempDirectory "coordination-svc" $ \dir -> do
+    let path = dir </> "svc"
+        json = "{\"protocol\": 2, \"slug\": \"svc\", \"description\": \"d\", \"args\": [], \"process\": {\"mode\": \"service\", \"ready\": {\"kind\": \"line\", \"match\": \"ready\"}}}"
+    writeFile path ("#!/bin/bash\nif [ \"$1\" = describe ]; then echo '" <> json <> "'; exit 0; fi\necho ready\nexec sleep 60\n")
+    setPermissions path . setOwnerExecutable True =<< getPermissions path
+    tool <- either (assertFailure . show) pure =<< Bash.loadScriptWith defaultToolRuntimeConfig silent path
+    turn <- newTurnId
+    _ <- expectRight =<< Svc.startService Svc.defaultServiceOptions defaultToolRuntimeConfig Svc.globalProcessRegistry "bash_svc" tool (mkMinimalContext sid (sessionIdToConversationId sid) turn (\_ _ -> error "no portal in this test")) (Aeson.object [])
+    k (Svc.stopSessionProcesses Svc.globalProcessRegistry sid)
+
+serviceHoldsTest :: Assertion
+serviceHoldsTest = withSandboxes "test-agent" ("{" <> sandboxKey "" <> "}") $ \_ server mgr -> do
+    gate <- newGate
+    hostA <- server "a" (gated gate)
+    withRunner hostA $ \runnerA -> do
+        sid <- startBlockedRun runnerA gate
+        withService sid $ \stop -> do
+            -- the run's lease holds it up now
+            leftAlone (server "b" mockCompletion) mgr sid
+            openGate gate
+            waitUntil (stoppedOn runnerA sid)
+            usesOf mgr sid >>= (@?= [("a", False)])
+            leftAlone (server "b" mockCompletion) mgr sid
+            stop
+            heartbeat runnerA
+            usesOf mgr sid >>= (@?= [])
+            stoppedBy (server "b" mockCompletion) mgr sid
+
+ignoredServiceTest :: Assertion
+ignoredServiceTest = withSandboxes "test-agent" ("{" <> sandboxKey ", \"ignoreServices\": true" <> "}") $ \_ server mgr -> do
+    gate <- newGate
+    hostA <- server "a" (gated gate)
+    withRunner hostA $ \runnerA -> do
+        sid <- startBlockedRun runnerA gate
+        withService sid $ \_ -> do
+            openGate gate
+            waitUntil (stoppedOn runnerA sid)
+            heartbeat runnerA
+            usesOf mgr sid >>= (@?= [])
+            stoppedBy (server "b" mockCompletion) mgr sid
+
+ownShutdownTest :: Assertion
+ownShutdownTest = withSandboxes "test-agent" ("{" <> sandboxKey "" <> "}") $ \_ server mgr -> do
+    gate <- newGate
+    hostA <- server "a" (gated gate)
+    sid <- withRunner hostA $ \runnerA -> do
+        sid <- startBlockedRun runnerA gate
+        withService sid $ \_ -> do
+            openGate gate
+            waitUntil (stoppedOn runnerA sid)
+            usesOf mgr sid >>= (@?= [("a", False)])
+            stateOf mgr sid >>= (@?= Just SbRunning)
+            pure sid
+    stateOf mgr sid >>= (@?= Just SbStopped)
+    usesOf mgr sid >>= (@?= [])
+
+{- | The session's stored turns show a call as running that no process runs: all
+that is left of the server that ran it is a note, at first still valid.
+-}
+deadServerTest :: Assertion
+deadServerTest = withSandboxes "test-agent" ("{" <> sandboxKey "" <> ", " <> drop 1 backgroundAll) $ \cluster server mgr -> do
+    gate <- newEmptyMVar
+    atomically $ writeTVar cluster.clNode.osNodeTools [gatedTool gate]
+    hostA <- server "a" (firstThen [slowCall])
+    hostB <- server "b" mockCompletion
+    withRunner hostB $ \runnerB -> do
+        sid <- withRunner hostA $ \runnerA -> do
+            sid <- withBackgroundCall runnerA
+            -- a copy of the session is live on B too
+            _ <- expectRight =<< pauseSession runnerB sid
+            _ <- currentSession runnerB sid
+            mgr.smStore.sstUse "gone" 3600 [sid]
+            pure sid
+        stateOf mgr sid >>= (@?= Just SbRunning)
+        usesOf mgr sid >>= (@?= [("gone", False)])
+        sandboxIdleTick runnerB >>= (@?= [])
+        -- without a note, a server of an earlier version may run the call
+        mgr.smStore.sstUnuse "gone" []
+        sandboxIdleTick runnerB >>= (@?= [])
+        mgr.smStore.sstUse "gone" 0 [sid]
+        waitUntil $ sandboxIdleTick runnerB >> (== Just SbStopped) <$> stateOf mgr sid
+
+deadInRunTest :: Assertion
+deadInRunTest = withSandboxes "test-agent" ("{" <> sandboxKey "" <> "}") $ \cluster server mgr -> do
+    gate <- newGate
+    hostA <- server "a" (gated gate)
+    hostB <- server "b" mockCompletion
+    withRunner hostA $ \runnerA -> withRunner hostB $ \runnerB -> do
+        sid <- startBlockedRun runnerA gate
+        sandboxIdleTick runnerB >>= (@?= [])
+        advance cluster (leaseTtl + 1)
+        takeOverExpired runnerB >>= (@?= [sid])
+        isJust . (>>= (.recLastRunEnded)) <$> recordOf mgr sid >>= assertBool "the idle timer runs"
+        -- A is only stalled here, and holds the sandbox up for itself: B decides
+        waitUntil $ sandboxIdleTick runnerB >> (== Just SbStopped) <$> stateOf mgr sid
+        openGate gate
+        waitUntil (stoppedOn runnerA sid)
 
 -------------------------------------------------------------------------------
 -- Fixtures

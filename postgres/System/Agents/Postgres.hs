@@ -99,7 +99,7 @@ import System.Agents.Session.Mailbox (MailStore (..))
 import System.Agents.Session.WatchStore (PersistedWatch (..), WatchStore (..), decodeWatchRequest, encodeWatchRequest)
 import System.Agents.SessionSandbox.Backend (hostIdText)
 import System.Agents.SessionSandbox.Spec (snapshotKindText)
-import System.Agents.SessionSandbox.Store (SandboxStore (..), SnapshotRow (..), StoreIdentity (..), decodeRecord, encodeRecord, newStoreId)
+import System.Agents.SessionSandbox.Store (SandboxStore (..), SandboxUse (..), SnapshotRow (..), StoreIdentity (..), decodeRecord, encodeRecord, newStoreId)
 import System.Agents.SessionStore (
     hidesArchives,
     SessionBackend (..),
@@ -723,6 +723,15 @@ sandboxMigrations =
               \ name TEXT PRIMARY KEY,\
               \ made_at TIMESTAMPTZ NOT NULL)"
             ]
+    , -- which servers use a sandbox outside their runs ('sstUse')
+      PgMigration 3 $
+        statements
+            [ "CREATE TABLE IF NOT EXISTS sandbox_uses (\
+              \ session_id TEXT NOT NULL,\
+              \ server TEXT NOT NULL,\
+              \ used_until TIMESTAMPTZ NOT NULL,\
+              \ PRIMARY KEY (session_id, server))"
+            ]
     ]
 
 {- | The identity a database keeps, made at the first opening, and shared by
@@ -784,7 +793,9 @@ mkPostgresSandboxStore pool = do
                         "INSERT INTO session_sandboxes (session_id, record, updated_at) VALUES (?, ?, now())\
                         \ ON CONFLICT (session_id) DO UPDATE SET record = excluded.record, updated_at = excluded.updated_at"
                         (sessionIdText sid, encodeRecord r)
-            , sstDelete = \sid -> with $ \c -> void $ execute c "DELETE FROM session_sandboxes WHERE session_id = ?" (Only (sessionIdText sid))
+            , sstDelete = \sid -> with $ \c -> do
+                void $ execute c "DELETE FROM session_sandboxes WHERE session_id = ?" (Only (sessionIdText sid))
+                void $ execute c "DELETE FROM sandbox_uses WHERE session_id = ?" (Only (sessionIdText sid))
             , sstList = with $ \c -> do
                 rows <- query_ c "SELECT session_id, record FROM session_sandboxes" :: IO [(Text, Text)]
                 pure [(SessionId u, r) | (t, j) <- rows, Just u <- [UUID.fromText t], Just r <- [decodeRecord j]]
@@ -806,6 +817,23 @@ mkPostgresSandboxStore pool = do
             , sstMade = \n t -> with $ \c -> void $ execute c "INSERT INTO sandbox_made (name, made_at) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET made_at = excluded.made_at" (n, t)
             , sstMadeNames = with $ \c -> Map.fromList <$> query_ c "SELECT name, made_at FROM sandbox_made"
             , sstForget = \n -> with $ \c -> void $ execute c "DELETE FROM sandbox_made WHERE name = ?" (Only n)
+            , -- the time is the database's, as for the run leases
+              sstUse = \server ttl owners -> with $ \c -> do
+                forM_ owners $ \s ->
+                    execute
+                        c
+                        "INSERT INTO sandbox_uses (session_id, server, used_until) VALUES (?, ?, now() + (? * interval '1 second'))\
+                        \ ON CONFLICT (session_id, server) DO UPDATE SET used_until = excluded.used_until"
+                        (sessionIdText s, server, realToFrac ttl :: Double)
+                void $ execute_ c "DELETE FROM sandbox_uses WHERE used_until < now() - interval '1 day'"
+            , sstUnuse = \server owners -> with $ \c ->
+                void $
+                    if null owners
+                        then execute c "DELETE FROM sandbox_uses WHERE server = ?" (Only server)
+                        else execute c "DELETE FROM sandbox_uses WHERE server = ? AND session_id NOT IN ?" (server, In (map sessionIdText owners))
+            , sstUses = \sid -> with $ \c -> do
+                rows <- query c "SELECT server, used_until, used_until < now() FROM sandbox_uses WHERE session_id = ? ORDER BY server" (Only (sessionIdText sid))
+                pure [SandboxUse by t expired | (by, t, expired) <- rows]
             }
 
 -------------------------------------------------------------------------------

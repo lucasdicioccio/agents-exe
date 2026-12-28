@@ -1408,6 +1408,9 @@ may go to any of them. A session's run is on one server at a time:
   `sessions.taken_over`. Nothing is resumed: resume the session, on any
   server, to continue. Secret parameters lived in the dead server's memory
   and must be supplied again.
+* On one machine, the servers share the session sandboxes as well. None stops a
+  sandbox in which another has a run, a `service` process or a background call:
+  see [session-sandboxes.md](session-sandboxes.md#servers-that-share-a-database-and-a-machine).
 * A server that was only cut off (from the database, or by a long pause)
   and comes back after its session was taken over stops its run without
   storing anything, and logs `run.lease_lost`.

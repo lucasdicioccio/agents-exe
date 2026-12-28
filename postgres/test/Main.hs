@@ -16,7 +16,7 @@ module Main (main) where
 
 import System.Agents.SessionSandbox.Backend (InstanceRef (..), SandboxHostId (..))
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SnapshotKind (..), defaultSandboxSpec)
-import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), StoreIdentity (..))
+import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), SandboxUse (..), StoreIdentity (..))
 import System.Agents.SessionSandbox.Fake (FakeSandbox (..), fakeFileOf, fakeSandbox, fakeWrite)
 import System.Agents.SessionSandbox.Manager (defaultSandboxConfig)
 import System.Agents.Protocol (ContinueParams (..), runnerErrorCode)
@@ -122,6 +122,8 @@ main = do
                         , testCase "the sandbox store id: one per database, shared by its servers, not by a copy" (sandboxIdentityTest baseUrl)
                         , testCase "session sandboxes through the runner: run, idle stop, restart, fork of an archive, delete" (sandboxRunnerTest baseUrl)
                         , testCase "session sandboxes: a server with another host id fails the run with sandbox_elsewhere" (sandboxElsewhereTest baseUrl)
+                        , testCase "session sandboxes: who uses one is noted, by the database's clock" (sandboxUsesTest baseUrl)
+                        , testCase "session sandboxes: two servers leave running what a third uses, until its note expires" (sandboxSharedTest baseUrl)
                         , testCase "a run lease is held by one process, renewed, and free once expired or released" (leaseTest baseUrl)
                         , testCase "two processes append mail to one session without reusing a sequence number" (sharedMailTest baseUrl)
                         , testCase "two servers: the run is on one, the other queues mail for it and follows it" (twoServersTest baseUrl)
@@ -138,7 +140,7 @@ migrationsTest baseUrl = withDatabase baseUrl $ \url -> do
     withPostgresStores url $ \_ -> pure ()
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT component, version FROM schema_migrations ORDER BY component, version" :: IO [(Text, Int)]
-        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_watches", 1)]
+        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_sandboxes", 3), ("session_watches", 1)]
 
 renameTest :: String -> Assertion
 renameTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do
@@ -561,6 +563,49 @@ sandboxElsewhereTest baseUrl = withDatabase baseUrl $ \url -> do
             -- and it touched nothing of the other host's
             Map.size <$> readTVarIO there.fsInstances >>= (@?= 0)
             Map.size <$> readTVarIO here.fsInstances >>= (@?= 1)
+
+sandboxUsesTest :: String -> Assertion
+sandboxUsesTest baseUrl = withDatabase baseUrl $ \url -> withTwoProcesses url $ \a b -> do
+    [s1, s2] <- mapM (const newSessionId) [1 :: Int, 2]
+    let sa = a.hsSandboxes
+        sb = b.hsSandboxes
+        uses sid = map (\u -> (u.useServer, u.useExpired)) <$> sb.sstUses sid
+    sa.sstUse "a" 60 [s1, s2]
+    sb.sstUse "b" 60 [s1]
+    uses s1 >>= (@?= [("a", False), ("b", False)])
+    sa.sstUnuse "a" [s1]
+    (,) <$> uses s1 <*> uses s2 >>= (@?= ([("a", False), ("b", False)], []))
+    sa.sstUse "a" 0.1 [s1]
+    threadDelay 300_000
+    uses s1 >>= (@?= [("a", True), ("b", False)])
+    -- renewed, it holds again
+    sa.sstUse "a" 60 [s1]
+    uses s1 >>= (@?= [("a", False), ("b", False)])
+    sb.sstUnuse "b" []
+    uses s1 >>= (@?= [("a", False)])
+    sb.sstDelete s1
+    uses s1 >>= (@?= [])
+
+{- | Two servers on the database and the machine; a third one's note, which
+nobody renews, is what a server that died leaves.
+-}
+sandboxSharedTest :: String -> Assertion
+sandboxSharedTest baseUrl = withDatabase baseUrl $ \url -> do
+    fs <- fakeSandbox (SandboxHostId "here") "default"
+    withTwoProcesses url $ \a b -> withSandboxServer a fs "here" $ \serverA -> do
+        meta <- expectRight =<< createSessionAs serverA Nothing "pg-sandboxed" Nothing Nothing Map.empty
+        let sid = meta.smSessionId
+            state = fmap (.recState) <$> a.hsSandboxes.sstGet sid
+        a.hsSandboxes.sstUse "third" 6 [sid]
+        withSandboxServer b fs "here" $ \serverB -> do
+            _ <- expectRight =<< postMessage serverA sid (NewMessage "first" [] False) (Just UntilBlocked) Map.empty
+            waitUntil $ maybe False ((== StatusIdle) . (.smStatus) . snd) <$> getSession serverA sid
+            waitUntil $ (== Right False) . fmap snd <$> awaitRun serverA sid 0
+            sandboxIdleTick serverA >>= (@?= [])
+            sandboxIdleTick serverB >>= (@?= [])
+        -- B has shut down
+        state >>= (@?= Just SbRunning)
+        waitUntil $ (== Just SbStopped) <$> state
 
 mailStoreTest :: String -> Assertion
 mailStoreTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do
