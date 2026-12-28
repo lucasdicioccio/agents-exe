@@ -37,6 +37,7 @@ library agents-lib
                     , cbits/lua_patterns.c
                     , cbits/lua_timelimit.c
                     , cbits/landlock_exec.c
+                    , cbits/sqlite_read_only.c
     default-language: Haskell2010
     default-extensions: OverloadedStrings, OverloadedRecordDot
     exposed-modules:  System.Agents
@@ -200,6 +201,7 @@ library agents-lib
                     , System.Agents.Tools.Skills.Source
                     , System.Agents.Tools.Skills.Toolbox
                     , System.Agents.Tools.SqliteToolbox
+                    , System.Agents.Tools.SqliteToolbox.ReadOnly
                     , System.Agents.Tools.SqliteToolbox.Statements
                     , System.Agents.Tools.SystemToolbox
                     , System.Agents.Tools.SystemToolbox.Arguments
@@ -691,6 +693,7 @@ test-suite agents-tests
                     , FileSandboxRefTests
                     , LuaToolboxJsonValueTests
                     , SqliteQueryDescriptionTests
+                    , SqliteReadOnlyTests
                     , SqliteSeveralStatementsTests
                     , SqliteRealTests
                     , SqliteRestoreFromTests

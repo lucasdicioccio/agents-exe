@@ -41,6 +41,7 @@ import System.Agents.Base (
  )
 import System.Agents.Session.Types (SessionId (..), TurnId (..))
 import System.Agents.Tools.Context (ToolExecutionContext (..))
+import System.Agents.Tools.SqliteToolbox.ReadOnly
 import System.Agents.Tools.SqliteToolbox.Statements
 
 -- Types
@@ -52,9 +53,6 @@ data Trace
     | -- | Applying the retention policy failed (the write itself succeeded)
       SnapshotPruneFailedTrace Text
     deriving (Show)
-
-data SqlOperation = Select | Insert | Update | Delete | Create | Drop | Alter | Other
-    deriving (Show, Eq)
 
 data SqliteQueryInput = SqliteQueryInput
     { inputSql :: Text
@@ -211,7 +209,7 @@ data Toolbox = Toolbox
     , toolboxLock :: MVar ()
     , toolboxWriteCounter :: TVar Int
     , toolboxDirectDb :: Maybe Direct.Database
-    -- ^ Persistent connection for ReadOnly/ReadWrite modes; Nothing for Versioned
+    -- ^ Persistent connection for ReadWrite; the other modes open one per call
     , toolboxVersionedHeads :: TVar (Map HeadKey FilePath)
     -- ^ Current head path per sharing scope for SqliteVersioned; empty for other modes
     }
@@ -292,26 +290,6 @@ copyDatabaseWithWAL src dst = do
     copyFileIfExists (src ++ "-wal") (dst ++ "-wal")
     copyFileIfExists (src ++ "-shm") (dst ++ "-shm")
 
--- Query classification
-classifyQuery :: Text -> SqlOperation
-classifyQuery query =
-    let stripped = Text.dropWhile (`elem` [' ', '\t', '\n', '\r']) query
-        firstWord = Text.toUpper $ Text.takeWhile (`elem` (['A' .. 'Z'] ++ ['a' .. 'z'])) stripped
-     in case firstWord of
-            "SELECT" -> Select
-            "INSERT" -> Insert
-            "UPDATE" -> Update
-            "DELETE" -> Delete
-            "CREATE" -> Create
-            "DROP" -> Drop
-            "ALTER" -> Alter
-            "WITH" -> Select
-            _ -> Other
-
-isWriteOperation :: SqlOperation -> Bool
-isWriteOperation Select = False
-isWriteOperation _ = True
-
 openDirectDb :: Tracer IO Trace -> FilePath -> IO Direct.Database
 openDirectDb tracer path = do
     runTracer tracer (ConnectionOpenedTrace path)
@@ -329,10 +307,11 @@ initializeToolbox tracer desc = do
     heads   <- newTVarIO Map.empty
     mDbResult <- case sqliteToolboxVersioning desc of
         SqliteReadOnly path -> do
-            r <- try @SomeException $ openDirectDb tracer path
+            -- each call opens it again; this is to say early that it can't be read
+            r <- try @SomeException $ withReadingDatabase path (const (pure ()))
             pure $ case r of
-                Left e   -> Left $ "Failed to open read-only database: " ++ show e
-                Right db -> Right (Just db)
+                Left e   -> Left $ "Failed to open read-only database: " ++ Text.unpack (exceptionText e)
+                Right () -> Right Nothing
         SqliteReadWrite path -> do
             r <- try @SomeException $ openDirectDb tracer path
             pure $ case r of
@@ -364,22 +343,21 @@ executeQuery :: Tracer IO Trace -> Toolbox -> ToolExecutionContext -> SqliteQuer
 executeQuery tracer toolbox ctx input =
     withMVar (toolboxLock toolbox) $ \() -> do
         case sqliteToolboxVersioning (toolboxConfig toolbox) of
-            SqliteReadOnly  _ -> executeDirectQuery tracer toolbox False input
-            SqliteReadWrite _ -> executeDirectQuery tracer toolbox True  input
+            SqliteReadOnly path -> do
+                runTracer tracer (QueryStartedTrace (inputSql input))
+                startTime <- getCurrentTime
+                toQueryError <$> try (executeReading tracer OnlyReads path (inputSql input) startTime)
+            SqliteReadWrite _ -> executeDirectQuery tracer toolbox input
             SqliteVersioned sharing _ basePath _ -> executeVersionedQuery tracer toolbox ctx sharing basePath input
 
-executeDirectQuery :: Tracer IO Trace -> Toolbox -> Bool -> SqliteQueryInput -> IO (Either QueryError QueryResult)
-executeDirectQuery tracer toolbox allowWrites input =
+executeDirectQuery :: Tracer IO Trace -> Toolbox -> SqliteQueryInput -> IO (Either QueryError QueryResult)
+executeDirectQuery tracer toolbox input =
     case toolboxDirectDb toolbox of
         Nothing -> pure $ Left $ ConnectionError "No persistent connection for direct-access toolbox"
         Just db -> do
             runTracer tracer (QueryStartedTrace (inputSql input))
             startTime <- getCurrentTime
-            toQueryError <$> try (runCall onWrite db (inputSql input) startTime)
-  where
-    onWrite
-        | allowWrites = Nothing
-        | otherwise = Just (Refused ("this database is read-only: only a statement that starts with SELECT or WITH runs, so no PRAGMA and no comment before it. " <> schemaHint))
+            toQueryError <$> try (runCall MayWrite db (inputSql input) startTime)
 
 executeVersionedQuery :: Tracer IO Trace -> Toolbox -> ToolExecutionContext -> SqliteSharing -> FilePath -> SqliteQueryInput -> IO (Either QueryError QueryResult)
 executeVersionedQuery tracer toolbox ctx sharing basePath input = do
@@ -411,19 +389,14 @@ resolveSourcePath toolbox config headKey basePath restoreFrom =
 executeVersionedOnSource :: Tracer IO Trace -> Toolbox -> ToolExecutionContext -> SqliteVersioningConfig -> Maybe HeadKey -> FilePath -> SqliteQueryInput -> UTCTime -> IO (Either QueryError QueryResult)
 executeVersionedOnSource tracer toolbox ctx config headKey sourcePath input startTime = do
     -- A call that only reads runs on the source: no snapshot, no head update.
-    -- At the first statement that is no read, all of the call is undone there
-    -- and run again on a snapshot.
-    if startsWithWrite
-        then executeOnSnapshot
-        else do
-            onSource <- try $ executeOnPath tracer (Just WriteFound) sourcePath (inputSql input) startTime
-            case onSource of
-                Left e
-                    | Just WriteFound <- fromException e -> executeOnSnapshot
-                _ -> pure (toQueryError onSource)
+    -- The source can't be written there: at the first statement that would, the
+    -- call stops and all of it runs again on a snapshot.
+    onSource <- try $ executeReading tracer ReadsOrVersion sourcePath (inputSql input) startTime
+    case onSource of
+        Left e
+            | Just WriteFound <- fromException e -> executeOnSnapshot
+        _ -> pure (toQueryError onSource)
   where
-    startsWithWrite = maybe True (isWriteOperation . classifyQuery . statementStart) (withSqlText (inputSql input))
-
     executeOnSnapshot = do
         -- Allocate a unique snapshot index
         callIdx <- atomically $ do
@@ -436,7 +409,7 @@ executeVersionedOnSource tracer toolbox ctx config headKey sourcePath input star
 
         -- Copy source → snapshot, run the whole call on the snapshot
         copyDatabaseWithWAL sourcePath snapshotPath
-        result <- try $ executeOnPath tracer (Nothing :: Maybe WriteFound) snapshotPath (inputSql input) startTime
+        result <- try $ executeOnPath tracer snapshotPath (inputSql input) startTime
         case result of
             Left _ -> do
                 -- A failed call changed nothing: it is no version, and the head stays
@@ -481,7 +454,7 @@ newtype Refused = Refused Text
 instance Exception Refused where
     displayException (Refused why) = Text.unpack why
 
--- | A call that was to read only holds a statement that may write.
+-- | A call that was run where it can only read holds a statement that does more.
 data WriteFound = WriteFound
     deriving (Show)
 
@@ -493,7 +466,21 @@ toQueryError = either (Left . SqlError . exceptionText) Right
 exceptionText :: SomeException -> Text
 exceptionText e = case fromException e of
     Just (Refused why) -> why
-    Nothing -> Text.pack (show e)
+    Nothing -> case fromException e of
+        Just (CannotRead why) -> why
+        Nothing -> Text.pack (show e)
+
+-- | What the statements of a call may do.
+data Access
+    = MayWrite
+    | -- | One that does more than read is refused, with a text for the caller
+      OnlyReads
+    | {- | One that does more than read ends the call with 'WriteFound', and so
+      does @PRAGMA user_version@: the model is told that it answers with the
+      handle of a version, which is how the state before the first write gets one
+      -}
+      ReadsOrVersion
+    deriving (Show, Eq)
 
 {- | Run every statement of a call, in order, or none: throws when one fails, and
 then nothing of the call is kept.
@@ -504,16 +491,15 @@ A @BEGIN@ of the caller becomes a savepoint in that transaction and has to be
 closed in the same call: the connection is shared by all calls, and what a later
 call wrote in a transaction left open would be lost with the process.
 
-@onWrite@ is thrown at the first statement that is not a read, before SQLite
-sees it (it runs some pragmas when it prepares them).
+Where the call may only read, SQLite says what a statement does before it runs.
 -}
-runCall :: (Exception e) => Maybe e -> Direct.Database -> Text -> UTCTime -> IO QueryResult
-runCall onWrite db sql startTime = do
+runCall :: Access -> Direct.Database -> Text -> UTCTime -> IO QueryResult
+runCall access db sql startTime = do
     text <- maybe (refuse "the SQL holds a zero character (\\u0000), so nothing was run") pure (withSqlText sql)
     when (isBlank text) $ refuse "there is no SQL statement in this call"
     -- whatever an earlier call did to this connection
     Direct.exec db "PRAGMA foreign_keys = ON"
-    (count, results) <- statements (1 :: Int) Outside text `onException` undo
+    (count, results) <- guarded $ \guard -> statements guard (1 :: Int) Outside text `onException` undo
     endTime <- getCurrentTime
     let (earlier, StatementRows _ columns rows) = case reverse results of
             [] -> ([], StatementRows count [] [])
@@ -537,17 +523,31 @@ runCall onWrite db sql startTime = do
         closed <- Raw.getAutoCommit db
         unless closed $ void $ try @SomeException $ Direct.exec db "ROLLBACK"
 
+    guarded act
+        | access == MayWrite = act Nothing
+        | otherwise = withGuard (access == ReadsOrVersion) db (act . Just)
+
+    -- What was refused is what is wrong, whatever error SQLite made of it, or none.
+    unlessRefused Nothing act = act
+    unlessRefused (Just guard) act = do
+        result <- try act
+        case result of
+            Left e | isJust (fromException e :: Maybe SomeAsyncException) -> throwIO e
+            _ -> refusalOf guard >>= maybe (either throwIO pure result) notRead
+
+    notRead :: Refusal -> IO a
+    notRead refusal
+        | access == OnlyReads = refuse (readOnlyText refusal)
+        | otherwise = throwIO WriteFound
+
     -- Gives the number of statements, and the rows of those that return any.
-    statements n scope text
+    statements guard n scope text
         | isBlank text = do
             finish scope
             pure (n - 1, [])
         | otherwise = do
-            (ran, scope', rest, rows) <- named n text $ do
-                case onWrite of
-                    Just e | isWriteOperation (classifyQuery (statementStart text)) -> throwIO e
-                    _ -> pure ()
-                when (switchesForeignKeysOff text) $
+            (ran, scope', rest, rows) <- named n text $ unlessRefused guard $ do
+                when (access /= OnlyReads && switchesForeignKeysOff text) $
                     refuse "foreign keys can't be switched off. To delete or insert rows in any order, start the call with PRAGMA defer_foreign_keys = ON: they are then checked at the end of the call"
                 withNextStatement db text $ \(Next mStatement rest) -> case mStatement of
                     Nothing -> pure (False, scope, rest, [])
@@ -556,13 +556,15 @@ runCall onWrite db sql startTime = do
                             if scope == Outside && not (isBlank rest)
                                 then InCall <$ Direct.exec db "BEGIN"
                                 else pure scope
-                        (scope2, rows) <- one n scope1 text statement
+                        (scope2, rows) <- one guard n scope1 text statement
                         pure (True, scope2, rest, rows)
-            (count, more) <- statements (if ran then n + 1 else n) scope' rest
+            (count, more) <- statements guard (if ran then n + 1 else n) scope' rest
             pure (count, rows <> more)
 
-    one n scope text statement = case (transactionStep text, scope) of
+    one guard n scope text statement = case (transactionStep text, scope) of
         (Nothing, _) -> do
+            allowed <- if isJust guard then onlyReads statement else pure True
+            unless allowed $ notRead RefusedWrite
             rows <- rowsOf n statement
             when (scope == Outside) $ do
                 closed <- Raw.getAutoCommit db
@@ -625,9 +627,17 @@ data Scope = Outside | InCall | InBegin
     deriving (Show, Eq)
 
 -- | 'runCall' on a connection of its own.
-executeOnPath :: (Exception e) => Tracer IO Trace -> Maybe e -> FilePath -> Text -> UTCTime -> IO QueryResult
-executeOnPath tracer onWrite path query startTime =
-    bracket (openDirectDb tracer path) Direct.close $ \db -> runCall onWrite db query startTime
+executeOnPath :: Tracer IO Trace -> FilePath -> Text -> UTCTime -> IO QueryResult
+executeOnPath tracer path query startTime =
+    bracket (openDirectDb tracer path) Direct.close $ \db -> runCall MayWrite db query startTime
+
+{- | 'runCall' on a connection of its own that can't write. Nothing a call does to
+its connection is there for the next one.
+-}
+executeReading :: Tracer IO Trace -> Access -> FilePath -> Text -> UTCTime -> IO QueryResult
+executeReading tracer access path query startTime = do
+    runTracer tracer (ConnectionOpenedTrace path)
+    withReadingDatabase path $ \db -> runCall access db query startTime
 
 sqlColumnToJson :: Direct.Statement -> Direct.ColumnIndex -> IO Aeson.Value
 sqlColumnToJson stmt colIdx = do
@@ -818,16 +828,15 @@ deleteSnapshot path = do
 then how this kind of database answers.
 
 Most sentences are there because a 35B model got it wrong without them: it asked
-for the columns with one @PRAGMA@ per table (refused on a read-only database),
-read the @rowCount@ of a write as the rows changed, and took a read with
-@restore_from@ for going back to that version, or the handle of a write for the
+for the columns with one @PRAGMA@ per table, read the @rowCount@ of a write as
+the rows changed, and took a read with @restore_from@ for going back to that version, or the handle of a write for the
 state before it.
 -}
 queryToolDescription :: SqliteVersioningConfig -> Text -> Text
 queryToolDescription versioning description =
     Text.intercalate "\n\n" $
         description : case versioning of
-            SqliteReadOnly{} -> ["Read-only SQLite database: only SELECT, or WITH ... SELECT, and no PRAGMA. " <> earlierHint <> " " <> schemaHint]
+            SqliteReadOnly{} -> ["Read-only SQLite database: only what reads runs, such as SELECT, WITH ... SELECT, EXPLAIN or PRAGMA table_info(t). " <> earlierHint <> " " <> schemaHint]
             SqliteReadWrite{} -> ["SQLite database. " <> severalStatements <> " " <> schemaHint, returningHint]
             SqliteVersioned{} -> ["SQLite database with versions. " <> severalStatements <> " " <> schemaHint, returningHint, versionsHint]
   where
@@ -839,6 +848,15 @@ queryToolDescription versioning description =
 -- | How to see the tables and their columns in one call.
 schemaHint :: Text
 schemaHint = "For all tables with their columns: SELECT sql FROM sqlite_master"
+
+-- | Why a read-only database refuses a statement, and what works instead.
+readOnlyText :: Refusal -> Text
+readOnlyText refusal = "this database is read-only: " <> why <> ". " <> schemaHint
+  where
+    why = case refusal of
+        RefusedWrite -> "only what reads runs, such as SELECT, WITH ... SELECT, EXPLAIN or PRAGMA table_info(t). Nothing can be changed or created, temporary tables included: name a step of a query with WITH ... AS (SELECT ...)"
+        RefusedAttach -> "other files can't be attached, only its own tables can be read"
+        RefusedPragma name -> "PRAGMA " <> name <> " is refused here, because it sets something or can. PRAGMAs that only read work, such as table_info(t), index_list(t), foreign_key_list(t) or user_version"
 
 makeToolDescription :: Toolbox -> ToolDescription
 makeToolDescription toolbox =

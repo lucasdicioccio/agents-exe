@@ -974,12 +974,12 @@ instance FromJSON SqliteVersionHandle where
 
 Replaces the old 'SqliteAccessMode' with hierarchical versioning support.
 
-* 'SqliteReadOnly': Direct read-only access, no versioning - only SELECT queries allowed
+* 'SqliteReadOnly': Direct read-only access, no versioning - only what reads runs
 * 'SqliteReadWrite': Direct read-write access, no versioning - all queries allowed
 * 'SqliteVersioned': Versioned with hierarchical storage and restoration capabilities
 -}
 data SqliteVersioningConfig
-    = -- | Direct read-only access - only SELECT queries allowed
+    = -- | Direct read-only access - only what reads runs; the file has to exist
       SqliteReadOnly !FilePath
     | -- | Direct read-write access - all queries allowed
       SqliteReadWrite !FilePath

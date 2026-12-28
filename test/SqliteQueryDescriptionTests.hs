@@ -39,18 +39,21 @@ tests =
                     fmap resultRows r @?= Right [[Aeson.String "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"]]
                 )
                 [readOnly, readWrite, versioned]
-        , testCase "read-only: a PRAGMA or a leading comment is refused, with the statement that works" $
+        , testCase "read-only: what the description and the refusals name runs, and a write is refused" $
             withBox readOnly $ \box -> do
                 text <- described box
-                text `says` "no PRAGMA"
-                mapM_
-                    ( \sql -> do
-                        r <- query box sql
-                        case r of
-                            Left (SqlError msg) -> msg `says` "read-only" >> msg `says` "SELECT sql FROM sqlite_master"
+                text `says` "only what reads runs, such as SELECT, WITH ... SELECT, EXPLAIN or PRAGMA table_info(t)"
+                let runs sql = right =<< query box sql
+                mapM_ runs ["-- all\nSELECT * FROM t", "WITH x AS (SELECT 1) SELECT * FROM x", "EXPLAIN SELECT 1", "PRAGMA table_info(t)"]
+                let refusal sql =
+                        query box sql >>= \r -> case r of
+                            Left (SqlError msg) -> msg `says` "read-only" >> msg `says` "SELECT sql FROM sqlite_master" >> pure msg
                             other -> assertFailure (show other)
-                    )
-                    ["PRAGMA table_info(t)", "-- all\nSELECT * FROM t", "DELETE FROM t"]
+                mapM_ refusal ["DELETE FROM t", "WITH x AS (SELECT 1) DELETE FROM t"]
+                pragmas <- refusal "PRAGMA user_version = 3"
+                pragmas `says` "PRAGMA user_version is refused"
+                pragmas `says` "such as table_info(t), index_list(t), foreign_key_list(t) or user_version"
+                mapM_ runs ["PRAGMA index_list(t)", "PRAGMA foreign_key_list(t)", "PRAGMA user_version"]
         , testCase "only a versioned database speaks of versions, only one that can be written of writes" $ do
             withBox readOnly $ \box -> described box >>= \t -> mapM_ (t `omits`) ["RETURNING", "versionHandle"]
             withBox readWrite $ \box -> described box >>= \t -> t `says` "RETURNING" >> t `omits` "versionHandle"

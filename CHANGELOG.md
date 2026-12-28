@@ -43,6 +43,17 @@
 - `--help` says what `--agent-file` defaults to (it said `agent.json`) and what `init` does
 - Library: `ConfigLoader.projectAgentFiles`, `Initialize.missingAgentFileMessage`
 
+#### SQLite toolbox: a read-only one can't write, and can be asked with `PRAGMA table_info`
+- **Fixed, data loss:** `SqliteReadOnly` went by the first word of a statement, on a connection that could write. `WITH x AS (SELECT 1) DELETE FROM t` was run and deleted rows; so did `WITH ... UPDATE`, `WITH ... INSERT` and `WITH ... REPLACE`. The file is now opened read-only, and SQLite says of each statement whether it only reads. Also refused: temporary tables, `ATTACH`, `VACUUM INTO`, `load_extension`, and pragmas that set something
+- **Fixed, data loss:** the same `WITH ... DELETE` on a `SqliteVersioned` toolbox changed the `basePath` file, or an earlier version, in place. It now makes a new version, as any write
+- **Breaking:** a missing file of a `SqliteReadOnly` toolbox is an error, and the agent doesn't load. The toolbox created an empty database there, so a wrong path looked like a database without tables. **What to do:** correct the path, or create the database first
+- Reads that were refused now run: `PRAGMA table_info(t)`, `index_list`, `foreign_key_list` and others, `EXPLAIN`, `VALUES`, and a `SELECT` after a comment. A refusal says what was refused and what works. The tool's description names `PRAGMA table_info(t)`
+- Opening a read-only toolbox no longer switches the database to WAL mode, which wrote to it, nor does a read of a versioned one. A file without write permission works in every journal mode; it loaded only in WAL mode
+- A versioned toolbox no longer copies the database for a call that only reads, such as `PRAGMA table_info(t)`. `PRAGMA user_version` still makes a version and answers with its handle, as the tool's description says
+- A database that a program left in the middle of a transaction (a `-journal` file beside it) can't be read until something that may write opens it
+- See documentation/tools.md (Read-only toolboxes)
+- Library: `SqliteToolbox.SqlOperation`, `classifyQuery` and `isWriteOperation` are gone, `runCall` takes an `Access`; new module `SqliteToolbox.ReadOnly`
+
 #### Skills' scripts run in the session's sandbox
 - **Security, breaking:** in a session with a `sessionSandbox`, the scripts of skills ran on the host, with the server's account, files and environment. They now run inside the container, as bash tools do: in `workdir`, with the container's files and programs, and with only the variables the call sets. `run`, `tui`, `serve` and `agents-server` are all concerned. Without a sandbox nothing changes
 - **What to check:** a script that used the host's files, programs, services or environment variables (an API key, say) no longer finds them. Put the programs in the image and the files in `sessionSandbox.mounts`. For one that has to run on the host, make it a bash tool of an entry with `"runs": "host"`; skills have no such setting

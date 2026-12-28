@@ -118,8 +118,8 @@ tests =
                         message `says` "read-only"
                         message `says` "statement 2"
                     )
-                    ["SELECT 1; DELETE FROM t", "SELECT 1; DELETE FROM t; SELECT 2", "SELECT ';'; /* x */ DELETE FROM t", "SELECT 1; PRAGMA query_only = 0", "SELECT 1; COMMIT; DELETE FROM t"]
-                mapM_ (failed box) ["BEGIN; SELECT 1; COMMIT", ";DELETE FROM t"]
+                    ["SELECT 1; DELETE FROM t", "SELECT 1; DELETE FROM t; SELECT 2", "SELECT ';'; /* x */ DELETE FROM t", "SELECT 1; PRAGMA query_only = 0"]
+                mapM_ (failed box) ["SELECT 1; COMMIT; DELETE FROM t", ";DELETE FROM t"]
                 Simple.withConnection (dir </> "db.sqlite") onDisk >>= (@?= [1, 2])
         , testCase "read-write: foreign keys stay enforced for the calls that follow" $
             withBox readWrite $ \_ box -> do
