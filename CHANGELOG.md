@@ -126,6 +126,14 @@
 - The description the model reads gives each function's arguments and results, the real shape of a script's result (a JSON array of what it returns), what is in `result_txt`, and an example that calls a tool of `AllowedTools`. It used to describe a `{"values", "executionTime"}` object and call a tool that does not exist. A `not-allowed` answer lists the tools that can be called
 - See documentation/tools.md (Lua Tools)
 
+#### Lua toolbox: `tools.call` gives the tool's output ready to use
+- The result of `tools.call` has two more fields. `output`, when the status is `ok`, is what the tool gave: `{columns, rows, rowCount}` for a SQLite query, and for a script tool or any other that gives text, a table when that text is a JSON object or array, else the exact text. `error`, for any other status, is the message. So `tools.call("bash_shipping-cost", {...}).output.cost_eur` replaces `json.decode(json.decode(r.result_txt).data).cost_eur`, which a 35B model got wrong in its first script every time (28 of 28 sessions, upkeep sweep #3)
+- **Existing scripts keep working:** `status`, `result_txt`, `duration` and `trace_id` are as before, and `json.decode(r.result_txt).data` still is the exact text of a script tool. Two things to know: a script that returns the whole result (`return tools.call(...)`) now returns the new fields too, and a large output takes more of the script's `MaxMemoryMB`, since the script holds it both ways
+- The tool's description and its example show only `output` and `error`
+- **Fixed:** a script tool that printed bytes that are not UTF-8 made `tools.call` fail with a decoding error. They are now U+FFFD, as when the model calls the tool
+- See documentation/tools.md (Lua toolbox, `tools.call`)
+- Library: `LuaToolbox.Modules.Json` exports `decodeJson` and `aesonToLuaValue`
+
 #### Lua toolbox: large numbers and infinities are no longer wrong values
 - **Fixed:** `json.decode` wrapped a whole number outside the 64-bit integers (`10000000000000000000000` gave `1864712049423024128`, `1.0e9999` gave `0`), and a huge exponent such as `1e1000000000` took all the memory. Such a number is now a float, `math.huge` or `-math.huge` when too large for a double. An exponent of 19 digits or more, which wrapped too, is refused
 - **Fixed:** `json.encode`, `tools.call` arguments and a script's result wrote a 64-bit integer through a double (`math.maxinteger` as `9223372036854775808`), an infinity as 309 digits and a NaN as a number of as many. Integers are now exact, an infinity is `1.0e9999` or `-1.0e9999`, and a NaN is an error

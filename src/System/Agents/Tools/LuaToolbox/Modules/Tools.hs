@@ -23,11 +23,8 @@ Lua API:
 > local tools = require("tools")
 > local result = tools.call("bash", {command = "echo hello"})
 >
-> if result.status == "ok" then
->     local json = require("json")
->     return json.decode(result.result_txt).data
-> end
-> return {error = result.result_txt}
+> if result.status ~= "ok" then return {error = result.error} end
+> print(result.output)
 >
 > -- List available tools
 > local availableTools = tools.list()
@@ -37,8 +34,13 @@ Lua API:
 
 The result table from tools.call has the following structure:
 * status: "ok" | "error" | "not-found" | "not-allowed"
-* result_txt: JSON string holding the result (its @data@ is the tool's output,
-  its @error@ a failure), or a plain message when the tool was not called
+* output: what the tool gave, when the status is "ok". For a script tool, the
+  table its text stands for when that is a JSON object or array, else the text
+  (see 'readyToUse')
+* error: the message, when the status is not "ok"
+* result_txt: the same as a JSON string, whose @data@ is the output as the tool
+  gave it (the exact text of a script tool) and @error@ the message; or the
+  plain message when the tool was not called
 * duration: execution time in seconds (number, optional)
 * trace_id: trace identifier string (optional)
 
@@ -50,6 +52,7 @@ module System.Agents.Tools.LuaToolbox.Modules.Tools (
     registerToolsModule,
 ) where
 
+import Control.Monad (forM_)
 import Control.Monad.IO.Class (liftIO)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -62,6 +65,7 @@ import qualified HsLua as Lua
 import Prod.Tracer (Tracer (..), runTracer)
 
 import System.Agents.Tools.Context (ToolCall (..), ToolExecutionContext, ToolPortal, ToolResult (..))
+import System.Agents.Tools.LuaToolbox.Modules.Json (aesonToLuaValue, decodeJson)
 import System.Agents.Tools.LuaToolbox.Stop (Stop, bounded)
 import System.Agents.Tools.LuaToolbox.Utils (argText, luaToJsonValue, pushModuleFunction)
 
@@ -185,7 +189,7 @@ luaCall tracer stop config parentCtx portal = do
     if topInt < 1
         then do
             Lua.pop topInt
-            pushErrorResult "error" "Usage: tools.call(toolName, payload)" Nothing Nothing
+            pushErrorResult "error" "Usage: tools.call(toolName, payload)"
             pure 1
         else do
             -- Get tool name from first argument
@@ -201,7 +205,7 @@ luaCall tracer stop config parentCtx portal = do
             if not (isToolAllowed config toolName)
                 then do
                     liftIO $ runTracer tracer (ToolsBlockedTrace toolName (toolsAllowedTools config))
-                    pushErrorResult "not-allowed" (notAllowedMessage config toolName) Nothing Nothing
+                    pushErrorResult "not-allowed" (notAllowedMessage config toolName)
                     pure 1
                 else do
                     -- Execute the tool call through portal with parent context
@@ -260,76 +264,66 @@ resultStatus result =
                 Nothing -> "ok"
         _ -> "ok"
 
--- | Push a tool result as a Lua table.
+{- | Push the result of a call that reached the tool.
+
+@output@ is there only when the call did not fail, and @error@ only when it
+did, so that a script can't take a failure for the tool's output.
+-}
 pushToolResult :: ToolResult -> Lua.LuaE Lua.Exception ()
-pushToolResult result = do
-    let status = resultStatus result
-    let resultTxt = LazyText.toStrict $ AesonText.encodeToLazyText (resultData result)
-    let duration = Just (realToFrac (resultDuration result) :: Double)
-    let traceId = Just (resultTraceId result)
-    pushOkResult status resultTxt duration traceId
+pushToolResult result =
+    pushResultTable
+        [ ("status", pushText (resultStatus result))
+        , outcome
+        , ("result_txt", pushText (encodeText (resultData result)))
+        , ("duration", Lua.pushnumber (realToFrac (resultDuration result)))
+        , ("trace_id", pushText (resultTraceId result))
+        ]
+  where
+    outcome = case resultData result of
+        Aeson.Object obj
+            | Just err <- KeyMap.lookup "error" obj -> ("error", pushText (errorText err))
+            | Just output <- KeyMap.lookup "data" obj -> ("output", aesonToLuaValue (readyToUse output))
+        other -> ("output", aesonToLuaValue (readyToUse other))
+    errorText (Aeson.String message) = message
+    errorText err = encodeText err
+    encodeText = LazyText.toStrict . AesonText.encodeToLazyText
 
--- | Push a successful result table.
-pushOkResult :: Text -> Text -> Maybe Double -> Maybe Text -> Lua.LuaE Lua.Exception ()
-pushOkResult status resultTxt mDuration mTraceId = do
+{- | A tool's output as a script wants it: when it is the text of a JSON object
+or array, that value; anything else as it is.
+
+A text that is another JSON value stays the text the tool printed: a version
+@1.10@ or an id @007@ is not a number, @null@ is not a missing output, and Lua
+computes with the text of a number anyway.
+-}
+readyToUse :: Aeson.Value -> Aeson.Value
+readyToUse output = case output of
+    Aeson.String txt
+        | Just (c, _) <- Text.uncons (Text.dropWhile (`elem` (" \t\r\n" :: String)) txt)
+        , c == '{' || c == '['
+        , Right value <- decodeJson (Text.encodeUtf8 txt) ->
+            value
+    _ -> output
+
+-- | Push the result of a call that did not reach a tool.
+pushErrorResult :: Text -> Text -> Lua.LuaE Lua.Exception ()
+pushErrorResult status message =
+    pushResultTable
+        [ ("status", pushText status)
+        , ("error", pushText message)
+        , ("result_txt", pushText message)
+        ]
+
+-- | Push a table of the given fields, each with what pushes its value.
+pushResultTable :: [(Lua.Name, Lua.LuaE Lua.Exception ())] -> Lua.LuaE Lua.Exception ()
+pushResultTable fields = do
     Lua.newtable
+    forM_ fields $ \(name, pushValue) -> do
+        Lua.pushName name
+        pushValue
+        Lua.settable (Lua.nthTop 3)
 
-    -- status field
-    Lua.pushName "status"
-    Lua.pushstring (Text.encodeUtf8 status)
-    Lua.settable (Lua.nthTop 3)
-
-    -- result_txt field
-    Lua.pushName "result_txt"
-    Lua.pushstring (Text.encodeUtf8 resultTxt)
-    Lua.settable (Lua.nthTop 3)
-
-    -- duration field (optional)
-    case mDuration of
-        Just dur -> do
-            Lua.pushName "duration"
-            Lua.pushnumber (realToFrac dur)
-            Lua.settable (Lua.nthTop 3)
-        Nothing -> pure ()
-
-    -- trace_id field (optional)
-    case mTraceId of
-        Just tid -> do
-            Lua.pushName "trace_id"
-            Lua.pushstring (Text.encodeUtf8 tid)
-            Lua.settable (Lua.nthTop 3)
-        Nothing -> pure ()
-
--- | Push an error result table.
-pushErrorResult :: Text -> Text -> Maybe Double -> Maybe Text -> Lua.LuaE Lua.Exception ()
-pushErrorResult status errMsg mDuration mTraceId = do
-    Lua.newtable
-
-    -- status field
-    Lua.pushName "status"
-    Lua.pushstring (Text.encodeUtf8 status)
-    Lua.settable (Lua.nthTop 3)
-
-    -- result_txt field (empty or error message)
-    Lua.pushName "result_txt"
-    Lua.pushstring (Text.encodeUtf8 errMsg)
-    Lua.settable (Lua.nthTop 3)
-
-    -- duration field (optional)
-    case mDuration of
-        Just dur -> do
-            Lua.pushName "duration"
-            Lua.pushnumber (realToFrac dur)
-            Lua.settable (Lua.nthTop 3)
-        Nothing -> pure ()
-
-    -- trace_id field (optional)
-    case mTraceId of
-        Just tid -> do
-            Lua.pushName "trace_id"
-            Lua.pushstring (Text.encodeUtf8 tid)
-            Lua.settable (Lua.nthTop 3)
-        Nothing -> pure ()
+pushText :: Text -> Lua.LuaE Lua.Exception ()
+pushText = Lua.pushstring . Text.encodeUtf8
 
 -- | Convert a Lua table at the given index to an Aeson Value.
 luaTableToAeson :: Lua.StackIndex -> Lua.LuaE Lua.Exception Aeson.Value

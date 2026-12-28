@@ -1466,10 +1466,9 @@ Six standard library modules are pre-registered and available via @require()@:
 >
 > local result = tools.call("bash_read_file", {filepath = "/path/to/file"})
 > if result.status == "ok" then
->     local data = json.decode(result.result_txt)
->     return {content = data.content, timestamp = os.time()}
+>     return {content = result.output, timestamp = time.now()}
 > else
->     return {error = result.result_txt}
+>     return {error = result.error}
 > end
 
 Example configuration:

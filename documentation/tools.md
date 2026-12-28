@@ -2175,18 +2175,43 @@ list from an empty object, and everywhere else it is a list: `json.encode({})`
 is `[]`, `return {}` gives `[[]]`, and `tools.call(name, {tags = {}})` sends
 `{"tags": []}`.
 
-`tools.call` returns `{status, result_txt, duration, trace_id}`. `status` is
-`ok`, `error`, `not-found` or `not-allowed`. With `ok`, `result_txt` is a JSON
-string whose `data` is the tool's output (a string for script tools,
-`{columns, rows, rowCount}` for SQLite, each row an array in the order of
-`columns`). When a script tool prints JSON, decode its output too:
-`json.decode(json.decode(result.result_txt).data)`.
+`tools.call` returns a table:
+
+| Field | When | Value |
+|-------|------|-------|
+| `status` | always | `ok`, `error`, `not-found` or `not-allowed` |
+| `output` | `ok` only | What the tool gave, ready to use (below) |
+| `error` | any other status | The error message, a string |
+| `result_txt` | always | The whole result as a JSON string, with the output in `data` or the message in `error`; the plain message when the tool was not called |
+| `duration`, `trace_id` | the tool was called | Seconds, and an identifier |
 
 ```lua
-local result = tools.call("sqlite_db_query", {sql = "SELECT 1"})
-if result.status ~= "ok" then return {error = result.result_txt} end
-return json.decode(result.result_txt).data.rows
+local found = tools.call("sqlite_db_query", {sql = "SELECT zone, weight FROM parcels"})
+if found.status ~= "ok" then return {error = found.error} end
+local total = 0
+for _, row in ipairs(found.output.rows) do
+    local cost = tools.call("bash_shipping-cost", {zone = row[1], weight_kg = tostring(row[2])})
+    if cost.status ~= "ok" then return {error = cost.error} end
+    total = total + cost.output.cost_eur  -- the script tool prints {"cost_eur": 6.5}
+end
+return total
 ```
+
+What `output` is depends on the tool:
+
+| Tool | `output` |
+|------|----------|
+| SQLite query | `{columns, rows, rowCount}`, each row an array in the order of `columns` |
+| Script tool, helper agent (any tool that gives text) | A table when the text is a JSON object or array, else the text |
+| Lua tool | The array of the values its script returned, or `{values, printed}` when it printed |
+| MCP tool | The MCP result; its `content` is a list, `output.content[1].text` the first text |
+
+A text that is not one JSON object or array is left alone, last newline
+included: `1.10`, `007`, `true`, `null` and several JSON objects one after the
+other (JSON Lines) all stay text. For the exact text of a tool that prints an
+object or array, such as to copy it to a file unchanged, use
+`json.decode(result.result_txt).data`. A tool that prints JSON on some calls
+and text on others gives a table or a string: check `type(result.output)`.
 
 #### Numbers
 
@@ -2242,7 +2267,9 @@ local reasoning_result = tools.call("io_prompt_agent_local_lrmlua", {
 
 -- Process the result
 if reasoning_result.status == "ok" then
-    local analysis = json.decode(reasoning_result.result_txt).data
+    local analysis = reasoning_result.output
+    -- a table when the agent answered with a JSON object or array
+    if type(analysis) == "table" then analysis = json.encode(analysis) end
     
     -- Query the shared working memory
     local db_result = tools.call("sqlite_shared_working_memory_query", {
@@ -2260,7 +2287,7 @@ if reasoning_result.status == "ok" then
 else
     return {
         success = false,
-        error = reasoning_result.result_txt
+        error = reasoning_result.error
     }
 end
 ```
@@ -2603,9 +2630,9 @@ local result = tools.call("read_file", {
     filepath = "/path/to/file"
 })
 
--- result.result_txt is a JSON string, result.duration is in seconds
-if result.status ~= "ok" then return {error = result.result_txt} end
-return json.decode(result.result_txt).data
+-- result.duration is in seconds
+if result.status ~= "ok" then return {error = result.error} end
+return result.output
 ```
 
 ### Security

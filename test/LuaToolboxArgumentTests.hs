@@ -27,15 +27,16 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty
 import Test.Tasty.HUnit
 
-import System.Agents.Base (ConversationId (..), FileSandboxConfig (..), FileSandboxSpec (..), LuaToolboxDescription (..))
+import System.Agents.Base (ConversationId (..), FileSandboxConfig (..), FileSandboxSpec (..), LuaToolboxDescription (..), SqliteToolboxDescription (..), SqliteVersioningConfig (..))
 import System.Agents.FileSandbox.Predicate (fromPathList)
 import System.Agents.Session.Types (SessionId (..), TurnId (..))
 import System.Agents.ToolPortal (makeToolPortal)
-import System.Agents.ToolRegistration (ToolRegistration (..), registerBashToolInLLM, registerLuaTool)
+import System.Agents.ToolRegistration (ToolRegistration (..), registerBashToolInLLM, registerLuaTool, registerSqliteTool)
 import System.Agents.ToolSchema (ToolDescription (..))
 import System.Agents.Tools.Context (ToolCall (..), ToolPortal, ToolResult (..), mkMinimalContext)
 import qualified System.Agents.Tools.Bash as Bash
 import qualified System.Agents.Tools.LuaToolbox as LuaToolbox
+import qualified System.Agents.Tools.SqliteToolbox as SqliteToolbox
 
 luaToolboxArgumentTests :: TestTree
 luaToolboxArgumentTests =
@@ -45,6 +46,7 @@ luaToolboxArgumentTests =
         , textTests
         , httpTests
         , toolsTests
+        , outputTests
         , valueTests
         , descriptionTests
         ]
@@ -231,27 +233,97 @@ scriptToolTests =
         ]
   where
     calls name call expected = testCase name $ withSystemTempDirectory "lua-args" $ \dir -> do
-        noargs <- scriptTool dir "noargs" "[]"
+        noargs <- scriptTool dir "noargs" "[]" "echo \"ran $*\""
         greet <-
             scriptTool
                 dir
                 "greet"
                 "[{\"name\":\"who\",\"description\":\"d\",\"type\":\"string\",\"backing_type\":\"string\",\"arity\":\"single\",\"mode\":\"positional\"}]"
+                "echo \"ran $*\""
         let portal = makeToolPortal silent (pure [noargs, greet])
             desc = mkDesc [] ["bash_noargs", "bash_greet"]
         runScript desc portal ("local r = " <> call <> " return {r.status, json.decode(r.result_txt).data}")
             >>= (@?= [Aeson.toJSON ["ok", expected :: Text]])
 
-    scriptTool dir slug args = do
-        let path = dir </> slug
-        writeFile path $
-            unlines
-                [ "#!/bin/sh"
-                , "if [ \"$1\" = describe ]; then echo '{\"slug\":\"" <> slug <> "\",\"description\":\"d\",\"args\":" <> args <> "}'; exit; fi"
-                , "echo \"ran $*\""
-                ]
-        getPermissions path >>= setPermissions path . setOwnerExecutable True
-        registerBashToolInLLM Nothing <$> (Bash.loadScript silent path >>= either (assertFailure . show) pure)
+-- | A script tool with the given arguments, that runs a shell command.
+scriptTool :: FilePath -> String -> String -> String -> IO ToolRegistration
+scriptTool dir slug args command = do
+    let path = dir </> slug
+    writeFile path $
+        unlines
+            [ "#!/bin/sh"
+            , "if [ \"$1\" = describe ]; then echo '{\"slug\":\"" <> slug <> "\",\"description\":\"d\",\"args\":" <> args <> "}'; exit; fi"
+            , command
+            ]
+    getPermissions path >>= setPermissions path . setOwnerExecutable True
+    registerBashToolInLLM Nothing <$> (Bash.loadScript silent path >>= either (assertFailure . show) pure)
+
+{- | @output@ and @error@ in the result of @tools.call@, for tools reached
+through the portal an agent builds.
+-}
+outputTests :: TestTree
+outputTests =
+    testGroup
+        "output of a called tool"
+        [ prints "a JSON object" "{\"cost_eur\": 6.50}\n" "return {r.output.cost_eur + 1, r.error == nil}" "[7.5,true]"
+        , prints "a JSON array, after blanks" "\n  [{\"id\": 1}, {\"id\": 2}]" "return {#r.output, r.output[2].id}" "[2,2]"
+        , prints "an empty JSON array" "[]\n" "return {type(r.output), #r.output}" "[\"table\",0]"
+        , prints "a text" "two lines\nof text\n" "return r.output" "\"two lines\\nof text\\n\""
+        , prints "nothing" "" "return {r.status, r.output}" "[\"ok\",\"\"]"
+        , prints "another JSON value: the text" "1.10\n" "return {r.output, r.output + 1}" "[\"1.10\\n\",2.1]"
+        , prints "null: the text" "null\n" "return r.output" "\"null\\n\""
+        , prints "a JSON string: the text" "\"{}\"" "return r.output" "\"\\\"{}\\\"\""
+        , prints "JSON with something after it: the text" "{\"a\": 1}\n{\"a\": 2}\n" "return r.output" "\"{\\\"a\\\": 1}\\n{\\\"a\\\": 2}\\n\""
+        , prints "a number json.decode refuses: the text" "[1e9999999999999999999]" "return r.output" "\"[1e9999999999999999999]\""
+        , prints "bytes that are not UTF-8" "a\\377b" "return {r.status, r.output}" "[\"ok\",\"a\xEF\xBF\xBD\&b\"]"
+        , prints
+            "result_txt keeps the exact text"
+            "{\"b\": 1.50,  \"a\": 2}\n"
+            "return json.decode(r.result_txt).data"
+            "\"{\\\"b\\\": 1.50,  \\\"a\\\": 2}\\n\""
+        , called "a script tool that fails" [("bash_t", \dir -> scriptTool dir "t" "[]" "echo '{\"cost\": 1}'; echo 'no such zone' >&2; exit 3")] $ \run -> do
+            vals <- run "local r = tools.call('bash_t') return {r.status, r.output == nil, r.error == json.decode(r.result_txt).error, r.error}"
+            case vals of
+                [Aeson.Array v] | [status, noOutput, same, Aeson.String message] <- toList v -> do
+                    [status, noOutput, same] @?= [Aeson.String "error", Aeson.Bool True, Aeson.Bool True]
+                    assertBool (Text.unpack message) ("no such zone" `Text.isInfixOf` message)
+                _ -> assertFailure (show vals)
+        , called "a SQLite query, and one that fails" [("sqlite_db_query", sqliteTool)] $ \run -> do
+            run "local r = tools.call('sqlite_db_query', {sql = \"select 1 as id, '[2]' as txt union select 3, 'x' order by id\"}) return {r.output.columns, r.output.rows, r.output.rowCount}"
+                >>= (@?= [json "[[\"id\",\"txt\"],[[1,\"[2]\"],[3,\"x\"]],2]"])
+            vals <- run "local r = tools.call('sqlite_db_query', {sql = 'select nope'}) return {r.status, r.output == nil, r.error:find('nope') ~= nil}"
+            vals @?= [json "[\"error\",true,true]"]
+        , called "a Lua tool, its values as an array" [("lua_inner_execute", const luaTool)] $ \run -> do
+            run "local r = tools.call('lua_inner_execute', {script = 'return {n = 2}, \"[1]\"'}) return {r.output[1].n, r.output[2]}"
+                >>= (@?= [json "[2,\"[1]\"]"])
+            run "local r = tools.call('lua_inner_execute', {script = 'print(1) return 2'}) return {r.output.values[1], r.output.printed}"
+                >>= (@?= [json "[2,\"1\\n\"]"])
+            run "local r = tools.call('lua_inner_execute', {script = 'error(\"boom\")'}) return {r.status, r.output == nil, r.error:find('boom') ~= nil}"
+                >>= (@?= [json "[\"error\",true,true]"])
+        , returns "tools.call('nope', {}).error" (Aeson.String "Tool 'nope' not in allowed whitelist; tools you can call: echo")
+        , returns "{tools.call('nope').status, tools.call('nope').output == nil}" (json "[\"not-allowed\",true]")
+        , returns "tools.call().error" (Aeson.String "Usage: tools.call(toolName, payload)")
+        ]
+  where
+    -- what a script does with the result r of a script tool that prints this
+    prints :: String -> String -> Text -> LBS.ByteString -> TestTree
+    prints name printed use expected = called ("a script tool that prints " <> name) [("bash_t", \dir -> scriptTool dir "t" "[]" ("printf '" <> concatMap escaped printed <> "'"))] $ \run ->
+        run ("local r = tools.call('bash_t') " <> use) >>= (@?= [json expected])
+    escaped c = if c == '\n' then "\\n" else [c]
+    called name tools act = testCase name $ withSystemTempDirectory "lua-args" $ \dir -> do
+        registrations <- mapM (($ dir) . snd) tools
+        act (runScript (mkDesc [] (map fst tools)) (makeToolPortal silent (pure registrations)))
+    sqliteTool dir =
+        SqliteToolbox.initializeToolbox
+            silent
+            SqliteToolboxDescription
+                { sqliteToolboxName = "db"
+                , sqliteToolboxDescription = "d"
+                , sqliteToolboxVersioning = SqliteReadWrite (dir </> "db.sqlite")
+                , sqliteToolboxActivation = Nothing
+                }
+            >>= either assertFailure pure . (>>= registerSqliteTool)
+    luaTool = mkBox (mkDesc [] []){luaToolboxName = "inner"} >>= either assertFailure pure . registerLuaTool
 
 valueTests :: TestTree
 valueTests =
@@ -280,6 +352,7 @@ descriptionTests =
             txt <- describe (mkDesc [] ["bash_quote", "sqlite_db_query"])
             has txt "tools.call('bash_quote', "
             has txt "Tools you can call: bash_quote, sqlite_db_query"
+            assertBool "one way to read an output" (not ("result_txt" `Text.isInfixOf` txt))
         , testCase "the example calls no tool when none is allowed" $ do
             txt <- describe (mkDesc [] [])
             assertBool "no tools.call" (not ("tools.call(" `Text.isInfixOf` txt))

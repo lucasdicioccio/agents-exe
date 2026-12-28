@@ -6,6 +6,8 @@
 module System.Agents.Tools.LuaToolbox.Modules.Json (
     JsonTrace (..),
     registerJsonModule,
+    decodeJson,
+    aesonToLuaValue,
 ) where
 
 import qualified Data.Aeson as Aeson
@@ -74,10 +76,7 @@ luaDecode tracer = do
     str <- Utils.argBytes (Lua.nthTop 1)
     Lua.pop 1
     let textStr = Utils.decodeLenient str
-    let decoded
-            | hugeExponent str = Left "a number has an exponent too large to read"
-            | otherwise = Aeson.eitherDecodeStrict' str
-    case decoded of
+    case decodeJson str of
         Left err -> do
             Lua.liftIO $ runTracer tracer (JsonDecodeTrace textStr (Left (Text.pack err)))
             Lua.pushnil
@@ -87,6 +86,12 @@ luaDecode tracer = do
             Lua.liftIO $ runTracer tracer (JsonDecodeTrace textStr (Right val))
             aesonToLuaValue val
             pure 1
+
+-- | Read a JSON text, or say why it can't be.
+decodeJson :: BS.ByteString -> Either String Aeson.Value
+decodeJson str
+    | hugeExponent str = Left "a number has an exponent too large to read"
+    | otherwise = Aeson.eitherDecodeStrict' str
 
 {- | Whether a number, outside the strings, has an exponent of 19 digits or
 more. aeson reads an exponent into an 'Int' and lets it wrap, so that
@@ -113,6 +118,7 @@ luaToAesonValue :: Lua.LuaE Lua.Exception Aeson.Value
 luaToAesonValue = do
     Utils.luaToJsonValue
 
+-- | Push a JSON value as a Lua value.
 aesonToLuaValue :: Aeson.Value -> Lua.LuaE Lua.Exception ()
 aesonToLuaValue v = Utils.checkBeforeValue >> pushAeson v
 

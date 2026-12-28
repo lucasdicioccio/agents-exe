@@ -51,7 +51,7 @@ luaToolboxOutputTests =
                 let portal _ _ = do
                         v <- either (assertFailure . Text.unpack) pure =<< call "return 1, 2"
                         pure ToolResult{resultData = Aeson.object ["data" Aeson..= v], resultDuration = 0, resultTraceId = "t"}
-                callWith portal "return json.decode(tools.call('tool', {}).result_txt).data" >>= (@?= Right (json "[[1,2]]"))
+                callWith portal "return tools.call('tool', {}).output" >>= (@?= Right (json "[[1,2]]"))
             ]
         , testGroup
             "printed text"

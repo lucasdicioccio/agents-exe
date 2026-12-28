@@ -65,7 +65,7 @@ import qualified Data.Aeson as Aeson
 import Data.Bifunctor (first)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Data.Text.Encoding (decodeUtf8)
+import Data.Text.Encoding (decodeUtf8Lenient)
 import Data.Time (diffUTCTime, getCurrentTime)
 
 import Prod.Tracer (Tracer (..), contramap)
@@ -345,7 +345,7 @@ callResultToJson :: forall a. CallResult a -> Aeson.Value
 callResultToJson (BlobToolSuccess _ bs _) =
     Aeson.object
         [ "type" .= ("blob" :: Text)
-        , "data" .= decodeUtf8 bs
+        , "data" .= decodeUtf8Lenient bs
         ]
 callResultToJson (ToolNotFound _ msg) =
     Aeson.object

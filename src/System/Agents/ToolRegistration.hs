@@ -2303,7 +2303,7 @@ buildLuaToolDescription config =
                 else "fs (disabled - no file sandbox configured)"
             , httpModuleLine
             , if hasToolAccess
-                then "tools: call(name, arguments) -> {status, result_txt}; status is 'ok', 'error', 'not-found' or 'not-allowed'. When it is 'ok', json.decode(result_txt).data is the tool's output. For SQLite that is {columns, rows}, each row an array in the order of columns. For script tools it is the text they print: when that text is JSON, decode it too, json.decode(json.decode(result_txt).data). Tools you can call: " <> Text.intercalate ", " config.luaToolboxAllowedTools
+                then "tools: call(name, arguments) -> {status, output, error}; status is 'ok', 'error', 'not-found' or 'not-allowed'. When it is 'ok', output is what the tool gave, ready to use: for SQLite {columns, rows}, each row an array in the order of columns; for a script tool the text it prints, or a table when that text is a JSON object or array (already decoded: use output.some_field). Otherwise error is the message. Tools you can call: " <> Text.intercalate ", " config.luaToolboxAllowedTools
                 else "tools (disabled - no allowed tools configured)"
             ]
 
@@ -2319,19 +2319,17 @@ buildLuaToolDescription config =
                     scriptName = List.find ("bash_" `Text.isPrefixOf`) names
                     call var name =
                         "local " <> var <> " = tools.call('" <> name <> "', {--[[ the arguments of that tool ]]})\n"
-                            <> "if " <> var <> ".status ~= 'ok' then return {error = " <> var <> ".result_txt} end\n"
+                            <> "if " <> var <> ".status ~= 'ok' then return {error = " <> var <> ".error} end\n"
                     readRows =
                         "local firsts = {}\n"
-                            <> "for i, row in ipairs(json.decode(found.result_txt).data.rows) do firsts[i] = row[1] end -- a row is an array: row[1] is its first column\n"
-                    readText = "local text_printed = json.decode(ran.result_txt).data\n"
-                    decoded = "json.decode(text_printed)" :: Text
+                            <> "for i, row in ipairs(found.output.rows) do firsts[i] = row[1] end -- a row is an array: row[1] is its first column\n"
                  in case (queryName, scriptName) of
                         (Just query, Just script) ->
-                            call "found" query <> readRows <> call "ran" script <> readText
-                                <> "return {firsts = firsts, output = " <> decoded <> "} -- decoded again: this script prints JSON"
+                            call "found" query <> readRows <> call "ran" script
+                                <> "return {firsts = firsts, output = ran.output} -- a table when the script tool prints JSON: ran.output.some_field"
                         (Just query, Nothing) -> call "found" query <> readRows <> "return firsts"
-                        (Nothing, Just script) -> call "ran" script <> readText <> "return " <> decoded <> " or text_printed -- decoded again when the script prints JSON"
-                        (Nothing, Nothing) -> call "result" firstTool <> "return json.decode(result.result_txt).data"
+                        (Nothing, Just script) -> call "ran" script <> "return ran.output -- a table when the script tool prints JSON: ran.output.some_field"
+                        (Nothing, Nothing) -> call "result" firstTool <> "return result.output"
             []
                 | hasFileAccess ->
                     "local content, err = fs.read('notes.txt')\n"
