@@ -112,8 +112,6 @@ import System.Agents.Base (
     SqliteVersioningConfig (..),
     SystemToolCapability (..),
     SystemToolboxDescription (..),
-    FileSandboxSpec (..),
-    defaultFileSandboxConfig,
  )
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 import qualified System.Agents.MCP.Base as Mcp
@@ -146,6 +144,7 @@ import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..))
 import System.Agents.Tools.IO (IOScript (..), IOScriptDescription (..))
 import qualified System.Agents.Tools.IO as IOTools
 import qualified System.Agents.Tools.LuaToolbox as LuaTools
+import qualified System.Agents.Tools.LuaToolbox.Catalog as LuaCatalog
 import System.Agents.Tools.McpToolbox (mcpActivation)
 import qualified System.Agents.Tools.McpToolbox as McpTools
 import System.Agents.Tools.OpenAPI.Converter (normalizeForLLM)
@@ -2276,10 +2275,7 @@ buildLuaToolDescription :: LuaToolboxDescription -> Text
 buildLuaToolDescription config =
     let
         -- Check which modules have actual functionality enabled
-        hasFileAccess = case config.luaToolboxFileSandbox of
-            Just (InlineFileSandbox sandbox) -> sandbox /= defaultFileSandboxConfig
-            Just (NamedFileSandbox _) -> False
-            Nothing -> False
+        hasFileAccess = LuaCatalog.hasFileAccess config
         deniedHosts = luaToolboxEffectiveDeniedHosts config
         httpApi = "http: get(url, options), post(url, body, options), request({method = 'PUT', url = ..., body = ..., headers = {...}}) -> {status, headers, body}, header names in lowercase. options is {headers = {['Accept'] = 'text/plain'}}, body is a string " :: Text
         httpModuleLine = case luaToolboxEffectiveHttpMode config of
@@ -2287,10 +2283,10 @@ buildLuaToolDescription config =
                 | null deniedHosts -> httpApi <> "(any host)"
                 | otherwise -> httpApi <> "(any host except: " <> Text.intercalate ", " deniedHosts <> ")"
             LuaHttpAllowlist
-                | null config.luaToolboxAllowedHosts -> "http (disabled - no allowed hosts configured)"
+                | not (LuaCatalog.hasHttpAccess config) -> "http (disabled - no allowed hosts configured)"
                 | null deniedHosts -> httpApi <> "(host restricted to: " <> Text.intercalate ", " config.luaToolboxAllowedHosts <> ")"
                 | otherwise -> httpApi <> "(host restricted to: " <> Text.intercalate ", " config.luaToolboxAllowedHosts <> "; never: " <> Text.intercalate ", " deniedHosts <> ")"
-        hasToolAccess = not (null config.luaToolboxAllowedTools)
+        hasToolAccess = LuaCatalog.hasToolAccess config
 
         -- Build module list dynamically
         coreModules :: [Text]
@@ -2452,7 +2448,7 @@ Errors are properly caught and returned as LuaToolError.
 luaTool :: LuaTools.Toolbox -> Tool ()
 luaTool box =
     ToolBase.Tool
-        { ToolBase.toolDef = LuaTool box.toolboxName
+        { ToolBase.toolDef = LuaTool box.toolboxName (LuaCatalog.enabledModules (LuaTools.toolboxConfig box))
         , ToolBase.toolRun = run
         }
   where

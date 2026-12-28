@@ -28,12 +28,13 @@ import System.Agents.Session.Base (
     UserToolResponse (..),
  )
 import System.Agents.ToolRegistration (ToolRegistration (..), Trace)
-import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
-import System.Agents.Tools.Base (CallResult (..), Tool (..), callResultIsError, mapCallResult, toolNotFoundMessage)
+import System.Agents.ToolSchema (ParamProperty (..), ToolDescription (..), ToolName (..))
+import System.Agents.Tools.Base (CallResult (..), Tool (..), ToolDef (..), callResultIsError, mapCallResult, toolNotFoundMessage)
 import System.Agents.Tools.Context (
     ToolCall (..),
     ToolExecutionContext (..),
  )
+import System.Agents.Tools.LuaToolbox.Catalog (LuaToolModules (..))
 import System.Agents.Tools.ResourceReport (ResourceReporter (..))
 
 type ToolMappingFunctions r =
@@ -102,6 +103,7 @@ llmCallTool tracer registrations ctx call =
                     pure $
                         ToolNotFound call $
                             toolNotFoundMessage
+                                (Maybe.mapMaybe luaToolOf registrations)
                                 call.callToolName
                                 [getToolName r.declareTool.toolDescriptionName | r <- registrations]
                 Just (t, v) -> do
@@ -109,3 +111,13 @@ llmCallTool tracer registrations ctx call =
                     -- A budgeted call settles a failure as such (§6.4).
                     when (callResultIsError ret) $ mapM_ rrFailed (ctxResourceReporter ctx)
                     pure $ mapCallResult (const call) ret
+
+{- | The Lua tool a registration is, with its enabled modules. Not one whose
+@script@ the operator has bound: the model can't choose what it runs.
+-}
+luaToolOf :: ToolRegistration -> Maybe LuaToolModules
+luaToolOf reg = case reg.innerTool.toolDef of
+    LuaTool _ modules
+        | any ((== "script") . propertyKey) reg.declareTool.toolDescriptionParamProperties ->
+            Just (LuaToolModules (getToolName reg.declareTool.toolDescriptionName) modules)
+    _ -> Nothing
