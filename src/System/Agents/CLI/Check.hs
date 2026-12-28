@@ -25,6 +25,7 @@ This module uses OS-native structures for agent management.
 module System.Agents.CLI.Check (
     Trace (..),
     handleCheck,
+    narrowingNeeds,
     printAgentCheck,
     ToolsOutputMode (..),
     CheckOptions (..),
@@ -47,6 +48,7 @@ import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Encode.Pretty as Aeson
 import qualified Data.ByteString.Lazy.Char8 as LBS8
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as Text
 
 import qualified Prod.Tracer as Prod
@@ -156,7 +158,8 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
                     mapM_ (\e -> loadError agentFile ("budget: " <> e)) budgetErrors
                     let root = AgentTree.osTreeRoot tree
                     unmatched <- (<>) <$> unmatchedRunLimits root <*> unmatchedAddressRules root
-                    forM_ unmatched $ \w -> say (Text.pack agentFile <> ": warning: " <> w)
+                    narrowing <- narrowingNeeds root
+                    forM_ (unmatched <> narrowing) $ \w -> say (Text.pack agentFile <> ": warning: " <> w)
                     -- Print agent check information
                     unless quiet $ printAgentCheckOS opts tree
                     when opts.probe $ do
@@ -350,6 +353,46 @@ unmatchedAddressRules node = do
                 , WithGivenAddresses rule <- Base.twrDecorators w
                 ]
     (own <>) . concat <$> mapM unmatchedAddressRules (AgentTree.osNodeChildren node)
+
+{- | The agents that look written for narrowing their helpers and do not ask
+for it, which is off unless @narrowableHelpers@ or a reference's @narrowable@
+says otherwise:
+
+* the agent's file names @describe_agent@ or @derive_agent@, and it has
+  neither;
+* a helper has a required parameter without a value: without a @with@ in the
+  reference, only a @with@ in the model's own call would fill it.
+
+An agent whose files say @false@ themselves is left alone.
+-}
+narrowingNeeds :: AgentTree.OSAgentNode -> IO [Text]
+narrowingNeeds root = List.nub <$> go root
+  where
+    go node = do
+        tools <- readTVarIO (AgentTree.osNodeTools node)
+        let cfg = AgentTree.osNodeConfig node
+            helpers = [(child, refTo cfg child) | child <- AgentTree.osNodeChildren node]
+            unsaid = [(child, ref) | (child, ref) <- helpers, Base.resolveNarrowable (Base.extraAgentNarrowable =<< ref) (Base.narrowableHelpers cfg) == Base.NarrowingNotOffered]
+            known = [name | t <- tools, let ToolName name = (declareTool t).toolDescriptionName]
+            written = Text.decodeUtf8Lenient (LBS8.toStrict (Aeson.encode cfg))
+            named = [name | name <- ["describe_agent", "derive_agent"], name `Text.isInfixOf` written, ("io_" <> name) `notElem` known]
+            warn what = "agent " <> cfg.slug <> ": " <> what <> "; narrowing helpers is off unless the agent file sets \"narrowableHelpers\": true"
+            unknownTools = [warn ("it names " <> Text.intercalate " and " named <> ", which it does not have") | not (null named), not (null unsaid)]
+        unfilled <- forM [child | (child, ref) <- unsaid, Nothing <- [Base.extraAgentWith =<< ref]] $ \child -> do
+            resolved <- readTVarIO (AgentTree.osNodeParams child)
+            let childCfg = AgentTree.osNodeConfig child
+                open =
+                    [ Params.paramName d
+                    | d <- maybe [] id (Base.parameters childCfg)
+                    , Params.paramRequired d
+                    , Params.paramScope d == Params.ScopeSession
+                    , Base.apiKeyParam childCfg /= Just (Params.paramName d)
+                    , not (Map.member (Params.paramName d) resolved)
+                    ]
+            pure [warn ("nothing fills the required parameter(s) " <> Text.intercalate ", " open <> " of its helper " <> childCfg.slug <> " (a \"with\" in the reference would)") | not (null open)]
+        below <- mapM go (AgentTree.osNodeChildren node)
+        pure (unknownTools <> concat unfilled <> concat below)
+    refTo cfg child = List.find (\r -> Base.extraAgentSlug r == Base.slug (AgentTree.osNodeConfig child)) (maybe [] id (Base.extraAgents cfg))
 
 -- | Print agent check information using OS-native structures
 printAgentCheckOS :: CheckOptions -> AgentTree.OSAgentTree -> IO ()

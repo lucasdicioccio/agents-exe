@@ -408,7 +408,8 @@ withEveryTool action =
         write "root.json" $
             agent
                 "root"
-                [ "extraAgents" .= [obj ["slug" .= str "helper", "path" .= str "./helper.json"]]
+                [ "narrowableHelpers" .= True
+                , "extraAgents" .= [obj ["slug" .= str "helper", "path" .= str "./helper.json"]]
                 , "openApiToolboxes" .= [box "OpenAPIServer" ["SpecUrl" .= ("file://" <> petstore), "BaseUrl" .= str "http://127.0.0.1:9"]]
                 , "postgrestToolboxes" .= [box "PostgRESTServer" ["SpecUrl" .= ("file://" <> tables), "BaseUrl" .= str "http://127.0.0.1:9"]]
                 , "builtinToolboxes"

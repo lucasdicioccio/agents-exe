@@ -178,10 +178,11 @@ turnAgentRuntimeIntoIOTool ::
     Base.AgentId ->
     {- | What the reference to this helper says. Its @with@
     (@todos/tool-partial-application.md@, §7) fills the child's parameters
-    from the caller's 'ctxParams' at call time. When it is not narrowable
-    (§8, Phase 6), the tool has no @bindings@/@with@/@as@; a call that
-    passes one all the same is refused, and any inherited binding addressed
-    at this agent or below is left out. Its call modes
+    from the caller's 'ctxParams' at call time. Unless it says that the
+    caller may narrow the helper (§8, Phase 6), the tool has no
+    @bindings@/@with@/@as@, and a call that passes one all the same is
+    refused; when it says 'Base.NarrowingClosed', any inherited binding
+    addressed at this agent or below is left out as well. Its call modes
     (@todos/helper-call-modes.md@ §2) say what a call may mean: with more
     than one the tool takes a @mode@ argument, with exactly one the schema
     is the one it always was.
@@ -194,7 +195,12 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
   where
     agent = node.osNodeConfig
     mWith = helperRef.hrWith
-    narrowable = helperRef.hrNarrowable
+    narrowable = helperRef.hrNarrowable == Base.NarrowingOffered
+    -- What the agents above bound at this helper, or below it.
+    inheritedBindings :: ToolExecutionContext -> [ScopedBinding]
+    inheritedBindings ctx = case helperRef.hrNarrowable of
+        Base.NarrowingClosed -> []
+        _ -> reRootBindings (Base.slug agent) ctx.ctxInheritedBindings
     callModes = case helperRef.hrCallModes of
         [] -> [CallReturn]
         modes -> modes
@@ -304,12 +310,9 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
     runSubAgent :: ToolExecutionContext -> PromptOtherAgent -> IO CByteString.ByteString
     runSubAgent ctx (PromptOtherAgent query mBindingsArg mCallWith mModeArg mAbandon mAs)
         | Left err <- chosenMode = pure $ Text.encodeUtf8 err
-        | not narrowable, Just _ <- mBindingsArg =
-            pure $ Text.encodeUtf8 $ "agent '" <> Base.slug agent <> "' is not narrowable: 'bindings' on this call is refused"
-        | not narrowable, Just _ <- mCallWith =
-            pure $ Text.encodeUtf8 $ "agent '" <> Base.slug agent <> "' is not narrowable: 'with' on this call is refused"
-        | not narrowable, Just _ <- mAs =
-            pure $ Text.encodeUtf8 $ "agent '" <> Base.slug agent <> "' is not narrowable: 'as' on this call is refused"
+        | not narrowable, Just _ <- mBindingsArg = pure $ narrowingRefused "bindings"
+        | not narrowable, Just _ <- mCallWith = pure $ narrowingRefused "with"
+        | not narrowable, Just _ <- mAs = pure $ narrowingRefused "as"
         | otherwise = case mAs of
             Nothing -> proceed (fromMaybe [] mBindingsArg) (fromMaybe Map.empty mCallWith)
             Just asSlug -> case Map.lookup (Base.slug agent, asSlug) ctx.ctxDerivedNarrowings of
@@ -323,6 +326,17 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                         (dn.dnBindings ++ fromMaybe [] mBindingsArg)
                         (Map.union (fromMaybe Map.empty mCallWith) dn.dnWith)
       where
+        -- The model reads this sentence, and so does the person who wonders
+        -- why an agent stopped narrowing: it names the setting, unless the
+        -- agent files switch narrowing off themselves.
+        narrowingRefused :: Text -> CByteString.ByteString
+        narrowingRefused argument =
+            Text.encodeUtf8 $
+                "agent '" <> Base.slug agent <> "' is not narrowable: '" <> argument <> "' on this call is refused. Call it without 'bindings', 'with' and 'as'"
+                    <> case helperRef.hrNarrowable of
+                        Base.NarrowingNotOffered -> ". Narrowing is off unless the file of agent '" <> callerSlug <> "' sets \"narrowableHelpers\": true"
+                        _ -> ""
+
         -- The mode of this call: the one asked for, when the reference
         -- allows it, else the reference's default.
         chosenMode :: Either Text CallMode
@@ -363,7 +377,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
         -- loaded toolboxes are never mutated); the rest travel in the
         -- sub-agent's own 'ctxInheritedBindings' for it to apply when it
         -- prompts its own helpers.
-        let inheritedHere = if narrowable then reRootBindings (Base.slug agent) ctx.ctxInheritedBindings else []
+        let inheritedHere = inheritedBindings ctx
             allScoped = ownScoped ++ inheritedHere
             hereBindings = [sb | sb <- allScoped, sbAddress sb == AgentHere]
             restBindings = [sb | sb <- allScoped, sbAddress sb /= AgentHere]
@@ -469,7 +483,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
     -}
     runTailCall :: ToolExecutionContext -> Text -> Bool -> [ScopedBinding] -> Map.Map ParamName BindingValue -> IO CByteString.ByteString
     runTailCall ctx query abandon ownScoped callWith = do
-        let inheritedHere = if narrowable then reRootBindings (Base.slug agent) ctx.ctxInheritedBindings else []
+        let inheritedHere = inheritedBindings ctx
             allScoped = ownScoped ++ inheritedHere
             refWith = fromMaybe Map.empty mWith
             narrowing =

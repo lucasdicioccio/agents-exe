@@ -131,7 +131,7 @@ record :: IORef [Text] -> LlmCompletion -> IO ()
 record ref completion = modifyIORef' ref (promptText completion :)
 
 helperRef :: Maybe HelperSandbox -> [CallMode] -> HelperRef
-helperRef mode modes = HelperRef Nothing True modes ReportFinal mode
+helperRef mode modes = HelperRef Nothing Base.NarrowingOffered modes ReportFinal mode
 
 -- | The lead calls the reviewer through this reference.
 wire :: Host -> OSAgentNode -> OSAgentNode -> HelperRef -> IO ()

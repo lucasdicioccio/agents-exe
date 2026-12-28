@@ -311,7 +311,7 @@ data AgentConfigNode = AgentConfigNode
 {- | Whether a node's helper may be narrowed: as its reference says, else as
 the node's agent says for all its helpers (@narrowableHelpers@).
 -}
-helperNarrowable :: AgentConfigNode -> AgentSlug -> Bool
+helperNarrowable :: AgentConfigNode -> AgentSlug -> AgentsBase.HelperNarrowing
 helperNarrowable node helperSlug =
     AgentsBase.resolveNarrowable
         (Map.lookup helperSlug node.nodeExtraNarrowable)
@@ -949,7 +949,7 @@ wireAgentTools props graph nodeMap (nodeSlug, node) =
 
             -- Create tool registrations for helper agents
             let helperTools =
-                    [ props.agentToTool helperNode (slug (osNodeConfig helperNode)) (osNodeAgentId helperNode) ref
+                    [ props.agentToTool helperNode nodeSlug (osNodeAgentId osNode) ref
                     | (helperNode, ref) <- helperRefs
                     ]
 
@@ -962,12 +962,12 @@ wireAgentTools props graph nodeMap (nodeSlug, node) =
                 detachedTools = [Helpers.helpersTool | canDetach]
 
             -- describe_agent (§8.2, Phase 6): one tool per agent that has
-            -- helpers, letting its own model discover what is still open
-            -- below any one of them. An agent none of whose helpers may be
-            -- narrowed gets neither this tool nor derive_agent.
+            -- a helper it may narrow, letting its own model discover what is
+            -- still open below any one of them. An agent with none, which is
+            -- the default, gets neither this tool nor derive_agent.
             let directHelpers =
                     Map.fromList
-                        [ (slug (osNodeConfig helperNode), (narrowable, mWith))
+                        [ (slug (osNodeConfig helperNode), (narrowable == AgentsBase.NarrowingOffered, mWith))
                         | (helperNode, mWith, narrowable) <- allHelpers
                         ]
                 canNarrow = any fst directHelpers
@@ -1151,7 +1151,7 @@ describeAgentTool configNodes osNodes directHelpers =
                         ( \childSlug ->
                             let childNarrowable = helperNarrowable cfgNode childSlug
                                 childWith = Map.lookup childSlug cfgNode.nodeExtraWith
-                             in if not childNarrowable
+                             in if childNarrowable == AgentsBase.NarrowingClosed
                                     then pure $ notNarrowableJSON childSlug
                                     else
                                         describeNode
@@ -1235,7 +1235,7 @@ deriveAgentTool directHelpers =
                 | not narrowable ->
                     pure $
                         Text.encodeUtf8 $
-                            "agent '" <> Bindings.daFrom args <> "' is not narrowable: derive_agent is refused"
+                            "agent '" <> Bindings.daFrom args <> "' is not narrowable: derive_agent is refused; call prompt_agent_" <> Bindings.daFrom args <> " with \"what\" alone"
                 | otherwise ->
                     pure $
                         LBS.toStrict $

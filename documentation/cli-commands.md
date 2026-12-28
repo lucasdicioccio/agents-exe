@@ -77,7 +77,9 @@ key the same way.
 
 A tool name in an agent's [`runLimits`](budgets.md#limits-of-one-run-without-buckette-runlimits)
 that the agent has no tool for gets a `warning:` line; it does not change the
-exit code.
+exit code. So does an agent that looks written for
+[narrowing its helpers](parameters-and-bindings.md#switching-narrowing-on) and
+does not switch it on.
 
 An agent with an `apiKeyParam` asks the person for the key instead, on `serve`
 only ([agents-server.md](agents-server.md#a-key-each-person-types)). It does not

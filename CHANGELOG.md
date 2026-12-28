@@ -4,6 +4,16 @@
 
 ### Breaking Changes
 
+#### Helper agents: narrowing is off unless the agent file asks for it
+- **Breaking:** an agent's model is no longer offered `bindings`, `with` and `as` on its helpers' tools (`prompt_agent_...`), nor `describe_agent` and `derive_agent`. They were in every request of every agent with a helper; without them the tool list of an agent with three helpers is 1,189 bytes instead of 5,028, about 1,030 tokens less with a Qwen3.6-35B
+- **What to write to keep them:** one line in the file of the agent that calls the helpers, `"narrowableHelpers": true`. For a single helper, `"narrowable": true` in its `extraAgents` reference. The same holds for an agent stored on a server. The helpers' own files need nothing
+- **Who needs it:** agents whose prompt tells the model to fix a helper's tool arguments, to fill a helper's parameters in the call, or to use `describe_agent` or `derive_agent`. `agents-exe check` warns about an agent that names these two tools, or whose helper has a required parameter that nothing fills. A call that still passes one of the arguments, or calls one of the two tools, is refused with a sentence that names the setting
+- An agent that sets `narrowableHelpers` or `narrowable` behaves as before, both ways. The arguments that the files bind (a reference's `with`, `bindings`) are not concerned
+- A binding that an agent further up addressed at a helper's helper still applies when the agent between them says nothing. With `false` it stops there, as before
+- A session that began with narrowing on goes on, with the shorter tool list from its next turn
+- See documentation/parameters-and-bindings.md (Switching narrowing on)
+- Library: `Base.HelperNarrowing`, which `Base.resolveNarrowable` returns and `HelperRef.hrNarrowable` holds (both were `Bool`); `Check.narrowingNeeds`
+
 #### Lua toolbox: values in the order the script returns them, and what it prints in the result
 - **Breaking:** `return 1, 2, 3` gives `[1, 2, 3]`; it gave `[3, 2, 1]`. So `return http.get(url)` on a refused host gives `[null, "Host not in allowed list: ..."]`, as Lua has it. Same for `tools.call` on a Lua tool. A script that returns one value, or a caller of such a script, has nothing to change
 - **Breaking:** when a script prints, the result is `{"values": [...], "printed": "..."}` instead of the array alone. A script that prints nothing gives the array, as before. After an error, the message is followed by what the script had printed. At most 16 KiB are kept, from the start and the end
@@ -131,10 +141,8 @@
 
 #### Helper agents: narrowing is not offered where it is switched off, and `narrowableHelpers` switches it off for a whole agent
 - **Changed:** the tool of a helper whose reference says `"narrowable": false` no longer has the arguments `bindings`, `with` and `as`. They were offered, and refused when used. An agent none of whose helpers may be narrowed no longer gets `describe_agent` and `derive_agent`. A call that passes one of the arguments all the same is refused, as before
-- New agent field `narrowableHelpers`: `"narrowableHelpers": false` says it for every helper whose reference has no `narrowable`, those found through `toolDirectory` included. A reference with `"narrowable": true` still wins. Default `true`: an agent that says nothing is offered the same tools as before
-- **Worth doing:** an agent that never narrows its helpers pays for these tools in every request. With three helpers, `"narrowableHelpers": false` makes the tool list 1,189 bytes instead of 5,028, about 1,030 tokens less with a Qwen3.6-35B (620 with one helper)
-- **What to check:** only agents with `"narrowable": false` in a reference change by themselves. Their sessions go on, with a shorter tool list from the next turn
-- See documentation/parameters-and-bindings.md (Switching narrowing off)
+- New agent field `narrowableHelpers`: `"narrowableHelpers": false` says it for every helper whose reference has no `narrowable`, those found through `toolDirectory` included. A reference with `"narrowable": true` still wins. For an agent that says nothing, see "narrowing is off unless the agent file asks for it" under Breaking Changes
+- See documentation/parameters-and-bindings.md (Switching narrowing on)
 - Library: `Base.Agent` gains `narrowableHelpers`; `Base.resolveNarrowable`
 
 #### A tool may be held to the addresses its session was given

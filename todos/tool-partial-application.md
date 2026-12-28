@@ -99,7 +99,8 @@ Phase 6 (narrowing helpers down the call chain) done, checked with the
 toolbox's own bindings, matching by the LLM-visible tool name across
 toolboxes (bash tools have no toolbox name of their own to hang a
 toolbox-level binding on). `ExtraAgentRef` gains `narrowable` (default
-`True`); `AgentConfigNode.nodeExtraNarrowable` carries it alongside
+`True` then; since 2026-12-28 narrowing is off unless `narrowable` or the
+agent's `narrowableHelpers` is `true`, see D11); `AgentConfigNode.nodeExtraNarrowable` carries it alongside
 `nodeExtraWith`. `describe_agent` (§8.2) is registered by `wireAgentTools`
 next to `prompt_agent_<slug>` for any agent with at least one helper; it
 recurses over `nodeChildren`/`nodeExtraRefs`, cut at `maxDescribeDepth` and
@@ -1120,8 +1121,11 @@ is the only moment a client can supply a fresh token.
 **D11. Narrowing composes along the chain, and only narrows.** Each agent
 may bind what is still open below it; none may rebind. Whatever a narrowed
 helper can do, the un-narrowed one could, so giving this power to a model
-cannot widen anything, which is why it is on by default (`narrowable: false`
-opts out).
+cannot widen anything. It was on by default for that reason. Since 2026-12-28
+an agent file asks for it (`narrowableHelpers: true`, or `narrowable: true` in
+a reference), because offering it costs about 1000 tokens in each request with
+three helpers and most agents never use it. An agent that says nothing still
+passes on what is bound further up; `false` stops it.
 
 **D12. Bindings ride on the call, not on a new kind of agent.** The helper
 interface gains discovery and a `bindings` argument, rather than a registry

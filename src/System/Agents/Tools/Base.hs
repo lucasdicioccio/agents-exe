@@ -343,13 +343,21 @@ the registered tools when none is close.
 Models also call a module of a Lua toolbox as if it were a tool (@fs@,
 @fs.read@, @fs_read@). For a module of one of the given Lua tools, which are
 among the registered ones, the message shows the script to call that tool with.
+
+An agent that calls helpers is not given @describe_agent@ and @derive_agent@
+unless its file asks for them: for these two the message names the setting.
 -}
 toolNotFoundMessage :: [LuaToolModules] -> Text -> [Text] -> Text
 toolNotFoundMessage luaTools called registered =
     "Tool not found: " <> called <> ". " <> hint
   where
     asModule = moduleCall luaTools called
-    hint = case (asModule, closestToolName called registered) of
+    hint
+        | called `elem` ["io_describe_agent", "io_derive_agent"]
+        , any ("io_prompt_agent_" `Text.isPrefixOf`) registered =
+            "Narrowing helpers is off for this agent, unless its file sets \"narrowableHelpers\": true. Call a helper's tool without 'bindings', 'with' and 'as'."
+        | otherwise = closest
+    closest = case (asModule, closestToolName called registered) of
         (Just (KnownCall tool m f), _) -> isModule m <> ". " <> callWith tool <> ": " <> f.functionExample
         (_, Just best) -> "Did you mean " <> best <> "?"
         (Just (UnknownFunction tool m), Nothing) ->

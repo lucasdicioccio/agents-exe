@@ -159,7 +159,7 @@ helperRunner mode groups rounds = do
     host <- testHost [lead] $ \node ->
         if Base.slug node.osNodeConfig == "helper" then helperModel else leadModel
     agentId <- AgentId <$> nextRandom
-    atomically $ writeTVar lead.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps helper "lead" agentId (HelperRef Nothing True [mode] ReportFinal Nothing)]
+    atomically $ writeTVar lead.osNodeTools [OneShotTool.turnAgentRuntimeIntoIOTool silent host.hostSubAgentDeps helper "lead" agentId (HelperRef Nothing Base.NarrowingOffered [mode] ReportFinal Nothing)]
     withSessionRunner host $ \runner -> do
         _ <- expectRight =<< createSession runner "lead" (message "go") (Just UntilBlocked)
         waitUntil $ (== length rounds + 1) . length <$> readIORef requests

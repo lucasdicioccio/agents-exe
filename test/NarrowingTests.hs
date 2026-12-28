@@ -15,6 +15,7 @@ import Control.Monad (forM_, when)
 import qualified Data.Aeson as Aeson
 import Data.Aeson.Key (fromText)
 import qualified Data.Aeson.KeyMap as KeyMap
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (find, intercalate, nub, sort)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
@@ -40,12 +41,14 @@ import System.Agents.AgentTree (
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import System.Agents.Base (Agent, ConversationId (..))
 import qualified System.Agents.Base as Base
+import System.Agents.CLI.Check (narrowingNeeds)
 import System.Agents.FileLoader (standardLibraries)
+import System.Agents.Session.Base (SubagentNarrowing (..))
 import System.Agents.Session.Types (SessionId (..), TurnId (..))
 import System.Agents.SessionStore (SessionCatalog (..))
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import System.Agents.ToolSchema (ParamProperty (..), ToolDescription (..), ToolName (..))
-import System.Agents.Tools.Base (CallResult (..), toolRun)
+import System.Agents.Tools.Base (CallResult (..), toolNotFoundMessage, toolRun)
 import System.Agents.Tools.Bindings.Types (
     AgentAddress (..),
     ScopedBinding (..),
@@ -53,7 +56,7 @@ import System.Agents.Tools.Bindings.Types (
     parseAgentAddress,
     reRootBindings,
  )
-import System.Agents.Tools.Context (mkMinimalContext)
+import System.Agents.Tools.Context (ToolExecutionContext (..), mkMinimalContext)
 import Data.UUID (nil)
 
 tests :: TestTree
@@ -145,7 +148,7 @@ writeFixture dir fixture = do
         "{\"tag\": \"OpenAIAgentDescription\", \"contents\": {"
             <> "\"slug\": \"root\", \"apiKeyId\": \"none\", \"flavor\": \"openai\","
             <> "\"modelUrl\": \"http://localhost:9\", \"modelName\": \"test-model\","
-            <> "\"announce\": \"root agent\", \"systemPrompt\": [\"root\"],"
+            <> "\"announce\": \"root agent\", \"systemPrompt\": [\"" <> fixture.fxPrompt <> "\"],"
             <> agentWide fixture.fxRoot
             <> (if fixture.fxFound then "\"toolDirectory\": \"" <> (dir </> "found") <> "\"," else "")
             <> "\"extraAgents\": ["
@@ -170,22 +173,32 @@ data Fixture = Fixture
     {- ^ Whether the root has a helper that is in its @toolDirectory@ and
     among its references. It is then offered once for each.
     -}
+    , fxPrompt :: String
+    -- ^ The root's system prompt
     }
 
 -- | The root with one helper, @middle@, and nothing said about narrowing.
 unsaid :: Fixture
-unsaid = Fixture{fxRefs = [("middle", Nothing)], fxRoot = Nothing, fxMiddle = Nothing, fxFound = False}
+unsaid = Fixture{fxRefs = [("middle", Nothing)], fxRoot = Nothing, fxMiddle = Nothing, fxFound = False, fxPrompt = "root"}
+
+-- | As 'unsaid', with narrowing switched on for the root's helpers.
+asked :: Fixture
+asked = unsaid{fxRoot = Just True}
 
 {- | 'False': @middle@ may not be narrowed. A second helper may, so that the
 root has @describe_agent@ and @derive_agent@.
 -}
 withRootTools :: Bool -> ([ToolRegistration] -> IO a) -> IO a
-withRootTools True = withFixture unsaid
-withRootTools False = withFixture unsaid{fxRefs = [("middle", Just False), ("other", Nothing)]}
+withRootTools True = withFixture asked
+withRootTools False = withFixture asked{fxRefs = [("middle", Just False), ("other", Nothing)]}
 
 -- | Loads the fixture tree and hands the caller the root's registered tools.
 withFixture :: Fixture -> ([ToolRegistration] -> IO a) -> IO a
-withFixture fixture action =
+withFixture fixture action = withFixtureNode fixture $ \root -> readTVarIO root.osNodeTools >>= action
+
+-- | Loads the fixture tree and hands the caller its root.
+withFixtureNode :: Fixture -> (OSAgentNode -> IO a) -> IO a
+withFixtureNode fixture action =
     withSystemTempDirectory "narrowing-tree" $ \dir -> do
         rootFile <- writeFixture dir fixture
         let deps = defaultAgentDeps NoApiKeysFile
@@ -202,7 +215,7 @@ withFixture fixture action =
                     }
         withAgentTree props $ \case
             Errors errs -> assertFailure ("expected the tree to load, got: " <> show errs)
-            Initialized tree -> readTVarIO tree.osTreeRoot.osNodeTools >>= action
+            Initialized tree -> action tree.osTreeRoot
 
 findToolNamed :: Text -> [ToolRegistration] -> Maybe ToolRegistration
 findToolNamed name regs = find (\r -> toolNameOf r == name) regs
@@ -356,11 +369,17 @@ offeredTests :: TestTree
 offeredTests =
     testGroup
         "what the model is offered"
-        [ testCase "nothing said: every narrowing argument and tool, as always" $
-            withFixture unsaid $ \tools ->
-                offered tools @?= narrowingTools <> [("io_prompt_agent_middle", open)]
+        [ testCase "nothing said: the request alone, no describe_agent or derive_agent" $
+            withFixture unsaid{fxFound = True} $ \tools ->
+                nub (offered tools) @?= [("io_prompt_agent_found", closed), ("io_prompt_agent_middle", closed)]
+        , testCase "narrowableHelpers: true: every narrowing argument and tool, one helper of the toolDirectory included" $
+            withFixture asked{fxFound = True} $ \tools ->
+                nub (offered tools) @?= narrowingTools <> [("io_prompt_agent_found", open), ("io_prompt_agent_middle", open)]
+        , testCase "nothing said, but one reference says narrowable: true" $
+            withFixture unsaid{fxRefs = [("middle", Just True), ("other", Nothing)]} $ \tools ->
+                offered tools @?= narrowingTools <> [("io_prompt_agent_middle", open), ("io_prompt_agent_other", closed)]
         , testCase "narrowable: false on the only helper: its request alone, no describe_agent or derive_agent" $
-            withFixture unsaid{fxRefs = [("middle", Just False)]} $ \tools ->
+            withFixture asked{fxRefs = [("middle", Just False)]} $ \tools ->
                 offered tools @?= [("io_prompt_agent_middle", closed)]
         , testCase "narrowable: false on one of two helpers: only that one loses the arguments" $
             withRootTools False $ \tools ->
@@ -371,27 +390,66 @@ offeredTests =
         , testCase "narrowableHelpers: false, but one reference says narrowable: true" $
             withFixture unsaid{fxRoot = Just False, fxRefs = [("middle", Just True), ("other", Nothing)]} $ \tools ->
                 offered tools @?= narrowingTools <> [("io_prompt_agent_middle", open), ("io_prompt_agent_other", closed)]
-        , testCase "narrowableHelpers: true is the default" $
-            withFixture unsaid{fxRoot = Just True} $ \tools ->
-                offered tools @?= narrowingTools <> [("io_prompt_agent_middle", open)]
-        , testCase "a call that passes bindings, with or as all the same is refused by name" $
-            forM_ [unsaid{fxRefs = [("middle", Just False)]}, unsaid{fxRoot = Just False}] $ \fixture ->
+        , testCase "a call that passes bindings, with or as all the same is refused by name, with the setting when no file says false" $
+            forM_ [(unsaid, ". Narrowing is off unless the file of agent 'root' sets \"narrowableHelpers\": true"), (unsaid{fxRefs = [("middle", Just False)]}, ""), (unsaid{fxRoot = Just False}, "")] $ \(fixture, setting) ->
                 withFixture fixture $ \tools -> case findToolNamed "io_prompt_agent_middle" tools of
                     Nothing -> assertFailure "prompt_agent_middle not registered"
                     Just reg ->
                         forM_ [("bindings", Aeson.toJSON ([] :: [Int])), ("with", Aeson.object []), ("as", "x")] $ \(key, value) -> do
                             result <- toolRun (innerTool reg) nullTracer ctx0 (Aeson.object ["what" Aeson..= ("hi" :: Text), fromText key Aeson..= value])
                             case result of
-                                BlobToolSuccess _ bs _ -> bs @?= Text.encodeUtf8 ("agent 'middle' is not narrowable: '" <> key <> "' on this call is refused")
+                                BlobToolSuccess _ bs _ -> bs @?= Text.encodeUtf8 ("agent 'middle' is not narrowable: '" <> key <> "' on this call is refused. Call it without 'bindings', 'with' and 'as'" <> setting)
                                 other -> assertFailure ("expected a successful call, got: " <> show other)
         , testCase "describe_agent of an agent above says that narrowableHelpers: false stops there" $
-            withFixture unsaid{fxMiddle = Just False} $ \tools -> case findToolNamed "io_describe_agent" tools of
+            withFixture asked{fxMiddle = Just False} $ \tools -> case findToolNamed "io_describe_agent" tools of
                 Nothing -> assertFailure "describe_agent not registered"
                 Just reg -> do
                     json <- callTool reg (Aeson.object ["slug" Aeson..= ("middle" :: Text)])
                     case field "helpers" json of
                         Aeson.Array helpers -> map (field "narrowable") (Vector.toList helpers) @?= [Aeson.Bool False]
                         other -> assertFailure ("expected an array of helpers, got: " <> show other)
+        , testCase "a binding from an agent further up reaches a helper of an agent that says nothing, and stops at false" $
+            forM_ [(Nothing, ["repo"]), (Just True, ["repo"]), (Just False, [])] $ \(setting, expected) ->
+                withFixtureNode asked{fxMiddle = setting} $ \root -> do
+                    middleTools <- concat <$> mapM (readTVarIO . osNodeTools) root.osNodeChildren
+                    case findToolNamed "io_prompt_agent_grandchild" middleTools of
+                        Nothing -> assertFailure "prompt_agent_grandchild not registered"
+                        Just reg -> do
+                            -- What the runner is asked to start, in place of the helper itself.
+                            seen <- newIORef []
+                            let ctx =
+                                    ctx0
+                                        { ctxInheritedBindings = [ScopedBinding (AgentPath ["grandchild"]) Nothing "repo" (Aeson.String "backend") False]
+                                        , ctxRunSubagent = Just $ \_ _ narrowing _ -> do
+                                            modifyIORef' seen (<> map sbArg narrowing.snHere)
+                                            pure (Right (SessionId nil, pure (Right "done")))
+                                        }
+                            _ <- toolRun (innerTool reg) nullTracer ctx (Aeson.object ["what" Aeson..= ("hi" :: Text)])
+                            readIORef seen >>= (@?= expected)
+        , testCase "describe_agent of an agent above looks below an agent that says nothing" $
+            withFixture asked $ \tools -> case findToolNamed "io_describe_agent" tools of
+                Nothing -> assertFailure "describe_agent not registered"
+                Just reg -> do
+                    json <- callTool reg (Aeson.object ["slug" Aeson..= ("middle" :: Text)])
+                    case field "helpers" json of
+                        Aeson.Array helpers -> map (hasField "parameters") (Vector.toList helpers) @?= [True]
+                        other -> assertFailure ("expected an array of helpers, got: " <> show other)
+        , testCase "a call to describe_agent or derive_agent where they are off names the setting" $ do
+            forM_ ["io_describe_agent", "io_derive_agent"] $ \name -> do
+                let msg = toolNotFoundMessage [] name ["io_prompt_agent_middle"]
+                assertBool (Text.unpack msg) ("\"narrowableHelpers\": true" `Text.isInfixOf` msg)
+            toolNotFoundMessage [] "io_describe_agent" ["bash_ls"] @?= "Tool not found: io_describe_agent. Registered tools: bash_ls."
+        , testCase "check names the agents that look written for narrowing and don't ask for it" $ do
+            let needs fixture = withFixtureNode fixture narrowingNeeds
+                setting = "; narrowing helpers is off unless the agent file sets \"narrowableHelpers\": true"
+                unfilled = "agent middle: nothing fills the required parameter(s) gh_token of its helper grandchild (a \"with\" in the reference would)" <> setting
+            needs unsaid >>= (@?= [unfilled])
+            needs unsaid{fxMiddle = Just True} >>= (@?= [])
+            needs unsaid{fxMiddle = Just False} >>= (@?= [])
+            needs unsaid{fxPrompt = "use describe_agent", fxMiddle = Just True}
+                >>= (@?= ["agent root: it names describe_agent, which it does not have" <> setting])
+            needs asked{fxPrompt = "use describe_agent", fxMiddle = Just True} >>= (@?= [])
+            needs unsaid{fxPrompt = "use describe_agent", fxRoot = Just False, fxMiddle = Just True} >>= (@?= [])
         , testCase "narrowableHelpers round-trips, is left out when unset, and must be a boolean" $ do
             let agentJson extra = Aeson.object (["slug" Aeson..= ("a" :: Text), "apiKeyId" Aeson..= ("" :: Text), "flavor" Aeson..= ("OpenAIv1" :: Text), "modelUrl" Aeson..= ("u" :: Text), "modelName" Aeson..= ("m" :: Text), "announce" Aeson..= ("" :: Text), "systemPrompt" Aeson..= ([] :: [Text])] <> extra)
                 parseAgent :: Aeson.Value -> Either String Agent
