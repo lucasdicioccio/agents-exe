@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 
 {- | Session state management for toolbox activation.
@@ -15,6 +16,8 @@ Progressive disclosure:
 - Tools with 'OnDemandActivated' activation are initially hidden
 - After meta_activate_tool is called, they become available
 - After meta_deactivate_tool is called, they become hidden again
+- Tools with 'OnDemandEnabled' activation are available until
+  meta_deactivate_tool is called, and again after meta_activate_tool
 
 Backward Compatibility:
 - Old skill_enable_{name} calls are treated as meta_activate_tool("skill:{name}")
@@ -29,6 +32,7 @@ module System.Agents.Tools.Activation.Session (
 
     -- * State Queries
     isToolgroupActive,
+    isActivationActive,
     getActiveToolgroups,
 
     -- * State Construction Helpers
@@ -223,6 +227,18 @@ isToolgroupActive (ToolboxSessionState stateMap) toolgroup =
         Just Active -> True
         _ -> False
 
+{- | Whether a tool with this activation is active in a session.
+
+A toolgroup the session said nothing about is as its activation has it at the
+start: off for 'OnDemandActivated', on for 'OnDemandEnabled'.
+-}
+isActivationActive :: ToolboxSessionState -> Maybe Activation -> Bool
+isActivationActive state@(ToolboxSessionState stateMap) = \case
+    Nothing -> True -- No activation control = always visible
+    Just AlwaysActivated -> True
+    Just (OnDemandActivated toolgroup) -> isToolgroupActive state toolgroup
+    Just (OnDemandEnabled toolgroup) -> Map.lookup toolgroup stateMap /= Just Inactive
+
 {- | Get all currently active toolgroups.
 
 Returns a list of toolgroup names that are in Active state.
@@ -251,7 +267,7 @@ deactivateToolgroup toolgroup =
 
 {- | Get all unique toolgroup names from a list of ToolRegistrations.
 
-Extracts toolgroups from the 'OnDemandActivated' activation mode.
+Extracts toolgroups from the on-demand activation modes.
 -}
 extractToolgroups :: [ToolRegistration] -> Set ToolgroupName
 extractToolgroups = Set.fromList . mapMaybe extractToolgroup
@@ -259,6 +275,7 @@ extractToolgroups = Set.fromList . mapMaybe extractToolgroup
     extractToolgroup :: ToolRegistration -> Maybe ToolgroupName
     extractToolgroup reg = case reg.toolActivation of
         Just (OnDemandActivated tg) -> Just tg
+        Just (OnDemandEnabled tg) -> Just tg
         _ -> Nothing
 
 {- | Make the meta_activate_tool tool.

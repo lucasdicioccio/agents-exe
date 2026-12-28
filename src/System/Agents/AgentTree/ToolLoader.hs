@@ -37,7 +37,7 @@ import qualified Data.Aeson as Aeson
 import Data.Either (partitionEithers)
 import qualified Data.List as List
 import qualified Data.Map.Strict as Map
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import qualified Data.ByteString.Lazy.Char8 as LChar8
 import System.Environment (getEnvironment)
 import qualified Data.Set as Set
@@ -76,7 +76,7 @@ import System.Agents.SessionStore (SessionCatalog)
 import qualified System.Agents.SessionSandbox.Mcp as SessionMcp
 import System.Agents.SessionSandbox.Spec (SandboxSpec, ToolRuns (..))
 import System.Agents.Tools.Bindings.Types (BindingValue (..))
-import System.Agents.ToolRegistration (ToolRegistration)
+import System.Agents.ToolRegistration (ToolRegistration (..))
 import qualified System.Agents.ToolRegistration as ToolReg
 import System.Agents.ToolSchema (getToolName)
 import qualified System.Agents.Tools.Bindings as Bindings
@@ -86,7 +86,7 @@ import qualified System.Agents.Tools.Capability as Capability
 import System.Agents.Tools.ScriptRuntime (ToolRuntimeConfig (..), getToolRuntimeConfig)
 import System.Agents.Tools.ScriptProcess (ProcessMode (..), ScriptProcess (..))
 import System.Agents.Tools.ScriptTypes (scriptProcessOf)
-import System.Agents.Tools.Activation (Activation)
+import System.Agents.Tools.Activation (Activation (..))
 import qualified System.Agents.Tools.Params as ParamsResolve
 import System.Agents.Tools.Params.Types (ParamValue (..), ParameterDecl (..), Params, ProcessParams)
 import qualified System.Agents.Tools.DeveloperToolbox as DeveloperToolbox
@@ -97,8 +97,12 @@ import qualified System.Agents.Tools.PostgRESToolbox as PostgRESToolbox
 import qualified System.Agents.Tools.Skills.Source as SkillsSource
 import qualified System.Agents.Tools.Skills.Toolbox as SkillsToolbox
 import System.Agents.Tools.Skills.Types (
+    Skill (..),
+    SkillMetadata (..),
     SkillSource (..),
     allSkills,
+    lookupSkill,
+    skillNameToText,
  )
 import qualified System.Agents.Tools.SqliteToolbox as SqliteToolbox
 import qualified System.Agents.Tools.SystemToolbox as SystemToolbox
@@ -962,7 +966,8 @@ Skills provide procedural knowledge and executable capabilities via
 the ProgressiveDisclosure framework. This function:
 1. Loads skills from configured sources (directories, git repos)
 2. Registers skill tools with OnDemandActivated "skill:{name}" activation
-3. All skills start hidden and must be activated via meta_activate_tool
+3. Skills start hidden and must be activated via meta_activate_tool, except
+   those of autoEnableSkills, which are on until the session turns them off
 
 The meta_discover_tools, meta_activate_tool, and meta_deactivate_tool tools
 are provided by the ProgressiveDisclosure combinator, not by this module.
@@ -977,8 +982,9 @@ loadSkillsTools ::
     IO (Maybe LoadingError)
 loadSkillsTools tracer agent toolsTVar = do
     let sources = fromMaybe [] (skillSources agent)
+        enabledNames = fromMaybe [] (autoEnableSkills agent)
 
-    if null sources
+    if null sources && null enabledNames
         then pure Nothing
         else do
             -- Resolve relative paths in skill sources to current working directory
@@ -989,15 +995,31 @@ loadSkillsTools tracer agent toolsTVar = do
 
             case result of
                 Left err -> pure $ Just $ SkillsLoadingError (Text.unpack err)
+                Right skillsStore | missing@(_ : _) <- filter (isNothing . lookupSkill skillsStore) enabledNames ->
+                    pure $ Just $ SkillsLoadingError $ Text.unpack $ missingSkills missing (allSkills skillsStore)
                 Right skillsStore -> do
                     -- Register all skill tool registrations with ProgressiveDisclosure activation
                     -- Each skill becomes a toolgroup "skill:{name}" with describe + script tools
                     let allSkillTools = concatMap SkillsToolbox.skillToToolRegistrations (allSkills skillsStore)
 
                     -- Add to tools TVar
-                    atomically $ modifyTVar' toolsTVar (\existing -> existing ++ allSkillTools)
+                    -- The other toolboxes are there already: a tool that shares the
+                    -- toolgroup of an enabled skill is on with it.
+                    let enabled = map SkillsToolbox.skillToToolgroupName enabledNames
+                    atomically $ modifyTVar' toolsTVar (\existing -> map (enableAtStart enabled) (existing ++ allSkillTools))
 
                     pure Nothing
+  where
+    enableAtStart enabled reg = case reg.toolActivation of
+        Just (OnDemandActivated toolgroup) | toolgroup `elem` enabled -> reg{toolActivation = Just (OnDemandEnabled toolgroup)}
+        _ -> reg
+
+    missingSkills missing found =
+        "autoEnableSkills: no skill named "
+            <> names missing
+            <> " in the agent's skillSources"
+            <> (if null found then ", which have no skill" else ", which have " <> names (map (smName . skillMetadata) found))
+    names = Text.intercalate ", " . map skillNameToText
 
 {- | Resolve relative paths in skill sources to absolute paths.
 Note: SkillDirectory paths are resolved relative to the execution's current

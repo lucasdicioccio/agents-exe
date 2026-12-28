@@ -132,6 +132,17 @@
 - See documentation/tools.md (Time limit)
 - Library: `LuaToolbox.executeScriptWithin` takes a limit for the call; `LuaToolbox.Stop`; `registerStandardModules` and the `register*Module` functions that wait take a `Stop`; `applyTimeout` is gone
 
+#### Skills from a git repository load, and `autoEnableSkills` turns skills on
+- **Fixed:** an agent with a `SkillGitRepo` source did not load (`removeDirectoryRecursive:getSymbolicLinkStatus: does not exist`). It now does, and the skills' scripts run. The files are kept in `$XDG_CACHE_HOME/agents-exe/skills` (`~/.cache/...`), a directory per commit. Each load of the agent asks the repository for the latest commit of its default branch, for up to 30 seconds; a repository out of reach gives the files of the last load, with a warning
+- `git` never asks for a password there, runs no hooks and fetches no submodules. Addresses are `https://`, `ssh://`, `user@host:path`, `file://` or a local path; `http://`, `git://` and `ext::` are refused, and so is a repository with a symbolic link that leads out of it
+- **Loading an agent runs the repository's scripts** (`describe`), as for a skill directory: name only repositories you trust
+- **Fixed:** `autoEnableSkills` had no effect. Its skills are now on from the first request, and the model can turn them off (`meta_deactivate_tool`)
+- **Breaking:** a name in `autoEnableSkills` that none of the agent's `skillSources` has is an error, and the agent does not load. The message lists the skills there are
+- **What to check:** an agent file that has `autoEnableSkills` already now gives the model those skills' tools, also in the sessions it continues, unless the model turned them off
+- **Fixed:** a file in a skill's `scripts` that is not executable stopped the agent from loading. It is left out, as a script whose `describe` fails is. A symbolic link to a directory above itself no longer makes the search for skills go round in circles
+- See documentation/tools.md (Skill Sources)
+- Library: `Skills.Git`; `Skills.Source.loadSkillsFromSourceWith`, `traceWarning`, without `cloneGitRepo`; `Activation.OnDemandEnabled`; `Activation.Session.isActivationActive`; `AgentTree.treeWarning`, `tellingWarnings`
+
 #### An agent file can limit what one run does, without buckette: `runLimits`
 - An agent's new `runLimits` caps one run: `completions` (requests to the model), `tokens` (the total the provider reports), `toolCalls` (calls per tool name), and `maxOutputTokens` (one answer, sent to the provider as `max_tokens`, or `max_completion_tokens` to `api.openai.com`). An agent without it is unchanged. It needs no buckette, and works next to a `budget`
 - Past a limit the run ends as one that buckette refuses does: `onLimit: "stop"` (the default) pauses the session with the reason (`budget_run_limit: ...`) as its status detail, `"degrade"` first asks for one last answer without tools. `run` and the `session` commands exit 75. A tool call over its limit does not run

@@ -39,6 +39,7 @@ import Prod.Tracer (Tracer (..))
 import System.IO (Handle, hFlush)
 
 import qualified System.Agents.AgentFactory as AgentFactory
+import System.Agents.AgentTree (treeWarning)
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import System.Agents.Host (HostTrace (..))
 import qualified System.Agents.HttpClient as HttpClient
@@ -84,6 +85,7 @@ hostTraceLogger logger = Tracer $ \case
     HostSandboxRecovered sid choice outcome -> logLine logger "sandbox.recovered" (["session_id" .= sid, "choice" .= choice] <> either (\e -> ["error" .= e]) (\from -> ["started_from" .= from]) outcome)
     HostAgentTrace t -> agentTrace [] t
     HostSubAgentTrace (OneShotTool.OneShotTrace t) -> agentTrace ["sub_agent" .= True] t
+    HostTreeTrace t | Just warning <- treeWarning t -> logLine logger "agent_tree.warning" ["message" .= warning]
     HostTreeTrace t -> logLine logger "agent_tree" ["event" .= constructorName t]
   where
     agentTrace :: [Pair] -> AgentFactory.Trace -> IO ()

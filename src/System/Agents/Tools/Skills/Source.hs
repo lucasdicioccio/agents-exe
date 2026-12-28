@@ -4,31 +4,39 @@
 
 This module handles loading skills from various sources:
 - Local directories (recursively searched for SKILL.md files)
-- Git repositories (cloned and then searched)
+- Git repositories (cloned into the user's cache directory and then searched,
+  see "System.Agents.Tools.Skills.Git")
 -}
 module System.Agents.Tools.Skills.Source (
     Trace (..),
     loadSkillsFromSource,
+    loadSkillsFromSourceWith,
     loadSkillsFromSources,
-    cloneGitRepo,
+    traceWarning,
 ) where
 
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Prod.Tracer (Tracer, contramap)
-import System.Directory (removeDirectoryRecursive)
-import System.Exit (ExitCode (..))
-import System.FilePath ((</>))
-import System.IO.Temp (withSystemTempDirectory)
-import System.Process (readProcessWithExitCode)
+import Prod.Tracer (Tracer, contramap, runTracer)
 
+import System.Agents.Tools.Skills.Git (Checkout (..), GitSettings, checkoutRepository, checkoutSubdirectory, defaultGitSettings, redactAddress)
 import System.Agents.Tools.Skills.Parser (parseSkillDirectory)
 import qualified System.Agents.Tools.Skills.Parser as SkillsParser
 import System.Agents.Tools.Skills.Types
 
 data Trace
     = ParserTrace !SkillsParser.Trace
+    | -- | A git source is at this commit (address without its password)
+      GitSourceLoaded !Text !Text
+    | -- | A git source could not be read, for this reason: its last commit is used
+      GitSourceStale !Text !Text !Text
     deriving (Show)
+
+-- | What a person should hear about, if anything.
+traceWarning :: Trace -> Maybe Text
+traceWarning (GitSourceStale _ commit reason) =
+    Just $ "skills: " <> reason <> ". Using the files of its commit " <> Text.take 12 commit <> ", from an earlier load"
+traceWarning _ = Nothing
 
 -------------------------------------------------------------------------------
 -- Loading from Sources
@@ -37,30 +45,30 @@ data Trace
 {- | Load skills from a single source.
 
 For directories: recursively searches for SKILL.md files.
-For git repos: clones to a temp directory, then searches.
+For git repos: the same, in a copy of the repository that stays there, since
+the scripts' paths point into it.
 -}
 loadSkillsFromSource :: Tracer IO Trace -> SkillSource -> IO (Either Text SkillsStore)
-loadSkillsFromSource tracer (SkillDirectory path) = do
-    result <- parseSkillDirectory (contramap ParserTrace tracer) path
-    case result of
-        Left err -> return $ Left err
-        Right skills -> return $ Right $ foldr insertSkill emptySkillsStore skills
-loadSkillsFromSource tracer (SkillGitRepo url mSubdir) = do
-    -- Clone to temp directory
-    cloneResult <- cloneGitRepo url
-    case cloneResult of
-        Left err -> return $ Left err
-        Right tempDir -> do
-            -- Parse from the cloned directory
-            let parseDir = case mSubdir of
-                    Nothing -> tempDir
-                    Just subdir -> tempDir </> Text.unpack subdir
-            result <- parseSkillDirectory (contramap ParserTrace tracer) parseDir
-            -- Clean up temp directory
-            removeDirectoryRecursive tempDir
-            case result of
-                Left err -> return $ Left err
-                Right skills -> return $ Right $ foldr insertSkill emptySkillsStore skills
+loadSkillsFromSource tracer source = do
+    settings <- defaultGitSettings
+    loadSkillsFromSourceWith settings tracer source
+
+-- | 'loadSkillsFromSource', with where and how git repositories are cloned.
+loadSkillsFromSourceWith :: GitSettings -> Tracer IO Trace -> SkillSource -> IO (Either Text SkillsStore)
+loadSkillsFromSourceWith _ tracer (SkillDirectory path) = loadDirectory tracer path
+loadSkillsFromSourceWith settings tracer (SkillGitRepo url mSubdir) = do
+    checked <- checkoutRepository settings url
+    case checked of
+        Left err -> pure $ Left err
+        Right checkout -> do
+            runTracer tracer $ case checkout.checkoutStale of
+                Nothing -> GitSourceLoaded (redactAddress url) checkout.checkoutCommit
+                Just reason -> GitSourceStale (redactAddress url) checkout.checkoutCommit reason
+            checkoutSubdirectory url checkout mSubdir >>= either (pure . Left) (loadDirectory tracer)
+
+loadDirectory :: Tracer IO Trace -> FilePath -> IO (Either Text SkillsStore)
+loadDirectory tracer path =
+    fmap (foldr insertSkill emptySkillsStore) <$> parseSkillDirectory (contramap ParserTrace tracer) path
 
 {- | Load skills from multiple sources.
 
@@ -74,32 +82,6 @@ loadSkillsFromSources tracer sources = do
     if not (null errors)
         then return $ Left $ Text.intercalate "; " errors
         else return $ Right $ mconcat stores
-
--------------------------------------------------------------------------------
--- Git Repository Handling
--------------------------------------------------------------------------------
-
-{- | Clone a git repository to a temporary directory.
-
-Returns the path to the cloned repository or an error message.
--}
-cloneGitRepo :: GitUrl -> IO (Either Text FilePath)
-cloneGitRepo url = do
-    -- Create a temp directory for the clone
-    withSystemTempDirectory "agents-skills-" $ \tempDir -> do
-        let cloneDir = tempDir </> "repo"
-        (exitCode, _stdout, stderr) <-
-            readProcessWithExitCode
-                "git"
-                ["clone", "--depth", "1", Text.unpack url, cloneDir]
-                ""
-        case exitCode of
-            ExitSuccess -> return $ Right cloneDir
-            ExitFailure _code ->
-                return $
-                    Left $
-                        "Git clone failed: "
-                            <> Text.pack stderr
 
 -------------------------------------------------------------------------------
 -- Utility Functions

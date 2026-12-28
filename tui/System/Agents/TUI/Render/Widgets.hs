@@ -98,6 +98,7 @@ render_agentInfo st =
     renderActivationMarker (Just activation) = case activation of
         AlwaysActivated -> withAttr activationAlwaysAttr $ txt "[A]"
         OnDemandActivated group -> withAttr activationOnDemandAttr $ txt $ "[D:" <> group <> "]"
+        OnDemandEnabled group -> withAttr activationOnDemandAttr $ txt $ "[D:" <> group <> "]"
     agentPrompt :: AgentDescriptor -> [Widget N]
     agentPrompt d =
         [ txt "# System Prompt:"

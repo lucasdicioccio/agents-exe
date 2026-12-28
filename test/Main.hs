@@ -56,6 +56,7 @@ import qualified BashToolsCapabilityTests
 -- Import FileSandbox predicate tests
 import qualified FileSandboxPredicateTests
 import qualified FileSandboxRefTests
+import qualified SkillSourcesTests
 import qualified SkillsTests
 import qualified BudgetTests
 import qualified DelegationTests
@@ -201,6 +202,7 @@ tests =
         , BashToolsCapabilityTests.tests
         , NarrowingTests.tests
         , SkillsTests.skillsTestSuite
+        , SkillSourcesTests.tests
         , BudgetTests.budgetTestSuite
         , DelegationTests.delegationTestSuite
         , ToolBudgetTests.toolBudgetTestSuite

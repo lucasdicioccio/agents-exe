@@ -36,11 +36,11 @@ import qualified System.Agents.ToolPortal as ToolPortal
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import qualified System.Agents.ToolRegistration as ToolRegistration
 import System.Agents.ToolSchema (ParamProperty (..), ParamType (..), ToolDescription (..), ToolName (..))
-import System.Agents.Tools.Activation (Activation (..), ToolboxSessionState, ToolgroupName)
+import System.Agents.Tools.Activation (ToolboxSessionState, ToolgroupName)
 import System.Agents.Tools.Activation.Session (
     extractToolgroups,
     foldSession,
-    isToolgroupActive,
+    isActivationActive,
     makeActivateTool,
     makeDeactivateTool,
     makeDiscoverTools,
@@ -87,7 +87,8 @@ in the session history. The list of ToolRegistrations is read fresh
 on each access, allowing runtime changes to the available tools.
 
 Tools with 'OnDemandActivated' activation are only visible when their toolgroup
-is active. Tools with 'AlwaysActivated' or no activation are always visible.
+is active; those with 'OnDemandEnabled' until the session turns it off.
+Tools with 'AlwaysActivated' or no activation are always visible.
 
 A call is looked up in 'callableTools', not in the tools the next request
 offers: the session it runs in already holds the call itself.
@@ -188,7 +189,7 @@ discloseTools session params exposeBindings rawToolRegs =
 
     -- Determine which toolgroups are active vs inactive
     activeToolgroups :: Set ToolgroupName
-    activeToolgroups = Set.filter (isToolgroupActive activationState) allToolgroups
+    activeToolgroups = extractToolgroups (filter (\r -> isActivationActive activationState r.toolActivation) allToolRegs)
     inactiveToolgroups :: Set ToolgroupName
     inactiveToolgroups = allToolgroups Set.\\ activeToolgroups
 
@@ -203,12 +204,7 @@ discloseTools session params exposeBindings rawToolRegs =
 -- | Check if a ToolRegistration is active based on the activation state
 isRegistrationActive :: ToolboxSessionState -> ToolRegistration -> Bool
 isRegistrationActive activationState toolReg =
-    case toolReg.toolActivation of
-        Nothing -> True -- No activation control = always visible
-        Just AlwaysActivated -> True -- Always activated
-        Just (OnDemandActivated toolgroup) ->
-            -- Check if the toolgroup is active in the session state
-            isToolgroupActive activationState toolgroup
+    isActivationActive activationState toolReg.toolActivation
 
 -- | The tools the LLM is given: the meta tools, then the active registrations.
 visibleTools :: Disclosure -> [ToolRegistration]

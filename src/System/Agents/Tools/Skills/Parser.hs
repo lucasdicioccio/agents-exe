@@ -13,16 +13,20 @@ module System.Agents.Tools.Skills.Parser (
     parseSkillDirectory,
 ) where
 
+import Control.Exception (IOException, try)
 import qualified Data.Aeson as Aeson
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Lazy as LByteString
 import Data.Either (rights)
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Yaml as Yaml
 import Prod.Tracer (Tracer, runTracer)
 import System.Directory (
+    canonicalizePath,
     doesDirectoryExist,
     doesFileExist,
     listDirectory,
@@ -167,7 +171,11 @@ loadScript :: Tracer IO Trace -> FilePath -> IO (Either InvalidScriptError Scrip
 loadScript tracer path = do
     let args = ["describe"]
     runTracer tracer (LoadCommandStart path args)
-    (code, out, err) <- readProcessWithExitCode path args ""
+    -- A file that cannot be started (not executable, no such interpreter) is
+    -- not a script: left out, as one whose describe fails.
+    (code, out, err) <-
+        either (\(e :: IOException) -> (ExitFailure 126, "", Text.encodeUtf8 (Text.pack (show e)))) id
+            <$> try (readProcessWithExitCode path args "")
     runTracer tracer (LoadCommandStopped path args code out err)
     if code /= ExitSuccess
         then pure $ Left $ InvalidScriptError path code err
@@ -227,22 +235,32 @@ parseSkillDirectory tracer rootDir = do
                 then return $ Right skills
                 else return $ Left $ Text.intercalate "; " errors
 
--- | Recursively find all SKILL.md files in a directory.
+{- | Recursively find all SKILL.md files in a directory.
+
+A directory is searched once, whatever symbolic links lead to it: one to a
+directory above itself would otherwise be followed for ever.
+-}
 findSkillMdFiles :: FilePath -> IO [FilePath]
-findSkillMdFiles dir = do
-    exists <- doesDirectoryExist dir
-    if not exists
-        then return []
-        else do
-            entries <- listDirectory dir
-            let fullPaths = map (dir </>) entries
-            subdirs <- filterM doesDirectoryExist fullPaths
-            -- Check for SKILL.md in current directory
-            let skillMdPath = dir </> "SKILL.md"
-            hasSkillMd <- doesFileExist skillMdPath
-            -- Recurse into subdirectories
-            subResults <- concat <$> mapM findSkillMdFiles subdirs
-            return $ if hasSkillMd then skillMdPath : subResults else subResults
+findSkillMdFiles rootDir = do
+    visited <- newIORef Set.empty
+    let go dir = do
+            exists <- doesDirectoryExist dir
+            canonical <- canonicalizePath dir
+            seen <- Set.member canonical <$> readIORef visited
+            if not exists || seen
+                then return []
+                else do
+                    modifyIORef' visited (Set.insert canonical)
+                    entries <- listDirectory dir
+                    let fullPaths = map (dir </>) entries
+                    subdirs <- filterM doesDirectoryExist fullPaths
+                    -- Check for SKILL.md in current directory
+                    let skillMdPath = dir </> "SKILL.md"
+                    hasSkillMd <- doesFileExist skillMdPath
+                    -- Recurse into subdirectories
+                    subResults <- concat <$> mapM go subdirs
+                    return $ if hasSkillMd then skillMdPath : subResults else subResults
+    go rootDir
 
 -------------------------------------------------------------------------------
 -- Utility Functions
