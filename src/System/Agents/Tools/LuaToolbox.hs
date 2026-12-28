@@ -71,8 +71,7 @@ Example Lua script using modules:
 > -- Call another tool through the portal
 > local result = tools.call("bash", {command = "echo hello"})
 > if result.status == "ok" then
->     local bashData = json.decode(result.result_txt)
->     print(bashData.stdout)
+>     print(result.output)
 > end
 >
 > return {parts = parts, date = formatted}
@@ -98,7 +97,7 @@ tools.call("sqlite_memory_query", {
 local result = tools.call("sqlite_memory_query", {
     sql = "SELECT value FROM state WHERE key = 'users'"
 })
-users = json.decode(result.result_txt)
+users = json.decode(result.output.rows[1][1])
 -}
 module System.Agents.Tools.LuaToolbox (
     -- * Core types
