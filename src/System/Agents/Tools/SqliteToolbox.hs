@@ -342,7 +342,7 @@ executeDirectQuery :: Tracer IO Trace -> Toolbox -> Bool -> SqliteQueryInput -> 
 executeDirectQuery tracer toolbox allowWrites input = do
     let op = classifyQuery (inputSql input)
     if not allowWrites && isWriteOperation op
-        then pure $ Left $ SqlError "Write operation not allowed in read-only mode"
+        then pure $ Left $ SqlError ("this database is read-only: only a statement that starts with SELECT or WITH runs, so no PRAGMA and no comment before it. " <> schemaHint)
         else case toolboxDirectDb toolbox of
             Nothing -> pure $ Left $ ConnectionError "No persistent connection for direct-access toolbox"
             Just db -> do
@@ -659,6 +659,32 @@ pruneSnapshots retention root name now keep
         when exists $ do
             entries <- listDirectory dir
             when (null entries) $ removeDirectory dir
+
+{- | What the model reads about the query tool: the toolbox's own description,
+then how this kind of database answers.
+
+Each sentence is there because a 35B model got it wrong without it: it sent
+several statements at once and believed all had run, asked for the columns
+with one @PRAGMA@ per table (refused on a read-only database), read the
+@rowCount@ of a write as the rows changed, and took a read with
+@restore_from@ for going back to that version, or the handle of a write for the
+state before it.
+-}
+queryToolDescription :: SqliteVersioningConfig -> Text -> Text
+queryToolDescription versioning description =
+    Text.intercalate "\n\n" $
+        description : case versioning of
+            SqliteReadOnly{} -> ["Read-only SQLite database: one SELECT, or WITH ... SELECT, per call, and no PRAGMA. " <> schemaHint]
+            SqliteReadWrite{} -> ["SQLite database. " <> oneStatement <> " " <> schemaHint, returningHint]
+            SqliteVersioned{} -> ["SQLite database with versions. " <> oneStatement <> " " <> schemaHint, returningHint, versionsHint]
+  where
+    oneStatement = "One statement per call: of several, only the first is run and the others are dropped without an error. So no BEGIN and COMMIT: each statement is saved by itself. To copy a table: CREATE TABLE b AS SELECT * FROM a (SQLite has no CREATE TABLE ... LIKE). Foreign keys are enforced: delete the rows that point to a row before that row."
+    returningHint = "rowCount counts the rows returned: it is 0 after a write that worked, unless the write ends with RETURNING, which returns the rows it wrote. So for the new ids or to see what changed: INSERT INTO t (a) VALUES (1), (2) RETURNING id or UPDATE t SET a = 3 WHERE a = 1 RETURNING id, a"
+    versionsHint = "A write leaves the database file as it is: it makes a new version, which becomes the current one, and answers with its versionHandle, which names the state after that write. With restore_from, a statement runs on the version of that handle. A SELECT only looks at it: the current version stays. A write continues from it, without what was written since. The state before your first write has no handle, so to try something and go back: first run PRAGMA user_version, which changes nothing and answers with a versionHandle, then write, then give the next write that versionHandle as restore_from. The promote tool saves a version to the database file."
+
+-- | How to see the tables and their columns in one call.
+schemaHint :: Text
+schemaHint = "For all tables with their columns: SELECT sql FROM sqlite_master"
 
 makeToolDescription :: Toolbox -> ToolDescription
 makeToolDescription toolbox =

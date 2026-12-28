@@ -1100,26 +1100,24 @@ registerSqliteTool box =
         tName = "query"
         llmName = sqlite2LLMName box tName
 
-        isVersioned = case (SqliteTools.toolboxConfig box).sqliteToolboxVersioning of
+        versioning = (SqliteTools.toolboxConfig box).sqliteToolboxVersioning
+
+        isVersioned = case versioning of
             SqliteVersioned{} -> True
             _                 -> False
-
-        versionedNote
-            | isVersioned = " Write operations return a versionHandle; pass it as restore_from to branch from that state. The versions tool lists earlier handles."
-            | otherwise   = ""
 
         paramProps =
             [ ParamProperty
                 { propertyKey = "sql"
                 , propertyType = StringParamType
-                , propertyDescription = "SQL query to execute"
+                , propertyDescription = "One SQL statement, in the SQL of SQLite"
                 , propertyRequired = True
                 }
             ]
             ++ [ ParamProperty
                     { propertyKey = "restore_from"
                     , propertyType = OpaqueParamType "object"
-                    , propertyDescription = "Pass the versionHandle object returned by a previous write to branch from that snapshot instead of the current head"
+                    , propertyDescription = "The versionHandle object of an earlier write: run the statement on that version instead of the current one"
                     , propertyRequired = False
                     }
                | isVersioned
@@ -1128,7 +1126,7 @@ registerSqliteTool box =
         toolDescription =
             ToolDescription
                 { toolDescriptionName = llmName
-                , toolDescriptionText = box.toolboxDescription <> versionedNote
+                , toolDescriptionText = SqliteTools.queryToolDescription versioning box.toolboxDescription
                 , toolDescriptionParamProperties = paramProps
                 }
 

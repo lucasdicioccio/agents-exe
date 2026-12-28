@@ -523,7 +523,7 @@ SQLite tools provide SQL query capabilities against SQLite databases.
 
 | Tag | Fields | Behaviour |
 |-----|--------|-----------|
-| `SqliteReadOnly` | `path` | One connection to `path`; only reads (`SELECT`, `WITH`) are allowed |
+| `SqliteReadOnly` | `path` | One connection to `path`; only statements that start with `SELECT` or `WITH` are run |
 | `SqliteReadWrite` | `path` | One connection to `path`; every statement is allowed and writes go straight to the file |
 | `SqliteVersioned` | `shared`, `basePath`, `storageRoot`, `retention` | Every write goes to a new snapshot, never to `basePath`; see below |
 
@@ -538,13 +538,23 @@ Each SQLite toolbox exposes a `sqlite_{name}_query` tool:
 ```
 
 **Parameters:**
-- `sql` (string, required): SQL query to execute
+- `sql` (string, required): one SQL statement. Of several statements only the
+  first is run; the others are dropped without an error. Don't send `BEGIN`: it
+  opens a transaction that no `COMMIT` of the same call closes
 - `restore_from` (object, versioned toolboxes only): a `versionHandle`; the
   query runs on that snapshot instead of the current head
 
 It answers `{"columns": [...], "rows": [[...]], "rowCount": N,
 "executionTime": ...}`; on a versioned toolbox a write also returns the
-`versionHandle` of the snapshot it made.
+`versionHandle` of the snapshot it made. `rowCount` is the number of rows
+returned, so it is 0 after a write that worked. End a write with `RETURNING` to
+get the rows it wrote: `INSERT INTO t (a) VALUES (1) RETURNING id`.
+
+After the `Description` of the agent file, the tool's description tells the
+model this, how to see all tables and columns in one call
+(`SELECT sql FROM sqlite_master`), that foreign keys are enforced, and on a
+versioned toolbox how to go back to an earlier version. The agent file doesn't
+have to repeat it: use `Description` for what the data is.
 
 A `REAL` value is written with the shortest digits that read back as the same
 double: `2.35`, `0.1`, `1.0e-7`, and `2` for `2.0`. A very large one is written
@@ -633,6 +643,9 @@ Passing it back as `restore_from` runs the query on that snapshot:
 - a write copies the snapshot into a new one and makes that the head of the
   caller's scope, so the scope continues from the restored state (a branch);
   the restored snapshot itself is unchanged
+- the database as it was before the first write has no handle. To be able to
+  return to it, first run a statement that is no `SELECT` and changes nothing,
+  such as `PRAGMA user_version`: it makes a snapshot and answers with its handle
 - a handle that does not resolve (another toolbox's, malformed, or a
   snapshot that was deleted) is an error, never a fallback to another
   database
@@ -703,7 +716,9 @@ snapshot's `versionHandle` no longer resolves, and the base database is never
 touched.
 
 **Security:**
-- A `SqliteReadOnly` toolbox refuses every statement but `SELECT` and `WITH`
+- A `SqliteReadOnly` toolbox refuses every statement that does not start with
+  `SELECT` or `WITH`, also `PRAGMA`, `EXPLAIN` and a statement after a comment.
+  It does not see that `WITH ... DELETE` writes, and runs it
 - A `SqliteVersioned` toolbox only writes to snapshots; `basePath` changes
   only through the promote tool
 - Statements are classified by their first word, so this is a guard against

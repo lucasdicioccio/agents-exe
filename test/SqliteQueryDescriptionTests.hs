@@ -1,0 +1,161 @@
+{-# LANGUAGE OverloadedRecordDot #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | What the description of the SQLite query tool tells a model is how the
+tool behaves, for each kind of database: the statements it suggests run, and
+what it warns of happens. When a behaviour changes, its sentence has to
+change too.
+-}
+module SqliteQueryDescriptionTests (tests) where
+
+import qualified Data.Aeson as Aeson
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.UUID as UUID
+import Prod.Tracer (silent)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
+import Test.Tasty
+import Test.Tasty.HUnit
+
+import System.Agents.Base (ConversationId (..), SqliteSharing (..), SqliteToolboxDescription (..), SqliteVersionHandle, SqliteVersioningConfig (..), keepAllSnapshots)
+import System.Agents.Session.Types (SessionId (..), TurnId (..))
+import System.Agents.ToolRegistration (ToolRegistration (..), registerSqliteTool)
+import System.Agents.ToolSchema (ToolDescription (..))
+import System.Agents.Tools.Context (ToolExecutionContext, ToolResult (..), mkMinimalContext)
+import System.Agents.Tools.SqliteToolbox hiding (ToolDescription (..))
+
+tests :: TestTree
+tests =
+    testGroup
+        "SQLite query tool: description and behaviour agree"
+        [ testCase "each kind starts with the agent file's text and shows how to see the tables" $
+            mapM_
+                ( \kind -> withBox kind $ \box -> do
+                    text <- described box
+                    assertBool (Text.unpack text) ("The shop. " `Text.isPrefixOf` text)
+                    text `says` "SELECT sql FROM sqlite_master"
+                    r <- query box "SELECT sql FROM sqlite_master"
+                    fmap resultRows r @?= Right [[Aeson.String "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"]]
+                )
+                [readOnly, readWrite, versioned]
+        , testCase "read-only: a PRAGMA or a leading comment is refused, with the statement that works" $
+            withBox readOnly $ \box -> do
+                text <- described box
+                text `says` "no PRAGMA"
+                mapM_
+                    ( \sql -> do
+                        r <- query box sql
+                        case r of
+                            Left (SqlError msg) -> msg `says` "read-only" >> msg `says` "SELECT sql FROM sqlite_master"
+                            other -> assertFailure (show other)
+                    )
+                    ["PRAGMA table_info(t)", "-- all\nSELECT * FROM t", "DELETE FROM t"]
+        , testCase "only a versioned database speaks of versions, only one that can be written of writes" $ do
+            withBox readOnly $ \box -> described box >>= \t -> mapM_ (t `omits`) ["RETURNING", "versionHandle"]
+            withBox readWrite $ \box -> described box >>= \t -> t `says` "RETURNING" >> t `omits` "versionHandle"
+            withBox versioned $ \box -> described box >>= \t -> mapM_ (t `says`) ["RETURNING", "versionHandle"]
+        , testCase "of several statements only the first is run" $
+            mapM_
+                ( \kind -> withBox kind $ \box -> do
+                    described box >>= (`says` "only the first is run")
+                    _ <- right =<< query box "INSERT INTO t (a) VALUES (7); DELETE FROM t"
+                    values box >>= (@?= [1, 2, 7])
+                )
+                [readWrite, versioned]
+        , testCase "foreign keys are enforced, and a table is copied with CREATE TABLE ... AS" $
+            mapM_
+                ( \kind -> withBox kind $ \box -> do
+                    text <- described box
+                    text `says` "Foreign keys are enforced"
+                    text `says` "CREATE TABLE b AS SELECT * FROM a"
+                    mapM_ (\sql -> right =<< query box sql) ["CREATE TABLE child (t_id INTEGER REFERENCES t (id))", "INSERT INTO child VALUES (1)", "CREATE TABLE copy AS SELECT * FROM t"]
+                    refused <- query box "DELETE FROM t"
+                    either (const (pure ())) (assertFailure . show) refused
+                    mapM_ (\sql -> right =<< query box sql) ["DELETE FROM child", "DELETE FROM t"]
+                    copied <- right =<< query box "SELECT a FROM copy ORDER BY id"
+                    resultRows copied @?= [[Aeson.Number 1], [Aeson.Number 2]]
+                )
+                [readWrite, versioned]
+        , testCase "rowCount is 0 after a write, unless RETURNING gives its rows" $
+            mapM_
+                ( \kind -> withBox kind $ \box -> do
+                    plain <- right =<< query box "UPDATE t SET a = 5 WHERE a = 2"
+                    resultRowCount plain @?= 0
+                    text <- described box
+                    let run example = text `says` example >> query box example >>= right
+                    ids <- run "INSERT INTO t (a) VALUES (1), (2) RETURNING id"
+                    resultRows ids @?= [[Aeson.Number 3], [Aeson.Number 4]]
+                    changed <- run "UPDATE t SET a = 3 WHERE a = 1 RETURNING id, a"
+                    resultRowCount changed @?= 2
+                    values box >>= (@?= [3, 5, 3, 2])
+                )
+                [readWrite, versioned]
+        , testCase "versioned: a SELECT with restore_from leaves the current version, a write goes on from it" $
+            withBox versioned $ \box -> do
+                described box >>= (`says` "PRAGMA user_version")
+                original <- handleOf =<< query box "PRAGMA user_version"
+                _ <- right =<< query box "UPDATE t SET a = a * 10"
+                old <- right =<< queryAt box (Just original) "SELECT a FROM t ORDER BY id"
+                resultRows old @?= [[Aeson.Number 1], [Aeson.Number 2]]
+                values box >>= (@?= [10, 20])
+                _ <- right =<< queryAt box (Just original) "UPDATE t SET a = a + 1"
+                values box >>= (@?= [2, 3])
+        ]
+
+readOnly, readWrite, versioned :: FilePath -> SqliteVersioningConfig
+readOnly = SqliteReadOnly . (</> "db.sqlite")
+readWrite = SqliteReadWrite . (</> "db.sqlite")
+versioned dir = SqliteVersioned SharingConversation (Just (dir </> "versions")) (dir </> "db.sqlite") keepAllSnapshots
+
+-- | A toolbox of this kind on a database with one table of two rows.
+withBox :: (FilePath -> SqliteVersioningConfig) -> (Toolbox -> IO a) -> IO a
+withBox kind act =
+    withSystemTempDirectory "sqlite-description" $ \dir -> do
+        writer <- open (readWrite dir)
+        _ <- right =<< query writer "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
+        _ <- right =<< query writer "INSERT INTO t (a) VALUES (1), (2)"
+        _ <- right =<< query writer "PRAGMA wal_checkpoint(TRUNCATE)"
+        act =<< open (kind dir)
+  where
+    open versioning =
+        either (\e -> assertFailure e) pure
+            =<< initializeToolbox
+                silent
+                SqliteToolboxDescription
+                    { sqliteToolboxName = "shop"
+                    , sqliteToolboxDescription = "The shop."
+                    , sqliteToolboxVersioning = versioning
+                    , sqliteToolboxActivation = Nothing
+                    }
+
+-- | The description as it is declared to a model, on one line.
+described :: Toolbox -> IO Text
+described box = either assertFailure (pure . Text.unwords . Text.words . toolDescriptionText . declareTool) (registerSqliteTool box)
+
+query :: Toolbox -> Text -> IO (Either QueryError QueryResult)
+query box = queryAt box Nothing
+
+queryAt :: Toolbox -> Maybe SqliteVersionHandle -> Text -> IO (Either QueryError QueryResult)
+queryAt box handle sql = executeQuery silent box context (SqliteQueryInput sql handle)
+
+-- | Column @a@ in the order of the ids.
+values :: Toolbox -> IO [Integer]
+values box = do
+    r <- right =<< query box "SELECT a FROM t ORDER BY id"
+    pure [round n | [Aeson.Number n] <- resultRows r]
+
+handleOf :: Either QueryError QueryResult -> IO SqliteVersionHandle
+handleOf r = right r >>= maybe (assertFailure "no version handle") pure . resultVersionHandle
+
+right :: (Show e) => Either e a -> IO a
+right = either (assertFailure . show) pure
+
+says, omits :: Text -> Text -> Assertion
+text `says` part = assertBool (Text.unpack part <> " is not in: " <> Text.unpack text) (part `Text.isInfixOf` text)
+text `omits` part = assertBool (Text.unpack part <> " is in: " <> Text.unpack text) (not (part `Text.isInfixOf` text))
+
+context :: ToolExecutionContext
+context = mkMinimalContext (SessionId (uuid 1)) (ConversationId (uuid 1)) (TurnId (uuid 2)) (\_ _ -> pure (ToolResult Aeson.Null 0 "test"))
+  where
+    uuid = UUID.fromWords 0 0 0
