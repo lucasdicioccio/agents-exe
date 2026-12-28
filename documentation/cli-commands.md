@@ -18,6 +18,9 @@ agents-exe [GLOBAL_OPTS] COMMAND [COMMAND_OPTS]
 | `--log-file FILE` | `agents-logfile` | Raw log output file |
 | `--log-http URL` | - | HTTP endpoint for JSON logs |
 | `--log-json-file FILE` | - | Local JSON log file |
+| `--set NAME=VALUE`, `--set-json NAME=JSON` | - | Give a parameter a value; repeatable. See [parameters-and-bindings.md](parameters-and-bindings.md) |
+| `--pin NAME=VALUE`, `--pin-json NAME=JSON` | - | Like `--set`, but the value cannot be overridden; repeatable |
+| `--params-file FILE` | - | JSON file of `{"name": value, ...}` parameter values; repeatable. Flags win over a file |
 | `--envdir-root DIR` | - | Directory of the envdirs bash tools may declare (`runtime.envdir`). See [binary-tool.md](binary-tool.md#protocol-v2-runtime) |
 | `--run-as-mechanism setpriv\|sudo\|runuser` | - | How bash tools declaring `runtime.run_as` are run as their user |
 | `--sandbox bwrap\|landlock\|auto` | - | How bash tools declaring `runtime.sandbox` are confined |
@@ -582,6 +585,7 @@ agents-exe session-index [OPTIONS]
 | `--status` | Show index status (default) |
 | `--clean` | Remove the search index |
 | `--db-path PATH` | Path to search index database (default: `.agents-search.db`) |
+| `--sessions-db PATH` | SQLite sessions database to include (default: `agents-server.db` next to the sessions directory, when it exists) |
 | `--include-tool-outputs` | Include tool outputs in the index |
 
 **Description:**
@@ -633,6 +637,7 @@ agents-exe session-search [OPTIONS] "QUERY"
 | Option | Description |
 |--------|-------------|
 | `--db-path PATH` | Path to search index database |
+| `--sessions-db PATH` | SQLite sessions database to include (default: `agents-server.db` next to the sessions directory, when it exists) |
 | `--after DATE` | Filter sessions after date (YYYY-MM-DD) |
 | `--before DATE` | Filter sessions before date (YYYY-MM-DD) |
 | `--tool TOOLNAME` | Filter by tool name (can specify multiple) |
@@ -1019,6 +1024,7 @@ cat payload.json | agents-exe check-tool-call --tool TOOLPATH
 | Option | Description |
 |--------|-------------|
 | `-t, --tool TOOLPATH` | Path to the tool script to validate against |
+| `--command SUBCOMMAND` | Subcommand to validate against, for a tool whose `describe` lists [`commands`](binary-tool.md#subcommands) |
 
 **Description:**
 Validates that a JSON payload from stdin matches the tool's declared schema.
@@ -1621,9 +1627,6 @@ The `sessions` section configures multi-location session storage:
 
 | Variable | Description |
 |----------|-------------|
-| `AGENTS_API_KEY` | Default API key (overrides file) |
-| `AGENTS_CONFIG_DIR` | Config directory path |
-| `AGENTS_LOG_LEVEL` | Logging verbosity |
 | `AGENT_MD_VIEWER` | External markdown viewer for TUI session viewing |
 
 ## Exit Codes
@@ -1631,13 +1634,9 @@ The `sessions` section configures multi-location session storage:
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
-| `1` | General error |
-| `2` | Invalid arguments |
-| `3` | Configuration error |
-| `4` | Agent loading error |
-| `5` | Tool execution error |
-| `10` | Export error |
-| `11` | Import error |
+| `1` | Error, such as wrong options or an agent that does not load |
+| `2` | A buckette configuration that does not hold, a failed `budget` command, or what [`check --probe`](#check) found |
+| `75` | `run` and `session`: a [budget or a run's limit](budgets.md) stopped the run; its session is kept |
 
 ## Examples
 
@@ -1645,7 +1644,7 @@ The `sessions` section configures multi-location session storage:
 
 ```bash
 # 1. Initialize new agent
-agents-exe new agent my-assistant
+agents-exe new agent my-assistant ./my-assistant.json
 
 # 2. Create a custom tool
 agents-exe new tool file-reader python ./tools/file-reader

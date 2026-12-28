@@ -53,12 +53,14 @@ cabal run agents-server -- \
 | `--acme-public-port PORT` | `443` | Port on which clients reach the HTTPS server, named in the redirects and in `/openapi.json`. |
 | `--owner-api-keys OWNER=FILE` | (none) | This owner's sessions call the LLM with the keys in `FILE` instead of the ones in `--api-keys`. Repeatable. Needs `--auth-tokens`. See [API keys per owner](#api-keys-per-owner). |
 | `--isolate-tools docker:IMAGE\|process:PATH` | (none) | Run bash and MCP tool calls outside the server process. See [Isolating tool calls](#isolating-tool-calls). |
+| `--session-sandbox podman` and `--session-sandbox-*` | (none) | Give each session of an agent that declares `sessionSandbox` its own podman container, and limit these containers. See [Session sandboxes](#session-sandboxes). |
 | `--sandbox bwrap\|landlock\|auto` | (none) | How bash tools declaring `runtime.sandbox` are confined. Without it such a tool fails its agent's load. See [Sandboxing bash tools](#sandboxing-bash-tools). |
 | `--envdir-root DIR` | (none) | Directory of the envdirs bash tools may declare (`runtime.envdir`). See [Sandboxing bash tools](#sandboxing-bash-tools). |
 | `--run-as-mechanism setpriv\|sudo\|runuser` | (none) | How bash tools declaring `runtime.run_as` are run as their user. See [Sandboxing bash tools](#sandboxing-bash-tools). |
 | `--backend CAPABILITY=BACKEND` | (none) | Try this backend of a capability first. Repeatable. See [Sandboxing bash tools](#sandboxing-bash-tools). |
 | `--set NAME=VALUE`, `--set-json NAME=JSON` | (none) | Set a process-scope parameter value, shared by every session. Repeatable. See [Parameters](#parameters). |
 | `--pin NAME=VALUE`, `--pin-json NAME=JSON` | (none) | Like `--set`, but sessions cannot override it. Repeatable. See [Parameters](#parameters). |
+| `--buckette-url URL`, `--buckette-key KEY-ID`, `--budget-*`, `--no-budget`, `--agent-class SLUG=CLASS`, `--owner-budget OWNER=BUCKET[:CLASS]` | (none) | Spend from a buckette budget. See [budgets.md](budgets.md). |
 
 A helper called `detached` runs next to its caller instead of inside one
 tool call: see [Detached helpers](#detached-helpers).
@@ -93,7 +95,8 @@ shares agents-exe's global `--api-keys`, `--set`/`--pin`/`--set-json`/
 `--pin-json` and `--params-file`. Its own flags are the rest of this table
 (`--db`, `--bind`, `--port`, `--live-session-ttl`, `--shutdown-grace`,
 `--auth-tokens`, `--stream-tokens`, `--admin-owners`, `--no-ui`,
-`--cors-origin`, `--socket`, `--no-tcp`, `--acme-*`, `--owner-api-keys`, `--isolate-tools`); `--db`
+`--cors-origin`, `--socket`, `--no-tcp`, `--acme-*`, `--owner-api-keys`, `--isolate-tools`,
+`--session-sandbox` and its options); `--db`
 defaults next to the resolved sessions
 directory instead of `./agents-server.db`. The bash-tool runtime options
 (`--sandbox`, `--envdir-root`, `--run-as-mechanism`, `--backend`) are
@@ -1900,7 +1903,7 @@ agents-server --agent-file ./workbench.json --session-sandbox podman \
 | `image` | the OCI image a new instance starts from | required |
 | `workdir` | where tools run (created if missing) | `/work` |
 | `net` | `host`, `none`, `private` (podman's own network, outgoing only) | `private` |
-| `resources` | `cpus`, `memoryMb` | none |
+| `resources` | `cpus`, `memoryMb`; `diskMb`, enforced only when the operator sets `--session-sandbox-disk-mb`, and at most that | none |
 | `mounts` | host directories (relative to the agent file), read-only unless `"mode": "rw"`; a `rw` mount is outside every snapshot | none |
 | `start` | `create` (with the session), `first-run`, `first-call` | `first-run` |
 | `idle.afterSeconds`, `idle.then` | how long after a run stops, then `snapshot` (snapshot and remove the instance), `stop` (stop it, its disk kept) or `keep` | the operator's default, `snapshot` |
@@ -1957,7 +1960,8 @@ short-lived probe container of the same image, the server starts at the
 session's first call to it, stops with the instance and starts again after.
 `"runs": "host"` on an MCP server or a bash tools entry keeps it on the
 host (an MCP server then shared by every session, as without a sandbox).
-System, SQLite, OpenAPI and PostgREST tools run on the host.
+System, SQLite, OpenAPI and PostgREST tools and the scripts of skills run on the
+host.
 
 **For the model.** The System Toolbox capability `sandbox` gives `status`
 (the record, snapshots and limits) and `snapshot` with a `label`, a restore

@@ -59,6 +59,7 @@ doc_place() {
   case "$1" in
     durable-workflows-howto) echo "How-tos 210" ;;
     ITERATIVE-WORKFLOW) echo "How-tos 220" ;;
+    web-summarizer) echo "How-tos 230" ;;
     cli-commands) echo "Reference 310" ;;
     advanced-configuration) echo "Reference 315" ;;
     agents-server) echo "Reference 320" ;;

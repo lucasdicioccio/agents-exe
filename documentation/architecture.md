@@ -323,10 +323,11 @@ data Agent = Agent
     , modelName :: Text               -- Model identifier
     , announce :: Text                -- User-facing description
     , systemPrompt :: [Text]          -- System instructions
-    , toolDirectory :: FilePath       -- Path to tools
+    , toolDirectory :: Maybe FilePath -- Path to tools
     , mcpServers :: Maybe [McpServerDescription]
     , extraAgents :: Maybe [ExtraAgentRef]
     , builtinToolboxes :: Maybe [BuiltinToolboxDescription]
+    -- and more: runLimits, budget, compaction, sessionSandbox, parameters...
     }
 ```
 

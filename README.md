@@ -110,7 +110,6 @@ These options apply to all commands:
 | `--log-file LOGFILE` | `agents-logfile` | Raw log file for debugging |
 | `--log-http URL` | (none) | HTTP endpoint for JSON log sink |
 | `--log-json-file FILE` | (none) | Local JSON file log sink |
-| `--session-json-file-prefix PREFIX` | (none) | Prefix for session JSON files |
 | `--agent-file AGENTFILE` | (auto-discovered) | Root agent description file(s). Can be specified multiple times. Defaults to the agents of `agents-exe.cfg.json`, or without one to those in `~/.config/agents-exe/default` |
 
 ### Commands
@@ -300,6 +299,7 @@ The description format is a JSON-encoded object with the following structure:
 | `positional` | Added as consecutive arguments |
 | `dashdashspace` | Added as `--arg-name value` (two arguments) |
 | `dashdashequal` | Added as `--arg-name=value` (single argument) |
+| `env` | Set as an environment variable: the name in upper case, `-` turned into `_` |
 | `stdin` | Concatenated to stdin with blank line separators |
 
 A call may give a string, a number or a boolean: the script gets its plain text
