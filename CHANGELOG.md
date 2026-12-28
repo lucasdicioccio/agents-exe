@@ -162,6 +162,13 @@
 - See documentation/async-tool-calls.md (Only addresses the session was given)
 - Library: `Session.GivenAddresses`, `Decorator.WithGivenAddresses`, `ToolExecutionContext.ctxSessionSoFar`, `AgentDeps.adHelperSession`
 
+#### SQLite toolbox: the model is told how the query tool answers
+- The description of `sqlite_{name}_query` was the agent file's `Description` alone. It now goes on with what a 35B model got wrong: one statement per call (of several, only the first is run, as before), `SELECT sql FROM sqlite_master` for all tables with their columns, `rowCount` is 0 after a write that worked, `RETURNING` gives the new ids, foreign keys are enforced. On a versioned toolbox it also says what `restore_from` does for a read and for a write, and how to go back to the state before the first write. On a read-only one it says that `PRAGMA` is refused
+- A statement refused on a read-only database is answered with the statement that shows the tables. It said `Write operation not allowed in read-only mode`, also for `PRAGMA table_info`
+- The longer description is in every request: about 75 more prompt tokens for a read-only database, 340 for a writable one and 570 for a versioned one, counted by the server of that model
+- From upkeep sweep #5, with a 35B model
+- See documentation/tools.md (SQLite Tools)
+
 #### SQLite toolbox: a REAL is written with its shortest digits
 - `SELECT 2.35` answers `2.35`; it answered `2.350000000000000088817841970012523233890533447265625`. The value is the same double, to the model and through `tools.call`
 - An infinite value is written as `1.0e9999` or `-1.0e9999` (it was the 309 digits of 2^1024); a reader of doubles takes them as infinity
