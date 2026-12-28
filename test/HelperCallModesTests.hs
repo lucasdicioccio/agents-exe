@@ -154,8 +154,8 @@ toolSchemaTest = do
         keys :: ToolRegistration -> [Text]
         keys reg = map (.propertyKey) reg.declareTool.toolDescriptionParamProperties
         plain = tool (Base.plainHelperRef Nothing True)
-        choice = tool (HelperRef Nothing True [CallReturn, CallDetached] ReportFinal Nothing)
-        single = tool (HelperRef Nothing True [CallDetached] ReportFinal Nothing)
+        choice = tool (HelperRef Nothing Base.NarrowingOffered [CallReturn, CallDetached] ReportFinal Nothing)
+        single = tool (HelperRef Nothing Base.NarrowingOffered [CallDetached] ReportFinal Nothing)
     -- Exactly the schema of before call modes.
     keys plain @?= ["what", "bindings", "with", "as"]
     -- The model knows what the helper is for, from its announce.
@@ -368,7 +368,7 @@ wire host pair ref extra = do
                 <> extra
 
 detachedRef :: HelperRef
-detachedRef = HelperRef Nothing True [CallReturn, CallDetached] ReportFinal Nothing
+detachedRef = HelperRef Nothing Base.NarrowingOffered [CallReturn, CallDetached] ReportFinal Nothing
 
 isReviewer :: OSAgentNode -> Bool
 isReviewer node = Base.slug node.osNodeConfig == "reviewer"

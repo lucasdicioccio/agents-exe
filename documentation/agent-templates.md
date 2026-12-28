@@ -289,7 +289,7 @@ $a.agent({
 | `tools-dir` | `path`; optional `filter`, `activation`, `bindings` (a `bashToolboxes` entry) |
 | `tool` | `path`; optional `activation`, `bindings` (a `bashToolboxes` entry) |
 | `mcp` | `name`, `executable`; optional `args`, `activation`, `env` (an `mcpServers` entry) |
-| `helper` | `slug`, `path`; optional `with`, `narrowable` (an `extraAgents` entry) |
+| `helper` | `slug`, `path`; optional `with`, `narrowable` (an `extraAgents` entry; narrowing is off by default) |
 
 `sqlite-toolbox`'s `versioning` is one of:
 

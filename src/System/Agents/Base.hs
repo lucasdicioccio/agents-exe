@@ -181,10 +181,8 @@ data ExtraAgentRef
     {- ^ Whether an ancestor above the agent that owns this reference may
     narrow this helper (or anything below it) via @describe_agent@ /
     @bindings@ on @prompt_agent_*@ (@todos/tool-partial-application.md@, §8,
-    Phase 6). Default: the referring agent's @narrowableHelpers@, else
-    'True'. When 'False', @prompt_agent_\<slug\>@ has no arguments to narrow
-    with, @describe_agent@ shows only this helper's announce, and any
-    binding addressed at it (or below) is refused.
+    Phase 6). Default: the referring agent's @narrowableHelpers@, see
+    'HelperNarrowing' for what each answer means, and an absent one.
     -}
     , extraAgentCallModes :: Maybe [CallMode]
     {- ^ @call-modes@ (@todos/helper-call-modes.md@ §2): what a call to this
@@ -213,11 +211,36 @@ resolveCallModes fromRef fromAgent = case (fromRef, fromAgent) of
     (_, Just modes@(_ : _)) -> modes
     _ -> [CallReturn]
 
-{- | Whether a helper may be narrowed: its reference's @narrowable@, else the
-referring agent's @narrowableHelpers@, else yes.
+{- | Whether a helper may be narrowed (@todos/tool-partial-application.md@,
+§8, Phase 6), by the agent that calls it and by the ones further up.
 -}
-resolveNarrowable :: Maybe Bool -> Maybe Bool -> Bool
-resolveNarrowable fromRef fromAgent = fromMaybe True (fromRef <|> fromAgent)
+data HelperNarrowing
+    = {- | Asked for (@true@): @prompt_agent_\<slug\>@ takes @bindings@, @with@
+      and @as@, and the calling agent has @describe_agent@ and @derive_agent@.
+      -}
+      NarrowingOffered
+    | {- | Nothing said, the default: the calling agent is offered none of
+      these, and a call that passes one all the same is refused. A binding
+      that an agent further up addressed at the helper, or below it, applies:
+      that agent asked for narrowing, and dropping its binding would leave the
+      helper with more than it meant to give.
+      -}
+      NarrowingNotOffered
+    | {- | Switched off (@false@): as 'NarrowingNotOffered', and a binding
+      from further up stops here as well. @describe_agent@ of an agent above
+      shows only the helper's announce.
+      -}
+      NarrowingClosed
+    deriving (Show, Eq)
+
+{- | How a helper may be narrowed: as its reference's @narrowable@ says, else
+as the referring agent's @narrowableHelpers@ does.
+-}
+resolveNarrowable :: Maybe Bool -> Maybe Bool -> HelperNarrowing
+resolveNarrowable fromRef fromAgent = case fromRef <|> fromAgent of
+    Just True -> NarrowingOffered
+    Just False -> NarrowingClosed
+    Nothing -> NarrowingNotOffered
 
 {- | What one agent's reference to a helper says about calling it, as the
 @prompt_agent_\<slug\>@ tool needs it.
@@ -227,7 +250,7 @@ data HelperRef = HelperRef
     {- ^ The reference's @with@ (@todos/tool-partial-application.md@, §7).
     'Nothing' for a child reached through a toolDirectory.
     -}
-    , hrNarrowable :: Bool
+    , hrNarrowable :: HelperNarrowing
     -- ^ Whether this helper may be narrowed (§8, Phase 6), see 'resolveNarrowable'.
     , hrCallModes :: [CallMode]
     -- ^ The allowed call modes, default first; never empty ('resolveCallModes').
@@ -240,7 +263,7 @@ data HelperRef = HelperRef
 
 -- | A helper called the way every helper was before call modes: for its answer.
 plainHelperRef :: Maybe (Map ParamName BindingValue) -> Bool -> HelperRef
-plainHelperRef with narrowable = HelperRef with narrowable [CallReturn] ReportFinal Nothing
+plainHelperRef with narrowable = HelperRef with (resolveNarrowable (Just narrowable) Nothing) [CallReturn] ReportFinal Nothing
 
 -- | How many live detached helpers one session may have, by default (§4.6).
 defaultMaxDetachedHelpers :: Int
@@ -2494,10 +2517,11 @@ data Agent
     -}
     , narrowableHelpers :: Maybe Bool
     {- ^ Whether every helper of this agent whose reference has no
-    @narrowable@ may be narrowed ('resolveNarrowable'). 'False' takes the
-    narrowing arguments off the helpers' tools, and @describe_agent@ and
-    @derive_agent@ with them when no helper is left to narrow. Default
-    'True' when unset.
+    @narrowable@ may be narrowed ('resolveNarrowable'). 'True' puts the
+    narrowing arguments on the helpers' tools and gives the agent
+    @describe_agent@ and @derive_agent@. Unset, the agent is offered none of
+    it; 'False' also stops the bindings of an agent further up
+    ('HelperNarrowing').
     -}
     , compaction :: Maybe CompactionConfig
     {- ^ @todos/helper-call-modes.md@ §6: when and how the runner compacts a

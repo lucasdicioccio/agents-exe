@@ -388,9 +388,9 @@ all.
 
 The same mechanism reaches down the agent tree: one agent can hand a
 sub-agent a task while binding *the sub-agent's own tools* for that one
-call — `describe_agent` shows what is still open, `bindings`/`with` on the
+call. With `"narrowableHelpers": true` in its file, `describe_agent` shows what is still open, `bindings`/`with` on the
 `prompt_agent_<slug>` call fill it in, and `derive_agent` saves a
-narrowing under a name for the rest of the session — all without touching
+narrowing under a name for the rest of the session, all without touching
 the sub-agent's file, and `agents-server` sessions can each carry their
 own parameter values over HTTP. See
 [Parameters, Bindings & Narrowing Sub-Agents](documentation/parameters-and-bindings.md)
