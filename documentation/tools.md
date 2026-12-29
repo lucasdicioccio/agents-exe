@@ -563,6 +563,26 @@ It answers `{"columns": [...], "rows": [[...]], "rowCount": N,
 returned, so it is 0 after a write that worked. End a write with `RETURNING` to
 get the rows it wrote: `INSERT INTO t (a) VALUES (1) RETURNING id`.
 
+**How many rows a write changed.** An `INSERT`, `UPDATE`, `DELETE` or `REPLACE`
+also answers with one of the first two keys, and `alsoChangedRows` beside `changedRows`
+when it applies:
+
+| Key | When | Value |
+|-----|------|-------|
+| `changedRows` | the call holds one such statement | the rows it inserted, updated or deleted: `3`, or `0` when it matched none |
+| `changedRowsByStatement` | the call holds several | the same for each: `[{"statement": 2, "changedRows": 166}, {"statement": 3, "changedRows": 0}]`. There is no total, which would read as 332 rows moved after an `INSERT ... SELECT` and a `DELETE` of 166 |
+| `alsoChangedRows` | more rows changed as a consequence | those that triggers and foreign key actions (`ON DELETE CASCADE`) changed. On a database with full-text tables it includes rows of the tables SQLite keeps for them |
+
+- The count is SQLite's `changes()`. An `UPDATE` counts each row it matched, also
+  one that already had the value. An upsert counts the rows it updated. Rows that
+  `INSERT OR IGNORE` left out aren't counted, nor are those a `REPLACE` removed to
+  make room
+- A write to a view changes no rows of its own: `changedRows` is 0, and
+  `alsoChangedRows` has what the view's triggers wrote
+- A `ROLLBACK` in the call doesn't take back the counts of the statements it undoes
+- Any other call has none of these keys: a read, a `CREATE TABLE` (also one with
+  `AS SELECT`, whose rows SQLite doesn't count), a `PRAGMA`
+
 **Several statements.** All statements of a call run, in order, or none does
 and the call is an error:
 
@@ -2380,7 +2400,7 @@ What `output` is depends on the tool:
 
 | Tool | `output` |
 |------|----------|
-| SQLite query | `{columns, rows, rowCount}`, each row an array in the order of `columns`; a `BLOB` that is not text is a table with `blobBytes`; after several statements also `statementsRun` and `earlierResults` (see [SQLite Tools](#sqlite-tools)) |
+| SQLite query | `{columns, rows, rowCount}`, each row an array in the order of `columns`; a `BLOB` that is not text is a table with `blobBytes`; after a write also `changedRows`, after several such statements `changedRowsByStatement`; after several statements also `statementsRun` and `earlierResults` (see [SQLite Tools](#sqlite-tools)) |
 | Script tool, helper agent (any tool that gives text) | A table when the text is a JSON object or array, else the text |
 | Lua tool | The array of the values its script returned, or `{values, printed}` when it printed |
 | MCP tool | Its structured content when the server sends some; else its text, read as above, several texts being joined by line breaks; else, with an image or a resource in it, the whole MCP result: `output.content` is the list of items |

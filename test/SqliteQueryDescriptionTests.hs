@@ -55,7 +55,7 @@ tests =
                 pragmas `says` "such as table_info(t), index_list(t), foreign_key_list(t) or user_version"
                 mapM_ runs ["PRAGMA index_list(t)", "PRAGMA foreign_key_list(t)", "PRAGMA user_version"]
         , testCase "only a versioned database speaks of versions, only one that can be written of writes" $ do
-            withBox readOnly $ \box -> described box >>= \t -> mapM_ (t `omits`) ["RETURNING", "versionHandle"]
+            withBox readOnly $ \box -> described box >>= \t -> mapM_ (t `omits`) ["RETURNING", "changedRows", "versionHandle"]
             withBox readWrite $ \box -> described box >>= \t -> t `says` "RETURNING" >> t `omits` "versionHandle"
             withBox versioned $ \box -> described box >>= \t -> mapM_ (t `says`) ["RETURNING", "versionHandle"]
         , testCase "of several statements all run or none does, and the rows are those of the last that returns any" $ do
@@ -102,18 +102,20 @@ tests =
                     resultRows copied @?= [[Aeson.Number 1], [Aeson.Number 2]]
                 )
                 [readWrite, versioned]
-        , testCase "rowCount is 0 after a write, unless RETURNING gives its rows" $
+        , testCase "changedRows has the rows a write changed, and rowCount is 0 unless RETURNING gives them" $
             mapM_
                 ( \kind -> withBox kind $ \box -> do
+                    text <- described box
+                    text `says` "answers with changedRows, the number of rows it changed: 0 when it matched none. After several, changedRowsByStatement has it for each"
                     plain <- right =<< query box "UPDATE t SET a = 5 WHERE a = 2"
                     resultRowCount plain @?= 0
-                    text <- described box
+                    map changesOwn (resultChanged plain) @?= [1]
+                    several <- right =<< query box "SELECT 1; UPDATE t SET a = 5 WHERE a = 5; DELETE FROM t WHERE a = 9"
+                    [(changesNumber c, changesOwn c) | c <- resultChanged several] @?= [(2, 1), (3, 0)]
                     let run example = text `says` example >> query box example >>= right
                     ids <- run "INSERT INTO t (a) VALUES (1), (2) RETURNING id"
                     resultRows ids @?= [[Aeson.Number 3], [Aeson.Number 4]]
-                    changed <- run "UPDATE t SET a = 3 WHERE a = 1 RETURNING id, a"
-                    resultRowCount changed @?= 2
-                    values box >>= (@?= [3, 5, 3, 2])
+                    values box >>= (@?= [1, 5, 1, 2])
                 )
                 [readWrite, versioned]
         , testCase "versioned: a SELECT with restore_from leaves the current version, a write goes on from it" $

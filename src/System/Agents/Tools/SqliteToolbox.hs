@@ -141,6 +141,10 @@ instance ToJSON ListVersionsResult where
 {- | What a call answers: the rows of its last statement that returns any. When
 it holds several such statements, the rows of the others are in
 'resultEarlier'.
+
+The rows changed are written out per statement when several write: a total would
+read as the number of rows moved after an @INSERT ... SELECT@ and a @DELETE@, and
+hide a write that matched nothing.
 -}
 data QueryResult = QueryResult
     { resultColumns :: [Text]
@@ -151,6 +155,8 @@ data QueryResult = QueryResult
     , resultStatementsRun :: Int
     -- ^ How many statements the call held; written out when more than one
     , resultEarlier :: [StatementRows]
+    , resultChanged :: [StatementChanges]
+    -- ^ One for each statement that writes rows, those that changed none included
     }
     deriving (Show)
 
@@ -162,6 +168,19 @@ data StatementRows = StatementRows
     , statementRows :: [[Aeson.Value]]
     }
     deriving (Show)
+
+-- | The rows that one statement of a call inserted, updated or deleted.
+data StatementChanges = StatementChanges
+    { changesNumber :: Int
+    -- ^ The statement's place in the call, from 1
+    , changesOwn :: Int
+    -- ^ Rows of the table the statement names, as SQLite's @changes()@ counts them
+    , changesCaused :: Int
+    {- ^ Rows changed as a consequence: by triggers, by foreign key actions, and in
+    the tables that a full-text table keeps
+    -}
+    }
+    deriving (Show, Eq)
 
 instance ToJSON StatementRows where
     toJSON s =
@@ -183,6 +202,12 @@ instance ToJSON QueryResult where
                 ++ ["versionHandle" .= h | Just h <- [resultVersionHandle result]]
                 ++ ["statementsRun" .= resultStatementsRun result | resultStatementsRun result > 1]
                 ++ ["earlierResults" .= resultEarlier result | not (null (resultEarlier result))]
+                ++ case resultChanged result of
+                    [] -> []
+                    [one] -> changedKeys one
+                    several -> ["changedRowsByStatement" .= [Aeson.object ("statement" .= changesNumber c : changedKeys c) | c <- several]]
+      where
+        changedKeys c = ("changedRows" .= changesOwn c) : ["alsoChangedRows" .= changesCaused c | changesCaused c > 0]
 
 data QueryError = SqlError Text | ConnectionError Text | RestoreError Text
     deriving (Show, Eq)
@@ -555,7 +580,7 @@ runCall access db sql startTime = do
     text <- maybe (refuse "the SQL holds a zero character (\\u0000), so nothing was run") pure (withSqlText sql)
     when (isBlank text) $ refuse "there is no SQL statement in this call"
     Direct.exec db "PRAGMA foreign_keys = ON"
-    (count, results) <- guarded $ \guard -> statements guard (1 :: Int) Outside text `onException` undo
+    (count, (results, changed)) <- guarded $ \guard -> statements guard (1 :: Int) Outside text `onException` undo
     endTime <- getCurrentTime
     let (earlier, StatementRows _ columns rows) = case reverse results of
             [] -> ([], StatementRows count [] [])
@@ -569,6 +594,7 @@ runCall access db sql startTime = do
             , resultVersionHandle = Nothing
             , resultStatementsRun = count
             , resultEarlier = earlier
+            , resultChanged = changed
             }
   where
     refuse :: Text -> IO a
@@ -597,41 +623,41 @@ runCall access db sql startTime = do
         ReadsOrVersion -> throwIO WriteFound
         MayWrite -> refuse (processWideText refusal)
 
-    -- Gives the number of statements, and the rows of those that return any.
+    -- Gives the number of statements, the rows of those that return any, and what those that write changed.
     statements guard n scope text
         | isBlank text = do
             finish scope
-            pure (n - 1, [])
+            pure (n - 1, mempty)
         | otherwise = do
-            (ran, scope', rest, rows) <- named n text $ unlessRefused guard $ do
+            (ran, scope', rest, result) <- named n text $ unlessRefused guard $ do
                 when (access /= OnlyReads && switchesForeignKeysOff text) $
                     refuse "foreign keys can't be switched off. To delete or insert rows in any order, start the call with PRAGMA defer_foreign_keys = ON: they are then checked at the end of the call"
                 withNextStatement db text $ \(Next mStatement rest) -> case mStatement of
-                    Nothing -> pure (False, scope, rest, [])
+                    Nothing -> pure (False, scope, rest, mempty)
                     Just statement -> do
                         scope1 <-
                             if scope == Outside && not (isBlank rest)
                                 then InCall <$ Direct.exec db "BEGIN"
                                 else pure scope
-                        (scope2, rows) <- one n scope1 text statement
-                        pure (True, scope2, rest, rows)
+                        (scope2, result) <- one n scope1 text statement
+                        pure (True, scope2, rest, result)
             (count, more) <- statements guard (if ran then n + 1 else n) scope' rest
-            pure (count, rows <> more)
+            pure (count, result <> more)
 
     one n scope text statement = case (transactionStep text, scope) of
         (Nothing, _) -> do
             allowed <- if access == MayWrite then pure True else onlyReads statement
             unless allowed $ refused RefusedWrite
-            rows <- rowsOf n statement
+            result <- counting n text statement (rowsOf n statement)
             when (scope == Outside) $ do
                 closed <- Raw.getAutoCommit db
                 unless closed $ refuse leftOpen
-            pure (scope, rows)
+            pure (scope, result)
         (Just Begin, Outside) -> refuse leftOpen
-        (Just Begin, InCall) -> (InBegin, []) <$ Direct.exec db "SAVEPOINT agents_exe_begin"
+        (Just Begin, InCall) -> (InBegin, mempty) <$ Direct.exec db "SAVEPOINT agents_exe_begin"
         (Just Begin, InBegin) -> refuse "a transaction is open already"
-        (Just Commit, InBegin) -> (InCall, []) <$ Direct.exec db "RELEASE agents_exe_begin"
-        (Just Rollback, InBegin) -> (InCall, []) <$ Direct.exec db "ROLLBACK TO agents_exe_begin; RELEASE agents_exe_begin"
+        (Just Commit, InBegin) -> (InCall, mempty) <$ Direct.exec db "RELEASE agents_exe_begin"
+        (Just Rollback, InBegin) -> (InCall, mempty) <$ Direct.exec db "ROLLBACK TO agents_exe_begin; RELEASE agents_exe_begin"
         (Just _, _) -> refuse "no transaction is open. What earlier calls wrote is saved already: each call is one transaction, which ends with it"
 
     finish scope = case scope of
@@ -642,6 +668,15 @@ runCall access db sql startTime = do
         InBegin -> refuse ("nothing of this call was kept: " <> leftOpen)
 
     leftOpen = "a transaction can't stay open after the call. Send all its statements in one call, which is one transaction even without BEGIN and COMMIT"
+
+    -- changes() leaves out triggers and foreign key actions, total_changes() has them.
+    counting n text statement act = do
+        writes <- if access == MayWrite && writesRows text then not <$> onlyReads statement else pure False
+        before <- Raw.totalChanges db
+        rows <- act
+        own <- Raw.changes db
+        after <- Raw.totalChanges db
+        pure (rows, [StatementChanges n own (max 0 (after - before - own)) | writes])
 
     rowsOf n statement = do
         columnCount <- Direct.columnCount statement
@@ -904,7 +939,7 @@ then how this kind of database answers.
 
 Most sentences are there because a 35B model got it wrong without them: it asked
 for the columns with one @PRAGMA@ per table, read the @rowCount@ of a write as
-the rows changed, and took a read with @restore_from@ for going back to that version, or the handle of a write for the
+the rows changed, ran a write again to learn how many it had changed, and took a read with @restore_from@ for going back to that version, or the handle of a write for the
 state before it.
 -}
 queryToolDescription :: SqliteVersioningConfig -> Text -> Text
@@ -918,7 +953,7 @@ queryToolDescription versioning description =
     severalStatements = "A call may hold several statements, separated by semicolons. They run in order as one transaction, without BEGIN and COMMIT: when one fails, the call is an error and nothing of it is kept. Each call has a connection of its own: a transaction, a temporary table, an ATTACH, a PRAGMA setting and last_insert_rowid() end with the call. " <> earlierHint <> " " <> blobHint <> " To copy a table: CREATE TABLE b AS SELECT * FROM a (SQLite has no CREATE TABLE ... LIKE). Foreign keys are enforced: delete the rows that point to a row before that row."
     earlierHint = "Of several statements, rows has those of the last one that returns any, and earlierResults those of the others."
     blobHint = "A BLOB that is not text comes as {\"blobBytes\": its size, \"hex\": all its bytes}, a long one with startsWithHex, its first bytes: read more of it with hex(substr(b, 1, 100)), and write or compare one as x'FF00'."
-    returningHint = "rowCount counts the rows returned: it is 0 after a write that worked, unless the write ends with RETURNING, which returns the rows it wrote. So for the new ids or to see what changed: INSERT INTO t (a) VALUES (1), (2) RETURNING id or UPDATE t SET a = 3 WHERE a = 1 RETURNING id, a"
+    returningHint = "An INSERT, UPDATE or DELETE answers with changedRows, the number of rows it changed: 0 when it matched none. After several, changedRowsByStatement has it for each. alsoChangedRows counts what triggers and foreign keys changed on top. rowCount counts the rows returned: it is 0 after a write, unless it ends with RETURNING, as for the new ids: INSERT INTO t (a) VALUES (1), (2) RETURNING id"
     versionsHint = "A write leaves the database file as it is: a call that writes makes one new version, which becomes the current one, and answers with its versionHandle, which names the state after that call. With restore_from, a call runs on the version of that handle. A SELECT only looks at it: the current version stays. A write continues from it, without what was written since. The state before your first write has no handle, so to try something and go back: first run PRAGMA user_version, which changes nothing and answers with a versionHandle, then write, then give the next write that versionHandle as restore_from. The promote tool saves a version to the database file."
 
 -- | How to see the tables and their columns in one call.
