@@ -381,6 +381,8 @@ outputTests =
             vals @?= [json "[\"error\",true,true]"]
             run "local r = tools.call('sqlite_db_query', {sql = 'create table u (b); insert into u values (1), (2); select 7; select sum(b) from u'}) return {r.output.rows[1][1], r.output.statementsRun, r.output.earlierResults[1].rows[1][1]}"
                 >>= (@?= [json "[3,4,7]"])
+            run "local function q(s) return tools.call('sqlite_db_query', {sql = s}).output end local two = q('update u set b = b; delete from u where b = 9') return {q('update u set b = b').changedRows, q('delete from u where b = 9').changedRows, q('select 1').changedRows == nil, two.changedRowsByStatement[1].changedRows, two.changedRowsByStatement[2].changedRows}"
+                >>= (@?= [json "[2,0,true,2,0]"])
             run "local r = tools.call('sqlite_db_query', {sql = 'delete from u; select nope'}) return {r.status, tools.call('sqlite_db_query', {sql = 'select count(*) from u'}).output.rows[1][1]}"
                 >>= (@?= [json "[\"error\",2]"])
         , called "a SQLite query with a BLOB and a TEXT that are not UTF-8" [("sqlite_db_query", sqliteTool)] $ \run ->

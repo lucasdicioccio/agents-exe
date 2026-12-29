@@ -871,6 +871,15 @@
 
 ### Improvements
 
+#### SQLite toolbox: a write says how many rows it changed
+- An `INSERT`, `UPDATE`, `DELETE` or `REPLACE` through `sqlite_{name}_query` answers with `changedRows`, and 0 means that it matched nothing. A write answered `rowCount: 0` whatever it did, so a model ran a correct `UPDATE` a second time to learn whether it had worked
+- When a call holds several such statements, `changedRowsByStatement` has the number for each: `[{"statement": 2, "changedRows": 166}, {"statement": 3, "changedRows": 0}]`
+- `alsoChangedRows` counts the rows that triggers and foreign key actions (`ON DELETE CASCADE`) changed as a consequence. It's there only when there are some
+- `rowCount` is still the number of rows returned. Calls without such a statement (reads, `CREATE TABLE`, `PRAGMA`) answer as before. Same on read-write and versioned toolboxes, and through Lua's `tools.call`
+- The description of a writable toolbox says so to the model, in 109 more characters. Its example of `UPDATE ... RETURNING` is gone
+- See documentation/tools.md (SQLite Tools)
+- Library: `SqliteToolbox.QueryResult` has `resultChanged`
+
 - Serve web UI on phones: a collapsible left sidebar, a session list that scrolls instead of squashing its entries, the composer on its own row with a compact action menu, message bubbles that fit and tables that render. A **Check** button next to the token field verifies the bearer token (one `GET /v1/agents`) and reloads the page when it is accepted
 - Developer toolbox: the tool's schema names only the enabled capabilities. Before, the shared parameter descriptions were fixed strings that listed every capability (`path` named `search-files` even with it disabled), and `spec_name` and `snapshot_ref` were always declared; with `search-files` disabled the model still called it in 8 of 12 runs of Files sweep #2 (https://github.com/lucasdicioccio/agents-exe/pull/656). `recursive`, `include_hidden` and `name_patterns` are declared for `list-directory` only, since `traverse-directory` takes only a path. A call to a capability that is not enabled now answers `CapabilityNotEnabledError` at once, before its arguments are checked (it used to say "Missing 'pattern'" first), and an unknown capability's error lists the enabled ones. Library: `disabledCapability` in `System.Agents.Tools.DeveloperToolbox`
 - Better experience when running `agents-exe` outside of a project directory

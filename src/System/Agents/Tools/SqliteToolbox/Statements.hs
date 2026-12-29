@@ -18,6 +18,7 @@ module System.Agents.Tools.SqliteToolbox.Statements (
     withNextStatement,
     TransactionStep (..),
     transactionStep,
+    writesRows,
     switchesForeignKeysOff,
 ) where
 
@@ -113,6 +114,13 @@ transactionStep text =
             | "TO" `elem` more -> Nothing
             | otherwise -> Just Rollback
         _ -> Nothing
+
+{- | An @INSERT@, @UPDATE@, @DELETE@ or @REPLACE@: what SQLite counts the changed
+rows of. After any other statement its counter still holds the number of an
+earlier one. A @WITH@ may also begin a query: the caller knows whether it writes.
+-}
+writesRows :: SqlText -> Bool
+writesRows text = firstWords 1 (dropBlank True (content text)) `elem` map pure ["INSERT", "UPDATE", "DELETE", "REPLACE", "WITH"]
 
 firstWords :: Int -> ByteString -> [ByteString]
 firstWords n bytes
