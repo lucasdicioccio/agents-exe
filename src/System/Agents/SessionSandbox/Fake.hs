@@ -82,6 +82,9 @@ fakeSandbox host store = do
                         Just i -> Right () <$ writeTVar insts (Map.insert r.irName i{fbRunning = True} m)
                 , sbStop = \r -> atomically $ Right () <$ modifyTVar' insts (Map.adjust (\i -> i{fbRunning = False}) r.irName)
                 , sbRemove = \r -> atomically $ Right () <$ modifyTVar' insts (Map.delete r.irName)
+                , sbRemoveStopped = \r -> atomically $ do
+                    runs <- maybe False (.fbRunning) . Map.lookup r.irName <$> readTVar insts
+                    if runs then pure (Left (SandboxFailed "remove" "it is running")) else Right () <$ modifyTVar' insts (Map.delete r.irName)
                 , sbStatus = \r ->
                     readTVarIO insts >>= \m -> pure $ case Map.lookup r.irName m of
                         Nothing -> InstanceUnknown

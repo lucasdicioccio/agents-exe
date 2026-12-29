@@ -740,6 +740,7 @@ test-suite agents-tests
                     , ShowFileTests
                     , McpImageTests
                     , RunnerCoordinationTests
+                    , SandboxClaimTests
                     , HostClientTests
                     , HttpClientTests
                     , InitCommandTests

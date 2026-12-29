@@ -99,7 +99,7 @@ import System.Agents.Session.Mailbox (MailStore (..))
 import System.Agents.Session.WatchStore (PersistedWatch (..), WatchStore (..), decodeWatchRequest, encodeWatchRequest)
 import System.Agents.SessionSandbox.Backend (hostIdText)
 import System.Agents.SessionSandbox.Spec (snapshotKindText)
-import System.Agents.SessionSandbox.Store (SandboxStore (..), SandboxUse (..), SnapshotRow (..), StoreIdentity (..), decodeRecord, encodeRecord, newStoreId)
+import System.Agents.SessionSandbox.Store (ClaimState (..), Claimed (..), SandboxClaims (..), SandboxStore (..), SandboxUse (..), SnapshotRow (..), StoreIdentity (..), decodeRecord, encodeRecord, newStoreId)
 import System.Agents.SessionStore (
     hidesArchives,
     SessionBackend (..),
@@ -732,6 +732,15 @@ sandboxMigrations =
               \ used_until TIMESTAMPTZ NOT NULL,\
               \ PRIMARY KEY (session_id, server))"
             ]
+    , -- which server may change a sandbox now ('SandboxClaims')
+      PgMigration 4 $
+        statements
+            [ "CREATE TABLE IF NOT EXISTS sandbox_claims (\
+              \ session_id TEXT PRIMARY KEY,\
+              \ holder TEXT NOT NULL,\
+              \ claimed_until TIMESTAMPTZ NOT NULL,\
+              \ taken_from TEXT)"
+            ]
     ]
 
 {- | The identity a database keeps, made at the first opening, and shared by
@@ -796,6 +805,7 @@ mkPostgresSandboxStore pool = do
             , sstDelete = \sid -> with $ \c -> do
                 void $ execute c "DELETE FROM session_sandboxes WHERE session_id = ?" (Only (sessionIdText sid))
                 void $ execute c "DELETE FROM sandbox_uses WHERE session_id = ?" (Only (sessionIdText sid))
+                void $ execute c "DELETE FROM sandbox_claims WHERE session_id = ?" (Only (sessionIdText sid))
             , sstList = with $ \c -> do
                 rows <- query_ c "SELECT session_id, record FROM session_sandboxes" :: IO [(Text, Text)]
                 pure [(SessionId u, r) | (t, j) <- rows, Just u <- [UUID.fromText t], Just r <- [decodeRecord j]]
@@ -834,7 +844,54 @@ mkPostgresSandboxStore pool = do
             , sstUses = \sid -> with $ \c -> do
                 rows <- query c "SELECT server, used_until, used_until < now() FROM sandbox_uses WHERE session_id = ? ORDER BY server" (Only (sessionIdText sid))
                 pure [SandboxUse by t expired | (by, t, expired) <- rows]
+            , sstClaims = Just (postgresClaims pool)
             }
+
+{- | Claims in @sandbox_claims@, each step one short statement or transaction,
+on the database's clock. A row that expired stays until somebody takes it: it
+says that its holder did not finish.
+-}
+postgresClaims :: Pool Connection -> SandboxClaims
+postgresClaims pool =
+    SandboxClaims
+        { scTake = \sid token ttl -> with $ \c -> do
+            rows <-
+                query
+                    c
+                    "INSERT INTO sandbox_claims (session_id, holder, claimed_until) VALUES (?, ?, now() + (? * interval '1 second'))\
+                    \ ON CONFLICT (session_id) DO UPDATE\
+                    \ SET holder = excluded.holder, claimed_until = excluded.claimed_until, taken_from = sandbox_claims.holder\
+                    \ WHERE sandbox_claims.claimed_until < now()\
+                    \ RETURNING taken_from IS NOT NULL"
+                    (sessionIdText sid, token, seconds ttl) ::
+                    IO [Only Bool]
+            pure $ case rows of
+                [] -> NotClaimed
+                (Only after : _) -> if after then ClaimedAfter else Claimed
+        , scRenew = \sid token ttl -> with $ \c ->
+            (> 0) <$> execute c "UPDATE sandbox_claims SET claimed_until = now() + (? * interval '1 second') WHERE session_id = ? AND holder = ?" (seconds ttl, sessionIdText sid, token)
+        , scDrop = \sid token -> with $ \c -> void $ execute c "DELETE FROM sandbox_claims WHERE session_id = ? AND holder = ?" (sessionIdText sid, token)
+        , scLook = \sid -> with $ \c -> do
+            rows <- query c "SELECT claimed_until < now() FROM sandbox_claims WHERE session_id = ?" (Only (sessionIdText sid)) :: IO [Only Bool]
+            pure $ case rows of
+                [] -> ClaimFree
+                (Only expired : _) -> if expired then ClaimLeft else ClaimHeld
+        , scPut = \sid token expected r -> with $ \c -> withTransaction c $ do
+            -- the row lock keeps a claim from changing hands between the check and the write
+            mine <- query c "SELECT 1 FROM sandbox_claims WHERE session_id = ? AND holder = ? FOR UPDATE" (sessionIdText sid, token) :: IO [Only Int]
+            stored <- query c "SELECT record FROM session_sandboxes WHERE session_id = ? FOR UPDATE" (Only (sessionIdText sid)) :: IO [Only Text]
+            let same = case stored of
+                    (Only t : _) -> maybe True ((== decodeRecord t) . Just) expected
+                    [] -> False
+            if null mine || not same
+                then pure False
+                else True <$ execute c "UPDATE session_sandboxes SET record = ?, updated_at = now() WHERE session_id = ?" (encodeRecord r, sessionIdText sid)
+        }
+  where
+    with :: (Connection -> IO a) -> IO a
+    with = withResource pool
+    seconds :: NominalDiffTime -> Double
+    seconds = realToFrac
 
 -------------------------------------------------------------------------------
 -- Agents

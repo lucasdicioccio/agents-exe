@@ -890,6 +890,17 @@
 - `cabal build all --enable-benchmarks -ftui-e2e` builds every component, the two that a plain `cabal build all` skips included
 - See `documentation/AI-CONTEXT.md` (Build and test)
 
+#### Session sandboxes: of several servers on one Postgres database, one at a time stops or snapshots a sandbox
+- **Fixed:** servers that share a Postgres database and a machine could apply `idle.then` to the same idle sandbox in the same seconds: two snapshots, or a `sandbox.failed` event from the late one. The late one could also remove the container that a session had just been resumed in. A server now claims the sandbox in the database first, and the others leave it alone
+- **Fixed:** a session resumed on one server while another one stops or snapshots its sandbox waits, and goes on from the stopped container or the new snapshot. A run takes its session's lease before it looks at the sandbox, no longer after
+- When a server dies in the middle of a step, the next one waits up to 30 seconds, looks at what podman has, and goes on from there. No file is lost: a container is removed only once its snapshot is recorded, and never while it runs
+- **Changed with Postgres:** `idle.then: snapshot` stops the container before it takes the snapshot. If the snapshot fails, the container stays stopped with its files and the next run starts it; it kept running, and the snapshot was tried again
+- **When upgrading:** a new table, `sandbox_claims`, is made at the first start, on Postgres. A server of an earlier version goes on working next to new ones but doesn't claim anything: until all are upgraded, it may still stop or snapshot a sandbox while another server does, or while a session resumes there
+- **Fixed, on SQLite too:** the idle check could stop a sandbox in the moment in which a run of its session started. And after a crash right between a snapshot and its record, the session went on from an older snapshot
+- On SQLite nothing else changes. There is no new option
+- See documentation/session-sandboxes.md (Servers that share a database and a machine)
+- Library: `SandboxStore.sstClaims`, with `SandboxClaims`, `Claimed` and `ClaimState`; `SandboxBackend.sbRemoveStopped`; `SandboxManager.smClaimTtl`
+
 #### Session sandboxes: a background call lost in a restart no longer keeps the container running
 - **Fixed:** when a server on SQLite was killed while a background tool call ran, the restarted server took the call for one that still runs: the session's container stayed up, and the session stayed in memory, until somebody resumed it or wrote to it. The container is now stopped (or snapshotted) after its idle time, like any other. Its files are kept, and the next run starts it again
 - **Fixed:** the same after a background call that ended once its run was over (after a pause, for example), and after the calls of a cancelled run

@@ -132,6 +132,7 @@ import qualified ToolResultCapTests
 import qualified OpenAIStreamTests
 import qualified ProtocolTests
 import qualified RunnerCoordinationTests
+import qualified SandboxClaimTests
 import qualified RunnerTests
 import qualified HelperCallModesTests
 import qualified HelperDiscoveryTests
@@ -281,6 +282,7 @@ tests =
         , ShowFileTests.tests
         , OwnerIsolationTests.tests
         , RunnerCoordinationTests.tests
+        , SandboxClaimTests.tests
         , HostClientTests.tests
         , HttpClientTests.tests
         , InitCommandTests.tests

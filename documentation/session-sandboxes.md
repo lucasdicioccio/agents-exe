@@ -543,15 +543,40 @@ container under its services. As at any idle stop, the files are kept.
 
 A server that shuts down stops the sandboxes that no other server uses, its own
 services in them included. Stopping a sandbox by request (`POST
-.../sandbox/stop`), deleting its session and the limit on disk space do not wait
-for anyone.
+.../sandbox/stop`), deleting its session and the limit on disk space do not ask
+who uses it.
 
-**Servers of an earlier version** neither write the notes nor read them.
-While one shares the database and the machine, it may still stop a sandbox
-under another's service, and its own services are not protected from the
-others. Upgrade all of them. The table is made by the first new server that
-starts, and an earlier version ignores it, so they need not stop together, unless
-they are from before databases had ids (see above). Until then, a
+**One server at a time changes a sandbox.** To start, stop, snapshot, recover or
+remove one, a server claims it in the table `sandbox_claims`, and gives the claim
+back when it is done:
+
+- of several servers that find a sandbox idle, one applies `idle.then` and the
+  others leave it alone. Once it has the claim, it asks again whether the
+  sandbox is used;
+- a run that needs the sandbox meanwhile waits, then goes on from the stopped
+  container or the new snapshot. So does a request to stop or snapshot it, or
+  to list or read its files;
+- the claim lasts 30 seconds by the database's clock and is renewed while the
+  step takes longer, such as a big snapshot. When a server dies in the middle,
+  the next one waits up to 30 seconds, looks at what podman has, and goes on
+  from there;
+- a server that was only cut off or stalled, and finds that another one took
+  over, stops there. It removes a container only once its snapshot is
+  recorded, and never one that runs.
+
+So with a shared database, `idle.then: snapshot` stops the container before it
+takes the snapshot. If the snapshot then fails, the container stays stopped with
+its files, and the next run starts it. It is not tried again before that. A
+snapshot refused for the disk quota leaves the container running, as with one
+server.
+
+**Servers of an earlier version** neither write the notes and claims nor read
+them. While one shares the database and the machine, it may still stop a sandbox
+under another's service, its own services are not protected from the others,
+and it may stop or snapshot a sandbox while another server does, or while a
+session resumes there. Upgrade all of them. The tables are made by the first new
+server that starts, and an earlier version ignores them, so they need not stop
+together, unless they are from before databases had ids (see above). Until then, a
 `--session-sandbox-host-id` for each server keeps their sandboxes apart (a
 session then runs only on the server that has its sandbox).
 

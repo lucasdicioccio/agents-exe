@@ -125,8 +125,8 @@ module System.Agents.Host.Runner (
 ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (Async, async, asyncWithUnmask, cancel, waitCatch)
-import Control.Concurrent.MVar (MVar, newMVar, withMVar)
+import Control.Concurrent.Async (Async, async, asyncWithUnmask, cancel, waitCatch, withAsync)
+import Control.Concurrent.MVar (MVar, isEmptyMVar, newMVar, withMVar)
 import Control.Concurrent.STM
 import Control.Exception (Exception, SomeAsyncException, SomeException, bracket, displayException, finally, fromException, mask_, onException, throwIO, try)
 import Control.Monad (filterM, forM, forM_, forever, join, unless, void, when)
@@ -1884,12 +1884,17 @@ startRun runner live mode overlay sess0 meta =
     sessionAgent runner live meta >>= \case
         Left err -> pure (Left err)
         Right agent0 ->
-          sandboxBeforeRun runner live.lsSessionId >>= \case
-            Left err -> pure (Left err)
-            Right notice -> withNotice notice >>= \sess ->
-             acquireRun runner live.lsSessionId >>= \case
+          -- The lease first: it keeps the other servers from stopping the
+          -- sandbox from here on.
+          acquireRun runner live.lsSessionId >>= \case
+           False -> pure (Left (RunInProgress live.lsSessionId))
+           True ->
+            (keepingLease (sandboxBeforeRun runner live.lsSessionId) `onException` giveBack) >>= \case
+             Left err -> giveBack >> pure (Left err)
+             Right notice -> stillHoldsRun runner live.lsSessionId >>= \case
                 False -> pure (Left (RunInProgress live.lsSessionId))
                 True -> do
+                    sess <- withNotice notice
                     let agent = (withParams overlay agent0){ctxAfterFailure = meta.smStatus == StatusFailed}
                     -- A run that ended does not count towards the next one's
                     -- @runLimits@; one that waited, or was paused, goes on.
@@ -1910,6 +1915,17 @@ startRun runner live mode overlay sess0 meta =
                             pure (Right meta')
 
   where
+    coordination = runner.srHost.hostCoordination
+    giveBack = when coordination.coEnabled $ guarded runner (coordination.coRelease live.lsSessionId)
+
+    -- The heartbeat renews the leases of runs, and this is not one yet, while
+    -- a pull or another server's snapshot of the sandbox may take minutes.
+    keepingLease :: IO a -> IO a
+    keepingLease act
+        | coordination.coEnabled && isJust runner.srHost.hostSandbox =
+            withAsync (forever (threadDelay (heartbeatInterval runner.srLeaseTtl) >> guarded runner (void (coordination.coRenew [live.lsSessionId] runner.srLeaseTtl)))) (const act)
+        | otherwise = act
+
     -- §6.3: the model is told on the run where the instance changed. A
     -- pending user turn carries the line ahead of its text; otherwise it is
     -- mail, read at the run's next receive point.
@@ -3962,13 +3978,16 @@ leaves behind in it does from here, so that is noted first.
 -}
 releaseRun :: SessionRunner -> SessionId -> IO ()
 releaseRun runner sid =
-    when coordination.coEnabled $ do
+    -- given back whatever comes in between, a shutdown that cancels this included
+    when coordination.coEnabled $ flip finally (guarded runner (coordination.coRelease sid)) $
         for_ runner.srHost.hostSandbox $ \mgr -> guarded runner $ do
             owned <- Sandbox.ownerOf mgr sid
             for_ owned $ \(owner, r) -> do
                 used <- usesSandboxHere runner mgr r sid
                 when used $ Sandbox.addUse mgr coordination.coInstance runner.srLeaseTtl owner
-        guarded runner (coordination.coRelease sid)
+                -- the timer still tells of an earlier run; a snapshot somebody
+                -- asked for is not waited for here ('afterRunStopped' does)
+                void $ timeout 5_000_000 (Sandbox.armIdle mgr sid)
   where
     coordination = runner.srHost.hostCoordination
 
@@ -4359,7 +4378,8 @@ sandboxIdleTick runner = case runner.srHost.hostSandbox of
     holds :: Sandbox.SandboxManager -> SandboxRecord -> SessionId -> SessionId -> IO Bool
     holds mgr r owner s = do
         live <- lookupLive runner s
-        active <- maybe (pure False) (fmap isJust . readTVarIO . (.lsRun)) live
+        -- its lock is held while a run starts, which is before it has one
+        active <- maybe (pure False) (\l -> (||) <$> (isJust <$> readTVarIO l.lsRun) <*> isEmptyMVar l.lsLock) live
         used <- if active then pure True else usesSandboxHere runner mgr r s
         if used then pure True else maybe (pure False) (mayRunCalls mgr r owner) live
     -- Not when the server that may run them is known to have died.
