@@ -718,8 +718,13 @@ A `SqliteVersioned` toolbox never modifies its database in place. Each write
 (a call with any statement other than `SELECT` or `WITH`) copies the database it
 starts from into a new snapshot file, runs on that copy, and returns a handle
 naming it: one snapshot per call, however many statements it holds. A call that
-fails leaves no snapshot, and the head stays where it was. Reads run on the current database and make no snapshot. The original
-database, `basePath`, changes only when a snapshot is promoted.
+fails leaves no snapshot, and the head stays where it was. Reads run on the
+current database and make no snapshot. The original database, `basePath`, changes
+only when a snapshot is promoted.
+
+Other programs can use `basePath` meanwhile. A snapshot has what they committed
+before, also when that is still in the `-wal` file, and is of one moment. It keeps
+the journal mode and the permissions of the file.
 
 ```json
 {
@@ -767,7 +772,8 @@ versions tool lists them).
 
 Snapshots are stored under the storage root as
 `{session}/{turn}/snap-{N}/{name}.sqlite`, where `N` counts the toolbox's
-writes since it started. The storage root is `storageRoot` when set, else
+writes since it started. The `.lineage` file beside a snapshot is what a promote
+compares `basePath` with; without it, the snapshot can't be promoted. The storage root is `storageRoot` when set, else
 `$XDG_DATA_HOME/agents/sqlite-versions`, else
 `~/.local/share/agents/sqlite-versions`, else
 `/tmp/agents-sqlite-versions`. Two toolboxes with the same name and storage
@@ -829,7 +835,7 @@ deletes none, so the agent can go forward again to a version whose handle it has
 
 #### Promoting a snapshot
 
-`sqlite_{name}_promote` copies a snapshot over `basePath`, making it the
+`sqlite_{name}_promote` gives `basePath` the content of a snapshot, making it the
 baseline that new scopes start from:
 
 ```json
@@ -842,6 +848,35 @@ Without `restore_from` it promotes the head of the caller's scope (or
 moved: the promoting scope goes on from its own head, and sessions or turns
 that start afterwards read the promoted database. A promoted base outlives a
 restart. Read-only and read-write toolboxes have no promote.
+
+**Other programs may have the file open**, in WAL mode or not. The content is
+replaced in one SQLite transaction: they see all of it from their next read on, and
+a crash in the middle leaves the old or the new content. The file stays the same one,
+with its owner, permissions and links.
+
+**Changes that the snapshot doesn't have are never lost.** When something was
+written to `basePath` since the snapshot was taken from it, by another program or by
+another session's promote, the promote is an error and changes nothing. To have
+both, the agent makes its changes again, starting with
+`restore_from: {"original": true}`, and promotes that; the error says so. A session
+can promote again after its own promote, and also go back to an earlier version of
+its own. In a `global` scope that holds for the versions of all sessions.
+
+These are errors too, and leave `basePath` as it was:
+
+- another program is in the middle of a write (or, outside WAL mode, of a read) for
+  more than 5 seconds
+- the disk is full, the file can't be written, or it was deleted
+- `PRAGMA integrity_check` finds a problem in the snapshot. It also runs on
+  `basePath` after the promote, and only then is the answer a success. It can't
+  check a database that needs a collation or an SQL function which another program
+  defines, so such a database can't be promoted
+- the snapshot was made by a release that didn't note what `basePath` held
+- the page sizes differ and `basePath` is in WAL mode
+
+A `VACUUM` of `basePath` by another program counts as a change; a checkpoint doesn't.
+The other program can't write while the promote compares and copies, which takes
+longer for a large database.
 
 Promoting `{"original": true}` is an error: that is the database file already.
 To undo the writes, use `undo_all`.
@@ -899,7 +934,7 @@ touched.
 - A `SqliteReadOnly` toolbox can't write its database or any other file (see
   [Read-only toolboxes](#read-only-toolboxes)). The model can read everything
   in the database, its path included
-- A `SqliteVersioned` toolbox only writes to snapshots; `basePath` changes
+- A `SqliteVersioned` toolbox only writes to snapshots; the content of `basePath` changes
   only through the promote tool. A call runs on `basePath` or an earlier
   snapshot as in a read-only toolbox, and on a new snapshot as soon as one of
   its statements does more than read

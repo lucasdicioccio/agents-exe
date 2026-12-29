@@ -19,7 +19,7 @@ import qualified Data.ByteString.Lazy as LBS
 import Data.List (sortBy)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust)
+import Data.Maybe (catMaybes, isJust)
 import Data.Ord (Down (..), comparing)
 import Data.Scientific (Scientific, fromFloatDigits, scientific)
 import Data.Text (Text)
@@ -31,7 +31,7 @@ import qualified Data.UUID.V4 as UUID
 import qualified Database.SQLite3 as Direct
 import qualified Database.SQLite3.Direct as Raw
 import Prod.Tracer (Tracer (..), runTracer)
-import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getModificationTime, listDirectory, removeDirectory, removeFile)
+import System.Directory (doesDirectoryExist, doesFileExist, getModificationTime, listDirectory, removeDirectory, removeFile)
 import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory, (</>))
 import Text.Read (readMaybe)
@@ -49,6 +49,7 @@ import System.Agents.Session.Types (SessionId (..), TurnId (..))
 import System.Agents.Tools.Context (ToolExecutionContext (..))
 import System.Agents.Tools.SqliteToolbox.ReadOnly
 import System.Agents.Tools.SqliteToolbox.Statements
+import System.Agents.Tools.SqliteToolbox.Versions
 
 -- Types
 data Trace
@@ -339,17 +340,6 @@ resolveVersionPath config expectedName handle =
   where
     parseUuidText txt = UUID.fromText (Text.pack (map (\c -> if c == '_' then '-' else c) (Text.unpack txt)))
 
-copyFileIfExists :: FilePath -> FilePath -> IO ()
-copyFileIfExists src dst = do
-    exists <- doesFileExist src
-    when exists $ copyFile src dst
-copyDatabaseWithWAL :: FilePath -> FilePath -> IO ()
-copyDatabaseWithWAL src dst = do
-    createDirectoryIfMissing True (takeDirectory dst)
-    copyFile src dst
-    copyFileIfExists (src ++ "-wal") (dst ++ "-wal")
-    copyFileIfExists (src ++ "-shm") (dst ++ "-shm")
-
 openDirectDb :: Tracer IO Trace -> FilePath -> IO Direct.Database
 openDirectDb tracer path = do
     runTracer tracer (ConnectionOpenedTrace path)
@@ -476,7 +466,7 @@ executeVersionedQuery tracer toolbox ctx sharing basePath input = do
     resolved <- resolveSourcePath toolbox config headKey basePath (inputRestoreFrom input)
     case resolved of
         Left err -> pure (Left err)
-        Right sourcePath -> executeVersionedOnSource tracer toolbox ctx config headKey sourcePath input startTime
+        Right sourcePath -> executeVersionedOnSource tracer toolbox ctx config headKey basePath sourcePath input startTime
 
 -- | Pick the database a versioned call reads from: the snapshot named by
 -- restore_from when given (failing if it cannot be resolved), or the base
@@ -491,8 +481,8 @@ resolveSourcePath toolbox config headKey basePath restoreFrom =
             Nothing  -> pure (Right basePath)
             Just key -> Right . Map.findWithDefault basePath key <$> readTVarIO (toolboxVersionedHeads toolbox)
 
-executeVersionedOnSource :: Tracer IO Trace -> Toolbox -> ToolExecutionContext -> SqliteVersioningConfig -> Maybe HeadKey -> FilePath -> SqliteQueryInput -> UTCTime -> IO (Either QueryError QueryResult)
-executeVersionedOnSource tracer toolbox ctx config headKey sourcePath input startTime = do
+executeVersionedOnSource :: Tracer IO Trace -> Toolbox -> ToolExecutionContext -> SqliteVersioningConfig -> Maybe HeadKey -> FilePath -> FilePath -> SqliteQueryInput -> UTCTime -> IO (Either QueryError QueryResult)
+executeVersionedOnSource tracer toolbox ctx config headKey basePath sourcePath input startTime = do
     -- A call that only reads runs on the source: no snapshot, no head update.
     -- The source can't be written there: at the first statement that would, the
     -- call stops and all of it runs again on a snapshot.
@@ -513,8 +503,9 @@ executeVersionedOnSource tracer toolbox ctx config headKey sourcePath input star
         let snapshotPath = buildSnapshotPath root (ctxSessionId ctx) (ctxTurnId ctx) callIdx (toolboxName toolbox)
 
         -- Copy source → snapshot, run the whole call on the snapshot
-        copyDatabaseWithWAL sourcePath snapshotPath
-        result <- try $ executeOnPath tracer snapshotPath (inputSql input) startTime
+        result <- try $ do
+            startVersion (if sourcePath == basePath then FromDatabase else FromVersion) sourcePath snapshotPath
+            executeOnPath tracer snapshotPath (inputSql input) startTime
         case result of
             Left _ -> do
                 -- A failed call changed nothing: it is no version, and the head stays
@@ -573,7 +564,9 @@ exceptionText e = case fromException e of
     Just (Refused why) -> why
     Nothing -> case fromException e of
         Just (CannotRead why) -> why
-        Nothing -> Text.pack (show e)
+        Nothing -> case fromException e of
+            Just (VersionProblem why) -> why
+            Nothing -> Text.pack (show e)
 
 -- | What the statements of a call may do.
 data Access
@@ -743,8 +736,9 @@ data Scope = Outside | InCall | InBegin
 
 -- | 'runCall' on a connection of its own.
 executeOnPath :: Tracer IO Trace -> FilePath -> Text -> UTCTime -> IO QueryResult
-executeOnPath tracer path query startTime =
-    bracket (openDirectDb tracer path) Direct.close $ \db -> runCall MayWrite db query startTime
+executeOnPath tracer path query startTime = do
+    runTracer tracer (ConnectionOpenedTrace path)
+    bracket (openForCall path) Direct.close $ \db -> runCall MayWrite db query startTime
 
 {- | 'runCall' on a connection of its own that can't write. Nothing a call does to
 its connection is there for the next one.
@@ -802,7 +796,12 @@ realToScientific val
     | isInfinite val = scientific (if val > 0 then 1 else -1) 9999
     | otherwise = fromFloatDigits val
 
--- | Promote a snapshot (or the current head) to basePath, making it the new baseline.
+{- | Promote a snapshot (or the current head) to basePath, making it the new baseline.
+
+It is an error, and basePath stays as it is, when that would lose changes that the
+snapshot doesn't have: another program's, or those that another session promoted. A
+session can go back to an earlier version of its own, as the later one stays stored.
+-}
 promoteSnapshot :: Toolbox -> ToolExecutionContext -> PromoteInput -> IO (Either QueryError PromoteResult)
 promoteSnapshot toolbox ctx input =
     withMVar (toolboxLock toolbox) $ \() ->
@@ -820,10 +819,16 @@ promoteSnapshot toolbox ctx input =
                 case resolved of
                     Left err -> pure (Left err)
                     Right sourcePath -> do
-                        result <- try @SomeException $ copyDatabaseWithWAL sourcePath basePath
-                        pure $ case result of
-                            Left e  -> Left $ SqlError $ Text.pack $ show e
-                            Right _ -> Right $ PromoteResult { promotedFrom = sourcePath, promotedTo = basePath }
+                        result <- try $
+                            if sourcePath == basePath
+                                then withReadingDatabase basePath checkIntegrity >>= mapM_ (\problem -> throwIO (Refused ("the database file is damaged. PRAGMA integrity_check says: " <> problem)))
+                                else do
+                                    root <- getStorageRoot config
+                                    -- a global scope is of all sessions
+                                    let session = if sharing == SharingGlobal then Nothing else Just (ctxSessionId ctx)
+                                    own <- scanSnapshots root (toolboxName toolbox) session >>= mapM (readLineage . snd)
+                                    replaceContent root (openForCall basePath) basePath sourcePath (catMaybes own)
+                        pure $ PromoteResult{promotedFrom = sourcePath, promotedTo = basePath} <$ toQueryError result
 
 -- | What the undo_all tool answers.
 newtype UndoResult = UndoResult
@@ -953,7 +958,7 @@ scanSnapshotsTimed root name sessionFilter = do
 Selects, among all sessions' snapshots, those beyond the newest
 'retentionMaxSnapshots' or older than 'retentionMaxAgeDays' at @now@, skips
 the @keep@ paths (live heads, the snapshot just written), deletes them with
-their @-wal@/@-shm@ files, and removes the directories left empty. Returns
+the files beside them, and removes the directories left empty. Returns
 the deleted paths. 'keepAllSnapshots' deletes nothing.
 -}
 pruneSnapshots :: SqliteRetention -> FilePath -> Text -> UTCTime -> [FilePath] -> IO [FilePath]
@@ -972,10 +977,10 @@ pruneSnapshots retention root name now keep
         mapM_ deleteSnapshot doomed
         pure doomed
 
--- | Delete a snapshot with its @-wal@/@-shm@ files, and the directories left empty.
+-- | Delete a snapshot with the files beside it, and the directories left empty.
 deleteSnapshot :: FilePath -> IO ()
 deleteSnapshot path = do
-    mapM_ removeFileIfExists [path, path ++ "-wal", path ++ "-shm"]
+    mapM_ removeFileIfExists (versionFiles path)
     -- snap-N, then the turn, then the session directory, when empty
     let snapDir = takeDirectory path
         turnDir = takeDirectory snapDir
