@@ -121,6 +121,10 @@ module System.Agents.Session.Types (
     -- * Content types
     SystemPrompt (..),
     LlmResponse (..),
+    ImagesLeftOut (..),
+    imagesLeftOut,
+    imagesLeftOutText,
+    withImagesLeftOut,
     LlmToolCall (..),
     UserQuery (..),
     UserToolResponse (..),
@@ -1908,6 +1912,55 @@ instance FromJSON LlmResponse where
             <*> v .: "responseThinking"
             <*> v .: "rawResponse"
             <*> v .:? "responseTokenUsage"
+
+{- | Images the model got a line about instead of the image, because its
+provider refuses them. Kept with the answer that was given without them
+('withImagesLeftOut'), so that whoever reads the session is told too. The
+images themselves stay in the turn that holds them.
+-}
+data ImagesLeftOut = ImagesLeftOut
+    { iloImages :: [Text]
+    -- ^ The type and size of each.
+    , iloReason :: Maybe Text
+    -- ^ The provider's refusal, when this answer's request met it.
+    }
+    deriving (Show, Eq)
+
+instance ToJSON ImagesLeftOut where
+    toJSON left = Aeson.object $ ["images" .= left.iloImages] ++ ["reason" .= r | Just r <- [left.iloReason]]
+
+instance FromJSON ImagesLeftOut where
+    parseJSON = Aeson.withObject "ImagesLeftOut" $ \v -> ImagesLeftOut <$> v .: "images" <*> v .:? "reason"
+
+{- | Where 'withImagesLeftOut' puts it in 'rawResponse': the provider's answer
+is stored whole, and older versions ignore a field they do not know.
+-}
+imagesLeftOutKey :: Aeson.Key
+imagesLeftOutKey = "agents_exe_images_left_out"
+
+withImagesLeftOut :: ImagesLeftOut -> LlmResponse -> LlmResponse
+withImagesLeftOut left rsp = case rsp.rawResponse of
+    Aeson.Object o -> rsp{rawResponse = Aeson.Object (KeyMap.insert imagesLeftOutKey (Aeson.toJSON left) o)}
+    _ -> rsp
+
+-- | The images an answer was given without, if any.
+imagesLeftOut :: LlmResponse -> Maybe ImagesLeftOut
+imagesLeftOut rsp = case rsp.rawResponse of
+    Aeson.Object o -> KeyMap.lookup imagesLeftOutKey o >>= Aeson.Types.parseMaybe Aeson.parseJSON
+    _ -> Nothing
+
+-- | 'ImagesLeftOut' as a line for a person.
+imagesLeftOutText :: ImagesLeftOut -> Text
+imagesLeftOutText left =
+    "Answered without "
+        <> (if n == 1 then "1 image" else Text.pack (show n) <> " images")
+        <> " ("
+        <> Text.intercalate "; " left.iloImages
+        <> "): the model did not take "
+        <> (if n == 1 then "it" else "them")
+        <> maybe "" (": " <>) left.iloReason
+  where
+    n = length left.iloImages
 
 -- | LLM tool-call.
 newtype LlmToolCall = LlmToolCall Aeson.Value

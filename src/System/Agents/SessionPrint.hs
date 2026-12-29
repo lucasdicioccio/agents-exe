@@ -939,7 +939,8 @@ formatLlmTurn opts content =
             if null content.llmToolCalls
                 then ""
                 else "\n### 🔧 Tool Calls\n\n" <> formatLlmToolCalls opts.showToolCallArguments content.llmToolCalls
-     in thinkingSection <> responseSection <> toolCallsSection
+        leftOutSection = maybe "" (\left -> "\n_" <> Session.imagesLeftOutText left <> "_\n") (Session.imagesLeftOut content.llmResponse)
+     in thinkingSection <> responseSection <> leftOutSection <> toolCallsSection
 
 -- | Format available tools (just names and descriptions).
 formatAvailableTools :: [Session.SystemTool] -> Text.Text

@@ -9,7 +9,7 @@ that does not.
 -}
 module McpImageTests (tests) where
 
-import Control.Exception (IOException, try)
+import Control.Exception (SomeException, try)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Types as Aeson.Types
 import Data.ByteString (ByteString)
@@ -62,6 +62,10 @@ tests =
             , testCase "a refused image goes as text, now and later; a new one is tried" refusedTest
             , testCase "an error that is not the images' stays as it was" otherErrorTest
             , testCase "a refused attachment of a first message is an error" attachmentTest
+            , testCase "going on after that failure: asked without it, and the answer says so" goOnTest
+            , testCase "one bad file does not cost the model the earlier images" onlyTheNewOneTest
+            , testCase "an image of an earlier message is left out of a new one's request" earlierTest
+            , testCase "going on after an error that is not the image's: the same error, the image kept" goOnOtherErrorTest
             , testCase "which errors are worth a second try" errorsTest
             ]
         ]
@@ -217,9 +221,10 @@ completionOf rs =
         , completeConversationHistory = map turnWith rs
         , completeMedia = []
         , completeSessionId = Nothing
+        , completeAfterFailure = False
         }
 
-data Seen = Seen {seenBodies :: [Text], seenAnswers :: [Either Text Text], seenRefusals :: [Int]}
+data Seen = Seen {seenBodies :: [Text], seenAnswers :: [Either Text Text], seenRefusals :: [Int], seenLeftOut :: [Maybe ImagesLeftOut]}
 
 {- | Complete each request in turn, with one completion function, against a
 model that answers a body by the given rule. What it received, the answers,
@@ -229,6 +234,7 @@ asking :: Bool -> (Text -> (Http.Status, LByteString.ByteString)) -> [LlmComplet
 asking sendImages rule completions = do
     bodies <- newIORef []
     refusals <- newIORef []
+    leftOut <- newIORef []
     refused <- newRefusedImages
     let app req respond = do
             body <- Text.decodeUtf8 . LByteString.toStrict <$> Wai.strictRequestBody req
@@ -256,11 +262,13 @@ asking sendImages rule completions = do
         mapM
             ( \c ->
                 try (complete c) >>= \case
-                    Left (e :: IOException) -> pure (Left (Text.pack (show e)))
-                    Right (rsp, _) -> pure (Right (maybe "" id rsp.responseText))
+                    Left (e :: SomeException) -> pure (Left (Text.pack (show e)))
+                    Right (rsp, _) -> do
+                        modifyIORef' leftOut (imagesLeftOut rsp :)
+                        pure (Right (maybe "" id rsp.responseText))
             )
             completions
-    Seen <$> (reverse <$> readIORef bodies) <*> pure answers <*> (reverse <$> readIORef refusals)
+    Seen <$> (reverse <$> readIORef bodies) <*> pure answers <*> (reverse <$> readIORef refusals) <*> (reverse <$> readIORef leftOut)
 
 okAnswer :: (Http.Status, LByteString.ByteString)
 okAnswer = (Http.status200, "{\"id\":\"x\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"}}]}")
@@ -321,6 +329,70 @@ attachmentTest = do
     length seen.seenBodies @?= 1
     mapM_ (either (has "image input is not supported") (assertFailure . Text.unpack)) seen.seenAnswers
 
+-- | A message with one image.
+attached :: ByteString -> LlmCompletion
+attached bytes = (completionOf []){completeQuery = Just (UserQuery "what is this" [MediaAttachment "image/png" (b64 bytes) Nothing])}
+
+answered :: Text -> Turn
+answered t = LlmTurn (LlmTurnContent (LlmResponse (Just t) Nothing (Aeson.object ["choices" Aeson..= [Aeson.object ["index" Aeson..= (0 :: Int), "finish_reason" Aeson..= ("stop" :: Text), "message" Aeson..= Aeson.object ["role" Aeson..= ("assistant" :: Text), "content" Aeson..= t]]], "id" Aeson..= ("x" :: Text), "object" Aeson..= ("chat.completion" :: Text)]) Nothing) []) Nothing
+
+asked :: LlmCompletion -> Turn
+asked c = UserTurn (UserTurnContent c.completePrompt [] c.completeQuery [] []) Nothing
+
+goOnTest :: Assertion
+goOnTest = do
+    let again = (attached png){completeAfterFailure = True}
+    seen <- asking True textOnly [attached png, again, attached png]
+    map (either (const "failed") id) seen.seenAnswers @?= ["failed", "ok", "ok"]
+    -- refused; tried again and then without; attached once more: not tried
+    map (Text.count "image_url\":{") seen.seenBodies @?= [1, 1, 0, 0]
+    has "[an image you can't see: image/png, 48 bytes; this model did not take it]" (seen.seenBodies !! 2)
+    case seen.seenLeftOut of
+        [Just now, Just later] -> do
+            now.iloImages @?= ["image/png, 48 bytes"]
+            has "image input is not supported" (maybe "" id now.iloReason)
+            has "Answered without 1 image (image/png, 48 bytes)" (imagesLeftOutText now)
+            later @?= ImagesLeftOut ["image/png, 48 bytes"] Nothing
+        other -> assertFailure (show other)
+
+onlyTheNewOneTest :: Assertion
+onlyTheNewOneTest = do
+    let bad = png <> "bad"
+        rule body
+            | b64 bad `Text.isInfixOf` body = (Http.status400, "{\"error\":\"could not process image\"}")
+            | otherwise = okAnswer
+        next = (attached bad){completeConversationHistory = [answered "a png", asked (attached png)], completeAfterFailure = True}
+    seen <- asking True rule [next]
+    seen.seenAnswers @?= [Right "ok"]
+    map (Text.count "image_url\":{") seen.seenBodies @?= [2, 1]
+    map (fmap (length . iloImages)) seen.seenLeftOut @?= [Just 1]
+    -- a model that takes none: then all of them
+    none <- asking True textOnly [next]
+    none.seenAnswers @?= [Right "ok"]
+    map (Text.count "image_url\":{") none.seenBodies @?= [2, 1, 0]
+
+earlierTest :: Assertion
+earlierTest = do
+    let next = (completionOf []){completeQuery = Just (UserQuery "thanks" []), completeConversationHistory = [answered "no idea", asked (attached png)]}
+    seen <- asking True textOnly [next, next]
+    seen.seenAnswers @?= [Right "ok", Right "ok"]
+    map (Text.count "image_url\":{") seen.seenBodies @?= [1, 0, 0]
+    -- said once, not at each later answer
+    map (fmap (length . iloImages)) seen.seenLeftOut @?= [Just 1, Nothing]
+
+goOnOtherErrorTest :: Assertion
+goOnOtherErrorTest = do
+    let again = (attached png){completeAfterFailure = True}
+        failing status err = do
+            seen <- asking True (const (status, "{\"error\":\"" <> err <> "\"}")) [again, again]
+            mapM_ (either (has (Text.decodeUtf8 (LByteString.toStrict err))) (assertFailure . Text.unpack)) seen.seenAnswers
+            pure (map (Text.count "image_url\":{") seen.seenBodies)
+    failing Http.status400 "no such model" >>= (@?= [1, 0, 1, 0])
+    failing Http.status401 "bad key for image model" >>= (@?= [1, 1])
+    failing Http.status403 "image" >>= (@?= [1, 1])
+    failing Http.status503 "image service down" >>= (@?= [1, 1])
+    failing Http.status500 "could not provision" >>= (@?= [1, 1])
+
 errorsTest :: Assertion
 errorsTest = do
     mapM_
@@ -335,6 +407,9 @@ errorsTest = do
         [ "HTTP error: 401 Unauthorized: image"
         , "HTTP error: 429 Too Many Requests: images per minute"
         , "HTTP error: 500 Internal Server Error"
+        , "HTTP error: 500 Internal Server Error: failed to provision a worker"
+        , "HTTP error: 502 Bad Gateway: image"
+        , "HTTP error: 503 Service Unavailable: no server for image input"
         , "HTTP error: 404 Not Found: model"
         , "connection refused"
         ]

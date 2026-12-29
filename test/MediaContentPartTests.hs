@@ -111,7 +111,7 @@ files =
 
 request :: OpenAI.ModelFlavor -> Maybe UserQuery -> [(LlmToolCall, UserToolResponse)] -> [Turn] -> [MediaAttachment] -> Text
 request flavor query responses history extra =
-    encoded (buildOpenAIPayload "m" flavor False (LlmCompletion (SystemPrompt "s") [] query responses history extra Nothing))
+    encoded (buildOpenAIPayload "m" flavor False (LlmCompletion (SystemPrompt "s") [] query responses history extra Nothing False))
 
 {- | The message being asked, the same message in the history of a follow-up,
 and in the history of the request that answers a tool call.

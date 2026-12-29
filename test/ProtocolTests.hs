@@ -264,6 +264,7 @@ runnerErrorCodeTest = do
         , RunInProgress sid
         , NoActiveRun sid
         , NotAcceptingMessages sid StatusRunning
+        , NotAcceptingMessages sid StatusFailed
         , UnknownParams ["p"]
         , ForbiddenParams ["p"]
         , InvalidParams ["p"]

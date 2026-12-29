@@ -651,7 +651,7 @@ handleCancelAttachedConversation = do
 {- | Pause or unpause the focused session for real, over the mailbox:
 'Client.pauseSession' when it is not paused yet, 'Client.resumeSession'
 with 'UntilBlocked' (the mode the chat page's Resume button uses) when it
-already is.
+already is, or when its last run failed.
 -}
 handlePauseRunConversation :: EventM N TuiState ()
 handlePauseRunConversation = do
@@ -662,7 +662,8 @@ handlePauseRunConversation = do
             core <- readCore
             let client = core ^. coreClient
                 sid = conversationSessionId conv
-            if conv.conversationStatus == ConversationStatus_Paused
+            failed <- either (const False) ((== StatusFailed) . (.smStatus) . snd) <$> liftIO (Client.getSession client sid)
+            if conv.conversationStatus == ConversationStatus_Paused || failed
                 then do
                     result <- liftIO $ Client.resumeSession client sid UntilBlocked mempty
                     reportRunnerResult ("Resumed " <> conversationName conv) result

@@ -4,6 +4,7 @@
 
 module System.Agents.Session.OpenAI where
 
+import Control.Exception (Exception, throwIO)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
@@ -12,9 +13,12 @@ import qualified Data.Aeson.Types as Aeson
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Base64 as Base64
 import qualified Data.ByteString.Lazy.Char8 as BSL
+import Data.Bifunctor (first)
+import Data.Char (isAlpha)
 import Data.Foldable (toList)
 import Data.Hashable (hash)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.List (nub)
 import Data.Maybe (isJust)
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -206,6 +210,17 @@ mediaContentPartWith fallback media
             Left _ -> Nothing
             Right bytes -> either (const Nothing) Just (Text.decodeUtf8' bytes)
 
+{- | A request refused over the image(s) the user has just attached, as far as
+one can tell ('mayBeOverImages'): how many, and the error. It shows as the
+'userError' any other failed request is.
+-}
+data RefusedWithImages = RefusedWithImages Int Text
+
+instance Show RefusedWithImages where
+    show (RefusedWithImages _ err) = "user error (" ++ Text.unpack err ++ ")"
+
+instance Exception RefusedWithImages
+
 mkOpenAICompletion :: OpenAICompletionConfig -> (LlmCompletion -> IO (LlmResponse, [LlmToolCall]))
 mkOpenAICompletion config completion = do
     let RefusedImages refusedRef = config.cfgRefusedImages
@@ -216,29 +231,61 @@ mkOpenAICompletion config completion = do
             | Set.null refused = whole
             | otherwise = withoutImages ((`Set.member` refused) . hash) whole
         sent = payloadImages payload
+        hashes = Set.fromList . map hash
+        latest = hashes (latestImages payload)
+        -- An image the user has just attached, in a session without tool
+        -- calls: its refusal is for them to see. Once they have seen it and
+        -- go on ('completeAfterFailure'), or when the refused images are of
+        -- earlier messages, the model is asked without them.
+        goesOn = hasToolMessage payload || completion.completeAfterFailure || Set.null latest
+        -- First only the images that were not there for the last answer:
+        -- one bad file must not cost the model the others.
+        attempts = [latest | not (Set.null latest), latest /= hashes sent] ++ [hashes sent]
 
-    result <-
+        -- Ask without each of these sets in turn, until one is accepted.
+        askWithout err [] = pure (Left err, Set.empty)
+        askWithout err (left : more) =
+            call (withoutImages ((`Set.member` left) . hash) payload) >>= \case
+                Right answer -> do
+                    atomicModifyIORef' refusedRef $ \known -> (Set.union left known, ())
+                    pure (Right answer, left)
+                Left again
+                    | mayBeOverImages again -> askWithout err more
+                    -- It was not the images.
+                    | otherwise -> pure (Left err, Set.empty)
+
+    (result, leftNow) <-
         call payload >>= \case
             Left err
                 | not (null sent)
-                , hasToolMessage payload
-                , mayBeOverImages err -> do
-                    runTracer config.cfgTracer $ OpenAI.ImagesRefused (length sent) (Text.pack err)
-                    call (withoutImages (const True) payload) >>= \case
-                        Right answer -> do
-                            atomicModifyIORef' refusedRef $ \known -> (Set.union (Set.fromList (map hash sent)) known, ())
-                            pure (Right answer)
-                        -- It was not the images.
-                        Left _ -> pure (Left err)
-            other -> pure other
+                , mayBeOverImages err ->
+                    if goesOn
+                        then do
+                            runTracer config.cfgTracer $ OpenAI.ImagesRefused (length sent) (Text.pack err)
+                            (outcome, left) <- askWithout err attempts
+                            pure (outcome, (left, Just (Text.pack err)))
+                        else throwIO $ RefusedWithImages (length (latestImages payload)) (Text.pack (failed err))
+            other -> pure (other, (Set.empty, Nothing))
+
+    -- What the person is told: the images this request met a refusal for, and
+    -- one refused before that is attached again.
+    let known
+            | config.cfgSendImages = Set.intersection refused (hashes (latestImages whole))
+            | otherwise = Set.empty
+        leftOut = nub [url | url <- payloadImages whole, hash url `Set.member` Set.union known (fst leftNow)]
+        told
+            | null leftOut = id
+            | otherwise = withImagesLeftOut (ImagesLeftOut (map imageText leftOut) (if Set.null (fst leftNow) then Nothing else snd leftNow))
 
     case result of
-        Left err -> ioError $ userError $ "LLM API call failed: " ++ err
+        Left err -> ioError $ userError $ failed err
         Right responseValue ->
             case Aeson.parse OpenAI.parseLLMResponse responseValue of
                 Aeson.Error parseErr -> ioError $ userError $ "Failed to parse LLM response: " ++ parseErr
-                Aeson.Success response -> pure $ extractResponse responseValue response
+                Aeson.Success response -> pure $ first told $ extractResponse responseValue response
   where
+    failed err = "LLM API call failed: " ++ err
+
     call :: Aeson.Value -> IO (Either String Aeson.Value)
     call payload = case config.cfgOnTextDelta of
         Nothing -> OpenAI.callLLMPayload config.cfgTracer config.cfgRuntime config.cfgBaseUrl payload
@@ -614,21 +661,21 @@ buildOpenAIPayloadWith toolResultCap modelName flavor streaming = buildPayload
 refused over its images. Providers have no common error for it: some answer
 400 with a message about the schema (@expected a string@), llama.cpp a 500,
 OpenRouter a 404. So a 400, 413, 415 or 422 is worth one more try without
-them, and another status only when the message is about images.
+them, and another status only when the message is about images. Never one
+that is about the key, the rate or a server that is down for now, whatever
+its message.
 -}
 mayBeOverImages :: String -> Bool
 mayBeOverImages err = case Text.take 3 <$> Text.stripPrefix "http error: " lowered of
     Nothing -> False
     Just status
         | status `elem` ["400", "413", "415", "422"] -> True
-        | status `elem` ["401", "403", "408", "429"] -> False
-        | otherwise -> any (`Text.isInfixOf` lowered) ["image", "vision", "multimodal", "multi-modal", "mmproj"]
+        | status `elem` ["401", "403", "408", "429", "502", "503", "504", "529"] -> False
+        | otherwise -> any (`Text.isInfixOf` lowered) ["image", "multimodal", "multi-modal", "mmproj"] || "vision" `elem` Text.split (not . isAlpha) lowered
   where
     lowered = Text.toLower (Text.pack err)
 
-{- | Whether a request answers a tool call. Without one its images are what
-the user has just attached, and a refusal is for them to see.
--}
+-- | Whether a request holds the answer to a tool call, of any turn.
 hasToolMessage :: Aeson.Value -> Bool
 hasToolMessage payload = or [KeyMap.lookup "role" m == Just (Aeson.String "tool") | m <- payloadMessages payload]
 
@@ -648,12 +695,20 @@ partImage part = case part of
 
 -- | The images of a request, as data URLs.
 payloadImages :: Aeson.Value -> [Text]
-payloadImages payload =
+payloadImages = concatMap messageImages . payloadMessages
+
+messageImages :: Aeson.Object -> [Text]
+messageImages m =
     [ url
-    | m <- payloadMessages payload
-    , Just (Aeson.Array parts) <- [KeyMap.lookup "content" m]
+    | Just (Aeson.Array parts) <- [KeyMap.lookup "content" m]
     , Just url <- map partImage (toList parts)
     ]
+
+-- | The images of what the model has not answered yet: the messages after its last one.
+latestImages :: Aeson.Value -> [Text]
+latestImages payload = concatMap messageImages (takeWhile (not . byModel) (reverse (payloadMessages payload)))
+  where
+    byModel m = KeyMap.lookup "role" m == Just (Aeson.String "assistant")
 
 {- | A request with a text in place of the images that are chosen by their
 data URL. A tool message that is then only text goes as one string: a server
@@ -685,10 +740,14 @@ withoutImages chosen payload = case payload of
             , Just (Aeson.String txt) <- KeyMap.lookup "text" o ->
                 Just txt
         _ -> Nothing
-    notSent url =
-        let (mime, rest) = Text.breakOn ";base64," (Text.drop (Text.length "data:") url)
-            media = MediaAttachment mime (Text.drop (Text.length ";base64,") rest) Nothing
-         in "[an image you can't see: " <> mime <> ", " <> byteSizeText (mediaByteSize media) <> "; this model did not take it]"
+    notSent url = "[an image you can't see: " <> imageText url <> "; this model did not take it]"
+
+-- | The type and size of an image given by its data URL.
+imageText :: Text -> Text
+imageText url = mime <> ", " <> byteSizeText (mediaByteSize media)
+  where
+    (mime, rest) = Text.breakOn ";base64," (Text.drop (Text.length "data:") url)
+    media = MediaAttachment mime (Text.drop (Text.length ";base64,") rest) Nothing
 
 {- | One tool result's text cut to about @limit@ UTF-8 bytes: unchanged when
 it fits, otherwise its first and last @limit / 2@ bytes (cut on character

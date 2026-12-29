@@ -144,7 +144,7 @@ result; the cut is made when the request is built. See
 The agent-level `sendImages` (default `true`) says whether requests to the LLM
 carry images. With `false`, for a model that takes none, each image is replaced
 by a line. Unset, a request the provider refuses over its images is made once
-more without them. See
+more without them (an image the user has just attached: on `resume`). See
 [A model that takes no images](tools.md#a-model-that-takes-no-images).
 
 The agent-level `runLimits` caps what one run may do: requests to the model,

@@ -482,9 +482,32 @@ Each session has a `status`:
 | `waiting_external` | Only deferred calls remain. | Post their results to `/v1/continuations/:token`. |
 | `idle` | The LLM answered. | Post a new message. |
 | `paused` | Stopped by `pause`. | `resume`, or any mail if the agent's `resumeOnAnyMail` option is set. |
-| `failed` | The last run failed; `status_detail` says why. | `resume` retries from the last stored version. |
+| `failed` | The last run failed; `status_detail` says why. | `resume` retries from the last stored version. A new message is refused until then, with `409 not_accepting_messages`. |
 
 Every stored change increments the session's `version`.
+
+### A refused image
+
+When the model's provider refuses the image a user has just attached (a model
+without vision, a damaged or oversized file), the session is `failed` and
+`status_detail` holds the provider's message and the way on: **`resume`**
+(`POST /v1/sessions/:id/resume`, the web UI's Resume button, the terminal UI's
+pause key). The model is asked once more with the image, in case the refusal was
+of the moment, and when it is refused again, without it:
+
+* The model reads `[an image you can't see: image/png, 34 KB; this model did not
+  take it]` in its place.
+* The answer's turn says what was left out, in
+  `contents.llmResponse.rawResponse.agents_exe_images_left_out`: `{images:
+  ["image/png, 34 KB"], reason?}`, where `reason` is the provider's message. The
+  web UI shows it under the answer.
+* The stored message keeps the image. A fork with another agent, one whose model
+  takes images, sends it again.
+
+Then the conversation goes on with new messages. This works after a restart too.
+It is for images: a refused PDF is sent again by `resume`.
+What counts as a refusal of images is in
+[A model that takes no images](tools.md#a-model-that-takes-no-images).
 
 ### Waiting for a run
 

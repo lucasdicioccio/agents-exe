@@ -32,6 +32,7 @@ import Test.Tasty.HUnit
 import AgentFactoryTests (testNode)
 import System.Agents.AgentTree (LoadedApiKeys (..), OSAgentNode (..))
 import qualified System.Agents.Base as Base
+import System.Agents.CLI.SessionDurable (SessionDurableCommand (..), SessionDurableOptions (..), handleSessionDurable)
 import System.Agents.Media.Types (MediaAttachment (..))
 import System.Agents.OneShot
 import System.Agents.Session.Base
@@ -57,6 +58,8 @@ tests =
         , testCase "after a failed run, the same prompt with other files replaces them" mediaReplacedTest
         , testCase "a failed run of an older version gets the files of the same command" mediaOldTest
         , testCase "attached files without a prompt are not stored twice" mediaAloneTest
+        , testCase "an image refused in a failed run is left out when a later command attaches none" mediaRefusedTest
+        , testCase "session resume goes on without a refused image, session step does not" sessionResumeTest
         , testCase "a compaction keeps the files of the run, as before" mediaCompactedTest
         , testCase "after a failed run, the same prompt is not added twice" retryTest
         , testCase "after a failed run, another prompt is added to the open turn" otherPromptTest
@@ -97,7 +100,7 @@ model requests fails req respond = do
     body <- Wai.strictRequestBody req
     modifyIORef' requests (<> [maybe Aeson.Null id (Aeson.decode body)])
     n <- length <$> readIORef requests
-    failing <- readIORef fails
+    failing <- (|| refusesImages body) <$> readIORef fails
     respond $
         if failing
             then Wai.responseLBS status400 [("Content-Type", "application/json")] "{\"error\": {\"message\": \"refused\"}}"
@@ -119,6 +122,7 @@ model requests fails req respond = do
                             ]
 
   where
+    refusesImages body = maybe False ((\b -> "noimages" `Text.isInfixOf` b && "<image>" `Text.isInfixOf` b) . Text.unwords . map snd . messagesOf) (Aeson.decode body)
     wantsTool body = case messagesOf <$> Aeson.decode body of
         Just asked@(_ : _) -> "usetool" `Text.isInfixOf` snd (last asked)
         _ -> False
@@ -262,10 +266,10 @@ mediaRetryTest = withEnv $ \env -> do
     failing env (runFile env [png, jpeg] "look")
     failing env (runFile env [png, jpeg] "look")
     keptFiles env >>= (@?= [([png, jpeg], [png, jpeg])])
-    -- without a prompt the open message is asked as it is
+    -- without a prompt the open message is asked as it is, then without the files
     failing env (runFile env [] "")
-    open <- lastAsked env
-    open @?= [("user", "look <image> <image>")]
+    open <- map (drop 1 . messagesOf) . drop 2 <$> readIORef env.envRequests
+    map (Text.count "<image>" . snd) (concat open) @?= [2, 0]
     _ <- runFile env [png, jpeg] "look"
     asked <- lastAsked env
     asked @?= [("user", "look <image> <image>")]
@@ -297,6 +301,55 @@ mediaAloneTest = withEnv $ \env -> do
     failing env (runFile env [png] "")
     failing env (runFile env [png] "")
     keptFiles env >>= (@?= [([png], [png])])
+
+mediaRefusedTest :: Assertion
+mediaRefusedTest = withEnv $ \env -> do
+    let refused = either (\(e :: SomeException) -> Text.pack (show e)) id <$> try (runFile env [png] "noimages")
+    -- each time it is attached, the person sees the refusal
+    first <- refused
+    again <- refused
+    map ("HTTP error: 400" `Text.isInfixOf`) [first, again] @?= [True, True]
+    asks env 2
+    _ <- runFile env [] "noimages never mind"
+    asks env 4
+    asked <- lastAsked env
+    map (Text.count "<image>" . snd) asked @?= [0]
+    keptFiles env >>= (@?= [([png], [png])])
+    sess <- stored env
+    [left.iloImages | LlmTurn c _ <- sess.turns, Just left <- [imagesLeftOut c.llmResponse]] @?= [["image/png, 8 bytes"]]
+
+sessionResumeTest :: Assertion
+sessionResumeTest = withEnv $ \env -> do
+    let store = mkSessionStore (env.envDir <> "/") [env.envDir <> "/"]
+        keys = env.envDir </> "keys.json"
+        agentFile = env.envDir </> "agent.json"
+        durable command = handleSessionDurable store keys [agentFile] mempty (SessionDurableOptions command)
+    writeFile keys "{\"keys\": []}"
+    LByteString.writeFile agentFile . Aeson.encode $
+        Aeson.object
+            [ "tag" Aeson..= ("OpenAIAgentDescription" :: Text)
+            , "contents"
+                Aeson..= Aeson.object
+                    [ "slug" Aeson..= ("resumed" :: Text)
+                    , "apiKeyId" Aeson..= ("" :: Text)
+                    , "flavor" Aeson..= ("OpenAIv1" :: Text)
+                    , "modelUrl" Aeson..= env.envNode.osNodeConfig.modelUrl
+                    , "modelName" Aeson..= ("m" :: Text)
+                    , "announce" Aeson..= ("a test agent" :: Text)
+                    , "systemPrompt" Aeson..= ["a test" :: Text]
+                    ]
+            ]
+    sid <- newSessionId
+    let key = sessionIdToConversationId sid
+    storeSession store key =<< newSessionFromPrompt sid (SystemPrompt "a test") [] (UserQuery "noimages" [png])
+    step <- try (durable (SessionStep sid))
+    either (\(_ :: SomeException) -> pure ()) (const (assertFailure "the step should have failed")) step
+    asks env 1
+    durable (SessionResume sid)
+    asks env 3
+    sess <- readSession store key >>= maybe (assertFailure "no session") pure
+    [q.queryMedia | UserTurn c _ <- sess.turns, Just q <- [c.userQuery]] @?= [[png]]
+    [length left.iloImages | LlmTurn c _ <- sess.turns, Just left <- [imagesLeftOut c.llmResponse]] @?= [1]
 
 mediaCompactedTest :: Assertion
 mediaCompactedTest = withEnv $ \env0 -> do

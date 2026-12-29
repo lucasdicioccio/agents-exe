@@ -624,7 +624,7 @@ generateHelpContent keymap =
     , "  " <> formatBindings EventTogglePause <> " - Pause/unpause conversation (local only; does not stop the run)"
     , "  " <> formatBindings EventInterruptRun <> " - Interrupt attached tool calls (asynchronous agents only)"
     , "  " <> formatBindings EventCancelAttached <> " - Cancel attached tool calls, killing them (asynchronous agents only)"
-    , "  " <> formatBindings EventPauseRun <> " - Pause the run itself; press again to resume it"
+    , "  " <> formatBindings EventPauseRun <> " - Pause the run itself; press again to resume it, or to go on after a failed run"
     , "  " <> formatBindings EventCompactSession <> " - Compact the session: its conversation is replaced by a summary"
     , "  " <> formatBindings EventContinueWithAgent <> " - Continue the session with the selected agent, from the editor's message"
     , "  " <> formatBindings EventOpenArchive <> " - Open the session's newest archive (read-only)"

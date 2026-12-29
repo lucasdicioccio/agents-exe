@@ -1958,5 +1958,6 @@ mkAgent world strategy tool =
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
         , ctxRefuseCall = Nothing
+        , ctxAfterFailure = False
         , ctxToolBudget = Nothing
         }
