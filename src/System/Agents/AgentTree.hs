@@ -1,5 +1,6 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
 
 {- | OS-native agent tree management.
@@ -84,7 +85,8 @@ module System.Agents.AgentTree (
 ) where
 
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, swapTVar, writeTVar)
-import Control.Monad (unless, when)
+import Control.Exception (IOException, try)
+import Control.Monad (forM_, unless, when)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Char8 as CByteString
@@ -104,6 +106,7 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import Prod.Tracer (Tracer (..), contramap, runTracer)
+import System.Directory (canonicalizePath, doesFileExist)
 import System.FilePath ((</>))
 import qualified System.FilePath as FilePath
 
@@ -523,17 +526,16 @@ discoverAgentConfigs ::
     Props ->
     IO (Either (NonEmpty.NonEmpty LoadingError) AgentConfigGraph)
 discoverAgentConfigs props = do
-    -- Normalize the root file path for consistent comparison
     let normalizedRoot = FilePath.normalise props.rootAgentFile
     -- Use BFS to discover all agents starting from root
-    result <- bfsDiscovery props [(normalizedRoot, Named)] Map.empty
+    result <- bfsDiscovery props [(normalizedRoot, Named)] (FilesRead Map.empty Set.empty) Map.empty
     case result of
         Left errs -> pure $ Left errs
         Right nodes -> do
             -- Build edges map from nodes
             let edges = Map.map (\n -> n.nodeExtraRefs) nodes
-            -- Find the root slug by matching file path
-            case findNodeByFile normalizedRoot nodes of
+            -- The root is read first, so its node has its path as given here
+            case List.find ((== normalizedRoot) . nodeFile . snd) (Map.toList nodes) of
                 Nothing ->
                     pure $
                         Left $
@@ -555,25 +557,36 @@ data FoundBy
       -}
       Named
 
+-- | What the traversal has been to.
+data FilesRead = FilesRead
+    { frAgents :: Map.Map FilePath AgentSlug
+    -- ^ The agent of each file, by 'fileIdentity'.
+    , frPaths :: Set.Set FilePath
+    -- ^ Every path that led to one of them.
+    }
+
 {- | BFS traversal to discover all agents.
 
-We track visited files to avoid reloading the same config.
+We track visited files ('fileIdentity') to avoid reloading the same config: a
+file that several paths lead to is one agent, read by the first of them.
 We track loaded slugs to detect duplicates.
 -}
 bfsDiscovery ::
     Props ->
     DiscoveryQueue ->
+    FilesRead ->
     Map.Map AgentSlug AgentConfigNode ->
     IO (Either (NonEmpty.NonEmpty LoadingError) (Map.Map AgentSlug AgentConfigNode))
-bfsDiscovery _ [] visited = pure $ Right visited
-bfsDiscovery props ((filePath, foundBy) : queue) visited = do
-    -- Normalize the file path for consistent comparison
-    let normalizedFilePath = FilePath.normalise filePath
+bfsDiscovery _ [] _ visited = pure $ Right visited
+bfsDiscovery props ((filePath, foundBy) : queue) files visited = do
+    identity <- fileIdentity filePath
     -- Check if we've already loaded this file
-    case findNodeByFile normalizedFilePath visited of
-        Just (foundSlug, _) -> do
+    case identity >>= (`Map.lookup` files.frAgents) of
+        Just foundSlug -> do
+            unless (Set.member filePath files.frPaths) $
+                forM_ (Map.lookup foundSlug visited) (warnOtherDirectory foundSlug . nodeFile)
             -- File already loaded: another agent may have found it now
-            bfsDiscovery props queue (addFound foundSlug visited)
+            bfsDiscovery props queue files{frPaths = Set.insert filePath files.frPaths} (addFound foundSlug visited)
         Nothing -> do
             -- Load the agent config
             loadResult <- FileLoader.loadAgentFile (contramap DataLoadingTrace tracer) (templateEnv props) filePath
@@ -626,9 +639,28 @@ bfsDiscovery props ((filePath, foundBy) : queue) visited = do
                             -- Pass the resolved absolute paths for proper file matching
                             let extraQueue = [(f, Named) | f <- resolvedExtraPaths]
 
-                            bfsDiscovery props (queue ++ childQueue ++ extraQueue) visited'
+                            let files' =
+                                    FilesRead
+                                        { frAgents = maybe id (`Map.insert` agentSlug) identity files.frAgents
+                                        , frPaths = Set.insert filePath files.frPaths
+                                        }
+
+                            bfsDiscovery props (queue ++ childQueue ++ extraQueue) files' visited'
   where
     tracer = props.interactiveTracer
+
+    -- A symbolic link can lead to the file from another directory, which the
+    -- relative paths in it would then be relative to.
+    warnOtherDirectory :: AgentSlug -> FilePath -> IO ()
+    warnOtherDirectory foundSlug readFrom = do
+        dirs <- mapM (try . canonicalizePath . FilePath.takeDirectory) [readFrom, filePath]
+        case dirs :: [Either IOException FilePath] of
+            [Right a, Right b]
+                | a /= b ->
+                    runTracer tracer $
+                        ReferenceValidationTrace $
+                            LinkedFromOtherDirectory foundSlug readFrom filePath
+            _ -> pure ()
 
     -- The agent just visited is a helper of the one that found it, unless
     -- that one references it.
@@ -665,13 +697,16 @@ maybeToList :: Maybe a -> [a]
 maybeToList Nothing = []
 maybeToList (Just x) = [x]
 
-{- | Find a node by its file path using normalized comparison.
-Both the search path and stored paths are normalized before comparison.
+{- | What two paths of the same file have in common: its path without @..@ and
+symbolic links. None for a path that leads to no file, even where dropping
+its @..@ would (@missing/../bob.json@): reading it says what is wrong.
 -}
-findNodeByFile :: FilePath -> Map.Map AgentSlug AgentConfigNode -> Maybe (AgentSlug, AgentConfigNode)
-findNodeByFile file nodes =
-    let normalizedSearchPath = FilePath.normalise file
-     in List.find (\(_, n) -> FilePath.normalise n.nodeFile == normalizedSearchPath) (Map.toList nodes)
+fileIdentity :: FilePath -> IO (Maybe FilePath)
+fileIdentity path = do
+    exists <- doesFileExist path
+    if exists
+        then Just . either (\(_ :: IOException) -> FilePath.normalise path) id <$> try (canonicalizePath path)
+        else pure Nothing
 
 -------------------------------------------------------------------------------
 -- Phase 1: Reference Validation

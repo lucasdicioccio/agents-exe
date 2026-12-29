@@ -285,7 +285,7 @@ Agents form a directed graph where:
 - **Parent-child edges**: Agent files found in the tool directories (`toolDirectory`, and the directories of `bashToolboxes`)
 - **Extra reference edges**: Explicit references via `extraAgents`
 
-An agent gets one tool for each helper, over either kind of edge. Where both lead to the same file, the reference holds.
+An agent gets one tool for each helper, over either kind of edge. Where both lead to the same file, the reference holds. A file is one agent, however its path is written (`..`, a symbolic link).
 
 ```
 ┌─────────────┐

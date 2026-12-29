@@ -45,6 +45,7 @@ module System.Agents.AgentTree.Trace (
 import Data.Foldable (for_)
 import qualified Data.Set as Set
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Prod.Tracer (Tracer (..), runTracer)
 import qualified System.FilePath as FilePath
 
@@ -121,6 +122,16 @@ sentence.
 -}
 treeWarning :: TreeTrace -> Maybe Text
 treeWarning (ToolLoaderTrace (ToolLoader.SkillsSourceTrace t)) = SkillsSource.traceWarning t
+treeWarning (ReferenceValidationTrace (LinkedFromOtherDirectory agentSlug readFrom other)) =
+    Just $
+        "agent "
+            <> agentSlug
+            <> " is read from "
+            <> Text.pack readFrom
+            <> ", and "
+            <> Text.pack other
+            <> " leads to the same file from another directory: relative paths in it start from "
+            <> Text.pack (FilePath.takeDirectory readFrom)
 treeWarning _ = Nothing
 
 -- | Also say the warnings among the events of a tracer.
@@ -144,4 +155,8 @@ data ReferenceValidationTrace
     | ValidationComplete
     | DuplicateSlugDetected AgentSlug [FilePath]
     | SelfReferenceDetected AgentSlug FilePath AgentSlug
+    | {- | A file already read (the first path) is reached again by a symbolic
+      link in another directory (the second).
+      -}
+      LinkedFromOtherDirectory AgentSlug FilePath FilePath
     deriving (Show)

@@ -9,17 +9,19 @@ offered once.
 module HelperDiscoveryTests (tests) where
 
 import Control.Concurrent.STM (readTVarIO)
+import Control.Exception (IOException, handle)
 import Control.Monad (forM_)
 import qualified Data.Aeson as Aeson
 import Data.Aeson ((.=))
+import Data.IORef (modifyIORef, newIORef, readIORef)
 import Data.List (sort)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Prod.Tracer (Tracer (..))
-import System.Directory (createDirectoryIfMissing)
-import System.FilePath (takeDirectory, (</>))
+import System.Directory (createDirectoryIfMissing, createFileLink, getCurrentDirectory)
+import System.FilePath (makeRelative, splitDirectories, takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -31,7 +33,9 @@ import System.Agents.AgentTree (
     OSAgentNode (..),
     OSAgentTree (..),
     Props (..),
+    TreeTrace,
     formatLoadingErrors,
+    tellingWarnings,
     withAgentTree,
  )
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
@@ -131,9 +135,160 @@ tests =
             withFiles (const [agent "boss.json" "boss" [references [Aeson.object ["slug" .= ("boss" :: Text), "path" .= ("boss.json" :: Text), "with" .= literal "nope"]]]]) $ \case
                 Errors errs -> assertBool (show errs) ("unknown parameter(s): nope" `Text.isInfixOf` formatLoadingErrors errs)
                 Initialized _ -> assertFailure "expected the 'with' to be refused"
+        , testGroup "one file, several paths" severalPaths
         ]
   where
     literal name = Map.fromList [(name :: Text, Aeson.object ["tag" .= ("Literal" :: Text), "contents" .= ("x" :: Text)])]
+
+{- | A file is one agent, however its path is written; two files with one slug
+are refused.
+-}
+severalPaths :: [TestTree]
+severalPaths =
+    [ testCase "with '..' and without: once to each" $
+        offers
+            ( const
+                [ agent "boss.json" "boss" [references [ref "a" "helpers/a.json", ref "b" "b.json"]]
+                , agent "helpers/a.json" "a" [references [ref "b" "../b.json"]]
+                , agent "b.json" "b" []
+                ]
+            )
+            [("a", ["b"]), ("b", []), ("boss", ["a", "b"])]
+    , testCase "a helper in another directory that references its caller back" $
+        offers
+            ( const
+                [ agent "boss.json" "boss" [references [ref "a" "helpers/a.json"]]
+                , agent "helpers/a.json" "a" [references [ref "boss" "../boss.json"]]
+                ]
+            )
+            [("a", ["boss"]), ("boss", ["a"])]
+    , testCase "an absolute path and a relative one" $
+        offers
+            ( \found ->
+                [ agent "boss.json" "boss" [references [ref "a" "found/a.json", ref "b" (Text.pack (found </> "b.json"))]]
+                , agent "found/a.json" "a" [references [ref "b" "b.json"]]
+                , agent "found/b.json" "b" []
+                ]
+            )
+            [("a", ["b"]), ("b", []), ("boss", ["a", "b"])]
+    , testCase "in a toolDirectory and referenced: once, as the reference says" $
+        offers
+            ( \found ->
+                [ agent "boss.json" "boss" ["toolDirectory" .= found, references [ref "b" "found/../found/b.json"]]
+                , agent "found/b.json" "b" []
+                ]
+            )
+            [("b", []), ("boss", ["b"])]
+    , testCase "in the toolDirectory of one agent, referenced by another" $
+        offers
+            ( \found ->
+                [ agent "boss.json" "boss" ["toolDirectory" .= found, references [ref "a" "helpers/a.json"]]
+                , agent "helpers/a.json" "a" [references [ref "b" "../found/b.json"]]
+                , agent "found/b.json" "b" []
+                ]
+            )
+            [("a", ["b"]), ("b", []), ("boss", ["a", "b"])]
+    , testCase "a symbolic link beside the file: once, and nothing to warn about" $ do
+        (result, warnings) <-
+            loading [("link.json", "b.json")] $
+                const
+                    [ agent "boss.json" "boss" [references [ref "a" "a.json", ref "b" "b.json"]]
+                    , agent "a.json" "a" [references [ref "b" "link.json"]]
+                    , agent "b.json" "b" []
+                    ]
+        result @?= Right [("a", "a.json"), ("b", "b.json"), ("boss", "boss.json")]
+        warnings @?= []
+    , testCase "a symbolic link in another directory: the first path holds, said once" $ do
+        (result, warnings) <-
+            loading [("links/b.json", "../b.json")] $
+                const
+                    [ agent "boss.json" "boss" [references [ref "a" "a.json", ref "b" "b.json", ref "c" "c.json"]]
+                    , agent "a.json" "a" [references [ref "b" "links/b.json"]]
+                    , agent "b.json" "b" []
+                    , agent "c.json" "c" [references [ref "b" "links/b.json"]]
+                    ]
+        result @?= Right [("a", "a.json"), ("b", "b.json"), ("boss", "boss.json"), ("c", "c.json")]
+        warnings @?= ["agent b is read from DIR/b.json, and DIR/links/b.json leads to the same file from another directory: relative paths in it start from DIR"]
+    , testCase "a directory that is a symbolic link: '..' is the parent of where it leads" $ do
+        -- x/up leads to deep/er, so x/up/../b.json is deep/b.json, not x/b.json.
+        let files =
+                [ agent "boss.json" "boss" [references [ref "b" "x/b.json", ref "other" "x/up/../b.json"]]
+                , agent "x/b.json" "b" []
+                , agent "deep/b.json" "other" []
+                , agent "deep/er/c.json" "c" []
+                ]
+        (result, _) <- loading [("x/up", "../deep/er")] (const files)
+        result @?= Right [("b", "x/b.json"), ("boss", "boss.json"), ("other", "x/up/../b.json")]
+    , testCase "two files with one slug: refused, naming both" $ do
+        (result, _) <-
+            loading [] $
+                const
+                    [ agent "boss.json" "boss" [references [ref "a" "helpers/a.json", ref "b" "b.json"]]
+                    , agent "helpers/a.json" "a" [references [ref "b" "b.json"]]
+                    , agent "b.json" "b" []
+                    , agent "helpers/b.json" "b" []
+                    ]
+        refused ["Duplicate agent slug 'b'", "    - DIR/b.json\n", "    - DIR/helpers/b.json\n"] result
+    , testCase "a copy of a file is another file: refused" $ do
+        (result, _) <-
+            loading [] $
+                const
+                    [ agent "boss.json" "boss" [references [ref "b" "b.json", ref "b" "copy.json"]]
+                    , agent "b.json" "b" []
+                    , agent "copy.json" "b" []
+                    ]
+        refused ["Duplicate agent slug 'b'", "DIR/b.json", "DIR/copy.json"] result
+    , testCase "no such file: the error names the path" $ do
+        let bossWith path = [agent "boss.json" "boss" [references [ref "b" "b.json", ref "b" path]], agent "b.json" "b" []]
+        (absent, _) <- loading [] (const (bossWith "nope/../../nope.json"))
+        refused ["nope.json", "does not exist"] absent
+        -- Without its '..' this path would lead to b.json, which is read already.
+        (through, _) <- loading [] (const (bossWith "missing/../b.json"))
+        refused ["DIR/missing/../b.json", "does not exist"] through
+        (dangling, _) <- loading [("dangling.json", "gone.json")] (const (bossWith "dangling.json"))
+        refused ["DIR/dangling.json", "does not exist"] dangling
+        (looping, _) <- loading [("loop.json", "loop.json")] (const (bossWith "loop.json"))
+        refused ["DIR/loop.json"] looping
+    , testCase "the root agent by a relative path with '..'" $
+        withSystemTempDirectory "helper-discovery" $ \dir -> do
+            writeAgents
+                dir
+                [ agent "x/boss.json" "boss" [references [ref "a" "helpers/a.json"]]
+                , agent "x/helpers/a.json" "a" [references [ref "boss" "../boss.json"]]
+                ]
+            here <- getCurrentDirectory
+            -- Up to the root from here, then down: relative whatever 'here' is.
+            let up = concatMap (const "../") (drop 1 (splitDirectories here))
+            load (up <> drop 1 dir </> "x/helpers/../boss.json") silent $ \case
+                Errors errs -> assertFailure (Text.unpack (formatLoadingErrors errs))
+                Initialized tree -> Map.keys tree.osTreeNodes @?= ["a", "boss"]
+    ]
+  where
+    refused parts = \case
+        Right agents -> assertFailure ("expected a refusal, got: " <> show agents)
+        Left err -> forM_ parts $ \part -> assertBool (Text.unpack err) (part `Text.isInfixOf` err)
+
+{- | Loads the tree of the first file, with symbolic links (path, target)
+beside the files: each agent with the path it was read from, or the error;
+and the warnings. @DIR@ stands for the directory.
+-}
+loading :: [(FilePath, FilePath)] -> (FilePath -> [(FilePath, Aeson.Value)]) -> IO (Either Text [(Text, FilePath)], [Text])
+loading links files =
+    withSystemTempDirectory "helper-discovery" $ \dir -> do
+        writeAgents dir (files (dir </> "found"))
+        forM_ links $ \(path, target) -> do
+            createDirectoryIfMissing True (takeDirectory (dir </> path))
+            createFileLink target (dir </> path)
+        said <- newIORef []
+        let short = Text.replace (Text.pack dir) "DIR"
+            rootFile = maybe "none" fst (listToMaybe (files dir))
+        -- A file that can't be opened is an exception, not one of 'Errors'.
+        result <- handle (\e -> pure (Left (short (Text.pack (show (e :: IOException)))))) $
+            load (dir </> rootFile) (tellingWarnings (\w -> modifyIORef said (short w :)) silent) $ \case
+                Errors errs -> pure (Left (short (formatLoadingErrors errs)))
+                Initialized tree -> pure (Right [(slug, makeRelative dir node.osNodeFile) | (slug, node) <- Map.toList tree.osTreeNodes])
+        warnings <- reverse <$> readIORef said
+        pure (result, warnings)
 
 -- | An agent file: its path, and its contents beside what every one needs.
 agent :: FilePath -> Text -> [(Aeson.Key, Aeson.Value)] -> (FilePath, Aeson.Value)
@@ -191,21 +346,28 @@ withFiles files action =
     withSystemTempDirectory "helper-discovery" $ \dir -> do
         let contentsOf = files (dir </> "found")
             rootFile = maybe "none" fst (listToMaybe contentsOf)
-        forM_ contentsOf $ \(path, contents) -> do
-            createDirectoryIfMissing True (takeDirectory (dir </> path))
-            Aeson.encodeFile (dir </> path) contents
-        let props =
-                Props
-                    { apiKeys = NoApiKeysFile
-                    , apiKeysFile = dir </> "no-keys.json"
-                    , rootAgentFile = dir </> rootFile
-                    , interactiveTracer = silent
-                    , agentToTool = OneShotTool.turnAgentRuntimeIntoIOTool silent (defaultAgentDeps NoApiKeysFile)
-                    , sessionCatalog = SessionCatalog{catList = pure [], catRead = const (pure Nothing)}
-                    , processParams = Map.empty
-                    , templateLibraries = standardLibraries
-                    }
-        withAgentTree props action
-  where
-    silent :: Tracer IO a
-    silent = Tracer (const (pure ()))
+        writeAgents dir contentsOf
+        load (dir </> rootFile) silent action
+
+writeAgents :: FilePath -> [(FilePath, Aeson.Value)] -> IO ()
+writeAgents dir files =
+    forM_ files $ \(path, contents) -> do
+        createDirectoryIfMissing True (takeDirectory (dir </> path))
+        Aeson.encodeFile (dir </> path) contents
+
+load :: FilePath -> Tracer IO TreeTrace -> (LoadAgentResult -> IO a) -> IO a
+load rootFile tracer =
+    withAgentTree
+        Props
+            { apiKeys = NoApiKeysFile
+            , apiKeysFile = "no-keys.json"
+            , rootAgentFile = rootFile
+            , interactiveTracer = tracer
+            , agentToTool = OneShotTool.turnAgentRuntimeIntoIOTool silent (defaultAgentDeps NoApiKeysFile)
+            , sessionCatalog = SessionCatalog{catList = pure [], catRead = const (pure Nothing)}
+            , processParams = Map.empty
+            , templateLibraries = standardLibraries
+            }
+
+silent :: Tracer IO a
+silent = Tracer (const (pure ()))

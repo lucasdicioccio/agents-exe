@@ -846,6 +846,13 @@
 
 ### Bug Fixes
 
+#### Helper agents: one file named by several paths is one agent
+- **Fixed:** an agent didn't load when two paths of different spelling led to the same helper file, such as `bob.json` in one agent's `extraAgents` and `../bob.json` in that of `helpers/amy.json`: "Duplicate agent slug 'bob'". The same for a helper in another directory that references its caller back, for an absolute path next to a relative one, for a file both in a `toolDirectory` and referenced, and for symbolic links. It's now one agent, offered once to each agent that names it
+- Two different files with one slug are refused as before, with both paths. So is a copy
+- The path that led to the file first is the one shown, and relative paths in the file start from its directory. If a symbolic link in another directory leads there too, a warning at load names both paths
+- See documentation/advanced-configuration.md (`extraAgents`)
+- Library: `AgentTree.Trace.ReferenceValidationTrace` has a new constructor, `LinkedFromOtherDirectory`
+
 #### The `agents-tui-e2e` suite passes again
 - **Fixed:** the byte counts of the Session panel are compared as `N B`, so a change in how a session's bytes are counted no longer fails the suite
 - **Fixed:** about one run in fifteen failed with "launched app exited": a scenario's tool file was "busy" when scenarios started together
