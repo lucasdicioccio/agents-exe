@@ -694,6 +694,7 @@ test-suite agents-tests
                     , LuaToolboxJsonValueTests
                     , SqliteQueryDescriptionTests
                     , SqliteReadOnlyTests
+                    , SqliteOwnConnectionTests
                     , SqliteSeveralStatementsTests
                     , SqliteRealTests
                     , SqliteRestoreFromTests

@@ -11,11 +11,15 @@ SQLite decides, not the words of a statement, and three things of it do:
   that set something;
 * 'onlyReads' (@sqlite3_stmt_readonly@) refuses @VACUUM INTO@, which writes
   another file, before it starts.
+
+A call that may write has a guard too ('Writes'), for the few pragmas that set
+something for the whole process.
 -}
 module System.Agents.Tools.SqliteToolbox.ReadOnly (
     withReadingDatabase,
     CannotRead (..),
     Guard,
+    Allowed (..),
     withGuard,
     Refusal (..),
     refusalOf,
@@ -103,11 +107,19 @@ foreign import ccall unsafe "agents_sqlite_guard_off"
 foreign import ccall unsafe "sqlite3_stmt_readonly"
     c_stmt_readonly :: Ptr Bindings.CStatement -> IO CInt
 
-{- | Runs the action with the guard on. With True, also @PRAGMA user_version@ is
-refused, which only reads: a versioned toolbox answers it with a version.
--}
-withGuard :: Bool -> Direct.Database -> (Guard -> IO a) -> IO a
-withGuard refuseUserVersion (Raw.Database db) act =
+-- | What the guard lets through.
+data Allowed
+    = -- | What only reads
+      Reads
+    | -- | The same without @PRAGMA user_version@: a versioned toolbox answers it with a version
+      ReadsButUserVersion
+    | -- | All but pragmas that set something for the whole process, such as @hard_heap_limit@
+      Writes
+    deriving (Show, Eq)
+
+-- | Runs the action with the guard on.
+withGuard :: Allowed -> Direct.Database -> (Guard -> IO a) -> IO a
+withGuard allowed (Raw.Database db) act =
     allocaBytes 64 $ \ptr ->
         bracket_
             (switchedOn ptr)
@@ -115,8 +127,12 @@ withGuard refuseUserVersion (Raw.Database db) act =
             (act (Guard ptr))
   where
     switchedOn ptr = do
-        code <- c_guard_on db ptr (if refuseUserVersion then 1 else 0)
+        code <- c_guard_on db ptr mode
         when (code /= 0) $ throwIO (CannotRead "the database can't be protected against writes, so nothing was run")
+    mode = case allowed of
+        Reads -> 0
+        ReadsButUserVersion -> 1
+        Writes -> 2
 
 -- | What was refused.
 data Refusal

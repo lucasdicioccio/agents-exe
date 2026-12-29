@@ -84,6 +84,7 @@ import qualified OfficialAgentsTests
 import qualified LuaToolboxJsonValueTests
 import qualified SqliteQueryDescriptionTests
 import qualified SqliteReadOnlyTests
+import qualified SqliteOwnConnectionTests
 import qualified SqliteSeveralStatementsTests
 import qualified SqliteRealTests
 import qualified SqliteRestoreFromTests
@@ -233,6 +234,7 @@ tests =
         , LuaToolboxJsonValueTests.luaToJsonValueTests
         , SqliteQueryDescriptionTests.tests
         , SqliteReadOnlyTests.tests
+        , SqliteOwnConnectionTests.tests
         , SqliteSeveralStatementsTests.tests
         , SqliteRealTests.tests
         , SqliteRestoreFromTests.tests

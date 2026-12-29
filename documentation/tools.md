@@ -539,7 +539,7 @@ SQLite tools provide SQL query capabilities against SQLite databases.
 | Tag | Fields | Behaviour |
 |-----|--------|-----------|
 | `SqliteReadOnly` | `path` | Reads `path` and never changes it; only what reads runs, see [Read-only toolboxes](#read-only-toolboxes) |
-| `SqliteReadWrite` | `path` | One connection to `path`; every statement is allowed and writes go straight to the file |
+| `SqliteReadWrite` | `path` | Every statement is allowed and writes go straight to the file. Each call has a connection of its own, see [What ends with a call](#what-ends-with-a-call) |
 | `SqliteVersioned` | `shared`, `basePath`, `storageRoot`, `retention` | Every write goes to a new snapshot, never to `basePath`; see below |
 
 ### Tool Interface
@@ -580,8 +580,7 @@ and the call is an error:
 - `VACUUM`, and other statements that SQLite refuses in a transaction, need a
   call of their own
 
-Foreign keys are enforced, and `PRAGMA foreign_keys = OFF` is refused: the
-connection is shared by all sessions. To write rows in any order, start the call
+Foreign keys are enforced, and `PRAGMA foreign_keys = OFF` is refused. To write rows in any order, start the call
 with `PRAGMA defer_foreign_keys = ON`: the check then comes at its end.
 
 After the `Description` of the agent file, the tool's description tells the
@@ -595,6 +594,33 @@ double: `2.35`, `0.1`, `1.0e-7`, and `2` for `2.0`. A very large one is written
 out with zeros (`1e22` as `10000000000000000000000`), negative zero as `0`, and
 an infinity as `1.0e9999` or `-1.0e9999`, which a reader of doubles, Lua's
 `json.decode` included, takes as infinity.
+
+### What ends with a call
+
+Each call opens the database and closes it again, on every kind of toolbox. So
+nothing that a call sets on its connection is there for a later call, of the
+same session or of another one. These work within one call and end with it:
+
+- temporary tables, views and triggers
+- an `ATTACH`: write it and the statements that use it in one call
+- `PRAGMA` settings such as `query_only`, `case_sensitive_like`, `cache_size` or
+  `synchronous`
+- `last_insert_rowid()`, `changes()` and `total_changes()`, which are 0 at the
+  start of a call. For the id of a new row, end the `INSERT` with `RETURNING id`
+
+What is in the database file stays: tables, `user_version`, and the journal mode
+if it is WAL or a change from it. A `SqliteReadWrite` toolbox switches the file
+to WAL mode when the agent is loaded, and leaves it as it is after that.
+
+`hard_heap_limit`, `soft_heap_limit`, `temp_store_directory` and
+`data_store_directory` hold for the whole program, so a `PRAGMA` that sets one is
+refused.
+
+A `SqliteReadWrite` toolbox creates a missing file when the agent is loaded. When
+the file is deleted after that, calls are errors that say so, until the agent is
+loaded again. A file put in its place is used from the next call on. With
+`":memory:"` as its `path`, the database is kept in memory (at most 1 GiB) and
+shared by all calls until the program ends.
 
 ### Read-only toolboxes
 

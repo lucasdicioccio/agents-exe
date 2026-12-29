@@ -4,6 +4,15 @@
 
 ### Breaking Changes
 
+#### SQLite toolbox: what a call sets on its connection ends with the call
+- **Breaking:** on a `SqliteReadWrite` toolbox, a temporary table (view, trigger) or an `ATTACH` is there only for the statements of the same call, and `last_insert_rowid()` and `changes()` are 0 at the start of a call. **What to change:** prompts that tell the agent to use one of these in a later call. Send the statements in one call, use an ordinary table and drop it, or end an `INSERT` with `RETURNING id`. The tool's description says so to the model. A `SqliteVersioned` toolbox always worked this way
+- **Fixed:** all calls of all sessions shared one connection, so `PRAGMA query_only = ON` in one call made every later write fail, in every session, until the program ended. An `ATTACH`, a temporary table and any other `PRAGMA` stayed on in the same way. Each call now has a connection of its own
+- **Breaking:** `PRAGMA hard_heap_limit`, `soft_heap_limit`, `temp_store_directory` and `data_store_directory` with a value are refused, on a versioned toolbox too: they hold for the whole program, its own databases included
+- **Breaking:** when the database file is deleted while the agent is loaded, calls are errors that say so. They went on in the deleted file, and what they wrote was lost. A file put in its place (a restored backup) is now used from the next call on
+- The journal mode is set to WAL when the agent is loaded, and a call that changes it is not overruled. A `:memory:` database still keeps its content from call to call, now up to 1 GiB
+- See documentation/tools.md (What ends with a call)
+- Library: `SqliteToolbox.Toolbox.toolboxDirectDb` is gone, `toolboxInMemory` is new; `ReadOnly.withGuard` takes an `Allowed`
+
 #### Helper agents: one found in a tool directory is offered, and each is offered once
 - **Breaking:** an agent gets a `prompt_agent_<slug>` tool for every agent file in its `toolDirectory`, or in a directory of its `bashToolboxes`, as the documentation says. It got none, unless another agent (or a second directory) led to the same file
 - **What to check:** agents with agent files (`.json`, `.tramaj`) in these directories. Their model is now offered these helpers and may call them, with the helpers' own tools; each one is also a tool more in every request. `agents-exe check --agent-file agent.json --tools list` lists an agent's tools. To keep an agent file from being offered, move it out of the directory. These files were loaded before too, so one with a mistake already kept the agent from loading

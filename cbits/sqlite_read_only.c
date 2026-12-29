@@ -1,13 +1,14 @@
 /*
-** What a call that may only read is allowed to do on a SQLite connection.
+** What a call is allowed to do on a SQLite connection: one that may only read,
+** and (agents_sqlite_only_here, at the end) one that may write.
 **
-** SQLite asks agents_sqlite_only_reads about everything a statement will do,
+** SQLite asks these functions about everything a statement will do,
 ** when it prepares it. That includes the statements that SQLite and its virtual
 ** tables run by themselves while one executes (a `pragma_...` table, the
 ** `optimize` function of a full-text table, the ATTACH in a VACUUM). So nothing
 ** here depends on how the SQL is written.
 **
-** It allows what is known to read, and refuses the rest, what a later SQLite
+** The first allows what is known to read, and refuses the rest, what a later SQLite
 ** adds included. The first refusal is noted for the message to the caller.
 */
 #include <sqlite3.h>
@@ -50,6 +51,19 @@ static int reading_pragma(const agents_sqlite_guard *guard, const char *name, co
     return among(reads_about, name) || (!argument && among(reads_alone, name));
 }
 
+/* Notes the first refusal. */
+static int refuse(agents_sqlite_guard *guard, int action, const char *name)
+{
+    if (!guard->refused) {
+        guard->refused = action;
+        if (action == SQLITE_PRAGMA && name) {
+            strncpy(guard->name, name, sizeof guard->name - 1);
+            guard->name[sizeof guard->name - 1] = 0;
+        }
+    }
+    return SQLITE_DENY;
+}
+
 static int agents_sqlite_only_reads(void *context, int action, const char *arg1,
                                     const char *arg2, const char *database, const char *source)
 {
@@ -72,22 +86,35 @@ static int agents_sqlite_only_reads(void *context, int action, const char *arg1,
         allowed = reading_pragma(guard, arg1, arg2);
         break;
     }
-    if (allowed) return SQLITE_OK;
-    if (!guard->refused) {
-        guard->refused = action;
-        if (action == SQLITE_PRAGMA && arg1) {
-            strncpy(guard->name, arg1, sizeof guard->name - 1);
-            guard->name[sizeof guard->name - 1] = 0;
-        }
-    }
-    return SQLITE_DENY;
+    return allowed ? SQLITE_OK : refuse(guard, action, arg1);
 }
 
-int agents_sqlite_guard_on(sqlite3 *db, agents_sqlite_guard *guard, int refuse_user_version)
+/*
+** These set something for the whole process, not for the connection: it would
+** hold for every other database this program has open, and until it ends.
+*/
+static const char *const sets_for_process[] = {
+    "data_store_directory", "hard_heap_limit", "soft_heap_limit",
+    "temp_store_directory", 0
+};
+
+/* A call that may write: all but what outlives its connection without being in a file. */
+static int agents_sqlite_only_here(void *context, int action, const char *arg1,
+                                   const char *arg2, const char *database, const char *source)
+{
+    (void)database;
+    (void)source;
+    if (action == SQLITE_PRAGMA && arg1 && arg2 && among(sets_for_process, arg1))
+        return refuse(context, action, arg1);
+    return SQLITE_OK;
+}
+
+/* `allowed`: 0 for what reads, 1 for the same without `user_version`, 2 for writes too. */
+int agents_sqlite_guard_on(sqlite3 *db, agents_sqlite_guard *guard, int allowed)
 {
     memset(guard, 0, sizeof *guard);
-    guard->refuse_user_version = refuse_user_version;
-    return sqlite3_set_authorizer(db, agents_sqlite_only_reads, guard);
+    guard->refuse_user_version = allowed == 1;
+    return sqlite3_set_authorizer(db, allowed == 2 ? agents_sqlite_only_here : agents_sqlite_only_reads, guard);
 }
 
 int agents_sqlite_guard_off(sqlite3 *db)
