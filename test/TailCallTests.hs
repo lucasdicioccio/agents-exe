@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -9,10 +10,10 @@ with a scripted LLM on SQLite.
 -}
 module TailCallTests (tests) where
 
-import Control.Concurrent.Async (async, cancel, wait)
+import Control.Concurrent.Async (async, wait)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar)
-import Control.Concurrent.STM (atomically, writeTVar)
-import Control.Monad (forM_, forever, void)
+import Control.Concurrent.STM (atomically, orElse, writeTVar)
+import Control.Monad (forM_, void)
 import qualified Data.Aeson as Aeson
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import qualified Data.Map.Strict as Map
@@ -367,18 +368,25 @@ idleWith runner sid ok = do
 archivesOf :: SessionRunner -> SessionId -> IO [SessionMeta]
 archivesOf runner sid = listSessions runner allSessionsQuery{sqParent = Just sid, sqRelation = Just RelationArchive}
 
--- | Collect a session's events from now on.
-collectEvents :: SessionRunner -> SessionId -> IO (IORef [EventBody], IO ())
+{- | A session's events from now on: each run of the returned action gives all
+those emitted so far, newest first. It takes them from the subscription itself,
+not from what a thread of its own gathered, so an event emitted before the call
+is always among them, whatever the load.
+-}
+collectEvents :: SessionRunner -> SessionId -> IO (IO [EventBody])
 collectEvents runner sid = do
-    next <- subscribeSession runner sid
+    next <- subscribeSTM runner (OneSession sid) Nothing >>= either (const $ assertFailure "no subscription") pure
     seen <- newIORef []
-    collector <- async $ forever (next >>= \e -> modifyIORef' seen (e.evBody :))
-    pure (seen, cancel collector)
+    let drain =
+            atomically (fmap Just next `orElse` pure Nothing) >>= \case
+                Nothing -> readIORef seen
+                Just taken -> do
+                    forM_ taken $ \e -> modifyIORef' seen (e.evBody :)
+                    drain
+    pure drain
 
-continuedReasons :: IORef [EventBody] -> IO [ContinueReason]
-continuedReasons seen = do
-    events <- readIORef seen
-    pure [reason | SessionContinued _ _ _ reason <- events]
+continuedReasons :: [EventBody] -> [ContinueReason]
+continuedReasons events = [reason | SessionContinued _ _ _ reason <- events]
 
 errorCode :: Either RunnerError a -> Maybe Text
 errorCode = either (Just . runnerErrorCode) (const Nothing)
@@ -409,7 +417,7 @@ tailCallTest = do
     withSessionRunner host $ \runner -> do
         meta <- expectRight =<< createSession runner "lead" (message "ship it") (Just UntilBlocked)
         let sid = meta.smSessionId
-        (seen, stopCollecting) <- collectEvents runner sid
+        eventsSoFar <- collectEvents runner sid
         -- Somebody waits on the session before the tail call is made.
         waiter <- async (awaitRun runner sid 30)
         putMVar gate ()
@@ -425,11 +433,12 @@ tailCallTest = do
             ("[continued from session " <> sidText archiveId <> " (agent \"lead\", 3 turns).") `Text.isPrefixOf` first
                 && "write the report" `Text.isSuffixOf` first
         readIORef writerPrompts >>= (@?= [first])
-        continuedReasons seen >>= (@?= [ContinueTailCall])
-        events <- readIORef seen
+        -- The run counts as over a moment before its last event.
+        waitUntil $ (\events -> not (null [() | RunStopped _ <- events])) <$> eventsSoFar
+        events <- eventsSoFar
+        continuedReasons events @?= [ContinueTailCall]
         [(a, f, t) | SessionContinued a f t _ <- events] @?= [(archiveId, Just "lead", Just "writer")]
         assertBool "one run: no stop before the called agent's answer" $ length [() | RunStopped _ <- events] == 1
-        stopCollecting
 
         -- The archive: the old turns, read-only, hidden from default listings.
         (archive, archiveMeta) <- loaded runner archiveId
@@ -685,7 +694,7 @@ compactByThresholdTest = do
         waitUntil $ idleWith runner sid ((== 1) . length . answers)
         -- A session of one turn is never compacted.
         readIORef summaryRequests >>= (@?= []) . map snd
-        (seen, stopCollecting) <- collectEvents runner sid
+        eventsSoFar <- collectEvents runner sid
         _ <- expectRight =<< postMessage runner sid (message "second question") (Just UntilBlocked) mempty
         waitUntil $ idleWith runner sid (isJust . (.continuedFrom))
         (sess, _) <- loaded runner sid
@@ -699,8 +708,7 @@ compactByThresholdTest = do
             "Summary of the conversation so far:\nSUM-SELF" `Text.isInfixOf` first
                 && "The last message, still to answer:\nsecond question" `Text.isSuffixOf` first
         answers sess @?= ["answer to: second question"]
-        continuedReasons seen >>= (@?= [ContinueCompaction])
-        stopCollecting
+        (continuedReasons <$> eventsSoFar) >>= (@?= [ContinueCompaction])
         [archive] <- archivesOf runner sid
         (archiveSess, _) <- loaded runner archive.smSessionId
         length archiveSess.turns @?= 3
@@ -773,7 +781,7 @@ compactFailureTest = do
         meta <- expectRight =<< createSession runner "lead" (message "first question") (Just UntilBlocked)
         let sid = meta.smSessionId
         waitUntil $ idleWith runner sid ((== 1) . length . answers)
-        (seen, stopCollecting) <- collectEvents runner sid
+        eventsSoFar <- collectEvents runner sid
         _ <- expectRight =<< postMessage runner sid (message "second question") (Just UntilBlocked) mempty
         waitUntil $ idleWith runner sid ((== 2) . length . answers)
         (sess, _) <- loaded runner sid
@@ -783,9 +791,8 @@ compactFailureTest = do
         take 1 (answers sess) @?= ["answer to: second question"]
         (length <$> archivesOf runner sid) >>= (@?= 0)
         readIORef summaryCount >>= (@?= 1)
-        events <- readIORef seen
+        events <- eventsSoFar
         assertBool "an event says the compaction was skipped" $ not (null [() | CompactionSkipped _ <- events])
-        stopCollecting
 
 continueByClientTest :: Assertion
 continueByClientTest = do
@@ -799,7 +806,7 @@ continueByClientTest = do
         meta <- expectRight =<< createSession runner "lead" (message "first question") (Just UntilBlocked)
         let sid = meta.smSessionId
         waitUntil $ idleWith runner sid ((== 1) . length . answers)
-        (seen, stopCollecting) <- collectEvents runner sid
+        eventsSoFar <- collectEvents runner sid
 
         -- The user asks for a compaction of an idle session.
         _ <- expectRight =<< continueSession runner sid (ContinueParams Nothing Nothing mempty True)
@@ -826,8 +833,7 @@ continueByClientTest = do
         (secondSess, _) <- loaded runner secondArchive
         secondSess.continuedFrom @?= Just firstArchive
         (length <$> archivesOf runner sid) >>= (@?= 2)
-        continuedReasons seen >>= (@?= [ContinueApi, ContinueCompaction])
-        stopCollecting
+        (continuedReasons <$> eventsSoFar) >>= (@?= [ContinueApi, ContinueCompaction])
 
 -------------------------------------------------------------------------------
 -- agents-exe run (todos/helper-call-modes.md §7.6)
