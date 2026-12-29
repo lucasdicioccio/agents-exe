@@ -39,8 +39,9 @@ initAgentFile o path = do
                 (Right (AgentDescription o2)) -> do
                     case o2.toolDirectory of
                         Just toolDir -> do
-                            createDirectoryIfMissing True toolDir
-                            putStrLn $ unwords ["tool dir:", toolDir, "ok"]
+                            let beside = takeDirectory path </> toolDir
+                            createDirectoryIfMissing True beside
+                            putStrLn $ unwords ["tool dir:", beside, "ok"]
                         Nothing -> putStrLn "no tool directory configured"
 
 initAgentTooldir :: Agent -> FilePath -> IO ()

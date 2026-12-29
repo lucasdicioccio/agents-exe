@@ -26,6 +26,7 @@ module System.Agents.Tools.Bash (
     loadScriptTools,
     selectSubcommand,
     InvalidScriptError (..),
+    invalidScriptMessage,
     RunScriptError (..),
     runScriptErrorText,
     parseArgsForValue,
@@ -425,6 +426,11 @@ data InvalidScriptError
     = InvalidScriptError FilePath ExitCode ByteString
     | InvalidDescriptionError FilePath String
     deriving (Show)
+
+-- | The error on one line, without what the script wrote.
+invalidScriptMessage :: InvalidScriptError -> String
+invalidScriptMessage (InvalidScriptError path code _) = path <> ": describe ended with " <> Prelude.show code
+invalidScriptMessage (InvalidDescriptionError path why) = path <> ": " <> why
 
 {- | Loads a single bash script complying with the describe|run protocol.
 

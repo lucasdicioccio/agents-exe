@@ -59,7 +59,7 @@ import Control.Exception (Exception (displayException), IOException, throwIO, tr
 import Control.Monad (forM, forM_, zipWithM)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (partition)
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -68,13 +68,14 @@ import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, getCurrentTime)
 import Database.SQLite.Simple (Only (..), query_, withConnection)
 import Prod.Tracer (Tracer, contramap, runTracer)
-import System.Directory (getCurrentDirectory, removePathForcibly)
-import System.FilePath (isAbsolute, (</>))
+import System.Directory (removePathForcibly)
+import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 
 import System.Agents.AgentFactory (AgentDeps (..), Completion, SessionSink (..), defaultAgentDeps)
 import qualified System.Agents.AgentFactory as AgentFactory
 import System.Agents.AgentStore (AgentStore (..), HelperError (..), StoredAgent (..), ToolFiles, fileBasedFields, materializeToolFiles, mkSqliteAgentStore, referencedSlugs, resolveHelpers, storedPathErrors)
+import qualified System.Agents.AgentTree.ToolPaths as ToolPaths
 import System.Agents.AgentTree (LoadAgentResult (..), OSAgentNode (..), OSAgentTree (..), Props (..), formatLoadingErrors, loadAgentTree, loadAgentTreeFromConfigs, releaseAgentNode, withAgentTree)
 import System.Agents.ApiKeys (LoadedApiKeys (..), addApiKeys, readOpenApiKeysFileStrict)
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
@@ -887,7 +888,7 @@ data SandboxNeeds = SandboxNeeds
 nodeSandboxNeeds :: OSAgentNode -> IO SandboxNeeds
 nodeSandboxNeeds node = do
     regs <- concat <$> mapM (readTVarIO . (.osNodeTools)) (allNodes node)
-    hostRuns <- concat <$> mapM (hostRunPaths . (.osNodeConfig)) (allNodes node)
+    hostRuns <- concat <$> mapM hostRunPaths (allNodes node)
     -- tools marked @"runs": "host"@ (§9) need neither a mount nor bwrap inside
     let onHost :: ScriptDescription -> Bool
         onHost sd = any (\p -> sd.scriptPath == p || takeDirectory sd.scriptPath == p) hostRuns
@@ -903,14 +904,15 @@ nodeSandboxNeeds node = do
 {- | The bash tool sources of an agent that run on the host
 (@"runs": "host"@): directories and single tools, as absolute paths.
 -}
-hostRunPaths :: Base.Agent -> IO [FilePath]
-hostRunPaths agent = do
-    cwd <- getCurrentDirectory
-    let absolute p = if isAbsolute p then p else cwd </> p
-        descs = fromMaybe [] agent.bashToolboxes
-    pure $
-        [absolute (fromMaybe "" d.fsDirRoot </> d.fsDirPath) | Base.FileSystemDirectory d <- descs, d.fsDirRuns == Just RunsHost]
-            <> [absolute d.singleToolPath | Base.SingleTool d <- descs, d.singleToolRuns == Just RunsHost]
+hostRunPaths :: OSAgentNode -> IO [FilePath]
+hostRunPaths node = do
+    paths <- ToolPaths.resolveToolPaths (takeDirectory node.osNodeFile) node.osNodeConfig
+    pure (concatMap onHost (concat [s.tspDescription : maybeToList s.tspAlso | s <- paths.tpSources]))
+  where
+    onHost d = case d of
+        Base.FileSystemDirectory fd | fd.fsDirRuns == Just RunsHost -> [fd.fsDirPath]
+        Base.SingleTool sd | sd.singleToolRuns == Just RunsHost -> [sd.singleToolPath]
+        _ -> []
 
 -- | A node and every node below it.
 allNodes :: OSAgentNode -> [OSAgentNode]

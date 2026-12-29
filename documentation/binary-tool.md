@@ -603,7 +603,8 @@ declares it in `bashToolboxes`, preferred backend first:
 The model sees one tool, `bash_web_read`, with the description of the
 active backend. `activation` and `bindings` work as for a `SingleTool`
 (bindings name the tool `bash_web_read`). A backend is named by its file
-name (`read-jina`); relative paths are resolved from the working directory.
+name (`read-jina`); relative paths start from the agent file's directory
+([Paths of Tools](advanced-configuration.md#paths-of-tools)).
 
 * **Same arguments.** Every backend is a single-command tool (no
   `commands`), not a `service`, and declares the same `args`: names, types

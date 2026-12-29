@@ -78,6 +78,7 @@ import qualified System.Agents.FileLoader as FileLoader
 -- OS Core imports
 
 import qualified System.Agents.AgentTree.ToolLoader as ToolLoader
+import qualified System.Agents.AgentTree.ToolPaths as ToolPaths
 import qualified System.Agents.Runtime.Trace as Runtime
 import qualified System.Agents.Tools.BashToolbox as BashToolbox
 import qualified System.Agents.Tools.DeveloperToolbox as DeveloperToolbox
@@ -122,6 +123,7 @@ sentence.
 -}
 treeWarning :: TreeTrace -> Maybe Text
 treeWarning (ToolLoaderTrace (ToolLoader.SkillsSourceTrace t)) = SkillsSource.traceWarning t
+treeWarning (ToolLoaderTrace (ToolLoader.ToolPathTrace agentSlug w)) = Just (ToolPaths.toolPathWarning agentSlug w)
 treeWarning (ReferenceValidationTrace (LinkedFromOtherDirectory agentSlug readFrom other)) =
     Just $
         "agent "

@@ -36,6 +36,7 @@ module System.Agents.CLI.TUI (
 import Control.Exception (displayException, handle)
 import Control.Monad (when)
 import qualified Data.Map.Strict as Map
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -46,6 +47,7 @@ import System.IO (stderr)
 
 import qualified Prod.Tracer as Prod
 
+import System.Agents.AgentTree (treeWarning)
 import qualified System.Agents.CLI.ConfigLoader as ConfigLoader
 import qualified System.Agents.Host as Host
 import qualified System.Agents.Host.Client as Client
@@ -133,9 +135,17 @@ handleTUI tracer rc apiKeysFile opts agentFiles params = do
                 -- `conv.<uuid>.json` history) composited in as a read-only
                 -- fallback by 'Host.withHost' itself.
                 hostCfg = (ConfigLoader.hostConfigFromResolved rc agentFiles keysFile dbPath){Host.hcSessionSandbox = Host.sessionSandboxSetup <$> opts.tuiSessionSandbox}
-                hostTracer = Prod.contramap HostTrace tracer
+                -- Said until the screen opens: it stays above the screen, and after it.
+                loadWarning starting t = case t of
+                    Host.HostTreeTrace tt | Just w <- treeWarning tt -> do
+                        early <- readIORef starting
+                        when early $ Text.hPutStrLn stderr ("warning: " <> w)
+                    _ -> pure ()
+                hostTracer starting = Prod.traceBoth (Prod.contramap HostTrace tracer) (Prod.Tracer (loadWarning starting))
+            starting <- newIORef True
             -- An agent that does not load (e.g. its API key is missing) refuses the start.
-            handle (\(e :: Host.HostError) -> die (Text.pack (displayException e))) $ Host.withHost hostCfg hostTracer $ \host ->
+            handle (\(e :: Host.HostError) -> die (Text.pack (displayException e))) $ Host.withHost hostCfg (hostTracer starting) $ \host -> do
+                writeIORef starting False
                 Runner.withSessionRunner host $ \runner -> do
                     _ <- Runner.recoverOnStartup runner
                     let client = Client.inProcessClient Nothing runner

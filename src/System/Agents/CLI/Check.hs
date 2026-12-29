@@ -53,6 +53,7 @@ import qualified Data.Text.IO as Text
 
 import qualified Prod.Tracer as Prod
 import qualified System.Agents.AgentTree as AgentTree
+import qualified System.Agents.AgentTree.ToolPaths as ToolPaths
 import qualified System.Agents.AgentFactory as AgentFactory
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import qualified System.Agents.FileLoader as FileLoader
@@ -66,11 +67,9 @@ import qualified System.Agents.Tools.Bash as Bash
 import qualified System.Agents.Tools.Params.Types as Params
 import qualified System.Agents.Tools.ScriptCheck as ScriptCheck
 import qualified System.Agents.Base as Base
-import qualified System.Agents.Tools.BashToolbox as BashToolbox
 import qualified System.Agents.Tools.Capability as Capability
 import System.Agents.Tools.ScriptRuntime (ToolRuntimeConfig (..), getToolRuntimeConfig)
-import System.Directory (getCurrentDirectory)
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory)
 import qualified Data.List as List
 import Data.Text (Text)
 import System.Process (readProcessWithExitCode)
@@ -165,7 +164,8 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
                     when opts.probe $ do
                         found <- treeBashScripts tree
                         modifyIORef' scripts (<> found)
-                        modifyIORef' capabilities (<> treeCapabilities tree)
+                        declared <- treeCapabilities tree
+                        modifyIORef' capabilities (<> declared)
                         modifyIORef' sandboxes (<> treeSandboxes tree)
                         case budgetSetting of
                             Budget.BudgetOn env -> do
@@ -228,13 +228,11 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
                 | Just (async :: SomeAsyncException) <- fromException e -> throwIO async
                 | otherwise -> report (Text.pack (displayException err))
 
--- | Probes every backend of a capability, in the order they are tried.
+-- | Probes every backend (an absolute path) of a capability, in the order they are tried.
 probeCapabilityDescription :: Base.CapabilityDescription -> IO (Base.CapabilityDescription, ScriptCheck.CapabilityReport)
 probeCapabilityDescription cap = do
     cfg <- getToolRuntimeConfig
-    cwd <- getCurrentDirectory
-    let paths = [if BashToolbox.isRelative p then cwd </> p else p | p <- cap.capBackends]
-    backends <- Capability.loadBackendsWith cfg Prod.silent paths
+    backends <- Capability.loadBackendsWith cfg Prod.silent cap.capBackends
     report <- Capability.probeCapability cfg cap.capName (Capability.orderBackends cfg.backendOverrides cap.capName backends)
     pure (cap, report)
 
@@ -268,13 +266,14 @@ probeSessionSandboxes declared = do
                 ExitFailure _ -> (False, "agent " <> agent <> ": image " <> image <> " not in the local store (podman pull " <> image <> ")")
     pure (backendLine : imageLines)
 
--- | Every capability declared by any agent of the tree.
-treeCapabilities :: AgentTree.OSAgentTree -> [Base.CapabilityDescription]
+-- | Every capability declared by any agent of the tree, its backends by absolute paths.
+treeCapabilities :: AgentTree.OSAgentTree -> IO [Base.CapabilityDescription]
 treeCapabilities tree =
-    [ c
-    | node <- Map.elems (AgentTree.osTreeNodes tree)
-    , Base.Capability c <- maybe [] id (Base.bashToolboxes node.osNodeConfig)
-    ]
+    sequence
+        [ (\(cap, _, _) -> cap) <$> ToolPaths.resolveBackends (takeDirectory node.osNodeFile) c
+        | node <- Map.elems (AgentTree.osTreeNodes tree)
+        , Base.Capability c <- maybe [] id (Base.bashToolboxes node.osNodeConfig)
+        ]
 
 {- | Every bash tool loaded by any agent of the tree, except the active
 backends of capabilities, which are reported with their capability.

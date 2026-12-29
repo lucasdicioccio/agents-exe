@@ -18,14 +18,12 @@ module System.Agents.Tools.BashToolbox where
 import Control.Concurrent.STM (STM, atomically)
 import Control.Concurrent.STM.TMVar (TMVar, newEmptyTMVarIO, takeTMVar, tryPutTMVar)
 import Data.Either (partitionEithers)
-import qualified Data.List as List
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Prod.Background as Background
 import Prod.Tracer (Tracer, contramap)
-import System.Directory (getCurrentDirectory)
-import System.FilePath (takeFileName, (</>))
+import System.FilePath (takeFileName)
 
 import System.Agents.Base (BashToolboxDescription (..), FileSystemDirectoryDescription (..), SingleToolDescription (..))
 import System.Agents.Tools.Activation (Activation)
@@ -95,35 +93,18 @@ data MultiSourceBashTools = MultiSourceBashTools
 
 -------------------------------------------------------------------------------
 
-{- | Convert a BashToolboxDescription to a ToolSource.
-
-Relative paths are always resolved relative to the execution's current
-working directory.
+{- | Convert a BashToolboxDescription to a ToolSource. Its path is absolute
+(see "System.Agents.AgentTree.ToolPaths").
 
 A 'Capability' is not a source: its backends are loaded and selected by
 "System.Agents.Tools.Capability", so it has none here.
 -}
-descriptionToSource :: BashToolboxDescription -> IO (Maybe ToolSource)
-descriptionToSource (FileSystemDirectory desc) = do
-    cwd <- getCurrentDirectory
-
-    -- Build the full path (respecting the legacy fsDirRoot field if present)
-    let fsDir = fromMaybe "" desc.fsDirRoot </> desc.fsDirPath
-        resolved = if isRelative fsDir then cwd </> fsDir else desc.fsDirPath
-
-    pure $ Just $ DirectorySource desc.fsDirPath desc.fsDirBasenameFilter resolved desc.fsDirActivation (fromMaybe [] desc.fsDirBindings)
-descriptionToSource (SingleTool desc) = do
-    cwd <- getCurrentDirectory
-
-    -- Build the full path
-    let resolved = if isRelative desc.singleToolPath then cwd </> desc.singleToolPath else desc.singleToolPath
-
-    pure $ Just $ SingleSource resolved desc.singleToolActivation (fromMaybe [] desc.singleToolBindings)
-descriptionToSource (Capability _) = pure Nothing
-
--- | Check if a path is relative (simple heuristic).
-isRelative :: FilePath -> Bool
-isRelative path = not (List.isPrefixOf "/" path) && not (List.isPrefixOf "~" path)
+descriptionToSource :: BashToolboxDescription -> Maybe ToolSource
+descriptionToSource (FileSystemDirectory desc) =
+    Just $ DirectorySource desc.fsDirPath desc.fsDirBasenameFilter desc.fsDirPath desc.fsDirActivation (fromMaybe [] desc.fsDirBindings)
+descriptionToSource (SingleTool desc) =
+    Just $ SingleSource desc.singleToolPath desc.singleToolActivation (fromMaybe [] desc.singleToolBindings)
+descriptionToSource (Capability _) = Nothing
 
 -------------------------------------------------------------------------------
 
@@ -136,15 +117,14 @@ data LoadingError
 
 This creates background loaders for each source, allowing async reloading.
 
-Note: Relative paths are resolved relative to the execution's current
-working directory at the time of initialization.
+The paths of the descriptions are absolute.
 -}
 initializeMultiSourceToolbox ::
     Tracer IO Trace ->
     [BashToolboxDescription] ->
     IO (Either LoadingError MultiSourceBashTools)
 initializeMultiSourceToolbox tracer descriptions = do
-    toolSources <- catMaybes <$> mapM descriptionToSource descriptions
+    let toolSources = mapMaybe descriptionToSource descriptions
     results <- mapM (initializeSource tracer) toolSources
     let (errors, bgTools) = partitionEithers results
     if null errors

@@ -134,6 +134,7 @@ import qualified RunnerCoordinationTests
 import qualified RunnerTests
 import qualified HelperCallModesTests
 import qualified HelperDiscoveryTests
+import qualified ToolPathsTests
 import qualified SessionSandboxLimitsTests
 import qualified SessionSandboxOwnershipTests
 import qualified SessionSandboxTests
@@ -268,6 +269,7 @@ tests =
         , RunnerTests.tests
         , HelperCallModesTests.tests
         , HelperDiscoveryTests.tests
+        , ToolPathsTests.tests
         , SessionSandboxTests.tests
         , SessionSandboxLimitsTests.tests
         , SessionSandboxOwnershipTests.tests

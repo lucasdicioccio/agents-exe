@@ -1,5 +1,7 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE TupleSections #-}
 
 {- | Tool loading for agent trees.
 
@@ -32,7 +34,8 @@ module System.Agents.AgentTree.ToolLoader (
 import Control.Concurrent.Async (async)
 import Control.Concurrent.MVar (newMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar)
-import Control.Exception (SomeException, try)
+import Control.Exception (IOException, SomeException, try)
+import Control.Monad (unless)
 import qualified Data.Aeson as Aeson
 import Data.Either (partitionEithers)
 import qualified Data.List as List
@@ -72,13 +75,14 @@ import System.Agents.Base (
     capabilityIsRequired,
     resolveBuiltinToolboxSandboxes,
  )
+import qualified System.Agents.AgentTree.ToolPaths as ToolPaths
 import System.Agents.SessionStore (SessionCatalog)
 import qualified System.Agents.SessionSandbox.Mcp as SessionMcp
 import System.Agents.SessionSandbox.Spec (SandboxSpec, ToolRuns (..))
 import System.Agents.Tools.Bindings.Types (BindingValue (..))
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import qualified System.Agents.ToolRegistration as ToolReg
-import System.Agents.ToolSchema (getToolName)
+import System.Agents.ToolSchema (getToolName, toolDescriptionName)
 import qualified System.Agents.Tools.Bindings as Bindings
 import qualified System.Agents.Tools.Bash as BashTools
 import qualified System.Agents.Tools.BashToolbox as BashToolbox
@@ -109,6 +113,8 @@ import qualified System.Agents.Tools.SystemToolbox as SystemToolbox
 
 data Trace
     = SkillsSourceTrace !SkillsSource.Trace
+    | -- | Tools of the agent of this slug that do not come from where its file says.
+      ToolPathTrace !Text.Text !ToolPaths.ToolPathWarning
     | BashToolboxTrace !BashToolbox.Trace
     | McpToolboxTrace !McpToolbox.Trace
     | OpenAPIToolboxTrace !OpenAPIToolbox.Trace
@@ -153,15 +159,15 @@ Tools are loaded and appended to the node's tools TVar.
 
 Returns a list of loading errors (empty if all tools loaded successfully).
 
-Note: Bash toolboxes and Skills directories are resolved relative to the
-execution's current working directory.
+Note: Skills directories are resolved relative to the execution's current
+working directory, everything else relative to the agent file's directory.
 
 The SessionCatalog is passed for configuring session introspection capabilities
 in the SystemToolbox (e.g., @list-sessions@, @search-sessions@).
 -}
 loadAgentTools ::
     Tracer IO Trace ->
-    -- | Base directory for resolving relative paths (for OpenAPI/PostgREST on-disk configs)
+    -- | The directory of the agent file, for its relative paths
     FilePath ->
     -- | Path to API keys file (for resolving ApiKey secret sources)
     FilePath ->
@@ -190,7 +196,7 @@ loadAgentTools tracer baseDir apiKeysFile sessionStore processParams agent tools
                 "required parameter(s) not bound: " <> Text.unpack (Text.intercalate ", " missingRequired)
             | not (null missingRequired)
             ]
-    (bashErr, bashExpose) <- loadBashTools tracer resolvedParams agent toolsTVar
+    (bashErr, bashExpose) <- loadBashTools tracer baseDir resolvedParams agent toolsTVar
     mcpErr <- loadMcpServers tracer resolvedParams agent toolsTVar releaseTVar serversTVar
     (openApiErr, openApiExpose) <- loadOpenAPIToolboxes tracer baseDir apiKeysFile resolvedParams agent toolsTVar
     (postgrestErr, postgrestExpose) <- loadPostgRESToolboxes tracer baseDir apiKeysFile resolvedParams agent toolsTVar
@@ -210,8 +216,8 @@ Loads tools from:
 1. The legacy toolDirectory field (if present)
 2. The new bashToolboxes field (if present)
 
-Note: Relative paths are resolved relative to the execution's current
-working directory.
+Relative paths start from the agent file's directory
+("System.Agents.AgentTree.ToolPaths").
 
 The activation configuration from each BashToolboxDescription is applied to
 all scripts loaded from that source. This allows per-toolbox activation
@@ -219,91 +225,109 @@ control (e.g., progressive disclosure via on-demand activation).
 -}
 loadBashTools ::
     Tracer IO Trace ->
+    -- | The directory of the agent file
+    FilePath ->
     Params ->
     Agent ->
     TVar [ToolRegistration] ->
     IO (Maybe LoadingError, [Bindings.Binding])
-loadBashTools tracer resolvedParams agent toolsTVar = do
-    (sourcesErr, sourcesExpose) <- loadBashSources tracer resolvedParams agent toolsTVar
-    (capErrs, capExpose) <- loadCapabilities tracer resolvedParams agent toolsTVar
+loadBashTools tracer baseDir resolvedParams agent toolsTVar = do
+    (sourcesErr, sourcesExpose) <- loadBashSources tracer baseDir resolvedParams agent toolsTVar
+    (capErrs, capExpose) <- loadCapabilities tracer baseDir resolvedParams agent toolsTVar
     let err = case (sourcesErr, capErrs) of
             (Just e, _) -> Just e
             (Nothing, []) -> Nothing
             (Nothing, errs) -> Just (BashLoadingError (List.intercalate "\n" errs))
     pure (err, sourcesExpose <> capExpose)
 
--- | The bash tools of the directories and single tools of the agent.
+{- | The bash tools of the directories and single tools of the agent, found
+as "System.Agents.AgentTree.ToolPaths" says.
+-}
 loadBashSources ::
     Tracer IO Trace ->
+    FilePath ->
     Params ->
     Agent ->
     TVar [ToolRegistration] ->
     IO (Maybe LoadingError, [Bindings.Binding])
-loadBashSources tracer resolvedParams agent toolsTVar = do
-    let descriptions = [d | d <- collectBashDescriptions agent, not (isCapability d)]
-        isCapability d = case d of
-            Capability _ -> True
-            _ -> False
-        runOptions = maybe BashTools.defaultRunOptions BashTools.RunOptions agent.streamResultEvents
-        secretParamNames = Set.fromList [p.paramName | p <- fromMaybe [] agent.parameters, p.paramSecret]
+loadBashSources tracer baseDir resolvedParams agent toolsTVar = do
+    paths <- ToolPaths.resolveToolPaths baseDir agent
+    mapM_ warn paths.tpWarnings
+    own <- loadSources (map (.tspDescription) paths.tpSources)
+    case (paths.tpMissing, own) of
+        (missing@(_ : _), _) -> failed (List.intercalate "; " (map Text.unpack missing))
+        ([], Left why) -> failed ("some tools do not load: " <> why)
+        ([], Right loaded) -> do
+            let ownTools = concat (zipWith (makeRegistrations . (.tspDescription)) paths.tpSources loaded)
+                named = Set.fromList (concatMap (map registeredName . snd) ownTools)
+            added <- addedTools named [(s, d) | s <- paths.tpSources, Just d <- [s.tspAlso]]
+            let hasService =
+                    or
+                        [ maybe False (\p -> p.processMode == ModeService) (scriptProcessOf script.scriptInfo)
+                        | (script, _) <- ownTools <> added
+                        ]
+                -- A service tool also brings its typed send companion, and
+                -- any service the shared processes tool, once
+                -- (todos/bash-tools-v2.md §2.4).
+                registrations = concatMap snd (ownTools <> added) <> [ToolReg.registerProcessesTool | hasService]
+                exposeBindings = concatMap (\(_, toolBindings, _) -> filter ((== Bindings.Expose) . Bindings.bindWhenUnbound) toolBindings) loaded
+            atomically $ modifyTVar' toolsTVar (<> registrations)
+            pure (Nothing, exposeBindings)
+  where
+    warn = runTracer tracer . ToolPathTrace agent.slug
+    failed why = pure (Just (BashLoadingError ("agent " <> Text.unpack agent.slug <> ": " <> why)), [])
+    runOptions = maybe BashTools.defaultRunOptions BashTools.RunOptions agent.streamResultEvents
+    secretParamNames = Set.fromList [p.paramName | p <- fromMaybe [] agent.parameters, p.paramSecret]
+    registeredName :: ToolRegistration -> Text.Text
+    registeredName reg = getToolName (toolDescriptionName reg.declareTool)
 
-    if null descriptions
-        then pure (Nothing, [])
-        else do
-            result <-
-                BashToolbox.initializeMultiSourceToolbox
-                    (contramap BashToolboxTrace tracer)
-                    descriptions
+    -- The tools of each source, with its activation and its bindings; or why
+    -- some do not load.
+    loadSources [] = pure (Right [])
+    loadSources descriptions = do
+        result <- try (BashToolbox.initializeMultiSourceToolbox (contramap BashToolboxTrace tracer) descriptions)
+        case result of
+            Left e -> pure (Left (show (e :: IOException)))
+            Right (Left (BashToolbox.LoadingError msg [])) -> pure (Left msg)
+            Right (Left (BashToolbox.LoadingError _ errs)) -> pure (Left (List.intercalate "; " (map BashTools.invalidScriptMessage errs)))
+            Right (Right multiSourceTools) -> do
+                loaded <- BashToolbox.readMultiSourceTools multiSourceTools
+                pure $ case concatMap (checkSecretBindingModes secretParamNames) loaded of
+                    (err : _) -> Left err
+                    [] -> Right loaded
 
-            case result of
-                Left (BashToolbox.LoadingError _msg _errs) -> do
-                    pure (Just $ BashLoadingError "Failed to load some bash tools", [])
-                Right multiSourceTools -> do
-                    -- readMultiSourceTools now returns [(Maybe Activation, [ScriptDescription])]
-                    -- where each tuple contains the activation config for that source and its scripts
-                    activationAndScripts <- BashToolbox.readMultiSourceTools multiSourceTools
+    -- For each script: the script's tool, with the source's
+    -- activation and any partial-application bindings
+    -- (todos/tool-partial-application.md), then its companions.
+    -- @"runs": "host"@ keeps a source's tools out of the session sandbox
+    -- (todos/session-sandbox.md §9).
+    makeRegistrations d (mbActivation, toolBindings, scripts) =
+        let specialized = Bindings.specializeProcessParams resolvedParams toolBindings
+            runs = case d of
+                FileSystemDirectory fd -> fd.fsDirRuns
+                SingleTool sd -> sd.singleToolRuns
+                Capability _ -> Nothing
+            placed = if runs == Just RunsHost then map ToolReg.runOnHost else id
+         in [ (script,) $ placed $ case ToolReg.registerBashToolsInLLMWith runOptions mbActivation script of
+                (start : companions) -> Bindings.applyBindings specialized start : companions
+                [] -> []
+            | script <- scripts
+            ]
 
-                    case concatMap (checkSecretBindingModes secretParamNames) activationAndScripts of
-                        (err : _) -> pure (Just $ BashLoadingError err, [])
-                        [] -> do
-                            -- Create registrations for each script, applying the source's activation
-                            -- config and any partial-application bindings (todos/tool-partial-application.md)
-                            -- A service tool also brings its typed send companion,
-                            -- and any service the shared processes tool, once
-                            -- (todos/bash-tools-v2.md §2.4).
-                            -- the sources are in the order of their descriptions;
-                            -- @"runs": "host"@ keeps a source's tools out of the
-                            -- session sandbox (todos/session-sandbox.md §9)
-                            let runsOf d = case d of
-                                    FileSystemDirectory fd -> fd.fsDirRuns
-                                    SingleTool sd -> sd.singleToolRuns
-                                    Capability _ -> Nothing
-                                toolRegistrations = concat (zipWith makeRegistrations (map runsOf descriptions <> repeat Nothing) activationAndScripts)
-                                  where
-                                    makeRegistrations runs (mbActivation, toolBindings, scripts) =
-                                        let specialized = Bindings.specializeProcessParams resolvedParams toolBindings
-                                            placed = if runs == Just RunsHost then map ToolReg.runOnHost else id
-                                         in placed $
-                                            concatMap
-                                                ( \script -> case ToolReg.registerBashToolsInLLMWith runOptions mbActivation script of
-                                                    (start : companions) -> Bindings.applyBindings specialized start : companions
-                                                    [] -> []
-                                                )
-                                                scripts
-                                hasService =
-                                    or
-                                        [ maybe False (\p -> p.processMode == ModeService) (scriptProcessOf script.scriptInfo)
-                                        | (_, _, scripts) <- activationAndScripts
-                                        , script <- scripts
-                                        ]
-                                registrations = toolRegistrations <> [ToolReg.registerProcessesTool | hasService]
-                                exposeBindings =
-                                    concatMap
-                                        (\(_, toolBindings, _) -> filter ((== Bindings.Expose) . Bindings.bindWhenUnbound) toolBindings)
-                                        activationAndScripts
-
-                            atomically $ modifyTVar' toolsTVar (\existing -> existing ++ registrations)
-                            pure (Nothing, exposeBindings)
+    -- The tools that the agent had from the working directory, but for the
+    -- names it has already.
+    addedTools _ [] = pure []
+    addedTools named ((source, d) : rest) =
+        loadSources [d] >>= \case
+            Left why -> do
+                warn (ToolPaths.NotAddedFromWorkingDirectory source.tspField source.tspWritten (ToolPaths.sourcePath d) (Text.pack why))
+                addedTools named rest
+            Right loaded -> do
+                let tools = concatMap (makeRegistrations d) loaded
+                    (hidden, new) = List.partition (any ((`Set.member` named) . registeredName) . snd) tools
+                    names = map registeredName . concatMap (take 1 . snd)
+                unless (null tools) $ ToolPaths.addedWarning baseDir source d (names new) (names hidden) >>= warn
+                (new <>) <$> addedTools (named <> Set.fromList (concatMap (map registeredName . snd) new)) rest
 
 {- | The capabilities of the agent (@todos/bash-tools-v2.md@ §1.5): for each
 one, its backends are loaded and probed in order, and the active one is
@@ -313,29 +337,31 @@ one without an active backend is left out (traced).
 -}
 loadCapabilities ::
     Tracer IO Trace ->
+    FilePath ->
     Params ->
     Agent ->
     TVar [ToolRegistration] ->
     IO ([String], [Bindings.Binding])
-loadCapabilities tracer resolvedParams agent toolsTVar = do
-    let caps = [c | Capability c <- collectBashDescriptions agent]
+loadCapabilities tracer baseDir resolvedParams agent toolsTVar = do
+    let caps = [c | Capability c <- fromMaybe [] agent.bashToolboxes]
         runOptions = maybe BashTools.defaultRunOptions BashTools.RunOptions agent.streamResultEvents
         secretParamNames = Set.fromList [p.paramName | p <- fromMaybe [] agent.parameters, p.paramSecret]
     if null caps
         then pure ([], [])
         else do
             cfg <- getToolRuntimeConfig
-            cwd <- getCurrentDirectory
-            results <- mapM (loadCapability cfg cwd runOptions secretParamNames) caps
+            results <- mapM (loadCapability cfg runOptions secretParamNames) caps
             let (errs, loaded) = partitionEithers results
                 registrations = concat [regs | Just (regs, _) <- loaded]
                 exposed = concat [ex | Just (_, ex) <- loaded]
             atomically $ modifyTVar' toolsTVar (\existing -> existing ++ registrations)
             pure (errs, exposed)
   where
-    loadCapability cfg cwd runOptions secretParamNames cap = do
+    loadCapability cfg runOptions secretParamNames written = do
+        (cap, missing, warnings) <- ToolPaths.resolveBackends baseDir written
+        mapM_ (runTracer tracer . ToolPathTrace agent.slug) warnings
         let capability = cap.capName
-            paths = [if BashToolbox.isRelative p then cwd </> p else p | p <- cap.capBackends]
+            paths = cap.capBackends
             bashTracer = contramap BashToolboxTrace tracer
         backends <- Capability.loadBackendsWith cfg (contramap BashToolbox.BashToolsLoadingTrace bashTracer) paths
         case Capability.validateBackends capability backends of
@@ -346,7 +372,7 @@ loadCapabilities tracer resolvedParams agent toolsTVar = do
                 runTracer bashTracer (BashToolbox.CapabilitySelected capability (fmap ((.backendName) . fst) active) probes)
                 case active of
                     Nothing
-                        | capabilityIsRequired cap -> pure (Left (Capability.noActiveBackendMessage capability probes))
+                        | capabilityIsRequired cap -> pure (Left (List.intercalate "; " (Capability.noActiveBackendMessage capability probes : map Text.unpack missing)))
                         | otherwise -> pure (Right Nothing)
                     Just (backend, desc) -> do
                         let script = Capability.capabilityTool capability desc
@@ -383,18 +409,6 @@ checkSecretBindingModes secretParamNames (_, toolBindings, scripts) =
     , Just mode <- [Map.lookup b.bindArg argModeByName]
     , mode /= BashTools.Env
     ]
-
-{- | Collect all bash toolbox descriptions from the agent config.
-Note: Relative paths in bash toolboxes are resolved relative to the
-execution's current working directory.
--}
-collectBashDescriptions :: Agent -> [BashToolboxDescription]
-collectBashDescriptions agent =
-    let legacyDir = case toolDirectory agent of
-            Just dir -> [FileSystemDirectory $ FileSystemDirectoryDescription Nothing dir Nothing Nothing Nothing Nothing]
-            Nothing -> []
-        toolboxDescs = fromMaybe [] (bashToolboxes agent)
-     in legacyDir ++ toolboxDescs
 
 -------------------------------------------------------------------------------
 -- MCP Server Loading

@@ -4,6 +4,17 @@
 
 ### Breaking Changes
 
+#### Bash tools are looked for beside the agent file
+- **Breaking:** a relative path in `toolDirectory` and `bashToolboxes` (directories, single tools, a capability's backends) starts from the directory of the agent file that has it. It started from the working directory for the bash tools, and from the agent file's directory for the agent files in the same directory. So an agent now has its tools wherever the command is started, and a helper in another directory has the tools beside its own file
+- **What is found from the working directory is still used, with a warning** that shows the path to write. Paths such as `"qa-agent/tools"`, written for a start from a project's root, go on working. With a directory in both places, the agent has the tools of its own, and those of the other are added
+- **What to check:** agents with bash tools at the same relative path in both places. When two tools have the same name, the agent now uses its own; so it does for a `SingleTool` or a backend that is in both places. Loading warns about each. Such an agent is also offered the tools beside its file, which it wasn't when started elsewhere: they must load (an executable there that isn't a tool keeps the agent from loading), and their directory is mounted in its session sandbox
+- **Fixed:** a tool directory that doesn't exist ended the command with `getDirectoryContents:openDirStream: does not exist`. The message now names the agent, the field and the two places tried. When tools of a directory don't load, it names them and says why; it was "Failed to load some bash tools", and a backtrace for a file that can't be started
+- **Fixed:** `init --agent-file somewhere/agent.json` also created an empty tool directory in the working directory
+- `tui` prints the warnings about the agents it loads, before it opens the screen
+- Not changed: where a tool runs, `skillSources` (from the working directory), and agents stored on a server
+- See documentation/advanced-configuration.md (Paths of Tools)
+- Library: `AgentTree.ToolPaths`, new; `BashToolbox.isRelative` is gone; `BashToolbox` sources take absolute paths
+
 #### SQLite toolbox: what a call sets on its connection ends with the call
 - **Breaking:** on a `SqliteReadWrite` toolbox, a temporary table (view, trigger) or an `ATTACH` is there only for the statements of the same call, and `last_insert_rowid()` and `changes()` are 0 at the start of a call. **What to change:** prompts that tell the agent to use one of these in a later call. Send the statements in one call, use an ordinary table and drop it, or end an `INSERT` with `RETURNING id`. The tool's description says so to the model. A `SqliteVersioned` toolbox always worked this way
 - **Fixed:** all calls of all sessions shared one connection, so `PRAGMA query_only = ON` in one call made every later write fail, in every session, until the program ended. An `ATTACH`, a temporary table and any other `PRAGMA` stayed on in the same way. Each call now has a connection of its own
