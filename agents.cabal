@@ -204,6 +204,7 @@ library agents-lib
                     , System.Agents.Tools.SqliteToolbox
                     , System.Agents.Tools.SqliteToolbox.ReadOnly
                     , System.Agents.Tools.SqliteToolbox.Statements
+                    , System.Agents.Tools.SqliteToolbox.Versions
                     , System.Agents.Tools.SystemToolbox
                     , System.Agents.Tools.SystemToolbox.Arguments
                     , System.Agents.Tools.SystemToolbox.Attachment
@@ -701,6 +702,7 @@ test-suite agents-tests
                     , SystemToolDescriptionTests
                     , SqliteReadOnlyTests
                     , SqliteOwnConnectionTests
+                    , SqlitePromoteTests
                     , SqliteSeveralStatementsTests
                     , SqliteRealTests
                     , SqliteRestoreFromTests
@@ -786,6 +788,7 @@ test-suite agents-tests
                       async,
                       bytestring,
                       containers,
+                      direct-sqlite,
                       directory,
                       filepath,
                       hashable,

@@ -17,6 +17,8 @@ something for the whole process.
 -}
 module System.Agents.Tools.SqliteToolbox.ReadOnly (
     withReadingDatabase,
+    withUnchangingDatabase,
+    holdsChanges,
     CannotRead (..),
     Guard,
     Allowed (..),
@@ -39,7 +41,7 @@ import qualified Database.SQLite3.Bindings.Types as Bindings
 import qualified Database.SQLite3.Direct as Raw
 import Foreign (Ptr, allocaBytes, peekByteOff, plusPtr)
 import Foreign.C (CInt (..))
-import System.Directory (doesFileExist, getFileSize)
+import System.Directory (canonicalizePath, doesFileExist, getFileSize)
 
 -- | Why a database can't be read, for the caller.
 newtype CannotRead = CannotRead Text
@@ -59,32 +61,50 @@ withReadingDatabase :: FilePath -> (Direct.Database -> IO a) -> IO a
 withReadingDatabase path = bracket open Direct.close
   where
     open = do
-        opened <- try (openWith (Text.pack path) [Direct.SQLOpenReadOnly])
+        opened <- try (openReading (Text.pack path) [Direct.SQLOpenReadOnly])
         case opened of
             Right db -> pure db
             Left err
                 | Direct.sqlError err `elem` [Direct.ErrorCan'tOpen, Direct.ErrorReadOnly] && not isUri -> do
                     exists <- doesFileExist path
-                    unsettled <- or <$> mapM holdsSomething [path ++ "-wal", path ++ "-journal"]
+                    unsettled <- holdsChanges path ["-wal", "-journal"]
                     case (exists, unsettled) of
                         (False, _) -> throwIO (CannotRead ("there is no database file " <> Text.pack path <> ", and a database that is only read isn't created"))
                         (True, True) -> throwIO (CannotRead ("the database file " <> Text.pack path <> " can't be read without writing to it, because its -wal or -journal file holds changes of a program that didn't finish. Open it once with something that may write it"))
-                        (True, False) -> openWith (immutableUri path) [Direct.SQLOpenReadOnly, Direct.SQLOpenURI]
+                        (True, False) -> openReading (immutableUri path) [Direct.SQLOpenReadOnly, Direct.SQLOpenURI]
                 | otherwise -> throwIO err
 
     isUri = take 5 path == "file:"
 
+{- | A connection to a file that nobody can write meanwhile, because this program has
+SQLite's exclusive lock on it. The connection asks for no lock, so it gets past that one.
+-}
+withUnchangingDatabase :: FilePath -> (Direct.Database -> IO a) -> IO a
+withUnchangingDatabase path = bracket open Direct.close
+  where
+    open = do
+        unsettled <- holdsChanges path ["-wal"]
+        when unsettled $ throwIO (CannotRead ("the -wal file of " <> Text.pack path <> " holds changes, though the database was not in WAL mode a moment ago"))
+        openReading (immutableUri path) [Direct.SQLOpenReadOnly, Direct.SQLOpenURI]
+
+-- | Whether one of these files beside the database has content. They are beside the file that a link leads to.
+holdsChanges :: FilePath -> [String] -> IO Bool
+holdsChanges path suffixes = do
+    file <- canonicalizePath path
+    or <$> mapM (holdsSomething . (file ++)) suffixes
+  where
     holdsSomething file = do
         there <- doesFileExist file
         if there then (> 0) <$> getFileSize file else pure False
 
-    -- The first read is what fails when the file is no database, or can't be read.
-    openWith name flags = do
-        db <- Direct.open2 name flags Direct.SQLVFSDefault
-        flip onException (void (Raw.close db)) $ do
-            Direct.exec db "PRAGMA busy_timeout = 5000"
-            Direct.exec db "SELECT count(*) FROM sqlite_master"
-        pure db
+-- | The first read is what fails when the file is no database, or can't be read.
+openReading :: Text -> [Direct.SQLOpenFlag] -> IO Direct.Database
+openReading name flags = do
+    db <- Direct.open2 name flags Direct.SQLVFSDefault
+    flip onException (void (Raw.close db)) $ do
+        Direct.exec db "PRAGMA busy_timeout = 5000"
+        Direct.exec db "SELECT count(*) FROM sqlite_master"
+    pure db
 
 immutableUri :: FilePath -> Text
 immutableUri path = "file:" <> (if take 1 path == "/" then "//" else "") <> Text.concatMap escaped (Text.pack path) <> "?immutable=1"

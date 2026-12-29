@@ -89,6 +89,7 @@ import qualified SqliteQueryDescriptionTests
 import qualified SystemToolDescriptionTests
 import qualified SqliteReadOnlyTests
 import qualified SqliteOwnConnectionTests
+import qualified SqlitePromoteTests
 import qualified SqliteSeveralStatementsTests
 import qualified SqliteRealTests
 import qualified SqliteRestoreFromTests
@@ -246,6 +247,7 @@ tests =
         , SystemToolDescriptionTests.tests
         , SqliteReadOnlyTests.tests
         , SqliteOwnConnectionTests.tests
+        , SqlitePromoteTests.tests
         , SqliteSeveralStatementsTests.tests
         , SqliteRealTests.tests
         , SqliteRestoreFromTests.tests
