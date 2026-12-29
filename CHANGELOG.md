@@ -131,7 +131,7 @@
 - `date` also has the `weekday` of the local time, and the result of `env-vars` with an `EnvVarFilter` a `note` that variables may be left out: a model took one that was filtered for one that isn't set
 - **Changed:** `search-sessions` lists the sessions with the most words of the query first (it was the most recent), and `preview` is the passage that has them; it only looked at the last three turns. It leaves out the session that asks, which always found its own question, and no longer finds words of the system prompt
 - **Changed:** `get-session-stats` has no `note` any more. It named a Haskell function
-- With a 35B model, eight sessions a task: RESULTS
+- With a 35B model, five of the six tasks the texts were written for came out right and without a wasted call in 7 or 8 of 8 sessions. Two of them did not before: whether a hidden variable is set (1 of 8), and an attachment of a kind that isn't taken (2 of 6). The sixth is an import longer than the limit. It now runs once (8 of 8, it was 1 of 8), but waiting for it takes extra calls. Six other tasks did about as well as before (37 of 48 without a wasted call, it was 34)
 - See documentation/tools.md (System Toolbox)
 - Library: `SessionIntrospectionConfig` has `introspectionAskedFrom`, `QueryResult` has `resultNote`; `Session.searchTermsOf` and `sessionTermCount` replace `sessionMatchesSearch` and `findTermPositions`
 
