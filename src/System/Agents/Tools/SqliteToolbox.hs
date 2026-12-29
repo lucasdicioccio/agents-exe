@@ -22,6 +22,7 @@ import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEnc
 import Data.Time (NominalDiffTime, UTCTime, defaultTimeLocale, diffUTCTime, formatTime, getCurrentTime)
 import qualified Data.UUID as UUID
+import qualified Data.UUID.V4 as UUID
 import qualified Database.SQLite3 as Direct
 import qualified Database.SQLite3.Direct as Raw
 import Prod.Tracer (Tracer (..), runTracer)
@@ -208,10 +209,19 @@ data Toolbox = Toolbox
     , toolboxConfig :: SqliteToolboxDescription
     , toolboxLock :: MVar ()
     , toolboxWriteCounter :: TVar Int
-    , toolboxDirectDb :: Maybe Direct.Database
-    -- ^ Persistent connection for ReadWrite; the other modes open one per call
+    , toolboxInMemory :: Maybe InMemory
+    -- ^ For a ReadWrite database that is in no file. Each call of any mode opens a connection of its own
     , toolboxVersionedHeads :: TVar (Map HeadKey FilePath)
     -- ^ Current head path per sharing scope for SqliteVersioned; empty for other modes
+    }
+
+{- | A database that is in no file (@:memory:@). It is gone with its last
+connection, so one stays open; no call runs on it.
+-}
+data InMemory = InMemory
+    { inMemoryName :: FilePath
+    -- ^ What another connection opens to get the same database
+    , inMemoryKeeper :: Direct.Database
     }
 
 data ToolDescription = ToolDescription
@@ -294,10 +304,51 @@ openDirectDb :: Tracer IO Trace -> FilePath -> IO Direct.Database
 openDirectDb tracer path = do
     runTracer tracer (ConnectionOpenedTrace path)
     db <- Direct.open (Text.pack path)
-    Direct.exec db "PRAGMA journal_mode = WAL"
-    Direct.exec db "PRAGMA foreign_keys = ON"
-    Direct.exec db "PRAGMA busy_timeout = 5000"
+    flip onException (void (Raw.close db)) $ do
+        Direct.exec db "PRAGMA busy_timeout = 5000"
+        Direct.exec db "PRAGMA journal_mode = WAL"
     pure db
+
+{- | Makes a read-write database ready for its calls: creates a missing file, and
+switches it to WAL mode. That is in the file and done once, so a call that
+chooses another journal mode is not overruled by the next one.
+
+Nothing for a database in a file: no connection to it stays open.
+-}
+prepareReadWrite :: Tracer IO Trace -> FilePath -> IO (Maybe InMemory)
+prepareReadWrite tracer path = do
+    inFile <- bracket (openDirectDb tracer path) Direct.close isInFile
+    if inFile
+        then pure Nothing
+        else do
+            unique <- UUID.nextRandom
+            -- each connection to @:memory:@ would have a database of its own
+            let name
+                    | any (`Text.isInfixOf` Text.pack path) ["cache=shared", "vfs=memdb"] = path
+                    | otherwise = "file:/agents-exe-" <> show unique <> "?vfs=memdb"
+            Just . InMemory name <$> openForCall name
+  where
+    isInFile db =
+        bracket (Direct.prepare db "SELECT file <> '' FROM pragma_database_list WHERE name = 'main'") Direct.finalize $ \statement -> do
+            _ <- Direct.step statement
+            (/= 0) <$> Direct.columnInt64 statement 0
+
+{- | A connection for one call. A file that is gone since the agent was loaded is
+an error: an empty database in its place would look like one without tables.
+
+It isn't left to SQLite's flags: without the one to create files, an @ATTACH@
+couldn't make a new one either. A URI says itself what it creates.
+-}
+openForCall :: FilePath -> IO Direct.Database
+openForCall name = do
+    exists <- if isUri then pure True else doesFileExist name
+    unless exists $
+        throwIO (Refused ("the database file " <> Text.pack name <> " is gone. It was there when the agent was loaded, and a call doesn't create it again"))
+    db <- Direct.open2 (Text.pack name) ([Direct.SQLOpenReadWrite, Direct.SQLOpenCreate] <> [Direct.SQLOpenURI | isUri]) Direct.SQLVFSDefault
+    flip onException (void (Raw.close db)) $ Direct.exec db "PRAGMA busy_timeout = 5000"
+    pure db
+  where
+    isUri = take 5 name == "file:"
 
 -- Initialization
 initializeToolbox :: Tracer IO Trace -> SqliteToolboxDescription -> IO (Either String Toolbox)
@@ -305,7 +356,7 @@ initializeToolbox tracer desc = do
     lock    <- newMVar ()
     counter <- newTVarIO 0
     heads   <- newTVarIO Map.empty
-    mDbResult <- case sqliteToolboxVersioning desc of
+    prepared <- case sqliteToolboxVersioning desc of
         SqliteReadOnly path -> do
             -- each call opens it again; this is to say early that it can't be read
             r <- try @SomeException $ withReadingDatabase path (const (pure ()))
@@ -313,19 +364,19 @@ initializeToolbox tracer desc = do
                 Left e   -> Left $ "Failed to open read-only database: " ++ Text.unpack (exceptionText e)
                 Right () -> Right Nothing
         SqliteReadWrite path -> do
-            r <- try @SomeException $ openDirectDb tracer path
+            r <- try @SomeException $ prepareReadWrite tracer path
             pure $ case r of
-                Left e   -> Left $ "Failed to open read-write database: " ++ show e
-                Right db -> Right (Just db)
+                Left e         -> Left $ "Failed to open read-write database: " ++ show e
+                Right inMemory -> Right inMemory
         SqliteVersioned _ _ basePath _ -> do
             exists <- doesFileExist basePath
             unless exists $ do
                 db <- Direct.open (Text.pack basePath)
                 Direct.close db
             pure $ Right Nothing
-    case mDbResult of
+    case prepared of
         Left err -> pure $ Left err
-        Right mDb ->
+        Right inMemory ->
             pure $
                 Right $
                     Toolbox
@@ -334,7 +385,7 @@ initializeToolbox tracer desc = do
                         , toolboxConfig        = desc
                         , toolboxLock          = lock
                         , toolboxWriteCounter  = counter
-                        , toolboxDirectDb      = mDb
+                        , toolboxInMemory      = inMemory
                         , toolboxVersionedHeads = heads
                         }
 
@@ -347,17 +398,19 @@ executeQuery tracer toolbox ctx input =
                 runTracer tracer (QueryStartedTrace (inputSql input))
                 startTime <- getCurrentTime
                 toQueryError <$> try (executeReading tracer OnlyReads path (inputSql input) startTime)
-            SqliteReadWrite _ -> executeDirectQuery tracer toolbox input
+            SqliteReadWrite path -> executeDirectQuery tracer (maybe path inMemoryName (toolboxInMemory toolbox)) input
             SqliteVersioned sharing _ basePath _ -> executeVersionedQuery tracer toolbox ctx sharing basePath input
 
-executeDirectQuery :: Tracer IO Trace -> Toolbox -> SqliteQueryInput -> IO (Either QueryError QueryResult)
-executeDirectQuery tracer toolbox input =
-    case toolboxDirectDb toolbox of
-        Nothing -> pure $ Left $ ConnectionError "No persistent connection for direct-access toolbox"
-        Just db -> do
-            runTracer tracer (QueryStartedTrace (inputSql input))
-            startTime <- getCurrentTime
-            toQueryError <$> try (runCall MayWrite db (inputSql input) startTime)
+{- | A call that writes to the database itself. Its connection is its own, so
+that nothing it sets there (a @PRAGMA@, an @ATTACH@, a temporary table) is there
+for the next call, which may be another session's.
+-}
+executeDirectQuery :: Tracer IO Trace -> FilePath -> SqliteQueryInput -> IO (Either QueryError QueryResult)
+executeDirectQuery tracer name input = do
+    runTracer tracer (QueryStartedTrace (inputSql input))
+    startTime <- getCurrentTime
+    runTracer tracer (ConnectionOpenedTrace name)
+    toQueryError <$> try (bracket (openForCall name) Direct.close $ \db -> runCall MayWrite db (inputSql input) startTime)
 
 executeVersionedQuery :: Tracer IO Trace -> Toolbox -> ToolExecutionContext -> SqliteSharing -> FilePath -> SqliteQueryInput -> IO (Either QueryError QueryResult)
 executeVersionedQuery tracer toolbox ctx sharing basePath input = do
@@ -488,16 +541,15 @@ then nothing of the call is kept.
 Several statements run in one transaction. A single one runs without, as SQLite
 does it, because some can't run in one (@VACUUM@, a change of the journal mode).
 A @BEGIN@ of the caller becomes a savepoint in that transaction and has to be
-closed in the same call: the connection is shared by all calls, and what a later
-call wrote in a transaction left open would be lost with the process.
+closed in the same call: the connection is closed after it, and what was written
+in a transaction left open would be lost.
 
-Where the call may only read, SQLite says what a statement does before it runs.
+SQLite says what a statement does before it runs, for what the call may not do.
 -}
 runCall :: Access -> Direct.Database -> Text -> UTCTime -> IO QueryResult
 runCall access db sql startTime = do
     text <- maybe (refuse "the SQL holds a zero character (\\u0000), so nothing was run") pure (withSqlText sql)
     when (isBlank text) $ refuse "there is no SQL statement in this call"
-    -- whatever an earlier call did to this connection
     Direct.exec db "PRAGMA foreign_keys = ON"
     (count, results) <- guarded $ \guard -> statements guard (1 :: Int) Outside text `onException` undo
     endTime <- getCurrentTime
@@ -523,22 +575,23 @@ runCall access db sql startTime = do
         closed <- Raw.getAutoCommit db
         unless closed $ void $ try @SomeException $ Direct.exec db "ROLLBACK"
 
-    guarded act
-        | access == MayWrite = act Nothing
-        | otherwise = withGuard (access == ReadsOrVersion) db (act . Just)
+    guarded = flip withGuard db $ case access of
+        MayWrite -> Writes
+        OnlyReads -> Reads
+        ReadsOrVersion -> ReadsButUserVersion
 
     -- What was refused is what is wrong, whatever error SQLite made of it, or none.
-    unlessRefused Nothing act = act
-    unlessRefused (Just guard) act = do
+    unlessRefused guard act = do
         result <- try act
         case result of
             Left e | isJust (fromException e :: Maybe SomeAsyncException) -> throwIO e
-            _ -> refusalOf guard >>= maybe (either throwIO pure result) notRead
+            _ -> refusalOf guard >>= maybe (either throwIO pure result) refused
 
-    notRead :: Refusal -> IO a
-    notRead refusal
-        | access == OnlyReads = refuse (readOnlyText refusal)
-        | otherwise = throwIO WriteFound
+    refused :: Refusal -> IO a
+    refused refusal = case access of
+        OnlyReads -> refuse (readOnlyText refusal)
+        ReadsOrVersion -> throwIO WriteFound
+        MayWrite -> refuse (processWideText refusal)
 
     -- Gives the number of statements, and the rows of those that return any.
     statements guard n scope text
@@ -556,15 +609,15 @@ runCall access db sql startTime = do
                             if scope == Outside && not (isBlank rest)
                                 then InCall <$ Direct.exec db "BEGIN"
                                 else pure scope
-                        (scope2, rows) <- one guard n scope1 text statement
+                        (scope2, rows) <- one n scope1 text statement
                         pure (True, scope2, rest, rows)
             (count, more) <- statements guard (if ran then n + 1 else n) scope' rest
             pure (count, rows <> more)
 
-    one guard n scope text statement = case (transactionStep text, scope) of
+    one n scope text statement = case (transactionStep text, scope) of
         (Nothing, _) -> do
-            allowed <- if isJust guard then onlyReads statement else pure True
-            unless allowed $ notRead RefusedWrite
+            allowed <- if access == MayWrite then pure True else onlyReads statement
+            unless allowed $ refused RefusedWrite
             rows <- rowsOf n statement
             when (scope == Outside) $ do
                 closed <- Raw.getAutoCommit db
@@ -840,7 +893,7 @@ queryToolDescription versioning description =
             SqliteReadWrite{} -> ["SQLite database. " <> severalStatements <> " " <> schemaHint, returningHint]
             SqliteVersioned{} -> ["SQLite database with versions. " <> severalStatements <> " " <> schemaHint, returningHint, versionsHint]
   where
-    severalStatements = "A call may hold several statements, separated by semicolons. They run in order as one transaction, without BEGIN and COMMIT: when one fails, the call is an error and nothing of it is kept. No transaction goes on into the next call. " <> earlierHint <> " To copy a table: CREATE TABLE b AS SELECT * FROM a (SQLite has no CREATE TABLE ... LIKE). Foreign keys are enforced: delete the rows that point to a row before that row."
+    severalStatements = "A call may hold several statements, separated by semicolons. They run in order as one transaction, without BEGIN and COMMIT: when one fails, the call is an error and nothing of it is kept. Each call has a connection of its own: a transaction, a temporary table, an ATTACH, a PRAGMA setting and last_insert_rowid() end with the call. " <> earlierHint <> " To copy a table: CREATE TABLE b AS SELECT * FROM a (SQLite has no CREATE TABLE ... LIKE). Foreign keys are enforced: delete the rows that point to a row before that row."
     earlierHint = "Of several statements, rows has those of the last one that returns any, and earlierResults those of the others."
     returningHint = "rowCount counts the rows returned: it is 0 after a write that worked, unless the write ends with RETURNING, which returns the rows it wrote. So for the new ids or to see what changed: INSERT INTO t (a) VALUES (1), (2) RETURNING id or UPDATE t SET a = 3 WHERE a = 1 RETURNING id, a"
     versionsHint = "A write leaves the database file as it is: a call that writes makes one new version, which becomes the current one, and answers with its versionHandle, which names the state after that call. With restore_from, a call runs on the version of that handle. A SELECT only looks at it: the current version stays. A write continues from it, without what was written since. The state before your first write has no handle, so to try something and go back: first run PRAGMA user_version, which changes nothing and answers with a versionHandle, then write, then give the next write that versionHandle as restore_from. The promote tool saves a version to the database file."
@@ -857,6 +910,14 @@ readOnlyText refusal = "this database is read-only: " <> why <> ". " <> schemaHi
         RefusedWrite -> "only what reads runs, such as SELECT, WITH ... SELECT, EXPLAIN or PRAGMA table_info(t). Nothing can be changed or created, temporary tables included: name a step of a query with WITH ... AS (SELECT ...)"
         RefusedAttach -> "other files can't be attached, only its own tables can be read"
         RefusedPragma name -> "PRAGMA " <> name <> " is refused here, because it sets something or can. PRAGMAs that only read work, such as table_info(t), index_list(t), foreign_key_list(t) or user_version"
+
+-- | Why a call that may write is refused a pragma.
+processWideText :: Refusal -> Text
+processWideText refusal = what <> " is refused here, because it would hold for the whole program and all its databases, not only for this call"
+  where
+    what = case refusal of
+        RefusedPragma name -> "PRAGMA " <> name <> " with a value"
+        _ -> "this"
 
 makeToolDescription :: Toolbox -> ToolDescription
 makeToolDescription toolbox =

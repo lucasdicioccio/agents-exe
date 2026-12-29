@@ -78,6 +78,16 @@ tests =
                     map statementRows (resultEarlier r) @?= [[[Aeson.Number 1]]]
                 )
                 [readOnly, readWrite, versioned]
+        , testCase "what a call sets on its connection ends with it" $
+            mapM_
+                ( \kind -> withBox kind $ \box -> do
+                    described box >>= (`says` "a temporary table, an ATTACH, a PRAGMA setting and last_insert_rowid() end with the call")
+                    _ <- right =<< query box "CREATE TEMP TABLE x AS SELECT 1; INSERT INTO t (a) VALUES (3); PRAGMA query_only = ON"
+                    query box "SELECT * FROM x" >>= either (const (pure ())) (assertFailure . show)
+                    r <- right =<< query box "SELECT last_insert_rowid()"
+                    resultRows r @?= [[Aeson.Number 0]]
+                )
+                [readWrite, versioned]
         , testCase "foreign keys are enforced, and a table is copied with CREATE TABLE ... AS" $
             mapM_
                 ( \kind -> withBox kind $ \box -> do
