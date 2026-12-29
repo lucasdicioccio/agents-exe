@@ -108,6 +108,7 @@ import System.Agents.Base (
     LuaToolboxDescription (..),
     luaToolboxEffectiveDeniedHosts,
     luaToolboxEffectiveHttpMode,
+    SqliteSharing (..),
     SqliteToolboxDescription (..),
     SqliteVersioningConfig (..),
     SystemToolCapability (..),
@@ -1117,7 +1118,7 @@ registerSqliteTool box =
             ++ [ ParamProperty
                     { propertyKey = "restore_from"
                     , propertyType = OpaqueParamType "object"
-                    , propertyDescription = "The versionHandle object of an earlier write: run the call on that version instead of the current one"
+                    , propertyDescription = "Run the call on this version instead of the current one: the versionHandle object of an earlier write, or {\"original\": true} for the database file"
                     , propertyRequired = False
                     }
                | isVersioned
@@ -1189,6 +1190,41 @@ registerSqlitePromoteTool box =
             , toolActivation = mbActivation
             }
 
+{- | Register the tool that goes back to the original, for a versioned SQLite
+toolbox whose calls share a current version.
+
+It is a tool of its own because a model that has to undo its writes looks for
+one: with @restore_from@ alone, a 35B model took the handle of the write it
+wanted to undo, or a @SELECT@ on the original for having gone back.
+-}
+registerSqliteUndoTool ::
+    SqliteTools.Toolbox ->
+    Maybe ToolRegistration
+registerSqliteUndoTool box =
+    case (SqliteTools.toolboxConfig box).sqliteToolboxVersioning of
+        SqliteVersioned{vSharing = sharing} | sharing /= SharingToolCall -> Just reg
+        _ -> Nothing
+  where
+    llmName = sqlite2LLMName box "undo_all"
+    tool' = sqliteUndoTool box
+    find :: ToolCall -> Maybe (Tool ToolCall)
+    find call =
+        if call.callToolName == getToolName llmName
+            then Just $ mapToolResult (const call) tool'
+            else Nothing
+    reg =
+        ToolRegistration
+            { innerTool = mapToolResult (const ()) tool'
+            , declareTool =
+                ToolDescription
+                    { toolDescriptionName = llmName
+                    , toolDescriptionText = "Undo all writes since the last promote, exactly, in " <> box.toolboxDescription
+                    , toolDescriptionParamProperties = []
+                    }
+            , findTool = find
+            , toolActivation = (SqliteTools.toolboxConfig box).sqliteToolboxActivation
+            }
+
 -- | Register the versions tool for a versioned SQLite toolbox.
 registerSqliteVersionsTool ::
     SqliteTools.Toolbox ->
@@ -1242,7 +1278,8 @@ registerSqliteTools box =
         Left err  -> Left err
         Right reg ->
             let extras =
-                    maybe [] (: []) (registerSqlitePromoteTool box)
+                    maybe [] (: []) (registerSqliteUndoTool box)
+                        ++ maybe [] (: []) (registerSqlitePromoteTool box)
                         ++ maybe [] (: []) (registerSqliteVersionsTool box)
             in Right (reg : extras)
 
@@ -2626,6 +2663,32 @@ sqlitePromoteTool box =
                     Right rsp ->
                         let bs = toStrict $ Aeson.encode rsp
                         in pure $ BlobToolSuccess call bs Nothing
+
+-- | Builder for the SQLite tool that goes back to the original.
+sqliteUndoTool ::
+    SqliteTools.Toolbox ->
+    Tool ()
+sqliteUndoTool box =
+    ToolBase.Tool
+        { ToolBase.toolDef =
+            SqliteTool
+                SqliteTools.ToolDescription
+                    { SqliteTools.toolDescriptionName = "undo_all"
+                    , SqliteTools.toolDescriptionDescription = box.toolboxDescription
+                    , SqliteTools.toolDescriptionToolboxName = box.toolboxName
+                    }
+        , ToolBase.toolRun = run
+        }
+  where
+    call = ()
+
+    run :: Tracer IO Trace -> ToolExecutionContext -> Aeson.Value -> IO (CallResult ())
+    run _tracer ctx v =
+        case checkArguments [] v of
+            Left problem -> pure $ SqliteToolError call (SqliteTools.SqlError (invalidArguments problem))
+            Right _ ->
+                either (SqliteToolError call) (\r -> BlobToolSuccess call (toStrict (Aeson.encode r)) Nothing)
+                    <$> SqliteTools.undoAll box ctx
 
 -- | Builder for the SQLite versions tool.
 sqliteVersionsTool ::

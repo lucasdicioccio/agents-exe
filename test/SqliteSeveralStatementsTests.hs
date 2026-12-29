@@ -140,7 +140,7 @@ tests =
                 length found @?= 1
                 old <- ok box "INSERT INTO t (a) VALUES (5); DELETE FROM t WHERE a < 5"
                 values box >>= (@?= [5])
-                seen <- executeQuery silent box context (SqliteQueryInput "SELECT 0; SELECT a FROM t ORDER BY id" (resultVersionHandle r))
+                seen <- executeQuery silent box context (SqliteQueryInput "SELECT 0; SELECT a FROM t ORDER BY id" (RestoreSnapshot <$> resultVersionHandle r))
                 fmap resultRows seen @?= Right [[Aeson.Number n] | n <- [1, 2, 3, 4]]
                 (resultVersionHandle old /= resultVersionHandle r) @? "another handle"
                 Simple.withConnection (dir </> "db.sqlite") onDisk >>= (@?= [1, 2])
@@ -148,7 +148,7 @@ tests =
             withBox versioned $ \dir box -> do
                 r <- ok box "INSERT INTO t (a) VALUES (3)"
                 _ <- ok box "INSERT INTO t (a) VALUES (4)"
-                back <- executeQuery silent box context (SqliteQueryInput "DELETE FROM t; INSERT INTO nope VALUES (1)" (resultVersionHandle r))
+                back <- executeQuery silent box context (SqliteQueryInput "DELETE FROM t; INSERT INTO nope VALUES (1)" (RestoreSnapshot <$> resultVersionHandle r))
                 either (const (pure ())) (assertFailure . show) back
                 mapM_ (failed box) ["SELECT 1; DELETE FROM t; BEGIN", "DELETE FROM nope"]
                 values box >>= (@?= [1, 2, 3, 4])

@@ -27,34 +27,34 @@ tests =
         [ testCase "query with a handle to a missing snapshot is a RestoreError" $
             withToolbox $ \box -> do
                 handle <- writeOnce box
-                r <- executeQuery silent box testContext (SqliteQueryInput "SELECT * FROM t" (Just handle{vhToolCallIndex = 99}))
+                r <- executeQuery silent box testContext (SqliteQueryInput "SELECT * FROM t" (Just (RestoreSnapshot handle{vhToolCallIndex = 99})))
                 assertRestoreError r
         , testCase "query with a handle for another toolbox is a RestoreError" $
             withToolbox $ \box -> do
                 handle <- writeOnce box
-                r <- executeQuery silent box testContext (SqliteQueryInput "SELECT * FROM t" (Just handle{vhToolboxName = "other"}))
+                r <- executeQuery silent box testContext (SqliteQueryInput "SELECT * FROM t" (Just (RestoreSnapshot handle{vhToolboxName = "other"})))
                 assertRestoreError r
         , testCase "query with a malformed handle is a RestoreError" $
             withToolbox $ \box -> do
                 handle <- writeOnce box
-                r <- executeQuery silent box testContext (SqliteQueryInput "SELECT * FROM t" (Just handle{vhSessionId = "not-a-uuid"}))
+                r <- executeQuery silent box testContext (SqliteQueryInput "SELECT * FROM t" (Just (RestoreSnapshot handle{vhSessionId = "not-a-uuid"})))
                 assertRestoreError r
         , testCase "write with an unresolvable handle leaves the head unchanged" $
             withToolbox $ \box -> do
                 handle <- writeOnce box
-                r <- executeQuery silent box testContext (SqliteQueryInput "INSERT INTO t VALUES (2)" (Just handle{vhToolCallIndex = 99}))
+                r <- executeQuery silent box testContext (SqliteQueryInput "INSERT INTO t VALUES (2)" (Just (RestoreSnapshot handle{vhToolCallIndex = 99})))
                 assertRestoreError r
                 rows <- executeQuery silent box testContext (SqliteQueryInput "SELECT * FROM t" Nothing)
                 fmap resultRowCount rows @?= Right 1
         , testCase "query with a valid handle reads that snapshot" $
             withToolbox $ \box -> do
                 handle <- writeOnce box
-                r <- executeQuery silent box testContext (SqliteQueryInput "SELECT * FROM t" (Just handle))
+                r <- executeQuery silent box testContext (SqliteQueryInput "SELECT * FROM t" (Just (RestoreSnapshot handle)))
                 fmap resultRowCount r @?= Right 1
         , testCase "promote with an unresolvable handle is a RestoreError" $
             withToolbox $ \box -> do
                 handle <- writeOnce box
-                r <- promoteSnapshot box testContext (PromoteInput (Just handle{vhToolCallIndex = 99}))
+                r <- promoteSnapshot box testContext (PromoteInput (Just (RestoreSnapshot handle{vhToolCallIndex = 99})))
                 case r of
                     Left (RestoreError _) -> pure ()
                     other -> assertFailure ("expected a RestoreError, got " <> show (fmap promotedFrom other))

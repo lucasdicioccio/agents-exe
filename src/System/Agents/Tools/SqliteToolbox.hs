@@ -12,6 +12,7 @@ import Control.Exception (Exception, SomeAsyncException, SomeException, bracket,
 import Control.Monad (filterM, unless, void, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as Builder
 import qualified Data.ByteString.Lazy as LBS
@@ -59,9 +60,29 @@ data Trace
       SnapshotPruneFailedTrace Text
     deriving (Show)
 
+{- | The state a call of a versioned toolbox starts from, when it isn't the current
+version: that of a snapshot, or the original, which is the database file as it is.
+Any scope has the original, without a snapshot of it: only a promote changes the file.
+
+The original is written @{"original": true}@, an object like a handle, so that the
+argument has one type. Some servers hold a model to the declared type.
+-}
+data RestoreFrom
+    = RestoreOriginal
+    | RestoreSnapshot SqliteVersionHandle
+    deriving (Show, Eq)
+
+instance FromJSON RestoreFrom where
+    parseJSON v = case v of
+        Aeson.Object o | Just original <- KeyMap.lookup "original" o ->
+            if original == Aeson.Bool True && KeyMap.size o == 1
+                then pure RestoreOriginal
+                else fail "expected {\"original\": true} alone, or the versionHandle of a write"
+        _ -> RestoreSnapshot <$> parseJSON v
+
 data SqliteQueryInput = SqliteQueryInput
     { inputSql :: Text
-    , inputRestoreFrom :: Maybe SqliteVersionHandle
+    , inputRestoreFrom :: Maybe RestoreFrom
     }
     deriving (Show)
 
@@ -70,7 +91,7 @@ instance FromJSON SqliteQueryInput where
         SqliteQueryInput <$> v .: "sql" <*> v .:? "restore_from"
 
 data PromoteInput = PromoteInput
-    { promoteRestoreFrom :: Maybe SqliteVersionHandle
+    { promoteRestoreFrom :: Maybe RestoreFrom
     }
     deriving (Show)
 
@@ -458,12 +479,14 @@ executeVersionedQuery tracer toolbox ctx sharing basePath input = do
         Right sourcePath -> executeVersionedOnSource tracer toolbox ctx config headKey sourcePath input startTime
 
 -- | Pick the database a versioned call reads from: the snapshot named by
--- restore_from when given (failing if it cannot be resolved), else the
--- current head for the sharing scope, else the base database.
-resolveSourcePath :: Toolbox -> SqliteVersioningConfig -> Maybe HeadKey -> FilePath -> Maybe SqliteVersionHandle -> IO (Either QueryError FilePath)
+-- restore_from when given (failing if it cannot be resolved), or the base
+-- database when that names the original; else the current head for the sharing
+-- scope, else the base database.
+resolveSourcePath :: Toolbox -> SqliteVersioningConfig -> Maybe HeadKey -> FilePath -> Maybe RestoreFrom -> IO (Either QueryError FilePath)
 resolveSourcePath toolbox config headKey basePath restoreFrom =
     case restoreFrom of
-        Just handle -> resolveVersionPath config (toolboxName toolbox) handle
+        Just RestoreOriginal -> pure (Right basePath)
+        Just (RestoreSnapshot handle) -> resolveVersionPath config (toolboxName toolbox) handle
         Nothing -> case headKey of
             Nothing  -> pure (Right basePath)
             Just key -> Right . Map.findWithDefault basePath key <$> readTVarIO (toolboxVersionedHeads toolbox)
@@ -558,8 +581,8 @@ data Access
     | -- | One that does more than read is refused, with a text for the caller
       OnlyReads
     | {- | One that does more than read ends the call with 'WriteFound', and so
-      does @PRAGMA user_version@: the model is told that it answers with the
-      handle of a version, which is how the state before the first write gets one
+      does @PRAGMA user_version@: with @restore_from@ it goes back to that version
+      without a change
       -}
       ReadsOrVersion
     deriving (Show, Eq)
@@ -786,6 +809,10 @@ promoteSnapshot toolbox ctx input =
         case sqliteToolboxVersioning (toolboxConfig toolbox) of
             SqliteReadOnly  _ -> pure $ Left $ SqlError "Cannot promote a read-only toolbox"
             SqliteReadWrite _ -> pure $ Left $ SqlError "Cannot promote a read-write toolbox (writes go directly to the file)"
+            SqliteVersioned{}
+                | promoteRestoreFrom input == Just RestoreOriginal ->
+                    -- a success would look like an earlier promote undone
+                    pure $ Left $ SqlError "nothing was promoted: the original is the database file itself, as it is now"
             SqliteVersioned sharing _ basePath _ -> do
                 let config  = sqliteToolboxVersioning (toolboxConfig toolbox)
                 let headKey = sharingToHeadKey sharing (ctxSessionId ctx) (ctxTurnId ctx)
@@ -797,6 +824,37 @@ promoteSnapshot toolbox ctx input =
                         pure $ case result of
                             Left e  -> Left $ SqlError $ Text.pack $ show e
                             Right _ -> Right $ PromoteResult { promotedFrom = sourcePath, promotedTo = basePath }
+
+-- | What the undo_all tool answers.
+newtype UndoResult = UndoResult
+    { undoneVersions :: Bool
+    -- ^ Whether there was something to undo: the scope had a version of its own
+    }
+    deriving (Show, Eq)
+
+instance ToJSON UndoResult where
+    toJSON r =
+        Aeson.object
+            [ "current_version" .= ("original" :: Text)
+            , "changed" .= undoneVersions r
+            ]
+
+{- | Goes back to the original: the caller's scope has no head any more, as before
+its first write. The base database isn't touched, and the snapshots stay, so
+their handles still resolve.
+-}
+undoAll :: Toolbox -> ToolExecutionContext -> IO (Either QueryError UndoResult)
+undoAll toolbox ctx =
+    withMVar (toolboxLock toolbox) $ \() ->
+        case sqliteToolboxVersioning (toolboxConfig toolbox) of
+            SqliteVersioned sharing _ _ _
+                | Just key <- sharingToHeadKey sharing (ctxSessionId ctx) (ctxTurnId ctx) ->
+                    atomically $ do
+                        heads <- readTVar (toolboxVersionedHeads toolbox)
+                        modifyTVar' (toolboxVersionedHeads toolbox) (Map.delete key)
+                        pure (Right (UndoResult (Map.member key heads)))
+                | otherwise -> pure $ Left $ SqlError "there is nothing to undo: every call without restore_from starts from the original"
+            _ -> pure $ Left $ SqlError "Cannot undo the writes of a toolbox without versions"
 
 {- | List the snapshots of a versioned toolbox, most recent first.
 
@@ -939,7 +997,9 @@ then how this kind of database answers.
 
 Most sentences are there because a 35B model got it wrong without them: it asked
 for the columns with one @PRAGMA@ per table, read the @rowCount@ of a write as
-the rows changed, ran a write again to learn how many it had changed, and took a read with @restore_from@ for going back to that version, or the handle of a write for the
+the rows changed, ran a write again to learn how many it had changed, undid a
+write by writing the old values back (@price / 1.1@), and took a read with
+@restore_from@ for going back to that version, or the handle of a write for the
 state before it.
 -}
 queryToolDescription :: SqliteVersioningConfig -> Text -> Text
@@ -954,7 +1014,11 @@ queryToolDescription versioning description =
     earlierHint = "Of several statements, rows has those of the last one that returns any, and earlierResults those of the others."
     blobHint = "A BLOB that is not text comes as {\"blobBytes\": its size, \"hex\": all its bytes}, a long one with startsWithHex, its first bytes: read more of it with hex(substr(b, 1, 100)), and write or compare one as x'FF00'."
     returningHint = "An INSERT, UPDATE or DELETE answers with changedRows, the number of rows it changed: 0 when it matched none. After several, changedRowsByStatement has it for each. alsoChangedRows counts what triggers and foreign keys changed on top. rowCount counts the rows returned: it is 0 after a write, unless it ends with RETURNING, as for the new ids: INSERT INTO t (a) VALUES (1), (2) RETURNING id"
-    versionsHint = "A write leaves the database file as it is: a call that writes makes one new version, which becomes the current one, and answers with its versionHandle, which names the state after that call. With restore_from, a call runs on the version of that handle. A SELECT only looks at it: the current version stays. A write continues from it, without what was written since. The state before your first write has no handle, so to try something and go back: first run PRAGMA user_version, which changes nothing and answers with a versionHandle, then write, then give the next write that versionHandle as restore_from. The promote tool saves a version to the database file."
+    versionsHint = "A write never changes the database file: a call that writes makes a new version, which becomes the current one, and answers with its versionHandle, for the state after that write. " <> undoHint <> "With restore_from, a call runs on another version: a SELECT only looks at it, and the current version stays; a write continues from it. The promote tool saves a version to the database file."
+    -- in the tool-call scope there is no current version, and no undo_all tool
+    undoHint = case versioning of
+        SqliteVersioned{vSharing = SharingToolCall} -> ""
+        _ -> "To undo your writes, use the undo_all tool, don't write the old values back. "
 
 -- | How to see the tables and their columns in one call.
 schemaHint :: Text

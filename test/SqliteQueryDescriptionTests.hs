@@ -11,6 +11,7 @@ module SqliteQueryDescriptionTests (tests) where
 import qualified Data.Aeson as Aeson
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import qualified Data.UUID as UUID
 import Prod.Tracer (silent)
 import System.FilePath ((</>))
@@ -20,8 +21,8 @@ import Test.Tasty.HUnit
 
 import System.Agents.Base (ConversationId (..), SqliteSharing (..), SqliteToolboxDescription (..), SqliteVersionHandle, SqliteVersioningConfig (..), keepAllSnapshots)
 import System.Agents.Session.Types (SessionId (..), TurnId (..))
-import System.Agents.ToolRegistration (ToolRegistration (..), registerSqliteTool)
-import System.Agents.ToolSchema (ToolDescription (..))
+import System.Agents.ToolRegistration (ToolRegistration (..), registerSqliteTool, registerSqliteTools)
+import System.Agents.ToolSchema (ParamProperty (..), ToolDescription (..), ToolName (..))
 import System.Agents.Tools.Context (ToolExecutionContext, ToolResult (..), mkMinimalContext)
 import System.Agents.Tools.SqliteToolbox hiding (ToolDescription (..))
 
@@ -120,20 +121,74 @@ tests =
                 [readWrite, versioned]
         , testCase "versioned: a SELECT with restore_from leaves the current version, a write goes on from it" $
             withBox versioned $ \box -> do
-                described box >>= (`says` "PRAGMA user_version")
-                original <- handleOf =<< query box "PRAGMA user_version"
-                _ <- right =<< query box "UPDATE t SET a = a * 10"
-                old <- right =<< queryAt box (Just original) "SELECT a FROM t ORDER BY id"
-                resultRows old @?= [[Aeson.Number 1], [Aeson.Number 2]]
+                text <- described box
+                text `says` "its versionHandle, for the state after that write"
+                text `says` "a SELECT only looks at it, and the current version stays; a write continues from it"
+                written <- handleOf =<< query box "UPDATE t SET a = a * 10"
+                mapM_
+                    ( \(from, rows, next) -> do
+                        current <- values box
+                        old <- right =<< queryAt box (Just from) "SELECT a FROM t ORDER BY id"
+                        resultRows old @?= map (pure . Aeson.Number . fromInteger) rows
+                        resultVersionHandle old @?= Nothing
+                        values box >>= (@?= current)
+                        _ <- right =<< queryAt box (Just from) "UPDATE t SET a = a + 1"
+                        values box >>= (@?= next)
+                    )
+                    [(RestoreSnapshot written, [10, 20], [11, 21]), (RestoreOriginal, [1, 2], [2, 3])]
+        , testCase "versioned: PRAGMA user_version goes back to the version of restore_from without a change" $
+            withBox versioned $ \box -> do
+                written <- handleOf =<< query box "UPDATE t SET a = a * 10"
+                back <- handleOf =<< queryAt box (Just RestoreOriginal) "PRAGMA user_version"
+                values box >>= (@?= [1, 2])
+                _ <- handleOf =<< queryAt box (Just (RestoreSnapshot written)) "PRAGMA user_version"
                 values box >>= (@?= [10, 20])
-                _ <- right =<< queryAt box (Just original) "UPDATE t SET a = a + 1"
-                values box >>= (@?= [2, 3])
+                _ <- handleOf =<< queryAt box (Just (RestoreSnapshot back)) "PRAGMA user_version"
+                values box >>= (@?= [1, 2])
+        , testCase "the undo_all tool is there, and named, where calls share a current version" $
+            mapM_
+                ( \(kind, there) -> withBox kind $ \box -> do
+                    tools <- either assertFailure pure =<< registerSqliteTools box
+                    ("sqlite_shop_undo_all" `elem` map (getToolName . toolDescriptionName . declareTool) tools) @?= there
+                    text <- described box
+                    ("undo_all" `Text.isInfixOf` text) @?= there
+                )
+                [ (readOnly, False)
+                , (readWrite, False)
+                , (versioned, True)
+                , (sharedBy SharingGlobal, True)
+                , (sharedBy SharingTurn, True)
+                , (sharedBy SharingToolCall, False)
+                ]
+        , testCase "versioned: the undo_all tool goes back to the original" $
+            withBox versioned $ \box -> do
+                described box >>= (`says` "To undo your writes, use the undo_all tool")
+                _ <- right =<< query box "UPDATE t SET a = a * 10"
+                _ <- right =<< undoAll box context
+                values box >>= (@?= [1, 2])
+        , testCase "versioned: the original is written the same way in the argument's text" $
+            withBox versioned $ \box -> do
+                props <- either assertFailure (pure . toolDescriptionParamProperties . declareTool) (registerSqliteTool box)
+                case [propertyDescription p | p <- props, propertyKey p == "restore_from"] of
+                    [argument] -> originalIn argument >>= (@?= RestoreOriginal)
+                    other -> assertFailure (show other)
         ]
+
+-- | The original as a text of the tool writes it, read the way a call's argument is.
+originalIn :: Text -> IO RestoreFrom
+originalIn text = do
+    text `says` example
+    maybe (assertFailure "the example is no restore_from") pure (Aeson.decodeStrict (Text.encodeUtf8 example))
+  where
+    example = "{\"original\": true}"
 
 readOnly, readWrite, versioned :: FilePath -> SqliteVersioningConfig
 readOnly = SqliteReadOnly . (</> "db.sqlite")
 readWrite = SqliteReadWrite . (</> "db.sqlite")
-versioned dir = SqliteVersioned SharingConversation (Just (dir </> "versions")) (dir </> "db.sqlite") keepAllSnapshots
+versioned = sharedBy SharingConversation
+
+sharedBy :: SqliteSharing -> FilePath -> SqliteVersioningConfig
+sharedBy sharing dir = SqliteVersioned sharing (Just (dir </> "versions")) (dir </> "db.sqlite") keepAllSnapshots
 
 -- | A toolbox of this kind on a database with one table of two rows.
 withBox :: (FilePath -> SqliteVersioningConfig) -> (Toolbox -> IO a) -> IO a
@@ -163,7 +218,7 @@ described box = either assertFailure (pure . Text.unwords . Text.words . toolDes
 query :: Toolbox -> Text -> IO (Either QueryError QueryResult)
 query box = queryAt box Nothing
 
-queryAt :: Toolbox -> Maybe SqliteVersionHandle -> Text -> IO (Either QueryError QueryResult)
+queryAt :: Toolbox -> Maybe RestoreFrom -> Text -> IO (Either QueryError QueryResult)
 queryAt box handle sql = executeQuery silent box context (SqliteQueryInput sql handle)
 
 -- | Column @a@ in the order of the ids.

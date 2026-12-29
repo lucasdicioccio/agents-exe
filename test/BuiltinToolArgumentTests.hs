@@ -172,6 +172,7 @@ answerTests =
         , ("sqlite_db_query", obj ["query" .= str "SELECT 1"], "missing argument 'sql' (a string); there is no argument 'query'")
         , ("sqlite_db_query", obj ["sql" .= str "SELECT 1", "restore_from" .= str "x"], "argument 'restore_from': expected an object, but got a string")
         , ("sqlite_db_query", obj ["sql" .= str "SELECT 1", "restore_from" .= obj ["session_id" .= nil]], "missing argument 'restore_from.turn_id'")
+        , ("sqlite_db_query", obj ["sql" .= str "SELECT 1", "restore_from" .= obj ["original" .= False]], "argument 'restore_from': expected {\"original\": true} alone, or the versionHandle of a write")
         , ("sqlite_db_promote", obj ["restore_from" .= int 1], "argument 'restore_from': expected an object, but got a number")
         , ("sqlite_db_versions", obj ["limit" .= str "3"], "argument 'limit': expected a whole number, but got a string: send the number without quotes")
         , ("lua_box_execute", obj ["code" .= str "return 1"], "missing argument 'script' (a string); there is no argument 'code'")
