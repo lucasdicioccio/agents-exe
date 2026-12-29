@@ -25,6 +25,7 @@ module RunnerTests (
     responseTexts,
     sessionTexts,
     hasBackgroundCall,
+    sessionLeftRunning,
     waitUntil,
 ) where
 

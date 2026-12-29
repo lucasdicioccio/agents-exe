@@ -874,6 +874,14 @@
 - `cabal build all --enable-benchmarks -ftui-e2e` builds every component, the two that a plain `cabal build all` skips included
 - See `documentation/AI-CONTEXT.md` (Build and test)
 
+#### Session sandboxes: a background call lost in a restart no longer keeps the container running
+- **Fixed:** when a server on SQLite was killed while a background tool call ran, the restarted server took the call for one that still runs: the session's container stayed up, and the session stayed in memory, until somebody resumed it or wrote to it. The container is now stopped (or snapshotted) after its idle time, like any other. Its files are kept, and the next run starts it again
+- **Fixed:** the same after a background call that ended once its run was over (after a pause, for example), and after the calls of a cancelled run
+- A call that runs in the server holds the container and the session as before. On Postgres, so does a call that another server may be running; only the calls of a session taken over from a server that died are known to be lost, and such a session is now also dropped from memory at `--live-session-ttl`
+- Nothing changes in what the session shows: a lost call is still listed as running until the next run, which tells the model that its result is lost, or starts it again (`rerunOnRestart`)
+- **What to check:** two programs on one SQLite file (two servers, or a server and a TUI) were never supported. One of them may now stop a container in which the other's background call runs, also when it has that session in memory
+- See documentation/session-sandboxes.md (What the session does to its sandbox; Restarts)
+
 #### Session sandboxes: servers on one Postgres database no longer stop a sandbox that another one's service uses
 - **Fixed:** of several servers that share a Postgres database and a machine, the idle check or the shutdown of one stopped the container in which a `service` process or a background call of another was still running, once the run that started it was over. The server that has such a process or call now notes it in the database, and the others leave the sandbox running
 - **Fixed:** the sandbox of a session whose server died in a run could stay up until a server was restarted. The server that takes the session over now starts its idle timer. A note expires 30 seconds after its server stopped renewing it, so a dead server holds nothing up

@@ -163,7 +163,8 @@ Each step of a session has one sandbox step, taken under the session's lock:
 no background tool call running in it, and no live `service` process
 started in it (unless `idle.ignoreServices` is true), on this server or on
 another that [shares the database](#servers-that-share-a-database-and-a-machine). A live dev server
-therefore holds the sandbox up until its own idle timeout stops it.
+therefore holds the sandbox up until its own idle timeout stops it. A call
+that was [lost in a restart](#reference-operator-options) does not count.
 
 **What the model is told.** Whenever a run starts on another instance than
 the one the last run ended on (a restore, a lost container, a fork), one
@@ -436,7 +437,11 @@ and is retried.
 container is adopted, a stopped one marked `stopped`, a missing one `lost`
 (the next run restores from the newest snapshot and tells the model). A
 container that does not start is not given up: the run fails, and the next one
-tries again. A container that this server's database made and has no record
+tries again. A background call that ran when the server was killed is lost
+with it. The session shows it as running until its next run, which tells the
+model or [starts it again](async-tool-calls.md#across-a-restart), but it does
+not hold the container up: `idle.then` applies `idle.afterSeconds` after the
+last run, or after the restart, and the files are kept. A container that this server's database made and has no record
 of, as a crash leaves one, is removed at the first clean-up at least 10 minutes
 after it was made (at start, then every 10 minutes); snapshots likewise. A run
 taken over by a server with another host id fails with `409
@@ -480,8 +485,9 @@ server's, and stays.
 - **Servers that share one Postgres database** share its id. On one machine
   with the same host id, they share the sandboxes too: see
   [below](#servers-that-share-a-database-and-a-machine). On different machines
-  the host names keep them apart. Two servers on one SQLite file are not
-  supported.
+  the host names keep them apart. Two servers on one SQLite file (or a server
+  and a TUI) are not supported: each takes itself for the only one, and may stop a
+  container in which the other runs something.
 - **`agents-exe run`** keeps an id in the session file, next to the records.
   A copy of the file gets another one.
 
@@ -523,6 +529,11 @@ stops one, a server asks the database whether another server uses it:
   `sandbox_uses` when the run ends, and renews the note every 10 seconds until
   the process or the call is over. With `idle.ignoreServices`, a service is not
   noted.
+
+A call that a session shows as running, and that no note tells of, may be
+running on a server of an earlier version. It holds the sandbox up on the servers
+that have the session in memory, unless the session was taken over from a server
+that died: its calls are lost.
 
 A note that is not renewed expires after 30 seconds, so the sandboxes of a
 server that died are stopped by the others, `idle.afterSeconds` after the last

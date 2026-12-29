@@ -14,11 +14,11 @@ tests are skipped.
 -}
 module Main (main) where
 
-import System.Agents.SessionSandbox.Backend (InstanceRef (..), SandboxHostId (..))
-import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SnapshotKind (..), defaultSandboxSpec)
+import System.Agents.SessionSandbox.Backend (InstanceRef (..), SandboxHostId (..), singleHost)
+import System.Agents.SessionSandbox.Spec (HelperSandbox (..), IdleThen (..), SandboxSpec (..), SnapshotKind (..), defaultSandboxSpec)
 import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), SandboxUse (..), StoreIdentity (..))
 import System.Agents.SessionSandbox.Fake (FakeSandbox (..), fakeFileOf, fakeSandbox, fakeWrite)
-import System.Agents.SessionSandbox.Manager (defaultSandboxConfig)
+import System.Agents.SessionSandbox.Manager (createRecord, defaultSandboxConfig, ensureRunning, newSandboxManager)
 import System.Agents.Protocol (ContinueParams (..), runnerErrorCode)
 import Control.Concurrent.STM (readTVarIO)
 import qualified Data.Aeson.KeyMap as KeyMapA
@@ -64,6 +64,7 @@ import System.Agents.Host.Runner
 import System.Agents.Postgres
 import System.Agents.Session.Async (ContinuationStore (..))
 import System.Agents.Session.Base (
+    AppliedPolicy (..),
     DeferredCallView (..),
     Envelope (..),
     LlmCompletion (..),
@@ -71,6 +72,7 @@ import System.Agents.Session.Base (
     HelperReportMode (..),
     LlmToolCall (..),
     LlmTurnContent (..),
+    PartialUserTurnContent (..),
     Session (..),
     SessionId,
     SessionRelation (..),
@@ -85,12 +87,16 @@ import System.Agents.Session.Base (
     SendError (..),
     SessionStatus (..),
     SystemPrompt (..),
+    ToolCallDisposition (..),
+    ToolCallState (..),
+    TrackedToolCall (..),
     UserQuery (..),
     UserToolResponse (..),
     awaitMail,
     newDurableMailbox,
     newSessionFromPrompt,
     newSessionId,
+    newToolCallId,
     pendingDeferredCalls,
  )
 import Control.Concurrent.STM (atomically)
@@ -124,6 +130,7 @@ main = do
                         , testCase "session sandboxes: a server with another host id fails the run with sandbox_elsewhere" (sandboxElsewhereTest baseUrl)
                         , testCase "session sandboxes: who uses one is noted, by the database's clock" (sandboxUsesTest baseUrl)
                         , testCase "session sandboxes: two servers leave running what a third uses, until its note expires" (sandboxSharedTest baseUrl)
+                        , testCase "session sandboxes: a call lost by a restart holds nothing up" (sandboxLostCallTest baseUrl)
                         , testCase "a run lease is held by one process, renewed, and free once expired or released" (leaseTest baseUrl)
                         , testCase "two processes append mail to one session without reusing a sequence number" (sharedMailTest baseUrl)
                         , testCase "two servers: the run is on one, the other queues mail for it and follows it" (twoServersTest baseUrl)
@@ -606,6 +613,38 @@ sandboxSharedTest baseUrl = withDatabase baseUrl $ \url -> do
         -- B has shut down
         state >>= (@?= Just SbRunning)
         waitUntil $ (== Just SbStopped) <$> state
+
+{- | A server that is killed while a background call runs leaves the session
+stored as running, with the call; the next one takes it over at its start.
+-}
+sandboxLostCallTest :: String -> Assertion
+sandboxLostCallTest baseUrl = withDatabase baseUrl $ \url -> do
+    fs <- fakeSandbox (SandboxHostId "here") "default"
+    withTwoProcesses url $ \killed stores -> do
+        sid <- newSessionId
+        sess <- newSessionFromPrompt sid (SystemPrompt "sys") [] (UserQuery "hello" [])
+        callId <- newToolCallId
+        now <- getCurrentTime
+        let slow = remoteCall "call_slow"
+            lost = TrackedToolCall callId slow Running Nothing Nothing (AppliedPolicy (RunAsync Nothing) Nothing) Nothing False Nothing Nothing Nothing
+            llm = LlmTurn (LlmTurnContent (LlmResponse Nothing Nothing Aeson.Null Nothing) [slow]) Nothing
+            partial = PartialUserTurn (PartialUserTurnContent (SystemPrompt "sys") [] Nothing [lost] [] False) Nothing
+        _ <- expectRight =<< killed.hsSessions.sbCompareAndStore (freshSessionMeta sid now){smAgent = Just "pg-sandboxed", smStatus = StatusRunning} sess{turns = partial : llm : sess.turns}
+        mgr <- newSandboxManager defaultSandboxConfig (singleHost fs.fsBackend) killed.hsSandboxes
+        _ <- createRecord mgr sid (defaultSandboxSpec "img"){specIdleAfterSeconds = Just 0, specIdleThen = Just IdleStop} False
+        inst <- (.irName) <$> (expectRight =<< ensureRunning mgr sid)
+        void (fakeWrite fs inst "/work/f" "work")
+        withSandboxServer stores fs "here" $ \next -> do
+            let state = fmap (.recState) <$> stores.hsSandboxes.sstGet sid
+            state >>= (@?= Just SbRunning)
+            recoverOnStartup next >>= (@?= [sid])
+            waitUntil $ sandboxIdleTick next >> (== Just SbStopped) <$> state
+            fakeFileOf fs inst "/work/f" >>= (@?= Just "work")
+            _ <- expectRight =<< resume next sid UntilBlocked Map.empty
+            waitUntil $ maybe False ((== StatusIdle) . (.smStatus) . snd) <$> getSession next sid
+            Just (resumed, _) <- getSession next sid
+            let told = [t | UserTurn c _ <- resumed.turns, (_, TextResponse t) <- c.userToolResponses]
+            assertBool (show told) (any ("orphaned" `Text.isInfixOf`) told)
 
 mailStoreTest :: String -> Assertion
 mailStoreTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do

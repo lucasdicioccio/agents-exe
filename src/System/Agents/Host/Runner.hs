@@ -317,6 +317,12 @@ data SessionRunner = SessionRunner
     database could close under them.
     -}
     , srStopListening :: IO ()
+    , srLostCalls :: TVar (Set.Set ToolCallId)
+    {- ^ The calls that sessions taken over from a server that died
+    ('recoverSession') showed as running: they are not, unless a run starts
+    one again. Not in the 'LiveSession', since it is still so after an
+    eviction. Only read with coordination, see 'callsMayRun'.
+    -}
     }
 
 -- | One active watch: who is watching, and the thread forwarding matches.
@@ -342,10 +348,6 @@ data LiveSession = LiveSession
     restart or an eviction; the secret ones are lost then, and a client
     must resupply them, or the next run that needs one fails with
     'MissingRequiredParams' (@todos/tool-partial-application.md@, Phase 4).
-    -}
-    , lsCallsGone :: TVar Bool
-    {- ^ Set when this session was taken over from a server that died: the
-    calls its turns show as running are not, until a run starts them again.
     -}
     , lsParamsHydrated :: TVar Bool
     -- ^ Whether 'hydrateParams' has run for this 'LiveSession'.
@@ -414,6 +416,7 @@ newSessionRunnerWith config host = do
     remoteRunning <- newTVarIO Set.empty
     remoteEvents <- newTVarIO Set.empty
     tasks <- newTVarIO Map.empty
+    lostCalls <- newTVarIO Set.empty
     self <- newEmptyTMVarIO
     reaper <- async $ do
         runner <- atomically $ readTMVar self
@@ -462,7 +465,7 @@ newSessionRunnerWith config host = do
     unsink <- Budget.registerBudgetSink $ \t -> do
         mRunner <- atomically (tryReadTMVar self)
         for_ mRunner (`budgetEventOf` t)
-    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (background <> sandboxLoop <> sweepLoop <> diskLoop) tasks (stopListening >> unsink)
+    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (background <> sandboxLoop <> sweepLoop <> diskLoop) tasks (stopListening >> unsink) lostCalls
     atomically $ putTMVar self runner
     for_ host.hostSandbox $ \mgr -> do
         Sandbox.setKeptReporter mgr (runTracer host.hostTracer . keptTrace)
@@ -650,7 +653,6 @@ getLive runner sid = do
             <*> newTVarIO Map.empty
             <*> newTVarIO False
             <*> newTVarIO False
-            <*> newTVarIO False
             <*> newTVarIO Nothing
             <*> newTVarIO Map.empty
             <*> newTVarIO 0
@@ -701,7 +703,9 @@ dropLive runner live = do
         writeTVar live.lsLlmKeys Map.empty
         modifyTVar' runner.srLive (Map.delete live.lsSessionId)
 
--- | Evict sessions idle for longer than the host's TTL.
+{- | Evict sessions idle for longer than the host's TTL. One with a call that
+may still run stays ('callsMayRun'): dropping it would cancel the call.
+-}
 evictIdle :: SessionRunner -> IO ()
 evictIdle runner = do
     lives <- Map.elems <$> readTVarIO runner.srLive
@@ -709,16 +713,11 @@ evictIdle runner = do
         now <- getCurrentTime
         touched <- readTVarIO live.lsLastTouched
         active <- readTVarIO live.lsRun
-        latest <- readTVarIO live.lsLatest
+        running <- callsMayRun runner live
         let idle = diffUTCTime now touched > runner.srHost.hostLiveSessionTtl
-            running = maybe False (hasRunningCalls . fst) latest
         evicted <- readTVarIO live.lsEvicted
         narrowed <- readTVarIO live.lsNarrowed
         when (idle && not running && not (isJust active) && not evicted && not narrowed) $ dropLive runner live
-  where
-    hasRunningCalls :: Session -> Bool
-    hasRunningCalls sess =
-        or [tc.tcState == Running | PartialUserTurn partial _ <- sess.turns, tc <- partial.pTrackedToolCalls]
 
 -------------------------------------------------------------------------------
 -- Events and storage
@@ -1907,9 +1906,7 @@ startRun runner live mode overlay sess0 meta =
                             -- The run's first step waits for this lock, so lsRun is set
                             -- before the run can finish and clear it.
                             handle <- spawnTracked runner $ runLoop runner live mode agent
-                            atomically $ do
-                                writeTVar live.lsRun (Just handle)
-                                writeTVar live.lsCallsGone False
+                            atomically $ writeTVar live.lsRun (Just handle)
                             pure (Right meta')
 
   where
@@ -3924,7 +3921,8 @@ recoverSession runner sid = withLive runner sid $ \live -> do
                         | otherwise = sessionStatusOf stored
                 store runner live meta stored status detail >>= \case
                     Right _ -> do
-                        atomically $ writeTVar live.lsCallsGone True
+                        lostCalls <- liveRunningCalls live
+                        atomically $ modifyTVar' runner.srLostCalls (Set.union (Set.fromList lostCalls))
                         if narrowingLost
                             then do
                                 runTracer runner.srHost.hostTracer $ HostNarrowingLost meta.smSessionId
@@ -4364,22 +4362,38 @@ sandboxIdleTick runner = case runner.srHost.hostSandbox of
         active <- maybe (pure False) (fmap isJust . readTVarIO . (.lsRun)) live
         used <- if active then pure True else usesSandboxHere runner mgr r s
         if used then pure True else maybe (pure False) (mayRunCalls mgr r owner) live
-    -- Calls that the session shows as running, though not in this process:
-    -- another server may run them, one of an earlier version that notes
-    -- nothing included. Not when that server is known to have died.
+    -- Not when the server that may run them is known to have died.
     mayRunCalls :: Sandbox.SandboxManager -> SandboxRecord -> SessionId -> LiveSession -> IO Bool
     mayRunCalls mgr r owner live = do
-        calls <- liveRunningCalls live
-        if null calls
-            then pure False
-            else
-                if not coordination.coEnabled
-                    then pure True
-                    else do
-                        gone <- readTVarIO live.lsCallsGone
-                        dead <- if gone then pure True else Sandbox.deadServerSince mgr coordination.coInstance owner r
-                        pure (not dead)
+        may <- callsMayRun runner live
+        if may && coordination.coEnabled
+            then not <$> Sandbox.deadServerSince mgr coordination.coInstance owner r
+            else pure may
     coordination = runner.srHost.hostCoordination
+
+{- | Whether a call that the session shows as running may really run.
+
+The turns alone do not say: a call that was cut off by a restart is stored as
+running until the session's next run reports it as lost (or starts it again).
+A call that this process runs does. For another one, it depends on who else
+could run it:
+
+* without coordination, this process is the only one on the database: nobody
+  does. The call was lost with an earlier process, or it ended here and the
+  session has not run since to take its result;
+* with coordination, another server may, one of an earlier version that notes
+  nothing included ('noteSandboxUses'). Only the calls of a session that was
+  taken over from a server that died are known to be lost ('srLostCalls').
+-}
+callsMayRun :: SessionRunner -> LiveSession -> IO Bool
+callsMayRun runner live = do
+    calls <- liveRunningCalls live
+    here <- or <$> mapM runsInThisProcess calls
+    if here || not runner.srHost.hostCoordination.coEnabled
+        then pure here
+        else do
+            lost <- readTVarIO runner.srLostCalls
+            pure (any (`Set.notMember` lost) calls)
 
 -- | The calls that a session's latest version shows as running.
 liveRunningCalls :: LiveSession -> IO [ToolCallId]
