@@ -595,6 +595,22 @@ out with zeros (`1e22` as `10000000000000000000000`), negative zero as `0`, and
 an infinity as `1.0e9999` or `-1.0e9999`, which a reader of doubles, Lua's
 `json.decode` included, takes as infinity.
 
+A `BLOB` that is valid UTF-8 is written as its text. Any other is described by an
+object, which no other value gives, so that an image isn't sent to the model:
+
+| Value | In `rows` |
+|-------|-----------|
+| `BLOB`, valid UTF-8 (an empty one included) | its text |
+| `BLOB`, up to 32 bytes | `{"blobBytes": 2, "hex": "FF00"}`: its size and all of it |
+| `BLOB`, longer | `{"blobBytes": 52311, "startsWithHex": "89504E470D0A1A0A0000000D49484452"}`: its size and its first 16 bytes |
+| `TEXT` with bytes that are not UTF-8 | its text, with `\ufffd` (the character `�`) for what is invalid |
+
+For more of a `BLOB`, or for the exact bytes of a `TEXT`, use `hex(b)`, or
+`hex(substr(b, 1, 100))` for a part. `x'FF00'` writes one or compares with it. A
+value read with a `\ufffd` in it is not the one in the database: `WHERE name = ...`
+doesn't find it, and writing it back changes it. A zero character in a `TEXT` is
+kept (`\u0000`), and so is what follows it.
+
 ### What ends with a call
 
 Each call opens the database and closes it again, on every kind of toolbox. So
@@ -2364,7 +2380,7 @@ What `output` is depends on the tool:
 
 | Tool | `output` |
 |------|----------|
-| SQLite query | `{columns, rows, rowCount}`, each row an array in the order of `columns`; after several statements also `statementsRun` and `earlierResults` (see [SQLite Tools](#sqlite-tools)) |
+| SQLite query | `{columns, rows, rowCount}`, each row an array in the order of `columns`; a `BLOB` that is not text is a table with `blobBytes`; after several statements also `statementsRun` and `earlierResults` (see [SQLite Tools](#sqlite-tools)) |
 | Script tool, helper agent (any tool that gives text) | A table when the text is a JSON object or array, else the text |
 | Lua tool | The array of the values its script returned, or `{values, printed}` when it printed |
 | MCP tool | Its structured content when the server sends some; else its text, read as above, several texts being joined by line breaks; else, with an image or a resource in it, the whole MCP result: `output.content` is the list of items |

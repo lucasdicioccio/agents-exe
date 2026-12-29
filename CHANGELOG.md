@@ -108,6 +108,12 @@
 
 ### New Features
 
+#### SQLite toolbox: a BLOB that is not text no longer breaks the call
+- **Fixed:** a query that returned a BLOB which is not valid UTF-8 (an image, a hash) had no result: `agents-exe run` and `tool-call` ended with `Cannot decode byte`. The other columns and rows are now there, and the BLOB is described: `{"blobBytes": 2, "hex": "FF00"}` up to 32 bytes, `{"blobBytes": 52311, "startsWithHex": "89504E47..."}` with the first 16 bytes for a longer one. `hex(b)` and `hex(substr(b, 1, 100))` read more, and the tool's description says so to the model
+- **Fixed:** a TEXT (or a column's name) with bytes that are not UTF-8 made the call an error. The invalid bytes are now read as `\ufffd`
+- A BLOB that is valid UTF-8 is still written as its text
+- See documentation/tools.md (SQLite Tools)
+
 #### A failed HTTP request no longer shows its keys
 - **Security, fixed:** when the server of an OpenAPI or PostgREST toolbox could not be reached (connection refused, unknown host, TLS, timeout), the model got the whole request as text, with the headers and the query string. A key sent in a header other than `Authorization`, such as `X-API-Key`, or in the query was in it in clear. It went to the model's provider, into the stored session and into the server's log. The tool now answers `could not reach api.example.com: connection refused` or `api.example.com did not answer in time`
 - **Security, fixed:** when an agent loaded such a description from a URL, the request with its key was printed on stderr or in the `--log-file`, even when that worked. The traces now show the method, the address without its query, the status and the size
