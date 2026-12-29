@@ -213,7 +213,21 @@ data ExtraAgentRef = ExtraAgentRef
 | Field | Type | Description |
 |-------|------|-------------|
 | `slug` | string | Must match the target agent's actual `slug` as defined in its JSON file |
-| `path` | string | Relative or absolute path to the agent's JSON file |
+| `path` | string | Absolute path to the agent's file, or a path relative to the directory of the file with the reference |
+
+**One file is one agent, however its path is written.** `bob.json`,
+`helpers/../bob.json`, its absolute path and a symbolic link to it all lead to the
+same agent, so agents in different directories can share a helper or reference
+each other. Two different files with the same slug are refused, copies included.
+
+* Messages, `check` and logs show the path that led to the file first: the root
+  agent's own path, then those in its file, then those in its helpers' files.
+* Relative paths in an agent file start from the directory of that path. When a
+  symbolic link in another directory leads to the file too, a warning
+  names both paths (`check` and `run` show it, `serve` logs it, the terminal UI
+  doesn't show it).
+* A path is read as the system reads it: after a directory that is a symbolic
+  link, `..` is the parent of the directory it leads to.
 
 > **Warning**: A common mistake is to use an arbitrary name for the `slug` field
 > in `extraAgents`. This will cause a `MissingAgentReference` error because the
@@ -678,8 +692,14 @@ Using `"slug": "helper"` or any other name will cause the error.
 **Problem:** The same slug is defined in multiple files.
 
 ```
-ReferenceError (DuplicateAgentSlug "helper" ["./a/helper.json", "./b/helper.json"])
+ReferenceError: Duplicate agent slug 'helper'
+  This slug is defined in multiple files:
+    - a/helper.json
+    - b/helper.json
 ```
+
+These are two files. Several paths of one file, symbolic links included, are no
+duplicate.
 
 **Solutions:**
 1. Rename one of the agents
