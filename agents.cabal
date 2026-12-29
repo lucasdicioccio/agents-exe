@@ -692,6 +692,7 @@ test-suite agents-tests
                     , FileSandboxPredicateTests
                     , FileSandboxRefTests
                     , LuaToolboxJsonValueTests
+                    , SqliteBlobTests
                     , SqliteQueryDescriptionTests
                     , SqliteReadOnlyTests
                     , SqliteOwnConnectionTests

@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
@@ -7,10 +8,13 @@ module System.Agents.Tools.SqliteToolbox where
 
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO)
-import Control.Exception (Exception, SomeAsyncException, SomeException, bracket, catch, displayException, fromException, onException, throwIO, try)
+import Control.Exception (Exception, SomeAsyncException, SomeException, bracket, catch, displayException, evaluate, fromException, onException, throwIO, try)
 import Control.Monad (filterM, unless, void, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Builder as Builder
+import qualified Data.ByteString.Lazy as LBS
 import Data.List (sortBy)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -643,7 +647,7 @@ runCall access db sql startTime = do
         columnCount <- Direct.columnCount statement
         columns <-
             mapM
-                (\i -> maybe (Text.pack ("column_" ++ show i)) id <$> Direct.columnName statement i)
+                (\i -> maybe (Text.pack ("column_" ++ show i)) (\(Raw.Utf8 name) -> TextEnc.decodeUtf8Lenient name) <$> Raw.columnName statement i)
                 [0 .. fromIntegral columnCount - 1]
         rows <- collectRows statement columnCount
         pure [StatementRows n columns rows | columnCount > 0]
@@ -703,12 +707,30 @@ sqlColumnToJson stmt colIdx = do
             val <- Direct.columnDouble stmt colIdx
             pure $ Aeson.Number (realToScientific val)
         Direct.TextColumn -> do
-            val <- Direct.columnText stmt colIdx
-            pure $ Aeson.String val
-        Direct.BlobColumn -> do
-            val <- Direct.columnBlob stmt colIdx
-            pure $ Aeson.String (TextEnc.decodeUtf8 val)
+            Raw.Utf8 val <- Raw.columnText stmt colIdx
+            evaluate $ Aeson.String (TextEnc.decodeUtf8Lenient val)
+        Direct.BlobColumn -> evaluate . blobToJson =<< Direct.columnBlob stmt colIdx
         Direct.NullColumn -> pure Aeson.Null
+
+{- | A BLOB that is UTF-8 is its text. Any other is described by an object, which
+no other column value gives: its size, and all its bytes when they are few (an
+identifier, a hash), else the first ones, which tell the kind of file. A model
+can't use more, and would pay for it. The digits are those of SQLite's @hex()@.
+-}
+blobToJson :: BS.ByteString -> Aeson.Value
+blobToJson bytes = case TextEnc.decodeUtf8' bytes of
+    Right text -> Aeson.String text
+    Left _
+        | size <= 32 -> described "hex" bytes
+        | otherwise -> described "startsWithHex" (BS.take 16 bytes)
+  where
+    size = BS.length bytes
+    -- strict, so that no row holds on to a large BLOB
+    described key shown =
+        let !digits = hexDigits shown
+            !count = size
+         in Aeson.object ["blobBytes" .= count, key .= digits]
+    hexDigits = Text.toUpper . TextEnc.decodeLatin1 . LBS.toStrict . Builder.toLazyByteString . Builder.byteStringHex
 
 {- | The number a REAL is written as: the shortest digits that read back as the
 same double (@2.35@, not its whole binary expansion).
@@ -889,12 +911,13 @@ queryToolDescription :: SqliteVersioningConfig -> Text -> Text
 queryToolDescription versioning description =
     Text.intercalate "\n\n" $
         description : case versioning of
-            SqliteReadOnly{} -> ["Read-only SQLite database: only what reads runs, such as SELECT, WITH ... SELECT, EXPLAIN or PRAGMA table_info(t). " <> earlierHint <> " " <> schemaHint]
+            SqliteReadOnly{} -> ["Read-only SQLite database: only what reads runs, such as SELECT, WITH ... SELECT, EXPLAIN or PRAGMA table_info(t). " <> earlierHint <> " " <> blobHint <> " " <> schemaHint]
             SqliteReadWrite{} -> ["SQLite database. " <> severalStatements <> " " <> schemaHint, returningHint]
             SqliteVersioned{} -> ["SQLite database with versions. " <> severalStatements <> " " <> schemaHint, returningHint, versionsHint]
   where
-    severalStatements = "A call may hold several statements, separated by semicolons. They run in order as one transaction, without BEGIN and COMMIT: when one fails, the call is an error and nothing of it is kept. Each call has a connection of its own: a transaction, a temporary table, an ATTACH, a PRAGMA setting and last_insert_rowid() end with the call. " <> earlierHint <> " To copy a table: CREATE TABLE b AS SELECT * FROM a (SQLite has no CREATE TABLE ... LIKE). Foreign keys are enforced: delete the rows that point to a row before that row."
+    severalStatements = "A call may hold several statements, separated by semicolons. They run in order as one transaction, without BEGIN and COMMIT: when one fails, the call is an error and nothing of it is kept. Each call has a connection of its own: a transaction, a temporary table, an ATTACH, a PRAGMA setting and last_insert_rowid() end with the call. " <> earlierHint <> " " <> blobHint <> " To copy a table: CREATE TABLE b AS SELECT * FROM a (SQLite has no CREATE TABLE ... LIKE). Foreign keys are enforced: delete the rows that point to a row before that row."
     earlierHint = "Of several statements, rows has those of the last one that returns any, and earlierResults those of the others."
+    blobHint = "A BLOB that is not text comes as {\"blobBytes\": its size, \"hex\": all its bytes}, a long one with startsWithHex, its first bytes: read more of it with hex(substr(b, 1, 100)), and write or compare one as x'FF00'."
     returningHint = "rowCount counts the rows returned: it is 0 after a write that worked, unless the write ends with RETURNING, which returns the rows it wrote. So for the new ids or to see what changed: INSERT INTO t (a) VALUES (1), (2) RETURNING id or UPDATE t SET a = 3 WHERE a = 1 RETURNING id, a"
     versionsHint = "A write leaves the database file as it is: a call that writes makes one new version, which becomes the current one, and answers with its versionHandle, which names the state after that call. With restore_from, a call runs on the version of that handle. A SELECT only looks at it: the current version stays. A write continues from it, without what was written since. The state before your first write has no handle, so to try something and go back: first run PRAGMA user_version, which changes nothing and answers with a versionHandle, then write, then give the next write that versionHandle as restore_from. The promote tool saves a version to the database file."
 

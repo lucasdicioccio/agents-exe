@@ -383,6 +383,9 @@ outputTests =
                 >>= (@?= [json "[3,4,7]"])
             run "local r = tools.call('sqlite_db_query', {sql = 'delete from u; select nope'}) return {r.status, tools.call('sqlite_db_query', {sql = 'select count(*) from u'}).output.rows[1][1]}"
                 >>= (@?= [json "[\"error\",2]"])
+        , called "a SQLite query with a BLOB and a TEXT that are not UTF-8" [("sqlite_db_query", sqliteTool)] $ \run ->
+            run "local r = tools.call('sqlite_db_query', {sql = \"select x'ff00', x'6869', cast(x'e9' as text), 7\"}) local row = r.output.rows[1] return {r.status, row[1].blobBytes, row[1].hex, row[2], row[3], row[4]}"
+                >>= (@?= [json "[\"ok\",2,\"FF00\",\"hi\",\"\\ufffd\",7]"])
         , called "a Lua tool, its values as an array" [("lua_inner_execute", const luaTool)] $ \run -> do
             run "local r = tools.call('lua_inner_execute', {script = 'return {n = 2}, \"[1]\"'}) return {r.output[1].n, r.output[2]}"
                 >>= (@?= [json "[2,\"[1]\"]"])

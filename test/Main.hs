@@ -82,6 +82,7 @@ import qualified LuaToolboxTests
 -- Import official feature-test agent validation
 import qualified OfficialAgentsTests
 import qualified LuaToolboxJsonValueTests
+import qualified SqliteBlobTests
 import qualified SqliteQueryDescriptionTests
 import qualified SqliteReadOnlyTests
 import qualified SqliteOwnConnectionTests
@@ -232,6 +233,7 @@ tests =
         , LuaToolboxSecurityTests.tests
         , LuaToolboxTests.luaToolboxTests
         , LuaToolboxJsonValueTests.luaToJsonValueTests
+        , SqliteBlobTests.tests
         , SqliteQueryDescriptionTests.tests
         , SqliteReadOnlyTests.tests
         , SqliteOwnConnectionTests.tests
