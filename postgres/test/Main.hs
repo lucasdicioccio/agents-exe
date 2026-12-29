@@ -14,11 +14,11 @@ tests are skipped.
 -}
 module Main (main) where
 
-import System.Agents.SessionSandbox.Backend (InstanceRef (..), SandboxHostId (..), singleHost)
+import System.Agents.SessionSandbox.Backend (InstanceRef (..), SandboxBackend (..), SandboxHostId (..), singleHost)
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), IdleThen (..), SandboxSpec (..), SnapshotKind (..), defaultSandboxSpec)
-import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), SandboxUse (..), StoreIdentity (..))
-import System.Agents.SessionSandbox.Fake (FakeSandbox (..), fakeFileOf, fakeSandbox, fakeWrite)
-import System.Agents.SessionSandbox.Manager (createRecord, defaultSandboxConfig, ensureRunning, newSandboxManager)
+import System.Agents.SessionSandbox.Store (ClaimState (..), Claimed (..), SandboxClaims (..), SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), SandboxUse (..), StoreIdentity (..))
+import System.Agents.SessionSandbox.Fake (FakeBox (..), FakeSandbox (..), fakeFileOf, fakeSandbox, fakeWrite)
+import System.Agents.SessionSandbox.Manager (SandboxManager (smClaimTtl, smStore), armIdle, createRecord, defaultSandboxConfig, ensureRunning, idleTick, newSandboxManager)
 import System.Agents.Protocol (ContinueParams (..), runnerErrorCode)
 import Control.Concurrent.STM (readTVarIO)
 import qualified Data.Aeson.KeyMap as KeyMapA
@@ -130,6 +130,9 @@ main = do
                         , testCase "session sandboxes: a server with another host id fails the run with sandbox_elsewhere" (sandboxElsewhereTest baseUrl)
                         , testCase "session sandboxes: who uses one is noted, by the database's clock" (sandboxUsesTest baseUrl)
                         , testCase "session sandboxes: two servers leave running what a third uses, until its note expires" (sandboxSharedTest baseUrl)
+                        , testCase "session sandboxes: a claim is one server's, until it is given back or expires" (sandboxClaimTest baseUrl)
+                        , testCase "session sandboxes: of servers that find one idle at once, one snapshots it" (sandboxOneActsTest baseUrl)
+                        , testCase "session sandboxes: a run started while another server snapshots goes on from the snapshot" (sandboxResumeRaceTest baseUrl)
                         , testCase "session sandboxes: a call lost by a restart holds nothing up" (sandboxLostCallTest baseUrl)
                         , testCase "a run lease is held by one process, renewed, and free once expired or released" (leaseTest baseUrl)
                         , testCase "two processes append mail to one session without reusing a sequence number" (sharedMailTest baseUrl)
@@ -147,7 +150,7 @@ migrationsTest baseUrl = withDatabase baseUrl $ \url -> do
     withPostgresStores url $ \_ -> pure ()
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT component, version FROM schema_migrations ORDER BY component, version" :: IO [(Text, Int)]
-        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_sandboxes", 3), ("session_watches", 1)]
+        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_sandboxes", 3), ("session_sandboxes", 4), ("session_watches", 1)]
 
 renameTest :: String -> Assertion
 renameTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do
@@ -592,6 +595,78 @@ sandboxUsesTest baseUrl = withDatabase baseUrl $ \url -> withTwoProcesses url $ 
     uses s1 >>= (@?= [("a", False)])
     sb.sstDelete s1
     uses s1 >>= (@?= [])
+
+sandboxClaimTest :: String -> Assertion
+sandboxClaimTest baseUrl = withDatabase baseUrl $ \url -> withTwoProcesses url $ \a b -> do
+    sid <- newSessionId
+    ca <- maybe (assertFailure "claims") pure a.hsSandboxes.sstClaims
+    cb <- maybe (assertFailure "claims") pure b.hsSandboxes.sstClaims
+    let rec0 = SandboxRecord "podman" SbRunning Nothing (defaultSandboxSpec "img") Nothing (SandboxHostId "h") Nothing Nothing False Nothing Nothing []
+        stored = fmap (.recState) <$> b.hsSandboxes.sstGet sid
+    cb.scLook sid >>= (@?= ClaimFree)
+    ca.scTake sid "a1" 60 >>= (@?= Claimed)
+    cb.scLook sid >>= (@?= ClaimHeld)
+    cb.scTake sid "b1" 60 >>= (@?= NotClaimed)
+    -- a record that was deleted is not made again
+    ca.scPut sid "a1" Nothing rec0 >>= (@?= False)
+    a.hsSandboxes.sstPut sid rec0
+    cb.scPut sid "b1" Nothing rec0{recState = SbFailed} >>= (@?= False)
+    ca.scPut sid "a1" (Just rec0) rec0{recState = SbStopped} >>= (@?= True)
+    stored >>= (@?= Just SbStopped)
+    -- not as it was read
+    ca.scPut sid "a1" (Just rec0) rec0{recState = SbLost} >>= (@?= False)
+    stored >>= (@?= Just SbStopped)
+    -- expired: still a's as long as nobody takes it
+    ca.scRenew sid "a1" 0.1 >>= (@?= True)
+    threadDelay 300_000
+    cb.scLook sid >>= (@?= ClaimLeft)
+    ca.scRenew sid "a1" 0.1 >>= (@?= True)
+    threadDelay 300_000
+    cb.scTake sid "b1" 60 >>= (@?= ClaimedAfter)
+    ca.scRenew sid "a1" 60 >>= (@?= False)
+    ca.scPut sid "a1" Nothing rec0{recState = SbLost} >>= (@?= False)
+    ca.scDrop sid "a1"
+    ca.scLook sid >>= (@?= ClaimHeld)
+    cb.scDrop sid "b1"
+    ca.scTake sid "a2" 60 >>= (@?= Claimed)
+    a.hsSandboxes.sstDelete sid
+    cb.scLook sid >>= (@?= ClaimFree)
+    -- many at once
+    others <- newSessionId
+    got <- forConcurrently [1 .. 16 :: Int] $ \n -> (if even n then ca else cb).scTake others (Text.pack (show n)) 60
+    length (filter (== Claimed) got) @?= 1
+
+-- | A sandbox with a file in it, idle, and two managers on the database.
+withIdleSandbox :: String -> (FakeSandbox -> SandboxManager -> SandboxManager -> SessionId -> IO a) -> IO a
+withIdleSandbox baseUrl k = withDatabase baseUrl $ \url -> do
+    fs <- fakeSandbox (SandboxHostId "here") "default"
+    let slow = fs.fsBackend{sbSnapshot = \r kind n l -> threadDelay 2_000_000 >> fs.fsBackend.sbSnapshot r kind n l}
+    withTwoProcesses url $ \a b -> do
+        ma <- newSandboxManager defaultSandboxConfig (singleHost slow) a.hsSandboxes
+        mb <- newSandboxManager defaultSandboxConfig (singleHost slow) b.hsSandboxes
+        sid <- newSessionId
+        _ <- createRecord ma sid (defaultSandboxSpec "img"){specIdleAfterSeconds = Just 0, specIdleThen = Just IdleSnapshot} False
+        inst <- expectRight =<< ensureRunning ma sid
+        void (fakeWrite fs inst.irName "/work/f" "work")
+        armIdle ma sid
+        -- longer than its claim: it is renewed
+        k fs ma{smClaimTtl = 1} mb{smClaimTtl = 1} sid
+
+sandboxOneActsTest :: String -> Assertion
+sandboxOneActsTest baseUrl = withIdleSandbox baseUrl $ \fs a b sid -> do
+    acted <- forConcurrently [a, b, a, b] $ \m -> idleTick m (\_ _ -> pure (Just 1))
+    concat acted @?= [sid]
+    length <$> a.smStore.sstSnapshots >>= (@?= 1)
+    Map.size <$> readTVarIO fs.fsInstances >>= (@?= 0)
+
+sandboxResumeRaceTest :: String -> Assertion
+sandboxResumeRaceTest baseUrl = withIdleSandbox baseUrl $ \fs a b sid -> do
+    [_, Just inst] <- forConcurrently [True, False] $ \snapshots ->
+        if snapshots
+            then Nothing <$ idleTick a (\_ _ -> pure (Just 1))
+            else threadDelay 500_000 >> Just <$> (expectRight =<< ensureRunning b sid)
+    fmap (.fbRunning) . Map.lookup inst.irName <$> readTVarIO fs.fsInstances >>= (@?= Just True)
+    fakeFileOf fs inst.irName "/work/f" >>= (@?= Just "work")
 
 {- | Two servers on the database and the machine; a third one's note, which
 nobody renews, is what a server that died leaves.

@@ -276,6 +276,7 @@ fakeBackend host = do
                         Just i -> Right () <$ writeTVar insts (Map.insert r.irName i{fiRunning = True} m)
                 , sbStop = \r -> atomically $ Right () <$ modifyTVar' insts (Map.adjust (\i -> i{fiRunning = False}) r.irName)
                 , sbRemove = \r -> atomically $ Right () <$ modifyTVar' insts (Map.delete r.irName)
+                , sbRemoveStopped = \_ -> pure (Left (SandboxFailed "remove" "not used without claims"))
                 , sbStatus = \r -> do
                     m <- readTVarIO insts
                     pure $ case Map.lookup r.irName m of

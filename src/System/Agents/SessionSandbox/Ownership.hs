@@ -138,12 +138,16 @@ guarded ow b =
                     b.sbSnapshot ref kind name ((labelStore, ow.owId) : labels)
         , sbStart = \ref -> ifOurs (instanceVerdict ow b ref) ref.irName (b.sbStart ref)
         , sbStop = \ref -> ifOurs (instanceVerdict ow b ref) ref.irName (b.sbStop ref)
-        , sbRemove = \ref ->
-            removing (instanceVerdict ow b ref) ref.irName (instanceKey ref.irName) (\why -> KeptSandboxes [ref.irName] [] why False) (b.sbRemove ref)
+        , sbRemove = removingInstance b.sbRemove
+        , sbRemoveStopped = removingInstance b.sbRemoveStopped
         , sbDropSnapshot = \ref ->
             removing (snapshotVerdict ow b ref) ref.snName (snapshotKey ref.snName) (\why -> KeptSandboxes [] [ref.snName] why False) (b.sbDropSnapshot ref)
         }
   where
+    removingInstance :: (InstanceRef -> IO (Either SandboxError ())) -> InstanceRef -> IO (Either SandboxError ())
+    removingInstance remove ref =
+        removing (instanceVerdict ow b ref) ref.irName (instanceKey ref.irName) (\why -> KeptSandboxes [ref.irName] [] why False) (remove ref)
+
     -- Noted before, so that what a crash leaves behind is known as this
     -- store's, and again after: it may have taken long (a pull, a big commit),
     -- and only what was made a while ago can be an orphan.

@@ -199,6 +199,8 @@ data SandboxBackend = SandboxBackend
     , sbStart :: InstanceRef -> IO (Either SandboxError ())
     , sbStop :: InstanceRef -> IO (Either SandboxError ())
     , sbRemove :: InstanceRef -> IO (Either SandboxError ())
+    , sbRemoveStopped :: InstanceRef -> IO (Either SandboxError ())
+    -- ^ An error, and nothing removed, when the instance runs: the backend decides, at that moment.
     , sbStatus :: InstanceRef -> IO InstanceStatus
     , sbList :: IO [(InstanceRef, InstanceLabels)]
     -- ^ Every instance with this host's label, whichever store made it (§8).

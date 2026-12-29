@@ -7,7 +7,7 @@ rootless, as the operator's user.
 | interface | podman |
 |---|---|
 | 'sbCreate' | @podman create --init --name N --label ... IMAGE sleep infinity@ |
-| 'sbStart', 'sbStop', 'sbRemove' | @podman start@, @podman stop -t 5@, @podman rm -f@ |
+| 'sbStart', 'sbStop', 'sbRemove', 'sbRemoveStopped' | @podman start@, @podman stop -t 5@, @podman rm -f@, @podman rm@ |
 | 'sbExec' | @podman exec -i --workdir W --env K=V ... N ARGV@, under 'execSupervisor' |
 | 'sbSnapshot' (filesystem) | @podman commit --pause@ to @localhost/agents-exe/...@, with @--squash@ past 'pcSquashAtLayers' |
 | 'sbDropSnapshot' | @podman rmi@, never @-f@, which removes the containers that use the image |
@@ -223,6 +223,8 @@ podmanBackend cfg =
         , sbStart = \ref -> fmap (const ()) <$> podman "start" ["start", Text.unpack ref.irName]
         , sbStop = \ref -> fmap (const ()) <$> podman "stop" ["stop", "-t", "5", Text.unpack ref.irName]
         , sbRemove = \ref -> fmap (const ()) <$> podman "remove" ["rm", "-f", "-t", "2", Text.unpack ref.irName]
+        , -- without -f podman refuses a container that runs
+          sbRemoveStopped = \ref -> fmap (const ()) <$> podman "remove" ["rm", Text.unpack ref.irName]
         , sbStatus = \ref ->
             podman "status" ["inspect", "--type", "container", "--format", "{{.State.Running}}", Text.unpack ref.irName] >>= \case
                 Right out | Text.strip (Text.pack out) == "true" -> pure InstanceRunning

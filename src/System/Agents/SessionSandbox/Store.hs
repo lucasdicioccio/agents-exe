@@ -21,6 +21,9 @@ module System.Agents.SessionSandbox.Store (
     snapshotReasonText,
     SandboxStore (..),
     SandboxUse (..),
+    SandboxClaims (..),
+    Claimed (..),
+    ClaimState (..),
     StoreIdentity (..),
     newStoreId,
     mkSqliteSandboxStore,
@@ -296,7 +299,42 @@ data SandboxStore = SandboxStore
     -- ^ This server uses no sandbox but those of these owners.
     , sstUses :: SessionId -> IO [SandboxUse]
     -- ^ The servers noted as using this owner's sandbox, the expired ones included.
+    , sstClaims :: Maybe SandboxClaims
+    -- ^ How the servers of this store take turns with a sandbox; 'Nothing' when only one can be on it (SQLite, memory).
     }
+
+{- | The right to change a sandbox, held by one server at a time. It lasts for
+the given time from when it was taken or renewed, by the store's clock, so a
+server that dies loses it. The 'Text' is a token of the one who takes it, new
+each time. No transaction or lock of the database is held meanwhile.
+-}
+data SandboxClaims = SandboxClaims
+    { scTake :: SessionId -> Text -> NominalDiffTime -> IO Claimed
+    , scRenew :: SessionId -> Text -> NominalDiffTime -> IO Bool
+    -- ^ 'False' when it is not this token's any more. One that expired and that nobody took is.
+    , scDrop :: SessionId -> Text -> IO ()
+    , scLook :: SessionId -> IO ClaimState
+    , scPut :: SessionId -> Text -> Maybe SandboxRecord -> SandboxRecord -> IO Bool
+    {- ^ Replace the owner's record, in one step with the checks that the claim
+    is still this token's and that the record is the given one, as last read
+    (a server of an earlier version writes it without a claim). 'False', and
+    nothing written, otherwise.
+    -}
+    }
+
+data Claimed
+    = Claimed
+    | -- | From one who did not give it back: it died, and may have left a step half done.
+      ClaimedAfter
+    | NotClaimed
+    deriving (Show, Eq)
+
+data ClaimState
+    = ClaimFree
+    | ClaimHeld
+    | -- | It expired, and was not given back.
+      ClaimLeft
+    deriving (Show, Eq)
 
 {- | A server uses a sandbox for something that outlives its runs: a service
 process, a background call. The server renews the note; one that died does not.
@@ -365,6 +403,7 @@ mkMemorySandboxStoreAs identity = do
                 now <- getCurrentTime
                 noted <- readTVarIO uses
                 pure [SandboxUse by t (t < now) | ((s, by), t) <- Map.toList noted, s == sid]
+            , sstClaims = Nothing
             }
 
 initializeSandboxSchema :: Connection -> IO ()
@@ -556,6 +595,7 @@ mkSqliteSandboxStore conn = do
                 now <- getCurrentTime
                 rows <- query conn [sql| SELECT server, used_until FROM sandbox_uses WHERE session_id = ? ORDER BY server |] (Only (sidText sid))
                 pure [SandboxUse by t (t < now) | (by, t) <- rows]
+            , sstClaims = Nothing
             }
   where
     sidText (SessionId u) = UUID.toText u

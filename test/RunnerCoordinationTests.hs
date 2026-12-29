@@ -11,12 +11,13 @@ leases and signals of Postgres are tested in @agents-postgres-tests@.
 module RunnerCoordinationTests (tests) where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (poll, wait, withAsync)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, tryPutMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, stateTVar, writeTVar)
 import Control.Monad (void)
 import qualified Data.Aeson as Aeson
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import Data.Time (NominalDiffTime, getCurrentTime)
 import Database.SQLite.Simple (open)
@@ -45,7 +46,8 @@ import System.Agents.SessionSandbox.Backend (SandboxHostId (..), singleHost)
 import System.Agents.SessionSandbox.Fake (FakeSandbox (..), fakeSandbox)
 import System.Agents.SessionSandbox.Manager (SandboxManager (..), armIdle, createRecord, defaultSandboxConfig, ensureRunning, newSandboxManager, recordOf)
 import System.Agents.SessionSandbox.Spec (IdleThen (..), SandboxSpec (..), defaultSandboxSpec)
-import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SandboxUse (..), mkMemorySandboxStore)
+import SandboxClaimTests (withClaims)
+import System.Agents.SessionSandbox.Store (Claimed (..), SandboxClaims (..), SandboxRecord (..), SandboxState (..), SandboxStore (..), SandboxUse (..), mkMemorySandboxStore)
 import System.Agents.SessionStore hiding (listSessions)
 import qualified System.Agents.Tools.Bash as Bash
 import System.Agents.Tools.Context (mkMinimalContext)
@@ -70,6 +72,7 @@ tests =
             , testCase "a note that is not renewed holds nothing up, nor do the calls of the server that died" deadServerTest
             , testCase "a server that died in a run: once the session is taken over, its sandbox is stopped" deadInRunTest
             , testCase "a call lost in such a session stays known as lost once it was dropped from memory; another server's holds" lostCallEvictedTest
+            , testCase "a run holds its lease before it looks at its sandbox, and while it waits for it" leaseBeforeSandboxTest
             ]
         ]
 
@@ -394,6 +397,33 @@ lostCallEvictedTest = withSandboxes "test-agent" ("{" <> sandboxKey "" <> "}") $
         armIdle mgr sid
         pure sid
 
+{- | The sandbox runs, its timer is over, and somebody is changing it, so the run
+on B waits: the others have to know of the run by then.
+-}
+leaseBeforeSandboxTest :: Assertion
+leaseBeforeSandboxTest = withSandboxes "test-agent" ("{" <> sandboxKey "" <> "}") $ \cluster server mgr -> do
+    hostA <- server "a" mockCompletion
+    hostB <- server "b" mockCompletion
+    withRunner hostA $ \runnerA -> withRunner hostB $ \runnerB -> do
+        meta <- expectRight =<< createSession runnerA "test-agent" (message "hello") (Just UntilBlocked)
+        let sid = meta.smSessionId
+        waitUntil (stoppedOn runnerA sid)
+        waitUntil $ isJust . (>>= (.recLastRunEnded)) <$> recordOf mgr sid
+        stateOf mgr sid >>= (@?= Just SbRunning)
+        claims <- maybe (assertFailure "claims") pure mgr.smStore.sstClaims
+        waitUntil $ (== Claimed) <$> claims.scTake sid "somebody" 30
+        withAsync (resumeOrPost runnerB sid) $ \started -> do
+            waitUntil $ (== Just "b") . fmap fst . Map.lookup sid <$> readTVarIO cluster.clLeases
+            resumeOrPost runnerA sid >>= (@?= Left (RunInProgress sid)) . void
+            -- B's own check does not wait for the sandbox either
+            timeout 5000000 (sandboxIdleTick runnerB) >>= (@?= Just [])
+            poll started >>= assertBool "the run waits" . isNothing
+            claims.scDrop sid "somebody"
+            _ <- expectRight =<< wait started
+            (done, _) <- expectRight =<< awaitRun runnerB sid 5
+            done.smStatus @?= StatusIdle
+        stoppedBy (server "c" mockCompletion) mgr sid
+
 -------------------------------------------------------------------------------
 -- Fixtures
 -------------------------------------------------------------------------------
@@ -460,7 +490,7 @@ newCluster = do
     continuations <- mkSqliteContinuationStore conn
     mail <- mkSqliteMailStore conn
     watches <- mkSqliteWatchStore conn
-    sandboxes <- mkMemorySandboxStore
+    (sandboxes, _) <- withClaims =<< mkMemorySandboxStore
     Cluster (HostStores backend continuations mail watches Nothing noCoordination sandboxes)
         <$> newTVarIO Map.empty
         <*> newTVarIO 0

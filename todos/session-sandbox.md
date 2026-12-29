@@ -694,6 +694,24 @@ at each heartbeat, for the lease's duration on the database's clock. The
 servers that died are those whose note expired. No note is written without
 coordination (SQLite, `run`).
 
+**Who changes it.** The manager's lock is of one process. Servers on one Postgres
+also claim the sandbox (`sandbox_claims`: owner session, a token new each time,
+until when), for as long as a step takes; `withSandboxLock` does both. No
+transaction stays open meanwhile. SQLite has no claims (`sstClaims`).
+
+- *Idle against a starting run.* The run writes its lease, then looks for a
+  claim (`startRun`, `ensureRunning`); the idle step writes its claim, then looks for
+  leases and notes. One of the two sees the other. A tool call in a running
+  instance only looks, and takes no claim.
+- *A holder that dies.* The claim expires and its row stays, which tells the next
+  one to compare the record with the backend first (`settle`).
+- *A holder that stalls and goes on.* It checks its claim before each step of the
+  backend, but may stall between the check and the step. So it stops the
+  instance, commits, records the snapshot, and removes with `podman rm` without
+  `-f`, which refuses an instance that was started again. The record is written in one
+  transaction with the check of the claim and of the record as last read, which
+  an earlier version may have changed without a claim.
+
 The turns of a session show a call as running until its next run, also when a
 restart cut it off or it ended after its run. `callsMayRun` tells: one that this process
 runs does; another one can't without coordination, where this process is the only
