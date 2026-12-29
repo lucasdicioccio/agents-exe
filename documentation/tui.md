@@ -1386,7 +1386,7 @@ Files, under `test/tui-snapshots/`:
 
 | Path | Content |
 |------|---------|
-| `snapshots/<scenario>/<name>.ansi.txt` | The baseline: what the terminal received, with session ids zeroed |
+| `snapshots/<scenario>/<name>.ansi.txt` | The baseline: what the terminal received, with session ids zeroed and byte counts shown as `N B` |
 | `snapshots/<scenario>/<name>.txt` | The same screen as plain text, to read a change in a diff |
 | `snapshots/<scenario>/<name>.meta.json` | The terminal size (100x30) |
 | `png/<name>.png` | The screenshot, written only with `AGENTS_TUI_E2E_PNG` set |
@@ -1394,10 +1394,14 @@ Files, under `test/tui-snapshots/`:
 
 Two screens are equal when their cells are: characters and colours, at 100
 columns by 30 rows. Session ids are random and the sidebar shows them, so they
-are zeroed before comparing.
+are zeroed before comparing. The byte counts of the Session panel
+(`Session total: 197 B`, `[62 B]`) are estimates that change with how a
+session's context is counted, so they are compared as `N B`: that there is a
+count, and where, is checked, but not its value (the "session's bytes" tests of
+`test/TailCallTests.hs` check the counting). The PNGs show the real counts.
 
 The PNGs are drawn by `test/tui-e2e/render_png.py` from the cells of the
-baseline (characters and colours), the way a terminal would: on the grid of
+screen (characters and colours), the way a terminal would: on the grid of
 the font's advance, with the box-drawing characters as lines running from
 edge to edge of their cell, so that borders are continuous. It needs `python3`
 with Pillow and a monospace TTF: DejaVu Sans Mono or Liberation Mono where

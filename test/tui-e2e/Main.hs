@@ -14,15 +14,15 @@ With @AGENTS_TUI_E2E_PNG=1@ every snapshot is also rendered to
 -}
 module Main (main) where
 
-import Control.Monad (when)
+import Control.Monad (guard, when)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString.Builder as Builder
 import qualified Data.ByteString.Lazy as LByteString
-import Data.Char (isHexDigit)
+import Data.Char (isDigit, isHexDigit)
 import Data.Foldable (toList)
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as Text
@@ -54,7 +54,7 @@ main = do
     exe <- locateAgentsExe
     withSystemTempDirectory "agents-tui-e2e" $ \tmp ->
         testWithApplication (pure fakeLlm) $ \port ->
-            defaultMain (tests (Env exe tmp port))
+            tests (Env exe tmp port) >>= defaultMain
 
 -- | What every scenario needs: the binary, a scratch directory, the fake model's port.
 data Env = Env
@@ -80,40 +80,47 @@ locateAgentsExe = do
 -- Scenarios
 -------------------------------------------------------------------------------
 
-tests :: Env -> TestTree
+{- | The scenarios, with all their fixtures written before the first one runs.
+
+They run in parallel, and each starts a program. One started while another
+scenario's tool file is still open for writing would inherit that descriptor,
+and as long as it lives the file can't be run ("Text file busy"), so that
+scenario's @agents-exe@ would stop at its start.
+-}
+tests :: Env -> IO TestTree
 tests e =
-    testGroup
-        "agents-tui-e2e"
-        [ scenario e "launch" $ \tui -> do
-            -- The TUI opens on the Agents tab, with the fixture's agents listed.
-            waitForText tui (Exact "# Slug: assistant")
-            snapshot tui "agents-tab"
-        , scenario e "chat" $ \tui -> do
-            waitForText tui (Exact "# Slug: assistant")
-            newConversation tui
-            typeText tui "Hello, who are you?"
-            snapshot tui "message-typed"
-            sendMessage tui
-            waitForText tui (Exact "I am a scripted model")
-            snapshot tui "reply"
-        , scenario e "pending" $ \tui -> do
-            waitForText tui (Exact "# Slug: assistant")
-            -- The second agent defers its tool calls to an external worker.
-            press tui ArrowDown
-            waitForText tui (Exact "# Slug: clerk")
-            newConversation tui
-            typeText tui "Where is order 42?"
-            sendMessage tui
-            -- The run stops on the deferred call: the Pending panel lists it.
-            waitForText tui (Exact "Pending (1)")
-            snapshot tui "pending-panel"
-            -- Answer it from the TUI; the run resumes and the model replies.
-            press tui (Ctrl 'y')
-            typeText tui "shipped on Monday"
-            sendMessage tui
-            waitForText tui (Exact "Order 42 has shipped")
-            snapshot tui "pending-answered"
-        ]
+    testGroup "agents-tui-e2e"
+        <$> sequence
+            [ scenario e "launch" $ \tui -> do
+                -- The TUI opens on the Agents tab, with the fixture's agents listed.
+                waitForText tui (Exact "# Slug: assistant")
+                snapshot tui "agents-tab"
+            , scenario e "chat" $ \tui -> do
+                waitForText tui (Exact "# Slug: assistant")
+                newConversation tui
+                typeText tui "Hello, who are you?"
+                snapshot tui "message-typed"
+                sendMessage tui
+                waitForText tui (Exact "I am a scripted model")
+                snapshot tui "reply"
+            , scenario e "pending" $ \tui -> do
+                waitForText tui (Exact "# Slug: assistant")
+                -- The second agent defers its tool calls to an external worker.
+                press tui ArrowDown
+                waitForText tui (Exact "# Slug: clerk")
+                newConversation tui
+                typeText tui "Where is order 42?"
+                sendMessage tui
+                -- The run stops on the deferred call: the Pending panel lists it.
+                waitForText tui (Exact "Pending (1)")
+                snapshot tui "pending-panel"
+                -- Answer it from the TUI; the run resumes and the model replies.
+                press tui (Ctrl 'y')
+                typeText tui "shipped on Monday"
+                sendMessage tui
+                waitForText tui (Exact "Order 42 has shipped")
+                snapshot tui "pending-answered"
+            ]
 
 -- | Start a conversation with the agent selected in the Agents tab.
 newConversation :: Tui -> IO ()
@@ -134,10 +141,10 @@ sendMessage tui = press tui (NamedKey "\ESC\r")
 {- | One scenario: a fresh fixture (agents, keys, database, HOME) and a fresh
 @agents-exe tui@ in a PTY of a fixed size, quit at the end.
 -}
-scenario :: Env -> String -> (Tui -> IO ()) -> TestTree
-scenario e name body =
-    tuiTest runOptions name $ \tui -> do
-        launchSpec <- writeFixture e name
+scenario :: Env -> String -> (Tui -> IO ()) -> IO TestTree
+scenario e name body = do
+    launchSpec <- writeFixture e name
+    pure $ tuiTest runOptions name $ \tui -> do
         launch tui launchSpec
         body tui
 
@@ -153,19 +160,21 @@ runOptions =
         }
 
 {- | Compare the settled screen with its baseline and, with
-@AGENTS_TUI_E2E_PNG@ set, render that baseline to @test/tui-snapshots/png/@.
+@AGENTS_TUI_E2E_PNG@ set, render the screen to @test/tui-snapshots/png/@.
 
 This is tuispec's @expectSnapshot@ (same files, same comparison of the
 rendered cells, same @TUISPEC_UPDATE_SNAPSHOTS@), over a capture whose session
-ids are masked: they are random, and the sidebar shows them. A baseline is
-what the terminal received (@.ansi.txt@); its plain-text rendering (@.txt@) is
-written next to it.
+ids and byte counts are masked: the ids are random, and the counts follow how
+the library estimates a session's context, which has unit tests of its own. A
+baseline is what the terminal received (@.ansi.txt@); its plain-text rendering
+(@.txt@) is written next to it. The PNG keeps the counts, for the reader.
 -}
 snapshot :: Tui -> String -> IO ()
 snapshot tui name = do
     waitForStable tui (defaultWaitOptionsFor tui) 400
     actualPath <- dumpView tui (SnapshotName (Text.pack name))
-    actual <- maskSessionIds <$> Text.readFile actualPath
+    seen <- maskSessionIds <$> Text.readFile actualPath
+    let actual = maskByteCounts seen
     Text.writeFile actualPath actual
     let options = tuiOptions tui
         baselinePath = tuiSnapshotRoot tui </> name <.> "ansi.txt"
@@ -193,7 +202,7 @@ snapshot tui name = do
                     )
     wantPng <- isJust <$> lookupEnv "AGENTS_TUI_E2E_PNG"
     when wantPng $
-        renderPng (cells <$> Text.readFile baselinePath) (artifactsDir options </> "png" </> name <.> "png")
+        renderPng (cells seen) (artifactsDir options </> "png" </> name <.> "png")
 
 {- | Draw a screen, as tuispec serialises its cells (characters and colours),
 with @test/tui-e2e/render_png.py@ rather than tuispec's own renderer: that one
@@ -201,9 +210,8 @@ spaces the cells by the width of a @W@, wider than the font's advance, which
 leaves gaps in every box-drawing line, and has no fallback for a glyph the
 font lacks (the status icons of the conversation list).
 -}
-renderPng :: IO String -> FilePath -> IO ()
-renderPng getCells outPath = do
-    payload <- getCells
+renderPng :: String -> FilePath -> IO ()
+renderPng payload outPath = do
     createDirectoryIfMissing True (takeDirectory outPath)
     withSystemTempDirectory "agents-tui-e2e-png" $ \dir -> do
         let payloadPath = dir </> "cells.json"
@@ -227,6 +235,33 @@ maskSessionIds text =
     maskLeadingId piece =
         let (uuid, after) = Text.span (\c -> isHexDigit c || c == '-') piece
          in Text.map (\c -> if c == '-' then c else '0') uuid <> after
+
+{- | Show every byte count of the Session panel (@Session total: 62 B@,
+@  [62 B]@) as @N B@. The columns it frees go to the blanks that fill the rest
+of the row, so that the row's border stays where it is, and stays compared.
+
+Only a positive number with a unit is masked: a count of zero, a missing one
+or one of another form still differs from the baseline.
+-}
+maskByteCounts :: Text -> Text
+maskByteCounts = maskAfter "Session total: " . maskAfter "  ["
+  where
+    maskAfter marker text =
+        case Text.splitOn marker text of
+            [] -> text
+            first : rest -> Text.intercalate marker (first : map maskLeadingCount rest)
+    maskLeadingCount piece = fromMaybe piece $ do
+        let (digits, afterDigits) = Text.span isDigit piece
+        guard (not (Text.null digits) && Text.head digits /= '0')
+        rest <- firstJusts [Text.stripPrefix (" " <> unit) afterDigits | unit <- ["B", "KiB", "MiB", "GiB"]]
+        let freed = Text.length piece - Text.length rest - Text.length masked
+        pure (masked <> widenFill freed rest)
+    masked = "N B"
+    firstJusts = listToMaybe . catMaybes
+    -- The first run of three blanks or more is the fill: the text itself has two at most.
+    widenFill n rest =
+        let (text, fill) = Text.breakOn "   " rest
+         in text <> (if Text.null fill then "" else Text.replicate n " ") <> fill
 
 -------------------------------------------------------------------------------
 -- Fixture
