@@ -12,7 +12,9 @@ their own modules ('SqliteVersionsTests', 'SqliteRestoreFromTests').
 module SqliteVersionedBehaviourTests (tests) where
 
 import qualified Data.Aeson as Aeson
+import qualified Data.ByteString as BS
 import Data.Text (Text)
+import qualified Data.Text as Text
 import qualified Data.UUID as UUID
 import qualified Database.SQLite.Simple as Simple
 import Prod.Tracer (silent)
@@ -79,6 +81,122 @@ tests =
                     values box (ctx 1 1) Nothing >>= (@?= [1, 2])
             ]
         , testGroup
+            "the original"
+            ( [ testCase (show sharing <> ": back to the original twice, and forward again") $
+                    withVersioned sharing $ \env box -> do
+                        Simple.withConnection (envBase env) $ \conn -> Simple.execute_ conn "INSERT INTO t VALUES (1)"
+                        before <- BS.readFile (envBase env)
+                        first <- write box (ctx 1 1) "INSERT INTO t VALUES (2)"
+                        _ <- writeFrom box (ctx 1 1) first "UPDATE t SET x = x * 10"
+                        valuesFrom box (ctx 1 1) RestoreOriginal >>= (@?= [1])
+                        -- a write goes on from it
+                        third <- writeWith box (ctx 1 1) (Just RestoreOriginal) "INSERT INTO t VALUES (3)"
+                        values box (ctx 1 1) (Just third) >>= (@?= [1, 3])
+                        fourth <- writeWith box (ctx 1 1) (Just RestoreOriginal) "DELETE FROM t; INSERT INTO t VALUES (4)"
+                        values box (ctx 1 1) (Just fourth) >>= (@?= [4])
+                        -- without a change
+                        back <- writeWith box (ctx 1 1) (Just RestoreOriginal) "PRAGMA user_version"
+                        values box (ctx 1 1) (Just back) >>= (@?= [1])
+                        -- and to the versions made meanwhile
+                        values box (ctx 1 1) (Just first) >>= (@?= [1, 2])
+                        forward <- writeFrom box (ctx 1 1) fourth "INSERT INTO t VALUES (5)"
+                        values box (ctx 1 1) (Just forward) >>= (@?= [4, 5])
+                        valuesFrom box (ctx 1 1) RestoreOriginal >>= (@?= [1])
+                        BS.readFile (envBase env) >>= (@?= before)
+                        doesFileExist (envBase env <> "-wal") >>= (@?= False)
+              | sharing <- [SharingGlobal, SharingConversation, SharingTurn, SharingToolCall]
+              ]
+                <> [ testCase "a read from it makes no version and leaves the current one" $
+                        withVersioned SharingConversation $ \env box -> do
+                            _ <- write box (ctx 1 1) "INSERT INTO t VALUES (1)"
+                            r <- expectRight =<< executeQuery silent box (ctx 1 1) (SqliteQueryInput "SELECT x FROM t" (Just RestoreOriginal))
+                            (resultRows r, resultVersionHandle r) @?= ([], Nothing)
+                            values box (ctx 1 1) Nothing >>= (@?= [1])
+                            length <$> scanSnapshots (envRoot env) "mem" Nothing >>= (@?= 1)
+                   , testCase "a failed write from it leaves the current version and makes none" $
+                        withVersioned SharingConversation $ \env box -> do
+                            _ <- write box (ctx 1 1) "INSERT INTO t VALUES (1)"
+                            r <- executeQuery silent box (ctx 1 1) (SqliteQueryInput "INSERT INTO t VALUES (2); SELECT nope" (Just RestoreOriginal))
+                            either (const (pure ())) (assertFailure . show) r
+                            values box (ctx 1 1) Nothing >>= (@?= [1])
+                            length <$> scanSnapshots (envRoot env) "mem" Nothing >>= (@?= 1)
+                   , testCase "it goes back for every session of a global scope, and for no other of a conversation" $
+                        mapM_
+                            ( \(sharing, other) -> withVersioned sharing $ \_ box -> do
+                                _ <- write box (ctx 1 1) "INSERT INTO t VALUES (1)"
+                                _ <- write box (ctx 2 1) "INSERT INTO t VALUES (2)"
+                                _ <- writeWith box (ctx 1 1) (Just RestoreOriginal) "PRAGMA user_version"
+                                values box (ctx 1 1) Nothing >>= (@?= [])
+                                values box (ctx 2 1) Nothing >>= (@?= other)
+                            )
+                            [(SharingGlobal, []), (SharingConversation, [2])]
+                   , testCase "undo_all goes back to it, twice, makes no version, and leaves the others" $
+                        mapM_
+                            ( \sharing -> withVersioned sharing $ \env box -> do
+                                before <- BS.readFile (envBase env)
+                                undo box (ctx 1 1) >>= (@?= UndoResult False)
+                                first <- write box (ctx 1 1) "INSERT INTO t VALUES (1)"
+                                _ <- write box (ctx 1 1) "INSERT INTO t VALUES (2)"
+                                undo box (ctx 1 1) >>= (@?= UndoResult True)
+                                values box (ctx 1 1) Nothing >>= (@?= [])
+                                second <- write box (ctx 1 1) "INSERT INTO t VALUES (3)"
+                                values box (ctx 1 1) Nothing >>= (@?= [3])
+                                undo box (ctx 1 1) >>= (@?= UndoResult True)
+                                undo box (ctx 1 1) >>= (@?= UndoResult False)
+                                values box (ctx 1 1) Nothing >>= (@?= [])
+                                length <$> scanSnapshots (envRoot env) "mem" Nothing >>= (@?= 3)
+                                -- forward again
+                                _ <- writeFrom box (ctx 1 1) first "INSERT INTO t VALUES (4)"
+                                values box (ctx 1 1) Nothing >>= (@?= [1, 4])
+                                values box (ctx 1 1) (Just second) >>= (@?= [3])
+                                BS.readFile (envBase env) >>= (@?= before)
+                            )
+                            [SharingGlobal, SharingConversation, SharingTurn]
+                   , testCase "undo_all concerns the caller's scope only" $
+                        mapM_
+                            ( \(sharing, sameTurn, otherTurn, otherSession) -> withVersioned sharing $ \_ box -> do
+                                mapM_ (\c -> write box c "INSERT INTO t VALUES (1)") [ctx 1 1, ctx 1 2, ctx 2 1]
+                                _ <- undo box (ctx 1 1)
+                                seen <- mapM (\c -> length <$> values box c Nothing) [ctx 1 1, ctx 1 2, ctx 2 1]
+                                seen @?= [sameTurn, otherTurn, otherSession]
+                            )
+                            [ (SharingGlobal, 0, 0, 0)
+                            , (SharingConversation, 0, 0, 1)
+                            , (SharingTurn, 0, 1, 1)
+                            ]
+                   , testCase "undo_all after a promote goes back to what was promoted" $
+                        withVersioned SharingConversation $ \_ box -> do
+                            _ <- write box (ctx 1 1) "INSERT INTO t VALUES (1)"
+                            _ <- expectRight =<< promoteSnapshot box (ctx 1 1) (PromoteInput Nothing)
+                            _ <- write box (ctx 1 1) "INSERT INTO t VALUES (2)"
+                            _ <- undo box (ctx 1 1)
+                            values box (ctx 1 1) Nothing >>= (@?= [1])
+                   , testCase "undo_all where there is no current version is an error" $ do
+                        withVersioned SharingToolCall $ \_ box -> undoAll box (ctx 1 1) >>= either (const (pure ())) (assertFailure . show)
+                        withSystemTempDirectory "sqlite-behaviour" $ \dir -> do
+                            rw <- expectRightS =<< initializeToolbox silent (plainDesc (SqliteReadWrite (dir </> "plain.sqlite")))
+                            undoAll rw (ctx 1 1) >>= either (const (pure ())) (assertFailure . show)
+                   , testCase "after a restart, versions stored before are still there beside it" $
+                        withVersioned SharingConversation $ \env box -> do
+                            old <- write box (ctx 1 1) "INSERT INTO t VALUES (1)"
+                            fresh <- expectRightS =<< initializeToolbox silent (versionedDesc SharingConversation env)
+                            values fresh (ctx 1 1) (Just old) >>= (@?= [1])
+                            valuesFrom fresh (ctx 1 1) RestoreOriginal >>= (@?= [])
+                   , testCase "after a promote it is what was promoted, and promoting it is an error that says so" $
+                        withVersioned SharingConversation $ \env box -> do
+                            _ <- write box (ctx 1 1) "INSERT INTO t VALUES (1)"
+                            _ <- expectRight =<< promoteSnapshot box (ctx 1 1) (PromoteInput Nothing)
+                            _ <- write box (ctx 1 1) "INSERT INTO t VALUES (2)"
+                            valuesFrom box (ctx 1 1) RestoreOriginal >>= (@?= [1])
+                            before <- BS.readFile (envBase env)
+                            r <- promoteSnapshot box (ctx 1 1) (PromoteInput (Just RestoreOriginal))
+                            case r of
+                                Left (SqlError msg) -> assertBool (show msg) ("the original is the database file itself, as it is now" `Text.isInfixOf` msg)
+                                other -> assertFailure (show other)
+                            BS.readFile (envBase env) >>= (@?= before)
+                   ]
+            )
+        , testGroup
             "promote"
             [ testCase "without a handle, the current head becomes the base for new conversations" $
                 withVersioned SharingConversation $ \env box -> do
@@ -92,7 +210,7 @@ tests =
                 withVersioned SharingConversation $ \env box -> do
                     h1 <- write box (ctx 1 1) "INSERT INTO t VALUES (1)"
                     _ <- write box (ctx 1 1) "INSERT INTO t VALUES (2)"
-                    r <- expectRight =<< promoteSnapshot box (ctx 1 1) (PromoteInput (Just h1))
+                    r <- expectRight =<< promoteSnapshot box (ctx 1 1) (PromoteInput (Just (RestoreSnapshot h1)))
                     promotedFrom r @?= buildSnapshotPath (envRoot env) (sid 1) (tid 1) 0 "mem"
                     baseCount env >>= (@?= 1)
                     values box (ctx 2 1) Nothing >>= (@?= [1])
@@ -211,20 +329,30 @@ baseCount env =
 
 -- | The values of @t@, in order, as the toolbox reads them.
 values :: Toolbox -> ToolExecutionContext -> Maybe SqliteVersionHandle -> IO [Int]
-values box c from = do
-    r <- expectRight =<< executeQuery silent box c (SqliteQueryInput "SELECT x FROM t ORDER BY rowid" from)
+values box c Nothing = valuesOf =<< executeQuery silent box c (SqliteQueryInput "SELECT x FROM t ORDER BY rowid" Nothing)
+values box c (Just h) = valuesFrom box c (RestoreSnapshot h)
+
+valuesOf :: Either QueryError QueryResult -> IO [Int]
+valuesOf result = do
+    r <- expectRight result
     mapM cell (resultRows r)
   where
     cell [Aeson.Number n] = pure (round n)
     cell other = assertFailure ("unexpected row: " <> show other)
 
+undo :: Toolbox -> ToolExecutionContext -> IO UndoResult
+undo box c = expectRight =<< undoAll box c
+
+valuesFrom :: Toolbox -> ToolExecutionContext -> RestoreFrom -> IO [Int]
+valuesFrom box c from = valuesOf =<< executeQuery silent box c (SqliteQueryInput "SELECT x FROM t ORDER BY rowid" (Just from))
+
 write :: Toolbox -> ToolExecutionContext -> Text -> IO SqliteVersionHandle
 write box c = writeWith box c Nothing
 
 writeFrom :: Toolbox -> ToolExecutionContext -> SqliteVersionHandle -> Text -> IO SqliteVersionHandle
-writeFrom box c h = writeWith box c (Just h)
+writeFrom box c h = writeWith box c (Just (RestoreSnapshot h))
 
-writeWith :: Toolbox -> ToolExecutionContext -> Maybe SqliteVersionHandle -> Text -> IO SqliteVersionHandle
+writeWith :: Toolbox -> ToolExecutionContext -> Maybe RestoreFrom -> Text -> IO SqliteVersionHandle
 writeWith box c from sql = do
     r <- expectRight =<< executeQuery silent box c (SqliteQueryInput sql from)
     maybe (assertFailure "write returned no versionHandle") pure (resultVersionHandle r)

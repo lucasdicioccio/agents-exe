@@ -554,8 +554,10 @@ Each SQLite toolbox exposes a `sqlite_{name}_query` tool:
 
 **Parameters:**
 - `sql` (string, required): one or more SQL statements, separated by semicolons
-- `restore_from` (object, versioned toolboxes only): a `versionHandle`; the
-  call runs on that snapshot instead of the current head
+- `restore_from` (object, versioned toolboxes only): a `versionHandle`, or
+  `{"original": true}` for the database file; the call runs on that version
+  instead of the current one, see
+  [Going back](#version-handles-and-restore_from)
 
 It answers `{"columns": [...], "rows": [[...]], "rowCount": N,
 "executionTime": ...}`; on a versioned toolbox a write also returns the
@@ -722,8 +724,8 @@ database, `basePath`, changes only when a snapshot is promoted.
 - `storageRoot` (optional): where snapshots are stored, below
 - `retention` (optional): which snapshots to keep, below
 
-The toolbox exposes three tools: `sqlite_{name}_query`,
-`sqlite_{name}_promote` and `sqlite_{name}_versions`.
+The toolbox exposes four tools: `sqlite_{name}_query`,
+`sqlite_{name}_undo_all`, `sqlite_{name}_promote` and `sqlite_{name}_versions`.
 
 #### Sharing scopes
 
@@ -774,13 +776,38 @@ Passing it back as `restore_from` runs the query on that snapshot:
 - a write copies the snapshot into a new one and makes that the head of the
   caller's scope, so the scope continues from the restored state (a branch);
   the restored snapshot itself is unchanged
-- the database as it was before the first write has no handle. To be able to
-  return to it, first run `PRAGMA user_version`: it changes nothing, but makes a
-  snapshot and answers with its handle. The other pragmas that a
-  [read-only toolbox](#read-only-toolboxes) runs are reads and make none
+- `PRAGMA user_version` goes back without a change: it makes a copy of that
+  version the head, and answers with the copy's handle. The other pragmas that a
+  [read-only toolbox](#read-only-toolboxes) runs are reads and leave the head
 - a handle that does not resolve (another toolbox's, malformed, or a
   snapshot that was deleted) is an error, never a fallback to another
   database
+
+**The original.** `{"original": true}` in place of a handle names the database
+file, `basePath`. Nothing has to be prepared for it, and no call changes that
+file, however often the agent goes back to it. An `UPDATE` with it starts
+another try from the original, a `SELECT` with it only reads the original:
+
+```json
+{"sql": "UPDATE products SET price = price + 5", "restore_from": {"original": true}}
+```
+
+#### Undoing all writes
+
+`sqlite_{name}_undo_all`, without arguments, goes back to the original without
+writing anything: the caller's scope has no head any more, as before its first
+write. It answers `{"current_version": "original", "changed": true}`, where
+`changed` is `false` when there was nothing to undo. It makes no snapshot and
+deletes none, so the agent can go forward again to a version whose handle it has.
+
+- The original is the file as it is now. Until something is promoted that is the
+  state before the first write, in every scope, also after a restart and for
+  sessions that began with an earlier version of agents-exe
+- After a promote it is what was promoted, whichever session did that. The state
+  before the promote is gone, unless a snapshot of it was made: run
+  `PRAGMA user_version` before the first write to have one
+- In a `global` scope, `undo_all` undoes the writes of every session. In a
+  `tool-call` scope the tool isn't there, as every call starts from the original
 
 #### Promoting a snapshot
 
@@ -797,6 +824,9 @@ Without `restore_from` it promotes the head of the caller's scope (or
 moved: the promoting scope goes on from its own head, and sessions or turns
 that start afterwards read the promoted database. A promoted base outlives a
 restart. Read-only and read-write toolboxes have no promote.
+
+Promoting `{"original": true}` is an error: that is the database file already.
+To undo the writes, use `undo_all`.
 
 #### Listing versions
 

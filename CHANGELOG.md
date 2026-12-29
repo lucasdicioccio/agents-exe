@@ -108,6 +108,16 @@
 
 ### New Features
 
+#### SQLite toolbox with versions: an agent can undo its writes without preparing for it
+- A `SqliteVersioned` toolbox has a new tool, `sqlite_{name}_undo_all`. Without arguments, it makes the original the current version again: the database file, which no write changes. There was no way back to the state before the first write, unless the agent had run `PRAGMA user_version` before it
+- `restore_from` also takes `{"original": true}`, to start another try from the original in one call, or to look at it
+- **What to check:** the tool is one more in every request of such an agent, about 15 prompt tokens more with a Qwen3.6-35B, as the text of the query tool is shorter. An agent whose Lua toolbox lists `AllowedTools` gets it in scripts only when it is listed there. With `shared: "tool-call"` there is no such tool, as every call starts from the original
+- With a 35B model that had to raise prices and undo it, the original prices were back in 15 of 16 sessions, and in 2 of 16 before. It mostly undid the rise with `price / 1.1`, which leaves 119.99999999999999 for 120
+- After a promote, the original is what was promoted. `sqlite_{name}_promote` refuses `{"original": true}`, as that is the database file already
+- Handles of versions stored before go on working, and so does `PRAGMA user_version`, which the tool's description no longer asks for
+- See documentation/tools.md (Undoing all writes)
+- Library: `SqliteToolbox.RestoreFrom` is what `SqliteQueryInput.inputRestoreFrom` and `PromoteInput.promoteRestoreFrom` hold (both were a `SqliteVersionHandle`); `SqliteToolbox.undoAll`
+
 #### SQLite toolbox: a BLOB that is not text no longer breaks the call
 - **Fixed:** a query that returned a BLOB which is not valid UTF-8 (an image, a hash) had no result: `agents-exe run` and `tool-call` ended with `Cannot decode byte`. The other columns and rows are now there, and the BLOB is described: `{"blobBytes": 2, "hex": "FF00"}` up to 32 bytes, `{"blobBytes": 52311, "startsWithHex": "89504E47..."}` with the first 16 bytes for a longer one. `hex(b)` and `hex(substr(b, 1, 100))` read more, and the tool's description says so to the model
 - **Fixed:** a TEXT (or a column's name) with bytes that are not UTF-8 made the call an error. The invalid bytes are now read as `\ufffd`

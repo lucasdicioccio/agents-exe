@@ -133,7 +133,7 @@ tests =
                     second <- ok box "SELECT 1; /* and */ WITH x AS (SELECT 2) UPDATE t SET a = 9 WHERE a IN (SELECT * FROM x)"
                     assertBool "another version" (resultVersionHandle second /= resultVersionHandle first)
                     values box >>= (@?= [9, 3])
-                    old <- executeQuery silent box context (SqliteQueryInput "SELECT a FROM t ORDER BY id" (resultVersionHandle first))
+                    old <- executeQuery silent box context (SqliteQueryInput "SELECT a FROM t ORDER BY id" (RestoreSnapshot <$> resultVersionHandle first))
                     fmap resultRows old @?= Right [[Aeson.Number 2], [Aeson.Number 3]]
                     databaseFiles dir >>= (@?= before)
         , testCase "versioned: PRAGMA user_version still gives the state before the first write a handle" $

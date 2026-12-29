@@ -64,7 +64,7 @@ tests =
                 counts <-
                     mapM
                         ( \e -> do
-                            q <- expectRight =<< executeQuery silent fresh (ctx 3 1) (SqliteQueryInput "SELECT count(*) FROM t" (Just (versionHandle e)))
+                            q <- expectRight =<< executeQuery silent fresh (ctx 3 1) (SqliteQueryInput "SELECT count(*) FROM t" (Just (RestoreSnapshot (versionHandle e))))
                             pure (resultRows q)
                         )
                         (listedVersions r)
