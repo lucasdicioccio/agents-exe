@@ -696,6 +696,7 @@ test-suite agents-tests
                     , SqliteBlobTests
                     , SqliteChangedRowsTests
                     , SqliteQueryDescriptionTests
+                    , SystemToolDescriptionTests
                     , SqliteReadOnlyTests
                     , SqliteOwnConnectionTests
                     , SqliteSeveralStatementsTests

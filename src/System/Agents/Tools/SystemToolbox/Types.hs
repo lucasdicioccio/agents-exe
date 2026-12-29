@@ -68,6 +68,7 @@ import GHC.Generics (Generic)
 
 import System.Agents.Tools.Arguments (invalidArguments, missingArgument, quoted)
 import System.Agents.Base (
+    ConversationId,
     SessionIntrospectionScope (..),
     SystemToolCapability (..),
     SystemToolboxDescription (..),
@@ -130,6 +131,8 @@ data SessionIntrospectionConfig = SessionIntrospectionConfig
     -- ^ Current session ID for scope filtering
     , introspectionCurrentForkedFrom :: Maybe SessionId
     -- ^ Current session's forkedFromSessionId for lineage tracking
+    , introspectionAskedFrom :: Maybe ConversationId
+    -- ^ The conversation of the call, which a search leaves out
     , introspectionScope :: SessionIntrospectionScope
     -- ^ Scope of accessible sessions
     , introspectionMaxResults :: Int
@@ -146,6 +149,7 @@ defaultSessionIntrospectionConfig catalog =
         { introspectionCatalog = catalog
         , introspectionCurrentSessionId = Nothing
         , introspectionCurrentForkedFrom = Nothing
+        , introspectionAskedFrom = Nothing
         , introspectionScope = ScopeSubtree
         , introspectionMaxResults = 50
         , introspectionIncludeToolOutputs = True
@@ -239,22 +243,25 @@ Contains:
 * Capability name
 * Data as JSON value
 * Execution time
+* What the reader has to know about the data, when there is something
 -}
 data QueryResult = QueryResult
     { resultCapability :: Text
     , resultData :: Aeson.Value
     , resultExecutionTime :: NominalDiffTime
+    , resultNote :: Maybe Text
     }
     deriving (Show)
 
 -- | JSON serialization for QueryResult.
 instance ToJSON QueryResult where
     toJSON result =
-        Aeson.object
+        Aeson.object $
             [ "capability" .= resultCapability result
             , "data" .= resultData result
             , "executionTime" .= formatExecutionTime (resultExecutionTime result)
             ]
+                <> ["note" .= note | Just note <- [resultNote result]]
 
 {- | Result of a file attachment operation.
 

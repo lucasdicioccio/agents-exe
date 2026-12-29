@@ -227,7 +227,15 @@ executeQueryWithParams tracer toolbox capabilityName mSessionId mQuery mReadPara
                                         { resultCapability = capabilityName
                                         , resultData = value
                                         , resultExecutionTime = execTime
+                                        , resultNote = noteOn capability toolbox
                                         }
+
+-- | What the data of a capability doesn't show by itself.
+noteOn :: SystemToolCapability -> Toolbox -> Maybe Text
+noteOn SystemToolEnvVars toolbox
+    | isJust (toolboxEnvVarFilter toolbox) =
+        Just "Some variables may be left out here: one that is not in the data can still be set"
+noteOn _ _ = Nothing
 
 -------------------------------------------------------------------------------
 -- Command Execution

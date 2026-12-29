@@ -100,7 +100,11 @@ module System.Agents.Tools.SystemToolbox (
 
     -- * Command execution (re-exported from Execute)
     executeToolboxCommand,
+    executeCommandWithin,
     CommandOutput (..),
+    commandTimeoutSeconds,
+    backgroundExample,
+    waitExample,
 
     -- * File attachment (re-exported from Attachment)
     executeAttachFile,

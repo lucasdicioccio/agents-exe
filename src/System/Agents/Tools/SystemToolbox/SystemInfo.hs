@@ -57,7 +57,7 @@ import qualified System.Process as Process
 
 Returns:
 * Current UTC time
-* Current local time
+* Current local time, and its weekday
 * System timezone
 -}
 getDateInfo :: IO (Text, Aeson.Value)
@@ -73,6 +73,7 @@ getDateInfo = do
         , Aeson.object
             [ "utc" .= Time.formatTime Time.defaultTimeLocale "%Y-%m-%dT%H:%M:%S%QZ" utcTime
             , "local" .= Time.formatTime Time.defaultTimeLocale "%Y-%m-%dT%H:%M:%S%Q" localTime
+            , "weekday" .= Time.formatTime Time.defaultTimeLocale "%A" localTime
             , "timezone" .= tzName
             , "timezoneOffset" .= tzOffset
             ]
