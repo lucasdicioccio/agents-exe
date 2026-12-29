@@ -2183,7 +2183,8 @@ between runs of a session, but not a restart: a call in flight is then lost,
 or run again from the start when its tool is marked `rerunOnRestart`. A
 session is not dropped at
 the TTL while one of its background calls is still running: it is kept until
-they finish. Deferred calls are the durable kind:
+they finish. A lost call keeps neither the session in memory nor its
+[sandbox](session-sandboxes.md) running. Deferred calls are the durable kind:
 their tokens stay valid across restarts.
 
 ---

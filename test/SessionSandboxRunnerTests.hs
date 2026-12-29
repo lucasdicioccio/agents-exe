@@ -1,4 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -9,7 +10,9 @@
 -}
 module SessionSandboxRunnerTests (tests) where
 
+import Control.Concurrent.MVar (newEmptyMVar, putMVar)
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO, writeTVar)
+import Control.Concurrent (threadDelay)
 import Control.Monad (forM, forM_, void)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
@@ -20,14 +23,15 @@ import qualified Data.Set as Set
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Data.Time (getCurrentTime)
 import Data.UUID.V4 (nextRandom)
 import Prod.Tracer (Tracer (..))
 import Test.Tasty
 import Test.Tasty.HUnit
 
-import AgentFactoryTests (testNode)
+import AgentFactoryTests (mockCompletion, testNode)
 import System.Agents.AgentFactory
-import RunnerTests (expectRight, message, testHost, waitUntil)
+import RunnerTests (backgroundAll, currentSession, expectRight, firstThen, gatedTool, hasBackgroundCall, message, responseTexts, sessionLeftRunning, slowCall, testHost, waitUntil)
 import SessionSandboxTests (FakeBackend (..), FakeInstance (..), fakeBackend, longAgo)
 import System.Agents.AgentTree (OSAgentNode (..))
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
@@ -74,6 +78,13 @@ tests =
             , testCase "a fork child's writes do not reach the parent, nor the parent's the child" forkChildTest
             ]
         , testCase "agents-exe run: the session file carries the sandbox to the next run, which restores it" runFileTest
+        , testGroup
+            "background calls and the idle step"
+            [ testCase "a call lost by a restart holds nothing up: stopped, files kept, reported on the next run" lostCallTest
+            , testCase "nor does one of a session that was not running when the server stopped" lostCallAtRestTest
+            , testCase "a session with only lost calls is dropped from memory at the TTL" lostCallEvictedTest
+            , testCase "a call that runs here holds the sandbox and the session, until it ends" liveCallHoldsTest
+            ]
         , testGroup
             "recovering a stuck sandbox (§8)"
             [ testCase "stuck in ready: keep is refused with no instance; discard and resume runs the message" stuckReadyTest
@@ -398,6 +409,95 @@ instanceOf mgr sid =
     recordOf mgr sid >>= \case
         Just r | Just i <- r.recInstance -> pure i.irName
         other -> assertFailure ("no instance: " <> show (fmap (.recState) other))
+
+{- | What a server leaves that was killed while a background call ran in its
+session's sandbox: the session, stored with this status and the call as
+running, and a running instance with a file in it.
+-}
+withLostCall :: SessionStatus -> (FakeSandbox -> SandboxManager -> Host -> SessionId -> Text -> IO a) -> IO a
+withLostCall status k = do
+    lead <- testNode "{\"slug\": \"lead\"}"
+    withFakeHost [lead] (\_ _ -> answer "ok") $ \fs mgr host -> do
+        sid <- newSessionId
+        sess <- sessionLeftRunning sid
+        now <- getCurrentTime
+        _ <- expectRight =<< host.hostBackend.sbCompareAndStore (freshSessionMeta sid now){smAgent = Just "lead", smStatus = status} sess
+        _ <- createRecord mgr sid (defaultSandboxSpec "img"){specIdleAfterSeconds = Just 0, specIdleThen = Just IdleStop} False
+        _ <- expectRight =<< ensureRunning mgr sid
+        inst <- instanceOf mgr sid
+        fakeWrite fs inst "/work/f" "work" >>= (@?= True)
+        k fs mgr host sid inst
+
+-- | The states of the calls in the session's partial turns.
+callStates :: SessionRunner -> SessionId -> IO [ToolCallState]
+callStates runner sid = do
+    sess <- currentSession runner sid
+    pure [tc.tcState | PartialUserTurn p _ <- sess.turns, tc <- p.pTrackedToolCalls]
+
+lostCallTest :: Assertion
+lostCallTest = withLostCall StatusRunning $ \fs mgr host sid inst ->
+    withSessionRunner host $ \runner -> do
+        recoverOnStartup runner >>= (@?= [sid])
+        waitUntil $ sandboxIdleTick runner >> (== Just SbStopped) <$> stateOf mgr sid
+        -- stopped, not removed; and the session is as the restart left it
+        instanceOf mgr sid >>= (@?= inst)
+        fakeFileOf fs inst "/work/f" >>= (@?= Just "work")
+        callStates runner sid >>= (@?= [Running])
+        fmap ((.smStatus) . snd) <$> getSession runner sid >>= (@?= Just StatusReady)
+        -- the next run starts it again, and tells the model that the call is lost
+        _ <- expectRight =<< resume runner sid UntilBlocked Map.empty
+        waitUntil $ idleWith runner sid ((== 1) . length . answers)
+        instanceOf mgr sid >>= (@?= inst)
+        fakeFileOf fs inst "/work/f" >>= (@?= Just "work")
+        told <- responseTexts <$> currentSession runner sid
+        assertBool (show told) (any ("orphaned" `Text.isInfixOf`) told)
+
+lostCallAtRestTest :: Assertion
+lostCallAtRestTest = withLostCall StatusReady $ \_ mgr host sid _ ->
+    withSessionRunner host $ \runner -> do
+        recoverOnStartup runner >>= (@?= [])
+        -- anything that brings the session into memory
+        _ <- expectRight =<< pauseSession runner sid
+        (.rsLiveSessions) <$> runnerStats runner >>= (@?= 1)
+        waitUntil $ sandboxIdleTick runner >> (== Just SbStopped) <$> stateOf mgr sid
+
+lostCallEvictedTest :: Assertion
+lostCallEvictedTest = withLostCall StatusRunning $ \_ _ host sid _ ->
+    withSessionRunner host{hostLiveSessionTtl = 0.1} $ \runner -> do
+        recoverOnStartup runner >>= (@?= [sid])
+        waitUntil $ (== 0) . (.rsLiveSessions) <$> runnerStats runner
+        -- nothing of it is gone
+        callStates runner sid >>= (@?= [Running])
+
+liveCallHoldsTest :: Assertion
+liveCallHoldsTest = do
+    gate <- newEmptyMVar
+    lead <- testNode ("{\"slug\": \"lead\"" <> sandboxed <> ", " <> drop 1 backgroundAll)
+    atomically $ writeTVar lead.osNodeTools [gatedTool gate]
+    withFakeHost [lead] (\_ -> firstThen [slowCall]) $ \_ mgr host ->
+        withSessionRunner host{hostLiveSessionTtl = 0.1} $ \runner -> do
+            meta <- expectRight =<< createSession runner "lead" (message "go") (Just StepOnce)
+            let sid = meta.smSessionId
+            _ <- expectRight =<< awaitRun runner sid 5
+            _ <- expectRight =<< resume runner sid StepOnce Map.empty
+            (_, active) <- expectRight =<< awaitRun runner sid 5
+            active @?= False
+            hasBackgroundCall <$> currentSession runner sid >>= assertBool "a call runs in the background"
+            -- well past the TTL
+            threadDelay 400_000
+            sandboxIdleTick runner >>= (@?= [])
+            stateOf mgr sid >>= (@?= Just SbRunning)
+            (.rsLiveSessions) <$> runnerStats runner >>= (@?= 1)
+            -- it ends after its run: the turns still show it as running
+            putMVar gate ()
+            waitUntil $ sandboxIdleTick runner >> (== Just SbStopped) <$> stateOf mgr sid
+            waitUntil $ (== 0) . (.rsLiveSessions) <$> runnerStats runner
+            callStates runner sid >>= (@?= [Running])
+            -- the result was kept for the model
+            _ <- expectRight =<< resume runner sid UntilBlocked Map.empty
+            waitUntil $ idleWith runner sid (const True)
+            told <- responseTexts <$> currentSession runner sid
+            told @?= ["slow result"]
 
 -- | Post a message (or resume a session whose last turn awaits an answer) and wait for the answer.
 runAgain :: SessionRunner -> SessionId -> Text -> IO ()

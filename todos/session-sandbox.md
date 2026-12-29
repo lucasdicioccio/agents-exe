@@ -694,6 +694,12 @@ at each heartbeat, for the lease's duration on the database's clock. The
 servers that died are those whose note expired. No note is written without
 coordination (SQLite, `run`).
 
+The turns of a session show a call as running until its next run, also when a
+restart cut it off or it ended after its run. `callsMayRun` tells: one that this process
+runs does; another one can't without coordination, where this process is the only
+one; with coordination it may, unless the session was taken over from a server
+that died (`srLostCalls`). `evictIdle` asks the same.
+
 **Recovering a stuck sandbox** (built after the core delivery). A session
 stuck in `failed` or `ready` on its sandbox is recovered by an operator
 (`GET`/`POST /v1/sessions/:id/sandbox/recover`, the chat page's panel,

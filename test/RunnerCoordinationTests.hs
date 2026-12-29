@@ -18,7 +18,7 @@ import qualified Data.Aeson as Aeson
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import Data.Text (Text)
-import Data.Time (NominalDiffTime)
+import Data.Time (NominalDiffTime, getCurrentTime)
 import Database.SQLite.Simple (open)
 import Prod.Tracer (silent)
 import System.Directory (getPermissions, setOwnerExecutable, setPermissions)
@@ -29,7 +29,7 @@ import Test.Tasty
 import Test.Tasty.HUnit
 
 import AgentFactoryTests (mockCompletion, testNode)
-import RunnerTests (backgroundAll, currentSession, expectRight, firstThen, gatedTool, hasBackgroundCall, message, slowCall, waitUntil)
+import RunnerTests (backgroundAll, currentSession, expectRight, firstThen, gatedTool, hasBackgroundCall, message, sessionLeftRunning, slowCall, waitUntil)
 import System.Agents.AgentFactory (AgentDeps (..), Completion, SessionSink (..), defaultAgentDeps)
 import qualified System.Agents.Base as Base
 import System.Agents.AgentTree (LoadedApiKeys (..), OSAgentNode (..))
@@ -43,7 +43,8 @@ import System.Agents.Session.MailStore (mkSqliteMailStore)
 import System.Agents.Session.WatchStore (mkSqliteWatchStore)
 import System.Agents.SessionSandbox.Backend (SandboxHostId (..), singleHost)
 import System.Agents.SessionSandbox.Fake (FakeSandbox (..), fakeSandbox)
-import System.Agents.SessionSandbox.Manager (SandboxManager (..), defaultSandboxConfig, newSandboxManager, recordOf)
+import System.Agents.SessionSandbox.Manager (SandboxManager (..), armIdle, createRecord, defaultSandboxConfig, ensureRunning, newSandboxManager, recordOf)
+import System.Agents.SessionSandbox.Spec (IdleThen (..), SandboxSpec (..), defaultSandboxSpec)
 import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SandboxUse (..), mkMemorySandboxStore)
 import System.Agents.SessionStore hiding (listSessions)
 import qualified System.Agents.Tools.Bash as Bash
@@ -68,6 +69,7 @@ tests =
             , testCase "a server that shuts down stops the sandbox only it used" ownShutdownTest
             , testCase "a note that is not renewed holds nothing up, nor do the calls of the server that died" deadServerTest
             , testCase "a server that died in a run: once the session is taken over, its sandbox is stopped" deadInRunTest
+            , testCase "a call lost in such a session stays known as lost once it was dropped from memory; another server's holds" lostCallEvictedTest
             ]
         ]
 
@@ -363,6 +365,34 @@ deadInRunTest = withSandboxes "test-agent" ("{" <> sandboxKey "" <> "}") $ \clus
         waitUntil $ sandboxIdleTick runnerB >> (== Just SbStopped) <$> stateOf mgr sid
         openGate gate
         waitUntil (stoppedOn runnerA sid)
+
+lostCallEvictedTest :: Assertion
+lostCallEvictedTest = withSandboxes "test-agent" ("{" <> sandboxKey "" <> "}") $ \cluster server mgr -> do
+    hostB <- server "b" mockCompletion
+    withRunner hostB{hostLiveSessionTtl = 0.1} $ \runnerB -> do
+        -- one whose server died, by its lease; one that is not running, and may be anybody's
+        lost <- leftBehind cluster mgr StatusRunning
+        atomically $ modifyTVar' cluster.clLeases (Map.insert lost ("gone", -1))
+        unknown <- leftBehind cluster mgr StatusReady
+        takeOverExpired runnerB >>= (@?= [lost])
+        _ <- expectRight =<< pauseSession runnerB unknown
+        waitUntil $ (== 1) . (.rsLiveSessions) <$> runnerStats runnerB
+        -- back in memory, for a client that looks at it
+        _ <- expectRight =<< pauseSession runnerB lost
+        waitUntil $ sandboxIdleTick runnerB >> (== Just SbStopped) <$> stateOf mgr lost
+        stateOf mgr unknown >>= (@?= Just SbRunning)
+        (.rsLiveSessions) <$> runnerStats runnerB >>= assertBool "the other one stays in memory" . (>= 1)
+  where
+    leftBehind :: Cluster -> SandboxManager -> SessionStatus -> IO SessionId
+    leftBehind cluster mgr status = do
+        sid <- newSessionId
+        sess <- sessionLeftRunning sid
+        now <- getCurrentTime
+        _ <- expectRight =<< cluster.clStores.hsSessions.sbCompareAndStore (freshSessionMeta sid now){smAgent = Just "test-agent", smStatus = status} sess
+        _ <- createRecord mgr sid (defaultSandboxSpec "img"){specIdleAfterSeconds = Just 0, specIdleThen = Just IdleStop} False
+        _ <- expectRight =<< ensureRunning mgr sid
+        armIdle mgr sid
+        pure sid
 
 -------------------------------------------------------------------------------
 -- Fixtures
