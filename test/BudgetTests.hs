@@ -196,7 +196,7 @@ agentBudget fx raw = case parseBudget raw of
     Right cfg -> either (error . Text.unpack) id (resolveAgentBudget fx.fxEnv "agent" "model" (const Nothing) cfg)
 
 completion :: LlmCompletion
-completion = LlmCompletion (SystemPrompt "you are a test") [] Nothing [] [] [] Nothing
+completion = LlmCompletion (SystemPrompt "you are a test") [] Nothing [] [] [] Nothing False
 
 -- | A model that answers with this many tokens, and records the prompts it saw.
 model :: IORef [LlmCompletion] -> Int -> LlmCompletion -> IO (LlmResponse, [a])

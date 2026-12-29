@@ -324,8 +324,16 @@ Nothing has to be set. When the provider refuses a request that holds an image
 (400, 413, 415 or 422, or another error that speaks of images), the request is
 made once more with a line in place of each image, `[an image you can't see:
 image/png, 34 KB; this model did not take it]`, and these images are not sent
-again while the session stays loaded. When that fails too, the first error is the
-one reported. `agents-server` logs `llm.images_refused`.
+again while the session stays loaded. The images of earlier messages stay in the
+request if the model takes it with only the new ones left out. When every try
+fails, the first error is the one reported. An error about the key, the rate
+limit or a server that is down (401, 403, 408, 429, 502, 503, 504, 529) is never
+taken for one about images. `agents-server` logs `llm.images_refused`.
+
+The person is told as well: the answer that was given without an image carries
+`Answered without 1 image (image/png, 34 KB): the model did not take it: ...` in
+the web UI, the terminal UI and `session-print`; `run` and `session resume` say
+it on stderr. The session keeps the image.
 
 To never send an image, which saves the refused request, set it in the agent
 file:
@@ -335,8 +343,11 @@ file:
 ```
 
 Both apply to every image of a request, those of bash tools, `attach-file` and
-the user included. Only an image the user attaches before any tool was called is
-still an error when the model refuses it.
+the user included. One case differs: an image the user attaches, in a session
+where no tool was called yet, is an error when the model refuses it, so that they
+can attach another. The session is not lost: `resume` goes on without the image,
+and so does the next `run --session-file` that attaches no file.
+See [A refused image](agents-server.md#a-refused-image).
 
 ### MCP Protocol Messages
 

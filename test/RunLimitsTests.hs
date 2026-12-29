@@ -117,7 +117,7 @@ aTool :: SystemTool
 aTool = SystemTool (V0 (Aeson.object ["name" Aeson..= ("t" :: Text)]))
 
 asked :: [Turn] -> LlmCompletion
-asked history = LlmCompletion (SystemPrompt "p") [aTool] Nothing [] history [] (Just (SessionId UUID.nil))
+asked history = LlmCompletion (SystemPrompt "p") [aTool] Nothing [] history [] (Just (SessionId UUID.nil)) False
 
 usage :: Int -> TokenUsage
 usage n = TokenUsage{tokenPromptTokens = n, tokenCompletionTokens = 0, tokenTotalTokens = n, tokenCachedTokens = Nothing, tokenThinkingTokens = Nothing, tokenRawUsage = mempty}

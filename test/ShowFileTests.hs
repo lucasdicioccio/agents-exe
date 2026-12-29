@@ -261,6 +261,7 @@ resumed response =
             ]
         , completeMedia = []
         , completeSessionId = Nothing
+        , completeAfterFailure = False
         }
 
 payloadText :: UserToolResponse -> Text

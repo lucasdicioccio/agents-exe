@@ -132,6 +132,17 @@
 - See documentation/tools.md (Requests Without an Answer)
 - Library: `HttpClient.Failure`; the functions of `HttpClient.Runtime` throw its `HttpFailed` instead of http-client's `HttpException`
 
+#### A refused image no longer ends the conversation
+- **Fixed:** in `serve`, `agents-server` and `tui`, a session whose attached image the provider refused (a model without vision, a damaged file) could only be left: `resume` sent the image again, and a new message got `409`. `resume` now goes on without the image when it is refused again. The model reads a line in its place, the answer says what was left out, and the session keeps the image. This works for sessions that are stuck already, and with `session resume`
+- **Changed:** after a `run --session-file` that failed over an image, the next command goes on without that image when it attaches no file itself. It failed again, unless its prompt was the same
+- The failure says how to go on, in `status_detail`. The web UI shows why a run failed, whatever the reason, with a Resume button; it only showed the word `failed`. The terminal UI's pause key (`Ctrl-b`) resumes a failed session
+- **Changed:** whenever a model answered without an image it was sent, a tool's image included, the answer says so in the web UI, the terminal UI and `session-print`, and `run` says it on stderr. Only the server's log did. API: `rawResponse.agents_exe_images_left_out` of the answer
+- **Changed:** `409 not_accepting_messages` for a failed session says `the session is failed, not idle; resume it first` (it said `ready`). In the web UI, the refused message and its files go back into the message box
+- **Fixed:** one image that is refused no longer costs the model the images of earlier messages. After a restart, a message without an image no longer fails over a refused one of an earlier message
+- **Fixed:** an error 502, 503, 504 or 529 that has the word image in it, or a 500 with a word such as "provision", was taken for a refusal of images
+- See documentation/agents-server.md (A refused image)
+- Library: `LlmCompletion` gains `completeAfterFailure`, `Agent` gains `ctxAfterFailure` (`False` keeps the behaviour); `Session.Types.ImagesLeftOut`, `imagesLeftOut`; `Session.OpenAI.RefusedWithImages`; `OneShot.tellingImagesLeftOut`
+
 #### Attached files: sent once, and kept in the session by `run`
 - **Fixed:** a file attached to a message (`serve`, `agents-server`, `tui`, `session start`) was in every request two times, in the one that asked and in all later ones. It is there once, so a conversation with images costs less. Text files and PDFs were concerned too. Sessions stored by an earlier version hold the file once, and gain from it with their next message
 - **Fixed:** `agents-exe run -m FILE` did not put its files into the session, and stopped sending them after the first tool call of the run. They are now stored with their prompt: `run --session-file` can ask about them again without `-m`, and the model has them during the whole run

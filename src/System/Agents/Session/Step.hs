@@ -1528,10 +1528,12 @@ askForCompletionOrInterrupt agent sess completion =
         (True, Just mb) -> do
             outcome <-
                 race
-                    (agent.complete completion)
+                    (agent.complete asked)
                     (atomically (awaitMail mb sess.mailCursor isInterruptMail))
             pure outcome
-        _ -> Left <$> agent.complete completion
+        _ -> Left <$> agent.complete asked
+  where
+    asked = completion{completeAfterFailure = agent.ctxAfterFailure}
 
 -- | Whether an envelope is 'Interrupt' priority (R3a\/R4's trigger).
 isInterruptMail :: Envelope -> Bool
@@ -1988,7 +1990,7 @@ naiveStep sess0 = do
                         let sTools0 = userTurn.userTools
                         let uQuery0 = userTurn.userQuery
                         let tAnswers0 = userTurn.userToolResponses
-                        pure $ AskLlmCompletion (LlmCompletion sPrompt0 sTools0 uQuery0 tAnswers0 hist [] (Just sess.sessionId))
+                        pure $ AskLlmCompletion (LlmCompletion sPrompt0 sTools0 uQuery0 tAnswers0 hist [] (Just sess.sessionId) False)
                     (PartialUserTurn partial _mUsage) ->
                         -- Partial turn: continue with remaining ready calls.
                         -- If only deferred calls remain, ask for a user prompt with
@@ -2001,7 +2003,7 @@ naiveStep sess0 = do
                                 let sTools0 = partial.pUserTools
                                 let uQuery0 = partial.pUserQuery
                                 let tAnswers0 = partialToolMessages partial
-                                pure $ AskLlmCompletion (LlmCompletion sPrompt0 sTools0 uQuery0 tAnswers0 hist [] (Just sess.sessionId))
+                                pure $ AskLlmCompletion (LlmCompletion sPrompt0 sTools0 uQuery0 tAnswers0 hist [] (Just sess.sessionId) False)
 
 -- | Step function that stops when the LLM returns no tool calls.
 naiveTilNoToolCallStep :: Session -> IO (Action (LlmTurnContent, Session))
@@ -2018,7 +2020,7 @@ naiveTilNoToolCallStep sess = do
                     let sTools0 = userTurn.userTools
                     let uQuery0 = userTurn.userQuery
                     let tAnswers0 = userTurn.userToolResponses
-                    pure $ AskLlmCompletion (LlmCompletion sPrompt0 sTools0 uQuery0 tAnswers0 hist [] (Just sess.sessionId))
+                    pure $ AskLlmCompletion (LlmCompletion sPrompt0 sTools0 uQuery0 tAnswers0 hist [] (Just sess.sessionId) False)
                 LlmTurn llmTurn _mUsage ->
                     -- Last turn was LLM turn
                     if null llmTurn.llmToolCalls
@@ -2047,5 +2049,5 @@ naiveTilNoToolCallStep sess = do
                                 sTools0 = partial.pUserTools
                                 uQuery0 = partial.pUserQuery
                                 tAnswers0 = partialToolMessages partial
-                             in pure $ AskLlmCompletion (LlmCompletion sPrompt0 sTools0 uQuery0 tAnswers0 hist [] (Just sess.sessionId))
+                             in pure $ AskLlmCompletion (LlmCompletion sPrompt0 sTools0 uQuery0 tAnswers0 hist [] (Just sess.sessionId) False)
 

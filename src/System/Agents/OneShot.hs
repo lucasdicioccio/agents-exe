@@ -34,6 +34,7 @@ module System.Agents.OneShot (
 
     -- * Utility functions
     budgetExit,
+    tellingImagesLeftOut,
     mapProgressiveDisclosureTrace,
     parseModelFlavor,
 
@@ -230,7 +231,10 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
         hook = (\mgr -> Sandbox.hookFor mgr (length . (.turns) <$> readIORef latest) sid) <$> config.runSandbox
         build node' = do
             built <- nodeToAgentWithThinking store agentPath config.thinkingOutput convId tracer loadedApiKeys node'
-            pure (agentWithSessionProgress track built){ctxSessionSandbox = hook}
+            -- An image attached by this command and refused is an error. One of
+            -- an earlier command that failed is left out instead: see
+            -- 'completeAfterFailure'.
+            pure (agentWithSessionProgress track built){ctxSessionSandbox = hook, ctxAfterFailure = null config.mediaAttachments}
     agent1 <- build node
 
     -- Phase 4 (@todos/session-mailbox.md@, D12): one 'MailRouter' for this
@@ -598,7 +602,7 @@ oneShotFrameSwitch env = FrameSwitch{fsContinue = continue, fsCompact = compact}
                 pure (extractResponseText llmTurn.llmResponse)
             Nothing -> do
                 sPrompt <- agent.sysPrompt
-                (response, _) <- agent.complete (LlmCompletion sPrompt [] (Just (UserQuery request env.feMedia)) [] [] [] Nothing)
+                (response, _) <- agent.complete (LlmCompletion sPrompt [] (Just (UserQuery request env.feMedia)) [] [] [] Nothing False)
                 pure (extractResponseText response)
 
 {- | JSON report printed when a one-shot run stops on deferred tool calls.
@@ -754,7 +758,7 @@ nodeToAgentWithThinking store mPath thinkingOut convId tracer loadedApiKeys node
     agent <- buildAgent tracer (fileAgentDeps store loadedApiKeys) RootAgent convId node
     pure $
         agentWithSessionProgress (filepathStoreCallback mPath) $
-            agent
+            (tellingImagesLeftOut agent)
                 { step = \sess -> do
                     action <- agent.step sess
                     -- Output thinking if present and configured
@@ -767,6 +771,16 @@ nodeToAgentWithThinking store mPath thinkingOut convId tracer loadedApiKeys node
                         _ -> pure ()
                     pure action
                 }
+
+-- | Say on stderr when the model answered without an image, because its provider refused it.
+tellingImagesLeftOut :: Agent r -> Agent r
+tellingImagesLeftOut agent =
+    agent
+        { complete = \completion -> do
+            answer <- agent.complete completion
+            for_ (imagesLeftOut (fst answer)) $ Text.hPutStrLn stderr . imagesLeftOutText
+            pure answer
+        }
 
 {- | Creates a callback that stores session progress to a file.
 This is useful for creating an 'OnSessionProgress' handler that persists to disk.

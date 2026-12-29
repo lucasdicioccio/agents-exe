@@ -79,7 +79,7 @@ import System.Agents.Session.Async (ContinuationStore)
 import System.Agents.Session.Base
 import qualified System.Agents.Session.Compat as SessionCompat
 import System.Agents.Session.GivenAddresses (guardPortal)
-import System.Agents.Session.OpenAI (OpenAICompletionConfig (..), RefusedImages, mkOpenAICompletion, newRefusedImages)
+import System.Agents.Session.OpenAI (OpenAICompletionConfig (..), RefusedImages, RefusedWithImages (..), mkOpenAICompletion, newRefusedImages)
 import System.Agents.Session.Step (naiveTilNoToolCallStep)
 import System.Agents.SessionStore (SessionLabels (..), SessionStore, conversationIdToSessionId)
 import qualified System.Agents.ToolPortal as ToolPortal
@@ -300,6 +300,7 @@ buildAgent tracer deps role convId node = do
                 , ctxUnwatchSession = Nothing
                 , ctxInterruptCompletions = False
                 , ctxMailInToolResult = False
+                , ctxAfterFailure = False
                 , ctxRefuseCall = Just (RunLimits.refuseCall limits)
                 , ctxToolBudget = (\(env, ab) -> BudgetTools.toolBudgetMiddleware env ab (budgetSessionKey convId)) <$> toolBudget
                 }
@@ -489,6 +490,7 @@ typedKeyCompletion tracer mSource slot onTextDelta agentCfg = do
                         pure (cleanResponse key rsp, [LlmToolCall (redactKeyValue key v) | LlmToolCall v <- calls])
                     Left (e :: SomeException)
                         | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
+                        | Just (RefusedWithImages n err) <- fromException e -> throwIO $ RefusedWithImages n (redactCutKey key err)
                         | "HTTP error: 401" `Text.isInfixOf` shown -> do
                             for_ mSource $ \source -> source.tksRefused key
                             failWith $ typedKeyRefusedMessage slot.ksParam 401

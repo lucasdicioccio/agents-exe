@@ -127,6 +127,10 @@ module System.Agents.Session.Base (
     -- * Content types
     SystemPrompt (..),
     LlmResponse (..),
+    ImagesLeftOut (..),
+    imagesLeftOut,
+    imagesLeftOutText,
+    withImagesLeftOut,
     LlmToolCall (..),
     UserQuery (..),
     UserToolResponse (..),
@@ -346,6 +350,11 @@ data LlmCompletion = LlmCompletion
     -}
     , completeSessionId :: Maybe SessionId
     -- ^ Optional session ID for prompt caching (used as prompt_cache_key)
+    , completeAfterFailure :: Bool
+    {- ^ The session's last run failed and somebody resumed it
+    ('ctxAfterFailure'): an image the user attached may be left out when the
+    provider refuses it (again).
+    -}
     }
     deriving (Show, Eq, Ord)
 
@@ -579,6 +588,10 @@ data Agent r = Agent
     is deferred, with the session's turns: a text refuses the call, and is
     its result. Set by "System.Agents.AgentFactory" to count the calls that
     the agent's @runLimits@ limit. 'Nothing': every call runs.
+    -}
+    , ctxAfterFailure :: Bool
+    {- ^ Whether this run goes on from one that failed; what the run asks the
+    model says so ('completeAfterFailure'). 'False' until a front end sets it.
     -}
     }
     deriving (Functor)

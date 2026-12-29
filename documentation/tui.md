@@ -96,6 +96,10 @@ queuing a discrete message.
   and clears it. A paused conversation keeps its draft until it is resumed
   and stops again.
 
+When a run has failed (the status bar says why), the pause key (`Ctrl+B`)
+resumes the session. If an attached image was the reason, it goes on
+[without it](agents-server.md#a-refused-image).
+
 The kernel never sees a draft: it only ever receives real messages and
 interrupts. An interrupt (`Ctrl+U`) always bypasses the draft and posts
 straight through.

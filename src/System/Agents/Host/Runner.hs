@@ -199,6 +199,7 @@ import System.Agents.Session.Async.Engine (exceptionText, runsInThisProcess, shu
 import System.Agents.Session.AgentConfig (matchGlob)
 import System.Agents.Session.Base hiding (SessionProgress (..))
 import System.Agents.Session.Continue
+import System.Agents.Session.OpenAI (RefusedWithImages (..))
 import System.Agents.Session.Step (
     calculateUserTurnByteUsage,
     mergeUserQueries,
@@ -1890,7 +1891,7 @@ startRun runner live mode overlay sess0 meta =
              acquireRun runner live.lsSessionId >>= \case
                 False -> pure (Left (RunInProgress live.lsSessionId))
                 True -> do
-                    let agent = withParams overlay agent0
+                    let agent = (withParams overlay agent0){ctxAfterFailure = meta.smStatus == StatusFailed}
                     -- A run that ended does not count towards the next one's
                     -- @runLimits@; one that waited, or was paused, goes on.
                     when (lastRunEnded meta) $ RunLimits.beginRun (budgetKey live.lsSessionId)
@@ -1947,10 +1948,18 @@ runLoop runner live mode agent0 = do
             -- before a completion, or its agent's @runLimits@ did; the session
             -- pauses as it was.
             | Just (BudgetRefused refusal) <- fromException e -> budgetStopRun runner live refusal
-            | otherwise -> failRun runner live (exceptionText e) >> settleBudget sid "failed"
+            | otherwise -> failRun runner live (exceptionText e <> maybe "" imagesHint (fromException e)) >> settleBudget sid "failed"
   where
     sid = live.lsSessionId
     convId = sessionIdToConversationId sid
+
+    imagesHint :: RefusedWithImages -> Text
+    imagesHint (RefusedWithImages n _) =
+        ". The message holds "
+            <> (if n == 1 then "an image" else Text.pack (show n) <> " images")
+            <> ", which this model may not take. Resume the session to go on: if refused again, "
+            <> (if n == 1 then "the image is" else "the images are")
+            <> " left out of what the model gets, and the answer says so."
 
     go handledRef agent steps finished = do
         next <- withMVar live.lsLock $ \_ -> do
@@ -2313,7 +2322,7 @@ summarise runner live agent sess = do
                 Right (_, waiter) -> waiter
         _ -> do
             sPrompt <- agent.sysPrompt
-            (response, _) <- agent.complete (LlmCompletion sPrompt [] (Just (UserQuery request [])) [] [] [] Nothing)
+            (response, _) <- agent.complete (LlmCompletion sPrompt [] (Just (UserQuery request [])) [] [] [] Nothing False)
             pure $ maybe (Left "the summary came back empty") Right response.responseText
 
 {- | Continue a session in a new frame on a client's request
@@ -3052,7 +3061,7 @@ postMessage runner sid message mode supplied =
                                 -}
                                 acceptable = status == StatusIdle || (status == StatusReady && null sess.turns)
                              in if not acceptable
-                                    then pure $ Left $ NotAcceptingMessages sid status
+                                    then pure $ Left $ NotAcceptingMessages sid (if meta.smStatus == StatusFailed && status == StatusReady then StatusFailed else status)
                                     else
                                         sessionNodeFor runner live meta >>= \case
                                             Left err -> pure (Left err)

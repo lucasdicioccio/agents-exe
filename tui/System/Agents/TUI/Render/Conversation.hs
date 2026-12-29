@@ -470,6 +470,7 @@ render_turn views (_k, turn) =
                     , case llmTurn.llmResponse.responseThinking of
                         Just thinking -> withAttr thinkingAttr $ txt $ "Thinking: " <> thinking
                         Nothing -> emptyWidget
+                    , maybe emptyWidget (txt . imagesLeftOutText) (imagesLeftOut llmTurn.llmResponse)
                     , render_usage mUsage
                     , txt " "
                     ]

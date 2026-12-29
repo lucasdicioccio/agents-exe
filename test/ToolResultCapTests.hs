@@ -127,6 +127,7 @@ resumed response =
             ]
         , completeMedia = []
         , completeSessionId = Nothing
+        , completeAfterFailure = False
         }
 
 payloadWith :: Maybe Int -> LlmCompletion -> Text

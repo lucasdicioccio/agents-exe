@@ -177,6 +177,7 @@ mkDemoAgent convId = do
             , ctxInterruptCompletions = False
             , ctxMailInToolResult = False
             , ctxRefuseCall = Nothing
+            , ctxAfterFailure = False
             , ctxToolBudget = Nothing
             }
 

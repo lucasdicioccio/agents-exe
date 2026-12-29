@@ -58,7 +58,7 @@ import qualified System.Agents.Budget.RunLimits as RunLimits
 import System.Agents.CLI.Aliases (AliasDefinition)
 import System.Agents.CLI.OneShot (PromptScriptOptions (..), loadPromptScriptOptions)
 import System.Agents.Media.Types (MediaAttachment (..))
-import System.Agents.OneShot (budgetExit)
+import System.Agents.OneShot (budgetExit, tellingImagesLeftOut)
 import System.Agents.Session.AgentConfig (applyAgentDurableConfig, buildToolCallPolicy)
 import System.Agents.Session.Base
 import System.Agents.Session.Step (getPartialTurn, runStepM)
@@ -222,7 +222,7 @@ buildAgentForFile store apiKeysFile (agentFile : _) convId action = do
                     AgentFactory.RootAgent
                     convId
                     (AgentTree.osTreeRoot tree)
-            action agent
+            action (tellingImagesLeftOut agent)
 
 -- | Build an execution agent from the first supplied agent file.
 --
@@ -363,7 +363,9 @@ handleResume ::
 handleResume store apiKeysFile agentFiles sid = do
     sess <- requireSession store sid "resume"
     withAgentForSession store apiKeysFile agentFiles sess $ \agent0 -> do
-        let agent = agent0{ctxExecutionMode = Asynchronous}
+        let -- Going on is what was asked for, also without an image the
+            -- provider refuses.
+            agent = agent0{ctxExecutionMode = Asynchronous, ctxAfterFailure = True}
         let convId = SessionStore.sessionIdToConversationId sid
         final <- resumeSession convId agent sess
         case final of

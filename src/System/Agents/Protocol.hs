@@ -92,6 +92,7 @@ import System.Agents.Session.Base (
     ToolCallId,
     Turn,
     UserToolResponse,
+    parseSessionStatus,
     sessionStatusText,
  )
 import System.Agents.SessionStore (SessionMeta, SessionQuery, VersionConflict (..))
@@ -533,7 +534,7 @@ runnerErrorMessage = \case
     TokenAlreadyCompleted _ -> "this call already has a result"
     RunInProgress sid -> "a run is active on session " <> showId sid
     NoActiveRun sid -> "no run is active on session " <> showId sid
-    NotAcceptingMessages _ status -> "the session is " <> sessionStatusText status <> ", not idle"
+    NotAcceptingMessages _ status -> "the session is " <> sessionStatusText status <> ", not idle" <> if status `elem` [StatusFailed, StatusReady, StatusPaused] then "; resume it first" else ""
     Conflict _ -> "the session was modified by another writer; retry"
     UnknownParams names -> "unknown parameter(s): " <> Text.intercalate ", " names
     ForbiddenParams names -> "process-scope or pinned parameter(s) cannot be set here: " <> Text.intercalate ", " names
@@ -591,7 +592,7 @@ runnerErrorFromKnownCode code msg = case code of
     "token_already_completed" -> Just (TokenAlreadyCompleted placeholderToken)
     "run_in_progress" -> Just (RunInProgress placeholderSessionId)
     "no_active_run" -> Just (NoActiveRun placeholderSessionId)
-    "not_accepting_messages" -> Just (NotAcceptingMessages placeholderSessionId placeholderStatus)
+    "not_accepting_messages" -> Just (NotAcceptingMessages placeholderSessionId (fromMaybe placeholderStatus statusSaid))
     "conflict" -> Just (Conflict (VersionConflict placeholderSessionId 0 0))
     "unknown_params" -> Just (UnknownParams [])
     "forbidden_params" -> Just (ForbiddenParams [])
@@ -624,6 +625,8 @@ runnerErrorFromKnownCode code msg = case code of
     placeholderSessionId = SessionId UUID.nil
     placeholderToken = ContinuationToken UUID.nil
     placeholderStatus = StatusFailed
+    -- 'runnerErrorMessage' names it: "the session is ready, not idle".
+    statusSaid = parseSessionStatus . Text.takeWhile (/= ',') =<< Text.stripPrefix "the session is " msg
 
 -------------------------------------------------------------------------------
 -- Deletion

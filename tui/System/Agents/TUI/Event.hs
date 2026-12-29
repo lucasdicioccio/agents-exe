@@ -293,7 +293,7 @@ handleTurnNavigationEventWithSubcalls tracer navState ev = do
         AppEvent (AppEvent_SessionUpdated convId sess meta) -> handleConversationUpdated convId sess meta >> cacheHistorySession convId sess >> markHistoryDirty
         AppEvent (AppEvent_RunStarted convId _mode) -> updateConversationStatus convId ConversationStatus_Active >> setConversationPending convId []
         AppEvent (AppEvent_RunStopped convId status) -> handleRunStopped convId status
-        AppEvent (AppEvent_SessionFailed convId err) -> showStatus StatusError err >> updateConversationStatus convId ConversationStatus_WaitingForInput
+        AppEvent (AppEvent_SessionFailed convId err) -> showStatus StatusError ("Run failed (Ctrl+B resumes): " <> err) >> updateConversationStatus convId ConversationStatus_WaitingForInput
         AppEvent (AppEvent_CallsDeferred convId calls) -> handleCallsDeferred convId calls
         AppEvent (AppEvent_SessionCreated meta) -> handleSessionCreated meta >> markHistoryDirty
         AppEvent (AppEvent_SessionContinued convId archives fromAgent toAgent reason) -> handleSessionContinued convId archives fromAgent toAgent reason
@@ -345,7 +345,7 @@ handleNormalEvent tracer ev = do
         AppEvent (AppEvent_SessionUpdated convId sess meta) -> handleConversationUpdated convId sess meta >> cacheHistorySession convId sess >> markHistoryDirty
         AppEvent (AppEvent_RunStarted convId _mode) -> updateConversationStatus convId ConversationStatus_Active >> setConversationPending convId []
         AppEvent (AppEvent_RunStopped convId status) -> handleRunStopped convId status
-        AppEvent (AppEvent_SessionFailed convId err) -> showStatus StatusError err >> updateConversationStatus convId ConversationStatus_WaitingForInput
+        AppEvent (AppEvent_SessionFailed convId err) -> showStatus StatusError ("Run failed (Ctrl+B resumes): " <> err) >> updateConversationStatus convId ConversationStatus_WaitingForInput
         AppEvent (AppEvent_CallsDeferred convId calls) -> handleCallsDeferred convId calls
         AppEvent (AppEvent_SessionCreated meta) -> handleSessionCreated meta
         AppEvent (AppEvent_SessionContinued convId archives fromAgent toAgent reason) -> handleSessionContinued convId archives fromAgent toAgent reason
