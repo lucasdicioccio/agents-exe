@@ -341,8 +341,8 @@ filter string will be loaded.
 
 The 'activation' field controls progressive disclosure (default: 'AlwaysActivated').
 
-Note: Relative paths are resolved relative to the execution's current
-working directory.
+Relative paths start from the directory of the agent file
+("System.Agents.AgentTree.ToolPaths").
 -}
 data FileSystemDirectoryDescription
     = FileSystemDirectoryDescription
@@ -401,8 +401,8 @@ Example configuration:
 }
 @
 
-Note: Relative paths are resolved relative to the execution's current
-working directory.
+Relative paths start from the directory of the agent file
+("System.Agents.AgentTree.ToolPaths").
 -}
 data SingleToolDescription = SingleToolDescription
     { singleToolPath :: FilePath
@@ -459,8 +459,8 @@ Every backend must be a single-command tool (no @commands@), not a
 is named by its file name (@read-jina@), which is what the operator's
 @--backend web_read=read-curl@ and the tool results refer to.
 
-Note: Relative paths are resolved relative to the execution's current
-working directory.
+Relative paths start from the directory of the agent file
+("System.Agents.AgentTree.ToolPaths").
 -}
 data CapabilityDescription = CapabilityDescription
     { capName :: Text
@@ -521,8 +521,8 @@ The old 'tools' key (singular directory path) is still supported for
 backward compatibility. If both 'tools' and 'bashToolboxes' are specified,
 both will be used.
 
-Note: Relative paths are resolved relative to the execution's current
-working directory.
+Relative paths start from the directory of the agent file
+("System.Agents.AgentTree.ToolPaths").
 -}
 data BashToolboxDescription
     = FileSystemDirectory FileSystemDirectoryDescription
@@ -2407,8 +2407,8 @@ Example configuration:
 }
 @
 
-Note: Relative paths in bashToolboxes are resolved relative to the execution's
-current working directory.
+Relative paths start from the directory of the agent file
+("System.Agents.AgentTree.ToolPaths").
 -}
 data Agent
     = Agent

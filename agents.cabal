@@ -44,6 +44,7 @@ library agents-lib
                     , System.Agents.AgentTree
                     , System.Agents.AgentTree.OneShotTool
                     , System.Agents.AgentTree.ToolLoader
+                    , System.Agents.AgentTree.ToolPaths
                     , System.Agents.AgentTree.Trace
                     , System.Agents.ApiKeys
                     , System.Agents.Base
@@ -728,6 +729,7 @@ test-suite agents-tests
                     , RunnerTests
                     , HelperCallModesTests
                     , HelperDiscoveryTests
+                    , ToolPathsTests
                     , SessionSandboxTests
                     , SessionSandboxLimitsTests
                     , SessionSandboxOwnershipTests

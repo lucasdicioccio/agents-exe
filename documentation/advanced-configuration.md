@@ -6,6 +6,7 @@ This guide covers advanced configuration patterns for agents-exe, including recu
 
 - [Recursive Agent References](#recursive-agent-references)
   - [Helpers in a Tool Directory](#helpers-in-a-tool-directory)
+  - [Paths of Tools](#paths-of-tools)
   - [Self-References](#self-references)
   - [Mutual Recursion](#mutual-recursion)
   - [Configuration via extraAgents](#configuration-via-extraagents)
@@ -60,13 +61,49 @@ reference to write.
   offered it once.
 * An agent whose own file is in such a directory is offered itself, too.
 * An agent file you don't want offered goes in another directory.
-* A relative directory is taken from the agent file's own directory to find agent
-  files, but from the working directory to find bash tools, and the agent doesn't
-  load when the second is missing. Run the command from the agent file's
-  directory, or write an absolute path.
+* A relative directory starts from the agent file's directory, for the agent files
+  and the bash tools in it alike: see [Paths of Tools](#paths-of-tools).
 
 `agents-exe check --agent-file agent.json --tools list` lists the tools an agent
 has, its helpers included.
+
+### Paths of Tools
+
+A relative path in `toolDirectory` and `bashToolboxes` (a directory, a single
+tool, the backends of a capability) starts from the directory of the agent file
+that has it, like the paths of `extraAgents`. It doesn't matter where the command
+is started, and a helper in another directory has its own tools:
+
+```
+project/
+  boss.json              "toolDirectory": "tools"   -> project/tools
+  tools/
+  helpers/
+    amy.json             "toolDirectory": "tools"   -> project/helpers/tools
+    tools/
+```
+
+An absolute path is taken as it is. A `~` isn't expanded. The agent doesn't load
+when there is nothing at the path; the message names the places tried.
+
+**The working directory.** Bash tools used to be looked for from the working
+directory instead. What is there is still used, and loading warns with the path to
+write instead:
+
+| at this path | the agent has |
+|---|---|
+| only beside the agent file | that |
+| only from the working directory | that, with a warning. Agent files in it aren't its helpers, unlike those in a directory beside the agent file |
+| a directory in both places | the tools of its own directory, and those of the other with a warning. Of two tools with one name, its own |
+| a single tool or a backend in both places | its own, with a warning |
+
+There is no warning when the agent names the working directory's directory by
+another path as well, or when that directory has no tool. If some of its tools
+don't load, the warning says so and none of them is added to the agent's own.
+
+Where a tool runs isn't concerned: that is the working directory of the command,
+or what the tool's `runtime` says. `skillSources` still start from the working
+directory.
 
 ### Self-References
 
