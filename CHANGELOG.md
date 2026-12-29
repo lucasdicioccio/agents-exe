@@ -835,6 +835,11 @@
 
 ### Bug Fixes
 
+#### The `agents-tui-e2e` suite passes again
+- **Fixed:** the byte counts of the Session panel are compared as `N B`, so a change in how a session's bytes are counted no longer fails the suite
+- **Fixed:** about one run in fifteen failed with "launched app exited": a scenario's tool file was "busy" when scenarios started together
+- See `documentation/tui.md` (Screenshots and end-to-end tests)
+
 #### The `os-benchmarks` component compiles again
 - **Fixed:** `cabal bench os-benchmarks` failed to compile. The benchmarks of `System.Agents.OS.Persistence` are gone with that module; those of entities, components, queries, locks and resources run
 - `cabal build all --enable-benchmarks -ftui-e2e` builds every component, the two that a plain `cabal build all` skips included
