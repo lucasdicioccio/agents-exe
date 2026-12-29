@@ -4,6 +4,13 @@
 
 ### Breaking Changes
 
+#### System toolbox: a command that takes too long is stopped
+- **Breaking:** `execute-command` stops a command after 30 seconds, with the processes it started. It used to answer "Command execution timed out" but let the command run to its end, and answered only then, without its output. A model that saw this ran the command again, and its effects came twice
+- **What to change:** commands that need longer. They can run in the background with their output in a file, `./build.sh > build.log 2>&1 &`, and go on after the call. A background command without the redirection is waited for, as before, and now stopped at the limit
+- The error says that the command was stopped, that what it did is not undone, how to run a longer one, and what it had printed. The model reads about the limit before its first call
+- See documentation/tools.md (Execute-Command Capability)
+- Library: `SystemToolbox.executeCommandWithin`, `commandTimeoutSeconds`; `Bash.stopProcessGroup`, `killGraceMicros`
+
 #### Bash tools are looked for beside the agent file
 - **Breaking:** a relative path in `toolDirectory` and `bashToolboxes` (directories, single tools, a capability's backends) starts from the directory of the agent file that has it. It started from the working directory for the bash tools, and from the agent file's directory for the agent files in the same directory. So an agent now has its tools wherever the command is started, and a helper in another directory has the tools beside its own file
 - **What is found from the working directory is still used, with a warning** that shows the path to write. Paths such as `"qa-agent/tools"`, written for a start from a project's root, go on working. With a directory in both places, the agent has the tools of its own, and those of the other are added
@@ -118,6 +125,15 @@
 - Library: `OneShot.runOneShotWithConfig` is exported, throws `NothingToSend`, and says on stderr where a prompt goes; `Session.NewPrompt`; `SessionStore.loadSessionFile`, `replaceFile`; `Mailbox.newInMemoryMailboxFrom`
 
 ### New Features
+
+#### System toolbox: the model reads what a capability does before it calls it
+- The description of `system_{name}_system_info` starts with the agent file's `Description` and says, for the enabled capabilities only, what their results don't show: which files `attach-file` takes, the limit of `execute-command`, how `search-sessions` searches. It said "Provides system information, file attachment, and directory listing" for every toolbox. `capability` is declared with the names it takes. The names are the same, so Lua scripts and agent files have nothing to change
+- `date` also has the `weekday` of the local time, and the result of `env-vars` with an `EnvVarFilter` a `note` that variables may be left out: a model took one that was filtered for one that isn't set
+- **Changed:** `search-sessions` lists the sessions with the most words of the query first (it was the most recent), and `preview` is the passage that has them; it only looked at the last three turns. It leaves out the session that asks, which always found its own question, and no longer finds words of the system prompt
+- **Changed:** `get-session-stats` has no `note` any more. It named a Haskell function
+- With a 35B model, eight sessions a task: RESULTS
+- See documentation/tools.md (System Toolbox)
+- Library: `SessionIntrospectionConfig` has `introspectionAskedFrom`, `QueryResult` has `resultNote`; `Session.searchTermsOf` and `sessionTermCount` replace `sessionMatchesSearch` and `findTermPositions`
 
 #### SQLite toolbox with versions: an agent can undo its writes without preparing for it
 - A `SqliteVersioned` toolbox has a new tool, `sqlite_{name}_undo_all`. Without arguments, it makes the original the current version again: the database file, which no write changes. There was no way back to the state before the first write, unless the agent had run `PRAGMA user_version` before it

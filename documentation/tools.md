@@ -1145,9 +1145,9 @@ background; see [async-tool-calls.md](async-tool-calls.md).
 
 | Capability | Description |
 |------------|-------------|
-| `date` | Current UTC/local time and timezone info |
+| `date` | Current UTC and local time, the weekday and the time zone |
 | `operating-system` | OS name, version, kernel, architecture |
-| `env-vars` | Filtered environment variables |
+| `env-vars` | Environment variables, all or those `EnvVarFilter` lets through (the result then has a `note` that others may be set) |
 | `running-user` | Username, UID, GID, home, shell |
 | `hostname` | Machine hostname |
 | `working-directory` | Current working directory |
@@ -1209,8 +1209,12 @@ The `attach-file` capability allows the agent to attach files to the conversatio
 - **Images**: PNG, JPEG, GIF, WEBP, SVG
 - **Audio**: MP3, WAV, OGG, AAC, FLAC
 - **Video**: MP4, WEBM, MOV, AVI
-- **Documents**: PDF, JSON, XML
-- **Generic**: Any file (as octet-stream)
+- **Documents**: PDF, JSON, XML, ZIP
+- **Text**: `.txt`, `.md`, `.csv`
+
+The type is that of the file's extension. Any other file is refused (`files of
+this type cannot be attached`), and the tool's description says so to the model.
+A path may be relative to the working directory.
 
 **Limits:**
 - Maximum file size: 50MB
@@ -1366,16 +1370,32 @@ The `execute-command` capability allows the agent to execute arbitrary shell com
   "capability": "execute-command",
   "command": "ls -la"
 }
-
-// Output:
-{
-  "command": "ls -la",
-  "exitCode": 0,
-  "stdout": "...",
-  "stderr": "",
-  "duration": 0.123
-}
 ```
+
+The result is a text:
+
+```
+Command: ls -la
+Exit code: 0
+
+--- stdout ---
+...
+
+--- stderr ---
+
+```
+
+The command runs in the working directory with `sh -c`, and has nothing to read
+on its standard input.
+
+**Time limit.** A command may run for 30 seconds. Then it is stopped, together
+with the processes it started, and the call is an error with what it had printed
+by then. What it did until then is not undone. A command that takes longer can
+run in the background with its output in a file, `./build.sh > build.log 2>&1 &`,
+which later calls wait for with
+`sleep 25; tail build.log`; it goes on after the call that started it. Without the
+redirection the call waits for the background command too, up to the limit. The
+argument's description says this to the model.
 
 **Command Filter:**
 When `CommandFilter` is configured, every command is first passed to the filter on stdin. The filter must output a JSON acceptance object:
@@ -1460,7 +1480,12 @@ Lists accessible sessions based on the configured scope.
 
 #### search-sessions
 
-Performs full-text search across accessible sessions.
+Finds the accessible sessions that have at least one of the words of the query in
+what the user or the model wrote, in upper or lower case. The sessions with the
+most of the words come first, and of those with equally many the most recently
+used. `preview` is the passage that has the most of them, at most 300 characters.
+System prompts and tool results are not searched, and the session that asks is
+left out.
 
 **Input:**
 ```json
@@ -1479,7 +1504,7 @@ Performs full-text search across accessible sessions.
       "sessionId": "uuid",
       "conversationId": "uuid",
       "turnCount": 15,
-      "preview": "...context around match...",
+      "preview": "...the passage with the most of the words...",
       "matchType": "content"
     }
   ],
@@ -1510,7 +1535,7 @@ Reads session content with optional slicing and filtering.
 - `offset` (number, optional): Starting turn index (0-based)
 - `limit` (number, optional): Max turns to return
 - `include_thinking` (boolean, optional): Include LLM thinking/reasoning (default: false)
-- `include_tool_responses` (boolean, optional): Include tool call responses (default: false)
+- `include_tool_responses` (boolean, optional): Name the tools that answered in each turn; their answers are not included (default: false)
 
 **Output:**
 ```json
@@ -1542,8 +1567,7 @@ Returns aggregate statistics about accessible sessions.
 {
   "totalSessions": 42,
   "totalTurnsAcrossAllSessions": 850,
-  "scope": "subtree",
-  "note": "Use SessionPrint.calculateStatistics for detailed per-session stats"
+  "scope": "subtree"
 }
 ```
 
@@ -1576,7 +1600,8 @@ Returns aggregate statistics about accessible sessions.
 
 The system toolbox exposes a single tool named `system_{name}_system_info` with:
 
-- **Parameter**: `capability` (string) - Which system info to retrieve
+- **Description**: the toolbox's `Description`, then what a model needs to know about the enabled capabilities and can't see in their results
+- **Parameter**: `capability` (one of the enabled ones) - What to get or do
 - **Additional parameters**: Vary by capability (see individual capability documentation)
 - **Returns**: JSON object with the requested information
 
@@ -1594,6 +1619,7 @@ Example response:
   "data": {
     "utc": "2024-01-15T10:30:00.123456Z",
     "local": "2024-01-15T11:30:00.123456",
+    "weekday": "Monday",
     "timezone": "CET",
     "timezoneOffset": "+0100"
   },

@@ -1316,7 +1316,7 @@ registerSystemTool box =
         toolDescription =
             ToolDescription
                 { toolDescriptionName = llmName
-                , toolDescriptionText = "Provides system information, file attachment, and directory listing: " <> box.toolboxDescription
+                , toolDescriptionText = systemToolText box
                 , toolDescriptionParamProperties = paramProps
                 }
 
@@ -1341,6 +1341,27 @@ registerSystemTool box =
                 , toolActivation = mbActivation
                 }
 
+{- | What the model reads about the tool: the agent file's description, then
+what the results of the enabled capabilities don't say by themselves. It names
+no capability that is not enabled.
+-}
+systemToolText :: SystemTools.Toolbox -> Text
+systemToolText box =
+    Text.unwords . filter (not . Text.null) $
+        sentence box.toolboxDescription
+            : concat
+                [ [ "date has the weekday." | has SystemToolDate ]
+                , [ "attach-file only takes images, audio, video, PDF, and files ending in .json, .xml, .txt, .md or .csv."
+                  | has SystemToolAttachFile
+                  ]
+                , [ "Sessions are listed with the most recently used first." | has SystemToolListSessions ]
+                ]
+  where
+    has cap = cap `elem` box.toolboxCapabilities
+    sentence t =
+        let s = Text.strip t
+         in if Text.null s || Text.last s `elem` (".!?:;" :: String) then s else s <> "."
+
 -- | Build parameter properties for system tools based on enabled capabilities.
 buildSystemToolParams :: SystemTools.Toolbox -> [ParamProperty]
 buildSystemToolParams box =
@@ -1348,8 +1369,8 @@ buildSystemToolParams box =
         baseParams =
             [ ParamProperty
                 { propertyKey = "capability"
-                , propertyType = StringParamType
-                , propertyDescription = "Capability to query: " <> Text.intercalate ", " (map capabilityToText (systemInfoCapabilities box))
+                , propertyType = EnumParamType (map capabilityToText (systemInfoCapabilities box))
+                , propertyDescription = "What to get or do"
                 , propertyRequired = True
                 }
             ]
@@ -1359,7 +1380,7 @@ buildSystemToolParams box =
             ParamProperty
                 { propertyKey = "filepath"
                 , propertyType = StringParamType
-                , propertyDescription = "For attach-file: Absolute path to the file to attach"
+                , propertyDescription = "For attach-file: Path of the file to attach"
                 , propertyRequired = False
                 }
 
@@ -1377,7 +1398,7 @@ buildSystemToolParams box =
             ParamProperty
                 { propertyKey = "query"
                 , propertyType = StringParamType
-                , propertyDescription = "For search-sessions: Search query string"
+                , propertyDescription = "For search-sessions: Words to look for in what was said. Finds the other sessions that have at least one of them, those with the most first"
                 , propertyRequired = False
                 }
 
@@ -1427,7 +1448,7 @@ buildSystemToolParams box =
             ParamProperty
                 { propertyKey = "include_tool_responses"
                 , propertyType = BoolParamType
-                , propertyDescription = "For read-session: Include tool call responses (default: false)"
+                , propertyDescription = "For read-session: Name the tools that answered in each turn, without what they answered (default: false)"
                 , propertyRequired = False
                 }
         -- command parameter for execute-command capability
@@ -1435,7 +1456,14 @@ buildSystemToolParams box =
             ParamProperty
                 { propertyKey = "command"
                 , propertyType = StringParamType
-                , propertyDescription = "For execute-command: The shell command to execute"
+                , propertyDescription =
+                    "For execute-command: The shell command. It gets no input, and is stopped after "
+                        <> Text.pack (show SystemTools.commandTimeoutSeconds)
+                        <> " seconds; start one that takes longer in the background, with its output in a file ("
+                        <> SystemTools.backgroundExample
+                        <> "), and wait for it in later calls ("
+                        <> SystemTools.waitExample
+                        <> ")"
                 , propertyRequired = False
                 }
 
@@ -2821,10 +2849,16 @@ systemTool box =
                                                         then Just $ extractReadSessionParams v
                                                         else Nothing
 
-                                            result <- SystemTools.executeQueryWithParams (Prod.contramap SystemToolsTrace tracer) box cap mSessionId mQuery mReadParams
+                                            result <- SystemTools.executeQueryWithParams (Prod.contramap SystemToolsTrace tracer) (askedFrom ctx) cap mSessionId mQuery mReadParams
                                             case result of
                                                 Left err -> pure $ SystemToolError call err
                                                 Right rsp -> pure $ SystemToolResult call rsp
+
+    askedFrom ctx =
+        box
+            { SystemTools.toolboxSessionIntrospection =
+                fmap (\c -> c{SystemTools.introspectionAskedFrom = Just (Context.ctxConversationId ctx)}) (SystemTools.toolboxSessionIntrospection box)
+            }
 
     -- Handle the get-tool-call-status capability
     handleGetToolCallStatus :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
@@ -2837,7 +2871,7 @@ systemTool box =
                 case result of
                     Left err -> pure $ SystemToolError call err
                     Right statusResult ->
-                        pure $ SystemToolResult call $ SystemTools.QueryResult "get-tool-call-status" (Aeson.toJSON statusResult) 0
+                        pure $ SystemToolResult call $ SystemTools.QueryResult "get-tool-call-status" (Aeson.toJSON statusResult) 0 Nothing
 
     -- Handle the list-running-tool-calls capability
     handleListRunning :: ToolExecutionContext -> IO (CallResult ())
@@ -2846,7 +2880,7 @@ systemTool box =
         case result of
             Left err -> pure $ SystemToolError call err
             Right listResult ->
-                pure $ SystemToolResult call $ SystemTools.QueryResult "list-running-tool-calls" (Aeson.toJSON listResult) 0
+                pure $ SystemToolResult call $ SystemTools.QueryResult "list-running-tool-calls" (Aeson.toJSON listResult) 0 Nothing
 
     -- Handle the wait capability (todos/session-mailbox.md, Phase 2)
     handleWait :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
@@ -2859,7 +2893,7 @@ systemTool box =
                 case result of
                     Left err -> pure $ SystemToolError call err
                     Right waitResult ->
-                        pure $ SystemToolResult call $ SystemTools.QueryResult "wait" (Aeson.toJSON waitResult) 0
+                        pure $ SystemToolResult call $ SystemTools.QueryResult "wait" (Aeson.toJSON waitResult) 0 Nothing
 
     -- Handle the send-message capability (todos/session-mailbox.md, Phase 4)
     handleSendMessage :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
@@ -2872,7 +2906,7 @@ systemTool box =
                 case result of
                     Left err -> pure $ SystemToolError call err
                     Right sendResult ->
-                        pure $ SystemToolResult call $ SystemTools.QueryResult "send-message" (Aeson.toJSON sendResult) 0
+                        pure $ SystemToolResult call $ SystemTools.QueryResult "send-message" (Aeson.toJSON sendResult) 0 Nothing
 
     -- Handle the send-to-tool-call capability (todos/session-mailbox.md, §3)
     handleSendToToolCall :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
@@ -2885,7 +2919,7 @@ systemTool box =
                 case result of
                     Left err -> pure $ SystemToolError call err
                     Right sendResult ->
-                        pure $ SystemToolResult call $ SystemTools.QueryResult "send-to-tool-call" (Aeson.toJSON sendResult) 0
+                        pure $ SystemToolResult call $ SystemTools.QueryResult "send-to-tool-call" (Aeson.toJSON sendResult) 0 Nothing
 
     -- Handle the spawn-session capability (todos/session-mailbox.md, Phase 4)
     handleSpawnSession :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
@@ -2898,7 +2932,7 @@ systemTool box =
                 case result of
                     Left err -> pure $ SystemToolError call err
                     Right spawnResult ->
-                        pure $ SystemToolResult call $ SystemTools.QueryResult "spawn-session" (Aeson.toJSON spawnResult) 0
+                        pure $ SystemToolResult call $ SystemTools.QueryResult "spawn-session" (Aeson.toJSON spawnResult) 0 Nothing
 
     -- Handle the watch-session capability (todos/session-mailbox.md, Phase 6)
     handleWatchSession :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
@@ -2911,7 +2945,7 @@ systemTool box =
                 case result of
                     Left err -> pure $ SystemToolError call err
                     Right watchResult ->
-                        pure $ SystemToolResult call $ SystemTools.QueryResult "watch-session" (Aeson.toJSON watchResult) 0
+                        pure $ SystemToolResult call $ SystemTools.QueryResult "watch-session" (Aeson.toJSON watchResult) 0 Nothing
 
     -- Handle the compact capability (todos/helper-call-modes.md §6): a tail
     -- call of the agent into itself, with the model's summary as the prompt.
@@ -2931,7 +2965,7 @@ systemTool box =
                 case continued of
                     Left err -> pure $ SystemToolError call (SystemTools.SystemInfoError err)
                     Right requestId ->
-                        pure $ SystemToolResult call $ SystemTools.QueryResult "compact" (TailCall.compactResult requestId) 0
+                        pure $ SystemToolResult call $ SystemTools.QueryResult "compact" (TailCall.compactResult requestId) 0 Nothing
             _ -> pure $ SystemToolError call (SystemTools.MissingParameterError "summary")
 
     -- Handle the budget capability (todos/buckette-integration.md §9): what
@@ -2945,7 +2979,7 @@ systemTool box =
             Just env -> do
                 let ConversationId u = ctx.ctxConversationId
                 Budget.sessionBudgetView env False (UUID.toText u)
-        pure $ SystemToolResult call $ SystemTools.QueryResult "budget" (Maybe.fromMaybe (Aeson.object ["budgeted" Aeson..= False]) view) 0
+        pure $ SystemToolResult call $ SystemTools.QueryResult "budget" (Maybe.fromMaybe (Aeson.object ["budgeted" Aeson..= False]) view) 0 Nothing
 
     -- Handle the sandbox capability (todos/session-sandbox.md §10): the
     -- session's sandbox status, or a snapshot with a label.
@@ -2960,12 +2994,12 @@ systemTool box =
                 r <- hook.sshSnapshot label
                 case r of
                     Left err -> pure $ SystemToolError call (SystemTools.SystemInfoError err)
-                    Right row -> pure $ SystemToolResult call $ SystemTools.QueryResult "sandbox" row 0
+                    Right row -> pure $ SystemToolResult call $ SystemTools.QueryResult "sandbox" row 0 Nothing
             op
                 | op `elem` [Nothing, Just (Aeson.String "status")] ->
                     hook.sshStatus >>= \mst -> case mst of
                         Nothing -> pure $ SystemToolError call (SystemTools.SystemInfoError "this session has no sandbox")
-                        Just st -> pure $ SystemToolResult call $ SystemTools.QueryResult "sandbox" st 0
+                        Just st -> pure $ SystemToolResult call $ SystemTools.QueryResult "sandbox" st 0 Nothing
                 | otherwise -> pure $ SystemToolError call (SystemTools.SystemInfoError "sandbox_op is status or snapshot")
 
     -- Handle the unwatch-session capability (todos/session-mailbox.md, Phase 6)
@@ -2979,7 +3013,7 @@ systemTool box =
                 case result of
                     Left err -> pure $ SystemToolError call err
                     Right unwatchResult ->
-                        pure $ SystemToolResult call $ SystemTools.QueryResult "unwatch-session" (Aeson.toJSON unwatchResult) 0
+                        pure $ SystemToolResult call $ SystemTools.QueryResult "unwatch-session" (Aeson.toJSON unwatchResult) 0 Nothing
 
     {- | Handle the list-sessions capability, merging in the caller's
     'ctxMailRouter' live sessions (@todos/session-mailbox.md@, Phase 4, §5)
@@ -3005,7 +3039,7 @@ systemTool box =
                 case result of
                     Left err -> pure $ SystemToolError call err
                     Right cancelResult ->
-                        pure $ SystemToolResult call $ SystemTools.QueryResult "cancel-tool-call" (Aeson.toJSON cancelResult) 0
+                        pure $ SystemToolResult call $ SystemTools.QueryResult "cancel-tool-call" (Aeson.toJSON cancelResult) 0 Nothing
 
 
     -- Handle the attach-file capability
@@ -3044,7 +3078,7 @@ systemTool box =
                         args
                 case result of
                     Left err -> pure $ SystemToolError call err
-                    Right listResult -> pure $ SystemToolResult call (SystemTools.QueryResult "list-directory" listResult 0)
+                    Right listResult -> pure $ SystemToolResult call (SystemTools.QueryResult "list-directory" listResult 0 Nothing)
 
     -- Handle the execute-command capability
     handleExecuteCommand :: Tracer IO Trace -> Aeson.Object -> IO (CallResult ())

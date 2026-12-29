@@ -38,8 +38,8 @@ module System.Agents.Tools.SystemToolbox.Session (
     turnContentText,
     turnMatchesTerm,
     termMatchesSession,
-    sessionMatchesSearch,
-    findTermPositions,
+    searchTermsOf,
+    sessionTermCount,
     generateSessionPreview,
 ) where
 
@@ -47,7 +47,10 @@ import Control.Exception (IOException, SomeException, bracket, try)
 import Data.Aeson (Value (..), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
+import Data.Char (isAlphaNum)
+import Data.List (nub, sortOn)
 import Data.Maybe (fromMaybe)
+import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.UUID as UUID
@@ -66,7 +69,6 @@ import System.Agents.Session.Types (
     PartialUserTurnContent (..),
     Session (..),
     SessionId (..),
-    SystemPrompt (..),
     Turn (..),
     UserQuery (..),
     UserTurnContent (..),
@@ -159,7 +161,10 @@ isResourceBusyError e =
 
 {- | Search sessions using full-text search.
 
-Returns matching sessions with relevance scores and snippet previews.
+Finds the sessions with at least one of the words of the query in what the
+user or the model wrote, those with the most of them first and the most recent
+first among equals, each with the passage that has the most. The session that
+asks is left out: its own question would always match.
 -}
 getSearchSessionsInfo :: Maybe SessionIntrospectionConfig -> Maybe Text -> IO (Text, Aeson.Value)
 getSearchSessionsInfo Nothing _ = pure ("search-sessions", String "Session store not configured")
@@ -174,11 +179,19 @@ getSearchSessionsInfo (Just config) (Just searchQuery) = do
             pure ("search-sessions", Aeson.object ["error" .= Text.pack (show e), "results" .= ([] :: [Aeson.Value])])
         Right allSessions -> do
             -- Filter sessions based on scope first
-            let accessibleSessions = filterSessionsByScope config allSessions
+            let accessibleSessions =
+                    filter ((/= introspectionAskedFrom config) . Just . ceConversationId) $
+                        filterSessionsByScope config allSessions
 
-            -- Perform simple text search across accessible sessions
-            let searchTerms = Text.words $ Text.toLower searchQuery
-            let matchingSessions = filter (sessionMatchesSearch searchTerms) accessibleSessions
+            let searchTerms = searchTermsOf searchQuery
+            let matchingSessions =
+                    map snd $
+                        sortOn (Down . fst) $
+                            [ (n, entry)
+                            | entry <- accessibleSessions
+                            , let n = sessionTermCount searchTerms entry
+                            , n > 0
+                            ]
 
             -- Apply limit
             let limitedResults = take (introspectionMaxResults config) matchingSessions
@@ -207,12 +220,16 @@ getSearchSessionsInfo (Just config) (Just searchQuery) = do
                     ]
                 )
 
--- | Check if a session matches the search terms
-sessionMatchesSearch :: [Text] -> CatalogEntry -> Bool
-sessionMatchesSearch searchTerms entry =
+-- | The words of a query, each once, without the punctuation around them.
+searchTermsOf :: Text -> [Text]
+searchTermsOf = nub . filter (not . Text.null) . map (Text.dropAround (not . isAlphaNum)) . Text.words . Text.toLower
+
+-- | How many of the search terms a session has.
+sessionTermCount :: [Text] -> CatalogEntry -> Int
+sessionTermCount searchTerms entry =
     case entry.ceSession of
-        Nothing -> False
-        Just session -> any (termMatchesSession session) searchTerms
+        Nothing -> 0
+        Just session -> length $ filter (termMatchesSession session) searchTerms
 
 -- | Check if a search term matches any content in the session
 termMatchesSession :: Session -> Text -> Bool
@@ -225,44 +242,33 @@ turnMatchesTerm term turn =
     let content = Text.toLower $ turnContentText turn
      in term `Text.isInfixOf` content
 
--- | Extract text content from a turn for searching
+{- | The text of a turn that is searched: what the user or the model wrote,
+without the system prompt, which every session of an agent has.
+-}
 turnContentText :: Turn -> Text
 turnContentText (UserTurn content _) =
-    let promptText = case userPrompt content of SystemPrompt t -> t
-        userQueryText = maybe "" (\(UserQuery t _) -> t) (userQuery content)
-     in promptText <> " " <> userQueryText
+    maybe "" (\(UserQuery t _) -> t) (userQuery content)
 turnContentText (LlmTurn content _) =
     fromMaybe "" $ responseText $ llmResponse content
 turnContentText (PartialUserTurn content _) =
-    let promptText = case pUserPrompt content of SystemPrompt t -> t
-        userQueryText = maybe "" (\(UserQuery t _) -> t) (pUserQuery content)
-     in promptText <> " " <> userQueryText
+    maybe "" (\(UserQuery t _) -> t) (pUserQuery content)
 
--- | Generate a preview of matching content from a session
+{- | The passage of a session that has the most of the search terms: the text of
+that turn, the latest of several, cut around the first term when it is long.
+-}
 generateSessionPreview :: Maybe Session -> [Text] -> Text
 generateSessionPreview mSession searchTerms =
-    case mSession of
-        Nothing -> ""
-        Just sess ->
-            let allContent = Text.intercalate " " $ map turnContentText (take 3 sess.turns)
-                lowerContent = Text.toLower allContent
-                -- Find first matching term and extract context around it
-                matchPositions = concatMap (\term -> findTermPositions term lowerContent 0) searchTerms
-             in case matchPositions of
-                    [] -> Text.take 200 allContent <> "..."
-                    (pos : _) ->
-                        let start = max 0 (pos - 100)
-                            end = min (Text.length allContent) (pos + 100)
-                         in "..." <> Text.take (end - start) (Text.drop start allContent) <> "..."
-
--- | Find all positions of a term in text
-findTermPositions :: Text -> Text -> Int -> [Int]
-findTermPositions term txt offset =
-    case Text.breakOn term txt of
-        (_, "") -> [] -- Not found
-        (prefix, rest) ->
-            let pos = offset + Text.length prefix
-             in pos : findTermPositions term (Text.drop (Text.length term) rest) (pos + Text.length term)
+    case sortOn (Down . fst) [(found t, t) | t <- maybe [] (map turnContentText . (.turns)) mSession] of
+        ((n, best) : _) | n > 0 -> passage best
+        _ -> ""
+  where
+    found t = length $ filter (`Text.isInfixOf` Text.toLower t) searchTerms
+    passage t =
+        let first = minimum (Text.length t : [Text.length before | term <- searchTerms, (before, rest) <- [Text.breakOn term (Text.toLower t)], not (Text.null rest)])
+            start = max 0 (min (first - 100) (Text.length t - previewLength))
+            cut = Text.take previewLength (Text.drop start t)
+         in (if start > 0 then "..." else "") <> cut <> (if start + previewLength < Text.length t then "..." else "")
+    previewLength = 300
 
 -------------------------------------------------------------------------------
 -- Read Session
@@ -482,7 +488,6 @@ getSessionStatsInfo (Just config) = do
                     [ "totalSessions" .= totalSessions
                     , "totalTurnsAcrossAllSessions" .= totalTurns
                     , "scope" .= showScope (introspectionScope config)
-                    , "note" .= ("Use SessionPrint.calculateStatistics for detailed per-session stats" :: Text)
                     ]
                 )
 

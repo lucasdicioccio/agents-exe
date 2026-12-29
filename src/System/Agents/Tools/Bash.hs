@@ -52,6 +52,8 @@ module System.Agents.Tools.Bash (
     runProcessReportingOutput,
     runProcessReportingEvents,
     runProcessReportingEventsStopping,
+    stopProcessGroup,
+    killGraceMicros,
     notifyLinePrefix,
 
     -- * Re-exports

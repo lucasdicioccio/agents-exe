@@ -901,6 +901,7 @@ buildSessionIntrospectionConfig store desc =
                         { SystemToolbox.introspectionCatalog = store
                         , SystemToolbox.introspectionCurrentSessionId = Nothing
                         , SystemToolbox.introspectionCurrentForkedFrom = Nothing
+                        , SystemToolbox.introspectionAskedFrom = Nothing
                         , SystemToolbox.introspectionScope = fromMaybe ScopeSubtree desc.systemToolboxSessionIntrospectionScope
                         , SystemToolbox.introspectionMaxResults = fromMaybe 50 desc.systemToolboxSessionIntrospectionMaxResults
                         , SystemToolbox.introspectionIncludeToolOutputs = fromMaybe True desc.systemToolboxSessionIntrospectionIncludeToolOutputs
