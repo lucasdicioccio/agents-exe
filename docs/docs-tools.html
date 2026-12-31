@@ -1,4 +1,4 @@
-<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Tool System</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/docs-tools.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌────────"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Tool System"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌────────"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Tool System"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/docs-tools.html"><meta property="og:description" content="The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌────────"><meta name="article:published_time" content="2026-12-28T13:35:18Z"><meta name="article:modified_time" content="2026-12-28T13:35:18Z"><meta name="ks:article_json" content="/agents-exe/json/docs-tools.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/docs-tools.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-28T13:35:18Z","datePublished":"2026-12-28T13:35:18Z","description":"The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌────────","headline":"Tool System","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/docs-tools.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><a href="/agents-exe/sponsors.html" class="sponsors-link">Sponsors</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/agents-exe/docs.html">Documentation</a></li><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li><li><a href="/agents-exe/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/agents-exe/article-architecture.html">How agents-exe is put together</a></li><li><a href="/agents-exe/article-serve.html">serve: a container and a config per session</a></li><li><a href="/agents-exe/comparison.html">How agents-exe compares</a></li><li><a href="/agents-exe/agent-harnesses.html">agents-exe among agent harnesses</a></li><li><a href="/agents-exe/demo.html">See it work: four agents on one screen</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/agents-exe/howtos.html">How-tos</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li><li><a href="/agents-exe/docs-web-summarizer.html">Example: summarize a list of web pages, driven by projectz</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/agents-exe/reference.html">Reference</a></li><li><a href="/agents-exe/commands.html">Command reference</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-advanced-configuration.html">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agents-server.html">agents-server: agents over HTTP</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-session-sandboxes.html">Session sandboxes</a></li><li><a href="/agents-exe/docs-tools.html" class="doc-nav-current" aria-current="page">Tool System</a></li><li><a href="/agents-exe/docs-binary-tool.html">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-budgets.html">Budgets (buckette)</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/agents-exe/log.html">Log</a></li><li><a href="/agents-exe/session-sandboxes-design.html">A session that carries its machine</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/agents-exe/specs.html">Specs</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#tool-system">Tool System</a></li><li class="doc-toc-level-3"><a href="#overview">Overview</a></li><li class="doc-toc-level-3"><a href="#tool-types">Tool Types</a></li><li class="doc-toc-level-3"><a href="#media-types-and-multi-modal-support">Media Types and Multi-Modal Support</a></li><li class="doc-toc-level-3"><a href="#tool-registration">Tool Registration</a></li><li class="doc-toc-level-3"><a href="#bash-tools">Bash Tools</a></li><li class="doc-toc-level-3"><a href="#mcp-tools">MCP Tools</a></li><li class="doc-toc-level-3"><a href="#openapi-tools">OpenAPI Tools</a></li><li class="doc-toc-level-3"><a href="#postgrest-tools">PostgREST Tools</a></li><li class="doc-toc-level-3"><a href="#sqlite-tools">SQLite Tools</a></li><li class="doc-toc-level-3"><a href="#file-sandbox-system">File Sandbox System</a></li><li class="doc-toc-level-3"><a href="#system-toolbox-builtin">System Toolbox (Builtin)</a></li><li class="doc-toc-level-3"><a href="#developer-toolbox">Developer Toolbox</a></li><li class="doc-toc-level-3"><a href="#lua-tools">Lua Tools</a></li><li class="doc-toc-level-3"><a href="#skills-system">Skills System</a></li><li class="doc-toc-level-3"><a href="#tool-validation-systemagentstoolsvalidation">Tool Validation (System.Agents.Tools.Validation)</a></li><li class="doc-toc-level-3"><a href="#tool-portal-systemagentstoolportal">Tool Portal (System.Agents.ToolPortal)</a></li><li class="doc-toc-level-3"><a href="#io-tools">IO Tools</a></li><li class="doc-toc-level-3"><a href="#tool-execution-context">Tool Execution Context</a></li><li class="doc-toc-level-3"><a href="#tool-result-types">Tool Result Types</a></li><li class="doc-toc-level-3"><a href="#tool-schema">Tool Schema</a></li><li class="doc-toc-level-3"><a href="#naming-conventions">Naming Conventions</a></li><li class="doc-toc-level-3"><a href="#combining-tool-sources">Combining Tool Sources</a></li><li class="doc-toc-level-3"><a href="#error-handling-1">Error Handling</a></li><li class="doc-toc-level-3"><a href="#best-practices">Best Practices</a></li><li class="doc-toc-level-3"><a href="#example-complete-tool-configuration">Example: Complete Tool Configuration</a></li><li class="doc-toc-level-3"><a href="#related-modules">Related Modules</a></li></ul></nav><article><header class="heading"><h1>Tool System</h1><p>On <span>Mon, 28 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 8015 words, 123 code snippets, 11 links, 1images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/docs-sqq-dag.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">6/30</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/docs-async-tool-calls.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/tools.md"><code>documentation/tools.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Tool System</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/docs-tools.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌────────"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Tool System"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌────────"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Tool System"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/docs-tools.html"><meta property="og:description" content="The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌────────"><meta name="article:published_time" content="2026-12-31T16:25:31Z"><meta name="article:modified_time" content="2026-12-31T16:25:31Z"><meta name="ks:article_json" content="/agents-exe/json/docs-tools.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/docs-tools.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-31T16:25:31Z","datePublished":"2026-12-31T16:25:31Z","description":"The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API. ## Overview ``` ┌────────","headline":"Tool System","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/docs-tools.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><a href="/agents-exe/sponsors.html" class="sponsors-link">Sponsors</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/agents-exe/docs.html">Documentation</a></li><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li><li><a href="/agents-exe/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/agents-exe/article-architecture.html">How agents-exe is put together</a></li><li><a href="/agents-exe/article-serve.html">serve: a container and a config per session</a></li><li><a href="/agents-exe/comparison.html">How agents-exe compares</a></li><li><a href="/agents-exe/agent-harnesses.html">agents-exe among agent harnesses</a></li><li><a href="/agents-exe/demo.html">See it work: four agents on one screen</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/agents-exe/howtos.html">How-tos</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li><li><a href="/agents-exe/docs-web-summarizer.html">Example: summarize a list of web pages, driven by projectz</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/agents-exe/reference.html">Reference</a></li><li><a href="/agents-exe/commands.html">Command reference</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-advanced-configuration.html">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agents-server.html">agents-server: agents over HTTP</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-session-sandboxes.html">Session sandboxes</a></li><li><a href="/agents-exe/docs-tools.html" class="doc-nav-current" aria-current="page">Tool System</a></li><li><a href="/agents-exe/docs-binary-tool.html">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-budgets.html">Budgets (buckette)</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/agents-exe/log.html">Log</a></li><li><a href="/agents-exe/session-sandboxes-design.html">A session that carries its machine</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/agents-exe/specs.html">Specs</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#tool-system">Tool System</a></li><li class="doc-toc-level-3"><a href="#overview">Overview</a></li><li class="doc-toc-level-3"><a href="#tool-types">Tool Types</a></li><li class="doc-toc-level-3"><a href="#media-types-and-multi-modal-support">Media Types and Multi-Modal Support</a></li><li class="doc-toc-level-3"><a href="#tool-registration">Tool Registration</a></li><li class="doc-toc-level-3"><a href="#bash-tools">Bash Tools</a></li><li class="doc-toc-level-3"><a href="#mcp-tools">MCP Tools</a></li><li class="doc-toc-level-3"><a href="#openapi-tools">OpenAPI Tools</a></li><li class="doc-toc-level-3"><a href="#postgrest-tools">PostgREST Tools</a></li><li class="doc-toc-level-3"><a href="#sqlite-tools">SQLite Tools</a></li><li class="doc-toc-level-3"><a href="#file-sandbox-system">File Sandbox System</a></li><li class="doc-toc-level-3"><a href="#system-toolbox-builtin">System Toolbox (Builtin)</a></li><li class="doc-toc-level-3"><a href="#developer-toolbox">Developer Toolbox</a></li><li class="doc-toc-level-3"><a href="#lua-tools">Lua Tools</a></li><li class="doc-toc-level-3"><a href="#skills-system">Skills System</a></li><li class="doc-toc-level-3"><a href="#tool-validation-systemagentstoolsvalidation">Tool Validation (System.Agents.Tools.Validation)</a></li><li class="doc-toc-level-3"><a href="#tool-portal-systemagentstoolportal">Tool Portal (System.Agents.ToolPortal)</a></li><li class="doc-toc-level-3"><a href="#io-tools">IO Tools</a></li><li class="doc-toc-level-3"><a href="#tool-execution-context">Tool Execution Context</a></li><li class="doc-toc-level-3"><a href="#tool-result-types">Tool Result Types</a></li><li class="doc-toc-level-3"><a href="#tool-schema">Tool Schema</a></li><li class="doc-toc-level-3"><a href="#naming-conventions">Naming Conventions</a></li><li class="doc-toc-level-3"><a href="#combining-tool-sources">Combining Tool Sources</a></li><li class="doc-toc-level-3"><a href="#error-handling-1">Error Handling</a></li><li class="doc-toc-level-3"><a href="#best-practices">Best Practices</a></li><li class="doc-toc-level-3"><a href="#example-complete-tool-configuration">Example: Complete Tool Configuration</a></li><li class="doc-toc-level-3"><a href="#related-modules">Related Modules</a></li></ul></nav><article><header class="heading"><h1>Tool System</h1><p>On <span>Thu, 31 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 9746 words, 126 code snippets, 15 links, 1images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/docs-sqq-dag.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">6/30</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/docs-async-tool-calls.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/tools.md"><code>documentation/tools.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
 <h2 id="tool-system">Tool System</h2>
 <p><img src="/agents-exe/gen/images/agent-tree.dot.png" alt="What an agent can call: helper agents, executable tools, MCP servers and OpenAPI operations all reach the model as functions." /></p>
 <p>The tool system provides agents with the ability to execute external commands, call APIs, and interact with other agents. Tools are dynamically registered and exposed to the LLM via the OpenAI function calling API.</p>
@@ -257,13 +257,23 @@ compaction. It counts for at most 6000 bytes in the session’s size
 <p>Nothing has to be set. When the provider refuses a request that holds an image
 (400, 413, 415 or 422, or another error that speaks of images), the request is
 made once more with a line in place of each image, <code>[an image you can't see: image/png, 34 KB; this model did not take it]</code>, and these images are not sent
-again while the session stays loaded. When that fails too, the first error is the
-one reported. <code>agents-server</code> logs <code>llm.images_refused</code>.</p>
+again while the session stays loaded. The images of earlier messages stay in the
+request if the model takes it with only the new ones left out. When every try
+fails, the first error is the one reported. An error about the key, the rate
+limit or a server that is down (401, 403, 408, 429, 502, 503, 504, 529) is never
+taken for one about images. <code>agents-server</code> logs <code>llm.images_refused</code>.</p>
+<p>The person is told as well: the answer that was given without an image carries
+<code>Answered without 1 image (image/png, 34 KB): the model did not take it: ...</code> in
+the web UI, the terminal UI and <code>session-print</code>; <code>run</code> and <code>session resume</code> say
+it on stderr. The session keeps the image.</p>
 <p>To never send an image, which saves the refused request, set it in the agent
 file:</p>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span> <span class="dt">&quot;sendImages&quot;</span><span class="fu">:</span> <span class="kw">false</span> <span class="fu">}</span></span></code></pre></div></div><p>Both apply to every image of a request, those of bash tools, <code>attach-file</code> and
-the user included. Only an image the user attaches before any tool was called is
-still an error when the model refuses it.</p>
+the user included. One case differs: an image the user attaches, in a session
+where no tool was called yet, is an error when the model refuses it, so that they
+can attach another. The session is not lost: <code>resume</code> goes on without the image,
+and so does the next <code>run --session-file</code> that attaches no file.
+See <a href="/agents-exe/docs-agents-server.html#a-refused-image">A refused image</a>.</p>
 <h4 id="mcp-protocol-messages">MCP Protocol Messages</h4>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="er">//</span> <span class="er">Tool</span> <span class="er">list</span> <span class="er">request</span></span>
 <span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;jsonrpc&quot;</span><span class="fu">:</span> <span class="st">&quot;2.0&quot;</span><span class="fu">,</span> <span class="dt">&quot;method&quot;</span><span class="fu">:</span> <span class="st">&quot;tools/list&quot;</span><span class="fu">,</span> <span class="dt">&quot;id&quot;</span><span class="fu">:</span> <span class="dv">1</span><span class="fu">}</span></span>
@@ -299,6 +309,16 @@ still an error when the model refuses it.</p>
 <span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span></span>
 <span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p>This description can also carry a <code>Bindings</code> list, same as a bash toolbox —
 see <a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, Bindings &amp; Narrowing Sub-Agents</a>.</p>
+<h4 id="requests-without-an-answer">Requests Without an Answer</h4>
+<p>When the API cannot be reached, or the connection fails before there is an
+answer, the call fails with a sentence that names the host and the cause:</p>
+<pre><code>tool call failed: could not reach api.example.com: connection refused
+tool call failed: api.example.com did not answer in time
+</code></pre>
+<p>The headers, the query string and the body of the request are never in it, nor
+in the session, the traces or the logs: they can hold the keys of the toolbox.
+The same goes for PostgREST tools, for Lua’s <code>http</code> functions and for the calls
+to the model.</p>
 <h4 id="conversion-process">Conversion Process</h4>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="co">-- Load and parse OpenAPI spec</span></span>
 <span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="ot">convertOpenAPIToTools ::</span> <span class="dt">OpenAPISpec</span> <span class="ot">-&gt;</span> [<span class="dt">OpenAPITool</span>]</span>
@@ -396,8 +416,8 @@ see <a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, Bindings
 <span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p><code>Versioning</code> chooses how the database is accessed:</p>
 <table>
 <tr><th>Tag</th><th>Fields</th><th>Behaviour</th></tr>
-<tr><td><code>SqliteReadOnly</code></td><td><code>path</code></td><td>One connection to <code>path</code>; only reads (<code>SELECT</code>, <code>WITH</code>) are allowed</td></tr>
-<tr><td><code>SqliteReadWrite</code></td><td><code>path</code></td><td>One connection to <code>path</code>; every statement is allowed and writes go straight to the file</td></tr>
+<tr><td><code>SqliteReadOnly</code></td><td><code>path</code></td><td>Reads <code>path</code> and never changes it; only what reads runs, see [Read-only toolboxes](#read-only-toolboxes)</td></tr>
+<tr><td><code>SqliteReadWrite</code></td><td><code>path</code></td><td>Every statement is allowed and writes go straight to the file. Each call has a connection of its own, see [What ends with a call](#what-ends-with-a-call)</td></tr>
 <tr><td><code>SqliteVersioned</code></td><td><code>shared</code>, <code>basePath</code>, <code>storageRoot</code>, <code>retention</code></td><td>Every write goes to a new snapshot, never to <code>basePath</code>; see below</td></tr>
 </table>
 <h4 id="tool-interface">Tool Interface</h4>
@@ -406,24 +426,157 @@ see <a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, Bindings
 <span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;sql&quot;</span><span class="fu">:</span> <span class="st">&quot;SELECT * FROM users WHERE active = 1 LIMIT 10&quot;</span></span>
 <span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p><strong>Parameters:</strong></p>
 <ul>
-<li><code>sql</code> (string, required): SQL query to execute
+<li><code>sql</code> (string, required): one or more SQL statements, separated by semicolons
 </li>
-<li><code>restore_from</code> (object, versioned toolboxes only): a <code>versionHandle</code>; the
-query runs on that snapshot instead of the current head
+<li><code>restore_from</code> (object, versioned toolboxes only): a <code>versionHandle</code>, or
+<code>{&quot;original&quot;: true}</code> for the database file; the call runs on that version
+instead of the current one, see
+<a href="#version-handles-and-restore_from">Going back</a>
 </li>
 </ul>
 <p>It answers <code>{&quot;columns&quot;: [...], &quot;rows&quot;: [[...]], &quot;rowCount&quot;: N, &quot;executionTime&quot;: ...}</code>; on a versioned toolbox a write also returns the
-<code>versionHandle</code> of the snapshot it made.</p>
+<code>versionHandle</code> of the snapshot it made. <code>rowCount</code> is the number of rows
+returned, so it is 0 after a write that worked. End a write with <code>RETURNING</code> to
+get the rows it wrote: <code>INSERT INTO t (a) VALUES (1) RETURNING id</code>.</p>
+<p><strong>How many rows a write changed.</strong> An <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code> or <code>REPLACE</code>
+also answers with one of the first two keys, and <code>alsoChangedRows</code> beside <code>changedRows</code>
+when it applies:</p>
+<table>
+<tr><th>Key</th><th>When</th><th>Value</th></tr>
+<tr><td><code>changedRows</code></td><td>the call holds one such statement</td><td>the rows it inserted, updated or deleted: <code>3</code>, or <code>0</code> when it matched none</td></tr>
+<tr><td><code>changedRowsByStatement</code></td><td>the call holds several</td><td>the same for each: <code>[{"statement": 2, "changedRows": 166}, {"statement": 3, "changedRows": 0}]</code>. There is no total, which would read as 332 rows moved after an <code>INSERT ... SELECT</code> and a <code>DELETE</code> of 166</td></tr>
+<tr><td><code>alsoChangedRows</code></td><td>more rows changed as a consequence</td><td>those that triggers and foreign key actions (<code>ON DELETE CASCADE</code>) changed. On a database with full-text tables it includes rows of the tables SQLite keeps for them</td></tr>
+</table>
+<ul>
+<li>The count is SQLite’s <code>changes()</code>. An <code>UPDATE</code> counts each row it matched, also
+one that already had the value. An upsert counts the rows it updated. Rows that
+<code>INSERT OR IGNORE</code> left out aren’t counted, nor are those a <code>REPLACE</code> removed to
+make room
+</li>
+<li>A write to a view changes no rows of its own: <code>changedRows</code> is 0, and
+<code>alsoChangedRows</code> has what the view’s triggers wrote
+</li>
+<li>A <code>ROLLBACK</code> in the call doesn’t take back the counts of the statements it undoes
+</li>
+<li>Any other call has none of these keys: a read, a <code>CREATE TABLE</code> (also one with
+<code>AS SELECT</code>, whose rows SQLite doesn’t count), a <code>PRAGMA</code>
+</li>
+</ul>
+<p><strong>Several statements.</strong> All statements of a call run, in order, or none does
+and the call is an error:</p>
+<ul>
+<li>They are one transaction. When a statement fails, those before it are undone,
+those after it don’t run, and the error names the one that failed
+</li>
+<li><code>columns</code>, <code>rows</code> and <code>rowCount</code> are those of the last statement that returns
+rows. <code>statementsRun</code> counts the statements, and <code>earlierResults</code> has the rows
+of the others that return some:
+<code>[{&quot;statement&quot;: 1, &quot;columns&quot;: [...], &quot;rows&quot;: [[...]], &quot;rowCount&quot;: N}]</code>. Both
+keys are there only when they have something to say
+</li>
+<li><code>BEGIN</code>, <code>COMMIT</code> and <code>ROLLBACK</code> work within a call and aren’t needed. A call
+that would leave a transaction open is an error, and nothing of it is kept: a
+transaction can’t go on into the next call. A <code>SAVEPOINT</code> that is not released
+is saved with its call
+</li>
+<li><code>VACUUM</code>, and other statements that SQLite refuses in a transaction, need a
+call of their own
+</li>
+</ul>
+<p>Foreign keys are enforced, and <code>PRAGMA foreign_keys = OFF</code> is refused. To write rows in any order, start the call
+with <code>PRAGMA defer_foreign_keys = ON</code>: the check then comes at its end.</p>
+<p>After the <code>Description</code> of the agent file, the tool’s description tells the
+model this, how to see all tables and columns in one call
+(<code>SELECT sql FROM sqlite_master</code>), that foreign keys are enforced, and on a
+versioned toolbox how to go back to an earlier version. The agent file doesn’t
+have to repeat it: use <code>Description</code> for what the data is.</p>
 <p>A <code>REAL</code> value is written with the shortest digits that read back as the same
 double: <code>2.35</code>, <code>0.1</code>, <code>1.0e-7</code>, and <code>2</code> for <code>2.0</code>. A very large one is written
 out with zeros (<code>1e22</code> as <code>10000000000000000000000</code>), negative zero as <code>0</code>, and
 an infinity as <code>1.0e9999</code> or <code>-1.0e9999</code>, which a reader of doubles, Lua’s
 <code>json.decode</code> included, takes as infinity.</p>
+<p>A <code>BLOB</code> that is valid UTF-8 is written as its text. Any other is described by an
+object, which no other value gives, so that an image isn’t sent to the model:</p>
+<table>
+<tr><th>Value</th><th>In <code>rows</code></th></tr>
+<tr><td><code>BLOB</code>, valid UTF-8 (an empty one included)</td><td>its text</td></tr>
+<tr><td><code>BLOB</code>, up to 32 bytes</td><td><code>{"blobBytes": 2, "hex": "FF00"}</code>: its size and all of it</td></tr>
+<tr><td><code>BLOB</code>, longer</td><td><code>{"blobBytes": 52311, "startsWithHex": "89504E470D0A1A0A0000000D49484452"}</code>: its size and its first 16 bytes</td></tr>
+<tr><td><code>TEXT</code> with bytes that are not UTF-8</td><td>its text, with <code>\ufffd</code> (the character <code>�</code>) for what is invalid</td></tr>
+</table>
+<p>For more of a <code>BLOB</code>, or for the exact bytes of a <code>TEXT</code>, use <code>hex(b)</code>, or
+<code>hex(substr(b, 1, 100))</code> for a part. <code>x'FF00'</code> writes one or compares with it. A
+value read with a <code>\ufffd</code> in it is not the one in the database: <code>WHERE name = ...</code>
+doesn’t find it, and writing it back changes it. A zero character in a <code>TEXT</code> is
+kept (<code>\u0000</code>), and so is what follows it.</p>
+<h4 id="what-ends-with-a-call">What ends with a call</h4>
+<p>Each call opens the database and closes it again, on every kind of toolbox. So
+nothing that a call sets on its connection is there for a later call, of the
+same session or of another one. These work within one call and end with it:</p>
+<ul>
+<li>temporary tables, views and triggers
+</li>
+<li>an <code>ATTACH</code>: write it and the statements that use it in one call
+</li>
+<li><code>PRAGMA</code> settings such as <code>query_only</code>, <code>case_sensitive_like</code>, <code>cache_size</code> or
+<code>synchronous</code>
+</li>
+<li><code>last_insert_rowid()</code>, <code>changes()</code> and <code>total_changes()</code>, which are 0 at the
+start of a call. For the id of a new row, end the <code>INSERT</code> with <code>RETURNING id</code>
+</li>
+</ul>
+<p>What is in the database file stays: tables, <code>user_version</code>, and the journal mode
+if it is WAL or a change from it. A <code>SqliteReadWrite</code> toolbox switches the file
+to WAL mode when the agent is loaded, and leaves it as it is after that.</p>
+<p><code>hard_heap_limit</code>, <code>soft_heap_limit</code>, <code>temp_store_directory</code> and
+<code>data_store_directory</code> hold for the whole program, so a <code>PRAGMA</code> that sets one is
+refused.</p>
+<p>A <code>SqliteReadWrite</code> toolbox creates a missing file when the agent is loaded. When
+the file is deleted after that, calls are errors that say so, until the agent is
+loaded again. A file put in its place is used from the next call on. With
+<code>&quot;:memory:&quot;</code> as its <code>path</code>, the database is kept in memory (at most 1 GiB) and
+shared by all calls until the program ends.</p>
+<h4 id="read-only-toolboxes">Read-only toolboxes</h4>
+<p>A <code>SqliteReadOnly</code> toolbox can’t change its database, however the SQL is
+written. SQLite decides that, not the first word of a statement:</p>
+<ul>
+<li>each call opens the file read-only, so SQLite itself can’t write it, and
+nothing that a call sets on its connection is there for the next call
+</li>
+<li>before a statement runs, SQLite reports what it would do, and all but reading
+is refused: writes (<code>WITH ... DELETE</code> too), temporary tables, <code>ATTACH</code>,
+<code>VACUUM INTO</code>, <code>load_extension</code>, and each <code>PRAGMA</code> that sets something or may
+</li>
+</ul>
+<p>What reads runs, also after a comment or with other statements in one call:
+<code>SELECT</code>, <code>WITH ... SELECT</code>, <code>VALUES</code>, <code>EXPLAIN</code> of a query, and these pragmas:</p>
+<ul>
+<li><code>table_info</code>, <code>table_xinfo</code>, <code>table_list</code>, <code>index_list</code>, <code>index_info</code>,
+<code>index_xinfo</code>, <code>foreign_key_list</code>, <code>foreign_key_check</code>, <code>integrity_check</code>,
+<code>quick_check</code>
+</li>
+<li>without a value: <code>user_version</code>, <code>application_id</code>, <code>schema_version</code>,
+<code>data_version</code>, <code>encoding</code>, <code>page_size</code>, <code>page_count</code>, <code>max_page_count</code>,
+<code>freelist_count</code>, <code>auto_vacuum</code>, <code>foreign_keys</code>, <code>query_only</code>,
+<code>database_list</code>, <code>collation_list</code>, <code>function_list</code>, <code>module_list</code>,
+<code>pragma_list</code>, <code>compile_options</code>
+</li>
+</ul>
+<p>A refusal says what was refused and what works instead.</p>
+<p>The file has to exist: the toolbox doesn’t create it, and an agent whose file is
+missing doesn’t load. A file without write permission works, and so does a
+database in WAL mode, for which SQLite keeps a <code>-shm</code> and a <code>-wal</code> file beside
+it, also for a reader. Where these can’t be made (a read-only directory), the
+database is read without them, unless a <code>-wal</code> file there still holds changes:
+then it can’t be read. Nor can a database with the <code>-journal</code> file of a program
+that stopped in the middle of a transaction: open it once with something that
+may write it. The toolbox doesn’t change the journal mode.</p>
 <h4 id="versioned-toolboxes">Versioned toolboxes</h4>
 <p>A <code>SqliteVersioned</code> toolbox never modifies its database in place. Each write
-(any statement other than <code>SELECT</code> or <code>WITH</code>) copies the database it starts
-from into a new snapshot file, runs on that copy, and returns a handle naming
-it. Reads run on the current database and make no snapshot. The original
+(a call with any statement other than <code>SELECT</code> or <code>WITH</code>) copies the database it
+starts from into a new snapshot file, runs on that copy, and returns a handle
+naming it: one snapshot per call, however many statements it holds. A call that
+fails leaves no snapshot, and the head stays where it was. Reads run on the current database and make no snapshot. The original
 database, <code>basePath</code>, changes only when a snapshot is promoted.</p>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
 <span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;tag&quot;</span><span class="fu">:</span> <span class="st">&quot;SqliteToolbox&quot;</span><span class="fu">,</span></span>
@@ -447,8 +600,8 @@ database, <code>basePath</code>, changes only when a snapshot is promoted.</p>
 <li><code>retention</code> (optional): which snapshots to keep, below
 </li>
 </ul>
-<p>The toolbox exposes three tools: <code>sqlite_{name}_query</code>,
-<code>sqlite_{name}_promote</code> and <code>sqlite_{name}_versions</code>.</p>
+<p>The toolbox exposes four tools: <code>sqlite_{name}_query</code>,
+<code>sqlite_{name}_undo_all</code>, <code>sqlite_{name}_promote</code> and <code>sqlite_{name}_versions</code>.</p>
 <h5 id="sharing-scopes">Sharing scopes</h5>
 <p>The toolbox keeps a <em>head</em>, the latest snapshot written, per sharing scope.
 A query without <code>restore_from</code> runs on the head of the caller’s scope, or on
@@ -489,9 +642,36 @@ and the head stays where it was
 caller’s scope, so the scope continues from the restored state (a branch);
 the restored snapshot itself is unchanged
 </li>
+<li><code>PRAGMA user_version</code> goes back without a change: it makes a copy of that
+version the head, and answers with the copy’s handle. The other pragmas that a
+<a href="#read-only-toolboxes">read-only toolbox</a> runs are reads and leave the head
+</li>
 <li>a handle that does not resolve (another toolbox’s, malformed, or a
 snapshot that was deleted) is an error, never a fallback to another
 database
+</li>
+</ul>
+<p><strong>The original.</strong> <code>{&quot;original&quot;: true}</code> in place of a handle names the database
+file, <code>basePath</code>. Nothing has to be prepared for it, and no call changes that
+file, however often the agent goes back to it. An <code>UPDATE</code> with it starts
+another try from the original, a <code>SELECT</code> with it only reads the original:</p>
+<div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;sql&quot;</span><span class="fu">:</span> <span class="st">&quot;UPDATE products SET price = price + 5&quot;</span><span class="fu">,</span> <span class="dt">&quot;restore_from&quot;</span><span class="fu">:</span> <span class="fu">{</span><span class="dt">&quot;original&quot;</span><span class="fu">:</span> <span class="kw">true</span><span class="fu">}}</span></span></code></pre></div></div><h5 id="undoing-all-writes">Undoing all writes</h5>
+<p><code>sqlite_{name}_undo_all</code>, without arguments, goes back to the original without
+writing anything: the caller’s scope has no head any more, as before its first
+write. It answers <code>{&quot;current_version&quot;: &quot;original&quot;, &quot;changed&quot;: true}</code>, where
+<code>changed</code> is <code>false</code> when there was nothing to undo. It makes no snapshot and
+deletes none, so the agent can go forward again to a version whose handle it has.</p>
+<ul>
+<li>The original is the file as it is now. Until something is promoted that is the
+state before the first write, in every scope, also after a restart and for
+sessions that began with an earlier version of agents-exe
+</li>
+<li>After a promote it is what was promoted, whichever session did that. The state
+before the promote is gone, unless a snapshot of it was made: run
+<code>PRAGMA user_version</code> before the first write to have one
+</li>
+<li>In a <code>global</code> scope, <code>undo_all</code> undoes the writes of every session. In a
+<code>tool-call</code> scope the tool isn’t there, as every call starts from the original
 </li>
 </ul>
 <h5 id="promoting-a-snapshot">Promoting a snapshot</h5>
@@ -503,6 +683,8 @@ baseline that new scopes start from:</p>
 moved: the promoting scope goes on from its own head, and sessions or turns
 that start afterwards read the promoted database. A promoted base outlives a
 restart. Read-only and read-write toolboxes have no promote.</p>
+<p>Promoting <code>{&quot;original&quot;: true}</code> is an error: that is the database file already.
+To undo the writes, use <code>undo_all</code>.</p>
 <h5 id="listing-versions">Listing versions</h5>
 <p><code>sqlite_{name}_versions</code> lists the stored snapshots, most recent first, so a
 handle can be found without having kept the result of the write that made it:</p>
@@ -545,13 +727,16 @@ snapshot’s <code>versionHandle</code> no longer resolves, and the base databas
 touched.</p>
 <p><strong>Security:</strong></p>
 <ul>
-<li>A <code>SqliteReadOnly</code> toolbox refuses every statement but <code>SELECT</code> and <code>WITH</code>
+<li>A <code>SqliteReadOnly</code> toolbox can’t write its database or any other file (see
+<a href="#read-only-toolboxes">Read-only toolboxes</a>). The model can read everything
+in the database, its path included
 </li>
 <li>A <code>SqliteVersioned</code> toolbox only writes to snapshots; <code>basePath</code> changes
-only through the promote tool
+only through the promote tool. A call runs on <code>basePath</code> or an earlier
+snapshot as in a read-only toolbox, and on a new snapshot as soon as one of
+its statements does more than read
 </li>
-<li>Statements are classified by their first word, so this is a guard against
-mistakes, not a sandbox: an agent that can write can run any SQL
+<li>An agent that can write can run any SQL, <code>ATTACH</code> of another file included
 </li>
 </ul>
 <h3 id="file-sandbox-system">File Sandbox System</h3>
@@ -751,9 +936,9 @@ background; see <a href="/agents-exe/docs-async-tool-calls.html">async-tool-call
 <h4 id="capabilities">Capabilities</h4>
 <table>
 <tr><th>Capability</th><th>Description</th></tr>
-<tr><td><code>date</code></td><td>Current UTC/local time and timezone info</td></tr>
+<tr><td><code>date</code></td><td>Current UTC and local time, the weekday and the time zone</td></tr>
 <tr><td><code>operating-system</code></td><td>OS name, version, kernel, architecture</td></tr>
-<tr><td><code>env-vars</code></td><td>Filtered environment variables</td></tr>
+<tr><td><code>env-vars</code></td><td>Environment variables, all or those <code>EnvVarFilter</code> lets through (the result then has a <code>note</code> that others may be set)</td></tr>
 <tr><td><code>running-user</code></td><td>Username, UID, GID, home, shell</td></tr>
 <tr><td><code>hostname</code></td><td>Machine hostname</td></tr>
 <tr><td><code>working-directory</code></td><td>Current working directory</td></tr>
@@ -808,11 +993,13 @@ background; see <a href="/agents-exe/docs-async-tool-calls.html">async-tool-call
 </li>
 <li><strong>Video</strong>: MP4, WEBM, MOV, AVI
 </li>
-<li><strong>Documents</strong>: PDF, JSON, XML
+<li><strong>Documents</strong>: PDF, JSON, XML, ZIP
 </li>
-<li><strong>Generic</strong>: Any file (as octet-stream)
+<li><strong>Text</strong>: <code>.txt</code>, <code>.md</code>, <code>.csv</code>
 </li>
 </ul>
+<p>The type is that of the file’s extension. Any other file is refused (<code>files of this type cannot be attached</code>), and the tool’s description says so to the model.
+A path may be relative to the working directory.</p>
 <p><strong>Limits:</strong></p>
 <ul>
 <li>Maximum file size: 50MB
@@ -935,16 +1122,27 @@ unchanged.</p>
 <span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
 <span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;capability&quot;</span><span class="fu">:</span> <span class="st">&quot;execute-command&quot;</span><span class="fu">,</span></span>
 <span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;command&quot;</span><span class="fu">:</span> <span class="st">&quot;ls -la&quot;</span></span>
-<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span>
-<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a></span>
-<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a><span class="er">//</span> <span class="er">Output:</span></span>
-<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
-<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;command&quot;</span><span class="fu">:</span> <span class="st">&quot;ls -la&quot;</span><span class="fu">,</span></span>
-<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;exitCode&quot;</span><span class="fu">:</span> <span class="dv">0</span><span class="fu">,</span></span>
-<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;stdout&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span><span class="fu">,</span></span>
-<span id="12"><a href="#12" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;stderr&quot;</span><span class="fu">:</span> <span class="st">&quot;&quot;</span><span class="fu">,</span></span>
-<span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;duration&quot;</span><span class="fu">:</span> <span class="fl">0.123</span></span>
-<span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p><strong>Command Filter:</strong>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p>The result is a text:</p>
+<pre><code>Command: ls -la
+Exit code: 0
+
+--- stdout ---
+...
+
+--- stderr ---
+
+</code></pre>
+<p>The command runs in the working directory with <code>sh -c</code>, and has nothing to read
+on its standard input.</p>
+<p><strong>Time limit.</strong> A command may run for 30 seconds. Then it is stopped, together
+with the processes it started, and the call is an error with what it had printed
+by then. What it did until then is not undone. A command that takes longer can
+run in the background with its output in a file, <code>./build.sh &gt; build.log 2&gt;&amp;1 &amp;</code>,
+which later calls wait for with
+<code>sleep 25; tail build.log</code>; it goes on after the call that started it. Without the
+redirection the call waits for the background command too, up to the limit. The
+argument’s description says this to the model.</p>
+<p><strong>Command Filter:</strong>
 When <code>CommandFilter</code> is configured, every command is first passed to the filter on stdin. The filter must output a JSON acceptance object:</p>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="er">//</span> <span class="er">Allowed:</span></span>
 <span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;acceptance&quot;</span><span class="fu">:</span> <span class="st">&quot;allowed&quot;</span><span class="fu">,</span> <span class="dt">&quot;note&quot;</span><span class="fu">:</span> <span class="st">&quot;Safe command&quot;</span><span class="fu">}</span></span>
@@ -1001,7 +1199,12 @@ When <code>CommandFilter</code> is configured, every command is first passed to 
 <span id="13"><a href="#13" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span><span class="fu">,</span></span>
 <span id="14"><a href="#14" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;totalAccessible&quot;</span><span class="fu">:</span> <span class="dv">42</span></span>
 <span id="15"><a href="#15" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><h5 id="search-sessions">search-sessions</h5>
-<p>Performs full-text search across accessible sessions.</p>
+<p>Finds the accessible sessions that have at least one of the words of the query in
+what the user or the model wrote, in upper or lower case. The sessions with the
+most of the words come first, and of those with equally many the most recently
+used. <code>preview</code> is the passage that has the most of them, at most 300 characters.
+System prompts and tool results are not searched, and the session that asks is
+left out.</p>
 <p><strong>Input:</strong></p>
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
 <span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;capability&quot;</span><span class="fu">:</span> <span class="st">&quot;search-sessions&quot;</span><span class="fu">,</span></span>
@@ -1014,7 +1217,7 @@ When <code>CommandFilter</code> is configured, every command is first passed to 
 <span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;sessionId&quot;</span><span class="fu">:</span> <span class="st">&quot;uuid&quot;</span><span class="fu">,</span></span>
 <span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;conversationId&quot;</span><span class="fu">:</span> <span class="st">&quot;uuid&quot;</span><span class="fu">,</span></span>
 <span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;turnCount&quot;</span><span class="fu">:</span> <span class="dv">15</span><span class="fu">,</span></span>
-<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;preview&quot;</span><span class="fu">:</span> <span class="st">&quot;...context around match...&quot;</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;preview&quot;</span><span class="fu">:</span> <span class="st">&quot;...the passage with the most of the words...&quot;</span><span class="fu">,</span></span>
 <span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>      <span class="dt">&quot;matchType&quot;</span><span class="fu">:</span> <span class="st">&quot;content&quot;</span></span>
 <span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>    <span class="fu">}</span></span>
 <span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span><span class="fu">,</span></span>
@@ -1043,7 +1246,7 @@ When <code>CommandFilter</code> is configured, every command is first passed to 
 </li>
 <li><code>include_thinking</code> (boolean, optional): Include LLM thinking/reasoning (default: false)
 </li>
-<li><code>include_tool_responses</code> (boolean, optional): Include tool call responses (default: false)
+<li><code>include_tool_responses</code> (boolean, optional): Name the tools that answered in each turn; their answers are not included (default: false)
 </li>
 </ul>
 <p><strong>Output:</strong></p>
@@ -1065,9 +1268,8 @@ When <code>CommandFilter</code> is configured, every command is first passed to 
 <div class="code code--highlighted"><div class="sourceCode"><pre class="sourceCode"><code class="sourceCode"><span id="1"><a href="#1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
 <span id="2"><a href="#2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;totalSessions&quot;</span><span class="fu">:</span> <span class="dv">42</span><span class="fu">,</span></span>
 <span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;totalTurnsAcrossAllSessions&quot;</span><span class="fu">:</span> <span class="dv">850</span><span class="fu">,</span></span>
-<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;scope&quot;</span><span class="fu">:</span> <span class="st">&quot;subtree&quot;</span><span class="fu">,</span></span>
-<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;note&quot;</span><span class="fu">:</span> <span class="st">&quot;Use SessionPrint.calculateStatistics for detailed per-session stats&quot;</span></span>
-<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><h4 id="configuration-fields">Configuration Fields</h4>
+<span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;scope&quot;</span><span class="fu">:</span> <span class="st">&quot;subtree&quot;</span></span>
+<span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><h4 id="configuration-fields">Configuration Fields</h4>
 <table>
 <tr><th>Field</th><th>Type</th><th>Description</th></tr>
 <tr><td><code>Name</code></td><td>string</td><td>Unique name for this toolbox instance</td></tr>
@@ -1101,7 +1303,9 @@ When <code>CommandFilter</code> is configured, every command is first passed to 
 <h4 id="llm-tool-interface">LLM Tool Interface</h4>
 <p>The system toolbox exposes a single tool named <code>system_{name}_system_info</code> with:</p>
 <ul>
-<li><strong>Parameter</strong>: <code>capability</code> (string) - Which system info to retrieve
+<li><strong>Description</strong>: the toolbox’s <code>Description</code>, then what a model needs to know about the enabled capabilities and can’t see in their results
+</li>
+<li><strong>Parameter</strong>: <code>capability</code> (one of the enabled ones) - What to get or do
 </li>
 <li><strong>Additional parameters</strong>: Vary by capability (see individual capability documentation)
 </li>
@@ -1117,11 +1321,12 @@ When <code>CommandFilter</code> is configured, every command is first passed to 
 <span id="3"><a href="#3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;data&quot;</span><span class="fu">:</span> <span class="fu">{</span></span>
 <span id="4"><a href="#4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;utc&quot;</span><span class="fu">:</span> <span class="st">&quot;2024-01-15T10:30:00.123456Z&quot;</span><span class="fu">,</span></span>
 <span id="5"><a href="#5" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;local&quot;</span><span class="fu">:</span> <span class="st">&quot;2024-01-15T11:30:00.123456&quot;</span><span class="fu">,</span></span>
-<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;timezone&quot;</span><span class="fu">:</span> <span class="st">&quot;CET&quot;</span><span class="fu">,</span></span>
-<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;timezoneOffset&quot;</span><span class="fu">:</span> <span class="st">&quot;+0100&quot;</span></span>
-<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">},</span></span>
-<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;executionTime&quot;</span><span class="fu">:</span> <span class="fl">0.001</span></span>
-<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><h3 id="developer-toolbox">Developer Toolbox</h3>
+<span id="6"><a href="#6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;weekday&quot;</span><span class="fu">:</span> <span class="st">&quot;Monday&quot;</span><span class="fu">,</span></span>
+<span id="7"><a href="#7" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;timezone&quot;</span><span class="fu">:</span> <span class="st">&quot;CET&quot;</span><span class="fu">,</span></span>
+<span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a>    <span class="dt">&quot;timezoneOffset&quot;</span><span class="fu">:</span> <span class="st">&quot;+0100&quot;</span></span>
+<span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">},</span></span>
+<span id="10"><a href="#10" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;executionTime&quot;</span><span class="fu">:</span> <span class="fl">0.001</span></span>
+<span id="11"><a href="#11" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><h3 id="developer-toolbox">Developer Toolbox</h3>
 <p>The Developer Toolbox provides utilities for writing and validating agents and tools, with advanced file editing capabilities including multi-turn edit sessions.</p>
 <h4 id="capabilities-1">Capabilities</h4>
 <table>
@@ -1835,7 +2040,7 @@ is <code>[]</code>, <code>return {}</code> gives <code>[[]]</code>, and <code>to
 <span id="9"><a href="#9" aria-hidden="true" tabindex="-1"></a><span class="cf">return</span> <span class="va">total</span></span></code></pre></div></div><p>What <code>output</code> is depends on the tool:</p>
 <table>
 <tr><th>Tool</th><th><code>output</code></th></tr>
-<tr><td>SQLite query</td><td><code>{columns, rows, rowCount}</code>, each row an array in the order of <code>columns</code></td></tr>
+<tr><td>SQLite query</td><td><code>{columns, rows, rowCount}</code>, each row an array in the order of <code>columns</code>; a <code>BLOB</code> that is not text is a table with <code>blobBytes</code>; after a write also <code>changedRows</code>, after several such statements <code>changedRowsByStatement</code>; after several statements also <code>statementsRun</code> and <code>earlierResults</code> (see [SQLite Tools](#sqlite-tools))</td></tr>
 <tr><td>Script tool, helper agent (any tool that gives text)</td><td>A table when the text is a JSON object or array, else the text</td></tr>
 <tr><td>Lua tool</td><td>The array of the values its script returned, or <code>{values, printed}</code> when it printed</td></tr>
 <tr><td>MCP tool</td><td>Its structured content when the server sends some; else its text, read as above, several texts being joined by line breaks; else, with an image or a resource in it, the whole MCP result: <code>output.content</code> is the list of items</td></tr>

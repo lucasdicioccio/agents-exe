@@ -109,6 +109,8 @@ Typing a message while a conversation is active, paused, or blocked on deferred 
 - **Ships automatically**: once the session's run stops with a status that accepts input (idle or ready -- not paused, not blocked on deferred calls, not failed), the TUI posts the whole draft as a single message and clears it. A paused conversation keeps its draft until it is resumed and stops again.
 
 
+When a run has failed (the status bar says why), the pause key (`Ctrl+B`) resumes the session. If an attached image was the reason, it goes on [without it](/docs-agents-server.html#a-refused-image ).
+
 The kernel never sees a draft: it only ever receives real messages and interrupts. An interrupt (`Ctrl+U`) always bypasses the draft and posts straight through.
 
 ### History Tab
@@ -286,19 +288,14 @@ Parent Agent (TUI visible)
 │ turnAgentRuntimeIntoIOTool
 │ (OneShotTool.hs)        │
 │                         │
-│ 1. Insert into OS World │
-│    - ConversationConfig │
-│    - ConversationState  │
-│    - Lineage (parent)   │
-│                         │
-│ 2. Emit SubcallStarted  │◄── OSEvent
+│ 1. Emit SubcallStarted  │◄── OSEvent
 │    (parentId, convId)   │
 │                         │
-│ 3. Run sub-agent        │
+│ 2. Run sub-agent        │
 │                         │
-│ 4. Emit SubcallProgress │◄── OSEvent (after each step)
+│ 3. Emit SubcallProgress │◄── OSEvent (after each step)
 │                         │
-│ 5. Emit SubcallCompleted│◄── OSEvent (on success)
+│ 4. Emit SubcallCompleted│◄── OSEvent (on success)
 │    or SubcallFailed     │◄── OSEvent (on error)
 └──────────┬──────────────┘
            │
@@ -1393,7 +1390,7 @@ Files, under `test/tui-snapshots/`:
 ```html
 <table>
 <tr><th>Path</th><th>Content</th></tr>
-<tr><td><code>snapshots/&lt;scenario&gt;/&lt;name&gt;.ansi.txt</code></td><td>The baseline: what the terminal received, with session ids zeroed</td></tr>
+<tr><td><code>snapshots/&lt;scenario&gt;/&lt;name&gt;.ansi.txt</code></td><td>The baseline: what the terminal received, with session ids zeroed and byte counts shown as <code>N B</code></td></tr>
 <tr><td><code>snapshots/&lt;scenario&gt;/&lt;name&gt;.txt</code></td><td>The same screen as plain text, to read a change in a diff</td></tr>
 <tr><td><code>snapshots/&lt;scenario&gt;/&lt;name&gt;.meta.json</code></td><td>The terminal size (100x30)</td></tr>
 <tr><td><code>png/&lt;name&gt;.png</code></td><td>The screenshot, written only with <code>AGENTS_TUI_E2E_PNG</code> set</td></tr>
@@ -1401,9 +1398,9 @@ Files, under `test/tui-snapshots/`:
 </table>
 ```
 
-Two screens are equal when their cells are: characters and colours, at 100 columns by 30 rows. Session ids are random and the sidebar shows them, so they are zeroed before comparing.
+Two screens are equal when their cells are: characters and colours, at 100 columns by 30 rows. Session ids are random and the sidebar shows them, so they are zeroed before comparing. The byte counts of the Session panel (`Session total: 197 B`, `[62 B]`) are estimates that change with how a session's context is counted, so they are compared as `N B`: that there is a count, and where, is checked, but not its value (the "session's bytes" tests of `test/TailCallTests.hs` check the counting). The PNGs show the real counts.
 
-The PNGs are drawn by `test/tui-e2e/render_png.py` from the cells of the baseline (characters and colours), the way a terminal would: on the grid of the font's advance, with the box-drawing characters as lines running from edge to edge of their cell, so that borders are continuous. It needs `python3` with Pillow and a monospace TTF: DejaVu Sans Mono or Liberation Mono where distributions install them, or the file `TUISPEC_FONT_PATH` names. A glyph that font lacks (the status icons of the conversation list: `⧗`, `⏸`) is taken from Noto Sans Symbols 2, Noto Sans Math or DejaVu Sans when installed (`fonts-noto-core` on Debian and Ubuntu), and is the font's missing-glyph box otherwise. The comparison itself needs none of this. Linux only: tuispec drives a PTY.
+The PNGs are drawn by `test/tui-e2e/render_png.py` from the cells of the screen (characters and colours), the way a terminal would: on the grid of the font's advance, with the box-drawing characters as lines running from edge to edge of their cell, so that borders are continuous. It needs `python3` with Pillow and a monospace TTF: DejaVu Sans Mono or Liberation Mono where distributions install them, or the file `TUISPEC_FONT_PATH` names. A glyph that font lacks (the status icons of the conversation list: `⧗`, `⏸`) is taken from Noto Sans Symbols 2, Noto Sans Math or DejaVu Sans when installed (`fonts-noto-core` on Debian and Ubuntu), and is the font's missing-glyph box otherwise. The comparison itself needs none of this. Linux only: tuispec drives a PTY.
 
 The website shows the same files: `website/scripts/sync-repo-docs.sh` copies them into the site, so rendering them again and publishing is all it takes to refresh the screenshots there.
 

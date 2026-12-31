@@ -83,7 +83,7 @@ An agent does not load when it, or one of its helpers, names an `apiKeyId` that 
 
 `"apiKeyId": ""` is an agent without a key. Every command that loads agents (`run`, `tui`, `serve`, `mcp-server`, `session`, `tool-call`) refuses a missing key the same way.
 
-A tool name in an agent's [`runLimits`](/docs-budgets.html#limits-of-one-run-without-buckette-runlimits ) that the agent has no tool for gets a `warning:` line; it does not change the exit code.
+A tool name in an agent's [`runLimits`](/docs-budgets.html#limits-of-one-run-without-buckette-runlimits ) that the agent has no tool for gets a `warning:` line; it does not change the exit code. So does an agent that looks written for [narrowing its helpers](/docs-parameters-and-bindings.html#switching-narrowing-on ) and does not switch it on.
 
 An agent with an `apiKeyParam` asks the person for the key instead, on `serve` only ([agents-server.md](/docs-agents-server.html#a-key-each-person-types )). It does not load when the parameter is not a required `secret` one of scope `session` without a default, when `apiKeyId` is not `""`, or when anything else in the agent reads the parameter.
 
@@ -176,6 +176,8 @@ agents-exe run -m "image/jpeg;/path/to/photo.jpg" --prompt "Analyze this photo"
 ```
 
 **Size Limit:** 50MB per file
+
+With `--session-file`, the files are stored in the session with the prompt, so a later `run` on it can ask about them without `-m` ([sessions.md](/docs-sessions.html#resuming-a-session )).
 
 **Examples:**
 

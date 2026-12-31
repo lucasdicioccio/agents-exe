@@ -239,7 +239,7 @@ $a.agent({
 <tr><td><code>tools-dir</code></td><td><code>path</code>; optional <code>filter</code>, <code>activation</code>, <code>bindings</code> (a <code>bashToolboxes</code> entry)</td></tr>
 <tr><td><code>tool</code></td><td><code>path</code>; optional <code>activation</code>, <code>bindings</code> (a <code>bashToolboxes</code> entry)</td></tr>
 <tr><td><code>mcp</code></td><td><code>name</code>, <code>executable</code>; optional <code>args</code>, <code>activation</code>, <code>env</code> (an <code>mcpServers</code> entry)</td></tr>
-<tr><td><code>helper</code></td><td><code>slug</code>, <code>path</code>; optional <code>with</code>, <code>narrowable</code> (an <code>extraAgents</code> entry)</td></tr>
+<tr><td><code>helper</code></td><td><code>slug</code>, <code>path</code>; optional <code>with</code>, <code>narrowable</code> (an <code>extraAgents</code> entry; narrowing is off by default)</td></tr>
 </table>
 ```
 

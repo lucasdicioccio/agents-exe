@@ -436,7 +436,7 @@ The same capability can be served by several tool binaries. An agent declares it
                 "required": true } }
 ```
 
-The model sees one tool, `bash_web_read`, with the description of the active backend. `activation` and `bindings` work as for a `SingleTool` (bindings name the tool `bash_web_read`). A backend is named by its file name (`read-jina`); relative paths are resolved from the working directory.
+The model sees one tool, `bash_web_read`, with the description of the active backend. `activation` and `bindings` work as for a `SingleTool` (bindings name the tool `bash_web_read`). A backend is named by its file name (`read-jina`); relative paths start from the agent file's directory ([Paths of Tools](/docs-advanced-configuration.html#paths-of-tools )).
 
 - **Same arguments.** Every backend is a single-command tool (no `commands`), not a `service`, and declares the same `args`: names, types and arity. Argument descriptions and calling modes may differ. Anything else is a loading error.
 

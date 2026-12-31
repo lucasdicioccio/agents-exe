@@ -22,7 +22,7 @@ If you only need one binding once, [Bindings](#bindings ) is all you need. The r
 
 - [Narrowing sub-agents at call time](#narrowing-sub-agents-at-call-time )
 
-- [Switching narrowing off](#switching-narrowing-off )
+- [Switching narrowing on](#switching-narrowing-on )
 
 - [Naming a narrowing (`derive_agent`)](#naming-a-narrowing-derive_agent )
 
@@ -227,9 +227,15 @@ Parameter _values_ never travel to a sub-agent implicitly — a name like `tenan
 
 ## Narrowing sub-agents at call time
 
-Every sub-agent reachable through `extraAgents` or a `toolDirectory` gets a `prompt_agent_<slug>` tool, described by the sub-agent's `announce`. Two more things come with it, letting an agent partially apply a sub-agent's _own_ tools — or one of _its_ sub-agents', arbitrarily deep — for one call, without touching any file:
+Every sub-agent reachable through `extraAgents` or a `toolDirectory` gets one `prompt_agent_<slug>` tool, described by the sub-agent's `announce` (see [Helpers in a tool directory](/docs-advanced-configuration.html#helpers-in-a-tool-directory )). An agent can also partially apply a sub-agent's _own_ tools — or one of _its_ sub-agents', arbitrarily deep — for one call, without touching any file. This is off by default; its agent file asks for it:
 
-- **`describe_agent {"slug": "<helper>"}`** — registered whenever an agent has at least one helper that may be narrowed. It shows, from the caller's own position in the chain, what is still open: the helper's declared parameters (and whether each is already bound), its tools' still-open arguments, and the same view recursively for its own helpers. A helper marked `narrowable: false` (see below) shows only its `announce`.
+```json
+{ "narrowableHelpers": true }
+```
+
+(see [Switching narrowing on](#switching-narrowing-on )). Two more things then come with the helpers' tools:
+
+- **`describe_agent {"slug": "<helper>"}`** — registered when an agent has at least one helper that it may narrow. It shows, from the caller's own position in the chain, what is still open: the helper's declared parameters (and whether each is already bound), its tools' still-open arguments, and the same view recursively for its own helpers. A helper marked `narrowable: false` (see below) shows only its `announce`.
 
 
 - **`bindings` and `with` on the `prompt_agent_<slug>` call itself** — the same shapes as a toolbox's `Bindings` and a reference's `with`, but chosen by the calling model, for this one call:
@@ -251,26 +257,35 @@ Every sub-agent reachable through `extraAgents` or a `toolDirectory` gets a `pro
 
 Errors the calling model can act on — an unknown helper, no tool matching a glob, no such open argument, a `narrowable: false` target — are reported before the helper runs, naming what is still open, so one retry usually suffices. What is actually bound never appears in the response either way, by the same rule as any other binding.
 
-## Switching narrowing off
+## Switching narrowing on
 
-These tools and arguments are in every request to the model, whether or not it ever narrows a helper. Most agents don't need them: with three helpers they are about 1,000 tokens a request. Switch them off for all the helpers of an agent with `narrowableHelpers` in its file:
+These tools and arguments are in every request to the model, whether or not it ever narrows a helper. Most agents don't need them, and with three helpers they are about 1,000 tokens a request, so they are off unless an agent file asks for them. Switch them on for all the helpers of an agent with `narrowableHelpers` in its file:
 
 ```json
-{ "narrowableHelpers": false }
+{ "narrowableHelpers": true }
 ```
 
 or for one helper, in its reference:
 
 ```json
 { "extraAgents": [
-    { "slug": "diff-reviewer", "path": "./diff-reviewer.json", "narrowable": false } ] }
+    { "slug": "diff-reviewer", "path": "./diff-reviewer.json", "narrowable": true } ] }
 ```
 
 ```html
 <table>
 <tr><th>key</th><th>where</th><th>meaning</th></tr>
 <tr><td><code>narrowable</code></td><td>an <code>extraAgents</code> reference</td><td>Whether this helper may be narrowed. Default: the agent's <code>narrowableHelpers</code>.</td></tr>
-<tr><td><code>narrowableHelpers</code></td><td>the agent</td><td>The same, for every helper whose reference has no <code>narrowable</code>, and for those found through <code>toolDirectory</code>. Default <code>true</code>.</td></tr>
+<tr><td><code>narrowableHelpers</code></td><td>the agent</td><td>The same, for every helper whose reference has no <code>narrowable</code>, and for those found through <code>toolDirectory</code>. Default: not offered.</td></tr>
+</table>
+```
+
+```html
+<table>
+<tr><th>value</th><th>the agent's own model</th><th>a binding from an agent further up</th></tr>
+<tr><td><code>true</code></td><td>may narrow the helper</td><td>applies</td></tr>
+<tr><td>absent</td><td>is not offered it</td><td>applies</td></tr>
+<tr><td><code>false</code></td><td>is not offered it</td><td>stops here</td></tr>
 </table>
 ```
 
@@ -279,9 +294,9 @@ What the agent's model is offered:
 ```html
 <table>
 <tr><th>helpers</th><th><code>prompt_agent_&lt;slug&gt;</code></th><th><code>describe_agent</code>, <code>derive_agent</code></th></tr>
-<tr><td>all may be narrowed (the default)</td><td><code>what</code>, <code>bindings</code>, <code>with</code>, <code>as</code></td><td>yes</td></tr>
+<tr><td>all may be narrowed</td><td><code>what</code>, <code>bindings</code>, <code>with</code>, <code>as</code></td><td>yes</td></tr>
 <tr><td>some may</td><td>the three arguments only on those</td><td>yes</td></tr>
-<tr><td>none may</td><td><code>what</code></td><td>no</td></tr>
+<tr><td>none may (the default)</td><td><code>what</code></td><td>no</td></tr>
 </table>
 ```
 
@@ -289,18 +304,16 @@ What the agent's model is offered:
 
 For a helper that may not be narrowed:
 
-- a call that passes `bindings`, `with` or `as` all the same is refused, and says which one;
-
-- `describe_agent`, called by an agent above, shows only its `announce`;
-
-- a binding that an agent further up addressed at it, or below it, is not applied: the helper runs without it;
+- a call that passes `bindings`, `with` or `as` all the same is refused, and says which one, and which setting switches narrowing on when no agent file says `false`. So does a call to `describe_agent` or `derive_agent`;
 
 - what the agent files bind stays: the reference's own `with`, and the `bindings` in the helper's file. Only narrowing by the calling model is off.
 
 
-`narrowableHelpers` is about the agent's own helpers, not about their helpers in turn: each agent file says it for itself.
+`narrowableHelpers` is about what the agent's own model may do, not about its helpers' models: each agent file says it for itself. Only the agent that narrows needs the setting. When it binds an argument of a helper's helper, the binding goes through the agents between them that say nothing. An agent that says `false` stops it: `describe_agent`, called from above, then shows only the `announce` of its helpers, and a binding addressed at them, or below them, is not applied; the helper runs without it.
 
-A session that began with narrowing on goes on after the switch, with the shorter tool list from its next turn (a turn that was left unfinished is sent again with the list it had). A name saved with `derive_agent` is then refused in `as`.
+`agents-exe check` warns about an agent that looks written for narrowing and does not ask for it: its file names `describe_agent` or `derive_agent`, or one of its helpers has a required parameter that nothing fills.
+
+A session that began with narrowing on goes on after it is switched off, with the shorter tool list from its next turn (a turn that was left unfinished is sent again with the list it had). A name saved with `derive_agent` is then refused in `as`.
 
 ## Naming a narrowing (`derive_agent`)
 
@@ -315,7 +328,7 @@ Repeating the same `bindings` on every call costs tokens and invites inconsisten
 }
 ```
 
-and any later `prompt_agent_<from>` call reuses it with `"as": "<slug>"`, instead of repeating `bindings`/`with`. It is sugar, not a new mechanism — nothing is stored beyond that `derive_agent` call landing in the session's own history, folded back into a table the next time it is needed. An unknown `as` name tells the model to call `derive_agent` first, and `narrowable: false` refuses `derive_agent` and `as` the same way it refuses an inline `bindings`/`with`.
+and any later `prompt_agent_<from>` call reuses it with `"as": "<slug>"`, instead of repeating `bindings`/`with`. It is sugar, not a new mechanism — nothing is stored beyond that `derive_agent` call landing in the session's own history, folded back into a table the next time it is needed. An unknown `as` name tells the model to call `derive_agent` first. Where a helper may not be narrowed, `derive_agent` and `as` are refused the same way as an inline `bindings`/`with`.
 
 ## Design notes
 
