@@ -324,7 +324,9 @@ The session keeps the image, and every later request carries it, until a compact
 
 ##### A model that takes no images
 
-Nothing has to be set. When the provider refuses a request that holds an image (400, 413, 415 or 422, or another error that speaks of images), the request is made once more with a line in place of each image, `[an image you can't see: image/png, 34 KB; this model did not take it]`, and these images are not sent again while the session stays loaded. When that fails too, the first error is the one reported. `agents-server` logs `llm.images_refused`.
+Nothing has to be set. When the provider refuses a request that holds an image (400, 413, 415 or 422, or another error that speaks of images), the request is made once more with a line in place of each image, `[an image you can't see: image/png, 34 KB; this model did not take it]`, and these images are not sent again while the session stays loaded. The images of earlier messages stay in the request if the model takes it with only the new ones left out. When every try fails, the first error is the one reported. An error about the key, the rate limit or a server that is down (401, 403, 408, 429, 502, 503, 504, 529) is never taken for one about images. `agents-server` logs `llm.images_refused`.
+
+The person is told as well: the answer that was given without an image carries `Answered without 1 image (image/png, 34 KB): the model did not take it: ...` in the web UI, the terminal UI and `session-print`; `run` and `session resume` say it on stderr. The session keeps the image.
 
 To never send an image, which saves the refused request, set it in the agent file:
 
@@ -332,7 +334,7 @@ To never send an image, which saves the refused request, set it in the agent fil
 { "sendImages": false }
 ```
 
-Both apply to every image of a request, those of bash tools, `attach-file` and the user included. Only an image the user attaches before any tool was called is still an error when the model refuses it.
+Both apply to every image of a request, those of bash tools, `attach-file` and the user included. One case differs: an image the user attaches, in a session where no tool was called yet, is an error when the model refuses it, so that they can attach another. The session is not lost: `resume` goes on without the image, and so does the next `run --session-file` that attaches no file. See [A refused image](/docs-agents-server.html#a-refused-image ).
 
 ### MCP Protocol Messages
 
@@ -380,6 +382,17 @@ OpenAPI tools convert REST API specifications into LLM-callable tools.
 ```
 
 This description can also carry a `Bindings` list, same as a bash toolbox — see [Parameters, Bindings & Narrowing Sub-Agents](/docs-parameters-and-bindings.html ).
+
+### Requests Without an Answer
+
+When the API cannot be reached, or the connection fails before there is an answer, the call fails with a sentence that names the host and the cause:
+
+```
+tool call failed: could not reach api.example.com: connection refused
+tool call failed: api.example.com did not answer in time
+```
+
+The headers, the query string and the body of the request are never in it, nor in the session, the traces or the logs: they can hold the keys of the toolbox. The same goes for PostgREST tools, for Lua's `http` functions and for the calls to the model.
 
 ### Conversion Process
 
@@ -527,8 +540,8 @@ SQLite tools provide SQL query capabilities against SQLite databases.
 ```html
 <table>
 <tr><th>Tag</th><th>Fields</th><th>Behaviour</th></tr>
-<tr><td><code>SqliteReadOnly</code></td><td><code>path</code></td><td>One connection to <code>path</code>; only reads (<code>SELECT</code>, <code>WITH</code>) are allowed</td></tr>
-<tr><td><code>SqliteReadWrite</code></td><td><code>path</code></td><td>One connection to <code>path</code>; every statement is allowed and writes go straight to the file</td></tr>
+<tr><td><code>SqliteReadOnly</code></td><td><code>path</code></td><td>Reads <code>path</code> and never changes it; only what reads runs, see [Read-only toolboxes](#read-only-toolboxes)</td></tr>
+<tr><td><code>SqliteReadWrite</code></td><td><code>path</code></td><td>Every statement is allowed and writes go straight to the file. Each call has a connection of its own, see [What ends with a call](#what-ends-with-a-call)</td></tr>
 <tr><td><code>SqliteVersioned</code></td><td><code>shared</code>, <code>basePath</code>, <code>storageRoot</code>, <code>retention</code></td><td>Every write goes to a new snapshot, never to <code>basePath</code>; see below</td></tr>
 </table>
 ```
@@ -545,18 +558,106 @@ Each SQLite toolbox exposes a `sqlite_{name}_query` tool:
 
 **Parameters:**
 
-- `sql` (string, required): SQL query to execute
+- `sql` (string, required): one or more SQL statements, separated by semicolons
 
-- `restore_from` (object, versioned toolboxes only): a `versionHandle`; the query runs on that snapshot instead of the current head
+- `restore_from` (object, versioned toolboxes only): a `versionHandle`, or `{"original": true}` for the database file; the call runs on that version instead of the current one, see [Going back](#version-handles-and-restore_from )
 
 
-It answers `{"columns": [...], "rows": [[...]], "rowCount": N, "executionTime": ...}`; on a versioned toolbox a write also returns the `versionHandle` of the snapshot it made.
+It answers `{"columns": [...], "rows": [[...]], "rowCount": N, "executionTime": ...}`; on a versioned toolbox a write also returns the `versionHandle` of the snapshot it made. `rowCount` is the number of rows returned, so it is 0 after a write that worked. End a write with `RETURNING` to get the rows it wrote: `INSERT INTO t (a) VALUES (1) RETURNING id`.
+
+**How many rows a write changed.** An `INSERT`, `UPDATE`, `DELETE` or `REPLACE` also answers with one of the first two keys, and `alsoChangedRows` beside `changedRows` when it applies:
+
+```html
+<table>
+<tr><th>Key</th><th>When</th><th>Value</th></tr>
+<tr><td><code>changedRows</code></td><td>the call holds one such statement</td><td>the rows it inserted, updated or deleted: <code>3</code>, or <code>0</code> when it matched none</td></tr>
+<tr><td><code>changedRowsByStatement</code></td><td>the call holds several</td><td>the same for each: <code>[{"statement": 2, "changedRows": 166}, {"statement": 3, "changedRows": 0}]</code>. There is no total, which would read as 332 rows moved after an <code>INSERT ... SELECT</code> and a <code>DELETE</code> of 166</td></tr>
+<tr><td><code>alsoChangedRows</code></td><td>more rows changed as a consequence</td><td>those that triggers and foreign key actions (<code>ON DELETE CASCADE</code>) changed. On a database with full-text tables it includes rows of the tables SQLite keeps for them</td></tr>
+</table>
+```
+
+- The count is SQLite's `changes()`. An `UPDATE` counts each row it matched, also one that already had the value. An upsert counts the rows it updated. Rows that `INSERT OR IGNORE` left out aren't counted, nor are those a `REPLACE` removed to make room
+
+- A write to a view changes no rows of its own: `changedRows` is 0, and `alsoChangedRows` has what the view's triggers wrote
+
+- A `ROLLBACK` in the call doesn't take back the counts of the statements it undoes
+
+- Any other call has none of these keys: a read, a `CREATE TABLE` (also one with `AS SELECT`, whose rows SQLite doesn't count), a `PRAGMA`
+
+
+**Several statements.** All statements of a call run, in order, or none does and the call is an error:
+
+- They are one transaction. When a statement fails, those before it are undone, those after it don't run, and the error names the one that failed
+
+- `columns`, `rows` and `rowCount` are those of the last statement that returns rows. `statementsRun` counts the statements, and `earlierResults` has the rows of the others that return some: `[{"statement": 1, "columns": [...], "rows": [[...]], "rowCount": N}]`. Both keys are there only when they have something to say
+
+- `BEGIN`, `COMMIT` and `ROLLBACK` work within a call and aren't needed. A call that would leave a transaction open is an error, and nothing of it is kept: a transaction can't go on into the next call. A `SAVEPOINT` that is not released is saved with its call
+
+- `VACUUM`, and other statements that SQLite refuses in a transaction, need a call of their own
+
+
+Foreign keys are enforced, and `PRAGMA foreign_keys = OFF` is refused. To write rows in any order, start the call with `PRAGMA defer_foreign_keys = ON`: the check then comes at its end.
+
+After the `Description` of the agent file, the tool's description tells the model this, how to see all tables and columns in one call (`SELECT sql FROM sqlite_master`), that foreign keys are enforced, and on a versioned toolbox how to go back to an earlier version. The agent file doesn't have to repeat it: use `Description` for what the data is.
 
 A `REAL` value is written with the shortest digits that read back as the same double: `2.35`, `0.1`, `1.0e-7`, and `2` for `2.0`. A very large one is written out with zeros (`1e22` as `10000000000000000000000`), negative zero as `0`, and an infinity as `1.0e9999` or `-1.0e9999`, which a reader of doubles, Lua's `json.decode` included, takes as infinity.
 
+A `BLOB` that is valid UTF-8 is written as its text. Any other is described by an object, which no other value gives, so that an image isn't sent to the model:
+
+```html
+<table>
+<tr><th>Value</th><th>In <code>rows</code></th></tr>
+<tr><td><code>BLOB</code>, valid UTF-8 (an empty one included)</td><td>its text</td></tr>
+<tr><td><code>BLOB</code>, up to 32 bytes</td><td><code>{"blobBytes": 2, "hex": "FF00"}</code>: its size and all of it</td></tr>
+<tr><td><code>BLOB</code>, longer</td><td><code>{"blobBytes": 52311, "startsWithHex": "89504E470D0A1A0A0000000D49484452"}</code>: its size and its first 16 bytes</td></tr>
+<tr><td><code>TEXT</code> with bytes that are not UTF-8</td><td>its text, with <code>\ufffd</code> (the character <code>�</code>) for what is invalid</td></tr>
+</table>
+```
+
+For more of a `BLOB`, or for the exact bytes of a `TEXT`, use `hex(b)`, or `hex(substr(b, 1, 100))` for a part. `x'FF00'` writes one or compares with it. A value read with a `\ufffd` in it is not the one in the database: `WHERE name = ...` doesn't find it, and writing it back changes it. A zero character in a `TEXT` is kept (`\u0000`), and so is what follows it.
+
+### What ends with a call
+
+Each call opens the database and closes it again, on every kind of toolbox. So nothing that a call sets on its connection is there for a later call, of the same session or of another one. These work within one call and end with it:
+
+- temporary tables, views and triggers
+
+- an `ATTACH`: write it and the statements that use it in one call
+
+- `PRAGMA` settings such as `query_only`, `case_sensitive_like`, `cache_size` or `synchronous`
+
+- `last_insert_rowid()`, `changes()` and `total_changes()`, which are 0 at the start of a call. For the id of a new row, end the `INSERT` with `RETURNING id`
+
+
+What is in the database file stays: tables, `user_version`, and the journal mode if it is WAL or a change from it. A `SqliteReadWrite` toolbox switches the file to WAL mode when the agent is loaded, and leaves it as it is after that.
+
+`hard_heap_limit`, `soft_heap_limit`, `temp_store_directory` and `data_store_directory` hold for the whole program, so a `PRAGMA` that sets one is refused.
+
+A `SqliteReadWrite` toolbox creates a missing file when the agent is loaded. When the file is deleted after that, calls are errors that say so, until the agent is loaded again. A file put in its place is used from the next call on. With `":memory:"` as its `path`, the database is kept in memory (at most 1 GiB) and shared by all calls until the program ends.
+
+### Read-only toolboxes
+
+A `SqliteReadOnly` toolbox can't change its database, however the SQL is written. SQLite decides that, not the first word of a statement:
+
+- each call opens the file read-only, so SQLite itself can't write it, and nothing that a call sets on its connection is there for the next call
+
+- before a statement runs, SQLite reports what it would do, and all but reading is refused: writes (`WITH ... DELETE` too), temporary tables, `ATTACH`, `VACUUM INTO`, `load_extension`, and each `PRAGMA` that sets something or may
+
+
+What reads runs, also after a comment or with other statements in one call: `SELECT`, `WITH ... SELECT`, `VALUES`, `EXPLAIN` of a query, and these pragmas:
+
+- `table_info`, `table_xinfo`, `table_list`, `index_list`, `index_info`, `index_xinfo`, `foreign_key_list`, `foreign_key_check`, `integrity_check`, `quick_check`
+
+- without a value: `user_version`, `application_id`, `schema_version`, `data_version`, `encoding`, `page_size`, `page_count`, `max_page_count`, `freelist_count`, `auto_vacuum`, `foreign_keys`, `query_only`, `database_list`, `collation_list`, `function_list`, `module_list`, `pragma_list`, `compile_options`
+
+
+A refusal says what was refused and what works instead.
+
+The file has to exist: the toolbox doesn't create it, and an agent whose file is missing doesn't load. A file without write permission works, and so does a database in WAL mode, for which SQLite keeps a `-shm` and a `-wal` file beside it, also for a reader. Where these can't be made (a read-only directory), the database is read without them, unless a `-wal` file there still holds changes: then it can't be read. Nor can a database with the `-journal` file of a program that stopped in the middle of a transaction: open it once with something that may write it. The toolbox doesn't change the journal mode.
+
 ### Versioned toolboxes
 
-A `SqliteVersioned` toolbox never modifies its database in place. Each write (any statement other than `SELECT` or `WITH`) copies the database it starts from into a new snapshot file, runs on that copy, and returns a handle naming it. Reads run on the current database and make no snapshot. The original database, `basePath`, changes only when a snapshot is promoted.
+A `SqliteVersioned` toolbox never modifies its database in place. Each write (a call with any statement other than `SELECT` or `WITH`) copies the database it starts from into a new snapshot file, runs on that copy, and returns a handle naming it: one snapshot per call, however many statements it holds. A call that fails leaves no snapshot, and the head stays where it was. Reads run on the current database and make no snapshot. The original database, `basePath`, changes only when a snapshot is promoted.
 
 ```json
 {
@@ -583,7 +684,7 @@ A `SqliteVersioned` toolbox never modifies its database in place. Each write (an
 - `retention` (optional): which snapshots to keep, below
 
 
-The toolbox exposes three tools: `sqlite_{name}_query`, `sqlite_{name}_promote` and `sqlite_{name}_versions`.
+The toolbox exposes four tools: `sqlite_{name}_query`, `sqlite_{name}_undo_all`, `sqlite_{name}_promote` and `sqlite_{name}_versions`.
 
 #### Sharing scopes
 
@@ -625,7 +726,26 @@ Passing it back as `restore_from` runs the query on that snapshot:
 
 - a write copies the snapshot into a new one and makes that the head of the caller's scope, so the scope continues from the restored state (a branch); the restored snapshot itself is unchanged
 
+- `PRAGMA user_version` goes back without a change: it makes a copy of that version the head, and answers with the copy's handle. The other pragmas that a [read-only toolbox](#read-only-toolboxes ) runs are reads and leave the head
+
 - a handle that does not resolve (another toolbox's, malformed, or a snapshot that was deleted) is an error, never a fallback to another database
+
+
+**The original.** `{"original": true}` in place of a handle names the database file, `basePath`. Nothing has to be prepared for it, and no call changes that file, however often the agent goes back to it. An `UPDATE` with it starts another try from the original, a `SELECT` with it only reads the original:
+
+```json
+{"sql": "UPDATE products SET price = price + 5", "restore_from": {"original": true}}
+```
+
+#### Undoing all writes
+
+`sqlite_{name}_undo_all`, without arguments, goes back to the original without writing anything: the caller's scope has no head any more, as before its first write. It answers `{"current_version": "original", "changed": true}`, where `changed` is `false` when there was nothing to undo. It makes no snapshot and deletes none, so the agent can go forward again to a version whose handle it has.
+
+- The original is the file as it is now. Until something is promoted that is the state before the first write, in every scope, also after a restart and for sessions that began with an earlier version of agents-exe
+
+- After a promote it is what was promoted, whichever session did that. The state before the promote is gone, unless a snapshot of it was made: run `PRAGMA user_version` before the first write to have one
+
+- In a `global` scope, `undo_all` undoes the writes of every session. In a `tool-call` scope the tool isn't there, as every call starts from the original
 
 
 #### Promoting a snapshot
@@ -637,6 +757,8 @@ Passing it back as `restore_from` runs the query on that snapshot:
 ```
 
 Without `restore_from` it promotes the head of the caller's scope (or `basePath` itself, when the scope has not written yet). It answers `{"promoted_from": "...", "promoted_to": "..."}`. Heads already set are not moved: the promoting scope goes on from its own head, and sessions or turns that start afterwards read the promoted database. A promoted base outlives a restart. Read-only and read-write toolboxes have no promote.
+
+Promoting `{"original": true}` is an error: that is the database file already. To undo the writes, use `undo_all`.
 
 #### Listing versions
 
@@ -675,11 +797,11 @@ Both are optional; without `retention` (or with an empty object) every snapshot 
 
 **Security:**
 
-- A `SqliteReadOnly` toolbox refuses every statement but `SELECT` and `WITH`
+- A `SqliteReadOnly` toolbox can't write its database or any other file (see [Read-only toolboxes](#read-only-toolboxes )). The model can read everything in the database, its path included
 
-- A `SqliteVersioned` toolbox only writes to snapshots; `basePath` changes only through the promote tool
+- A `SqliteVersioned` toolbox only writes to snapshots; `basePath` changes only through the promote tool. A call runs on `basePath` or an earlier snapshot as in a read-only toolbox, and on a new snapshot as soon as one of its statements does more than read
 
-- Statements are classified by their first word, so this is a guard against mistakes, not a sandbox: an agent that can write can run any SQL
+- An agent that can write can run any SQL, `ATTACH` of another file included
 
 
 ## File Sandbox System
@@ -921,9 +1043,9 @@ The `get-tool-call-status`, `list-running-tool-calls`, `cancel-tool-call` and `s
 ```html
 <table>
 <tr><th>Capability</th><th>Description</th></tr>
-<tr><td><code>date</code></td><td>Current UTC/local time and timezone info</td></tr>
+<tr><td><code>date</code></td><td>Current UTC and local time, the weekday and the time zone</td></tr>
 <tr><td><code>operating-system</code></td><td>OS name, version, kernel, architecture</td></tr>
-<tr><td><code>env-vars</code></td><td>Filtered environment variables</td></tr>
+<tr><td><code>env-vars</code></td><td>Environment variables, all or those <code>EnvVarFilter</code> lets through (the result then has a <code>note</code> that others may be set)</td></tr>
 <tr><td><code>running-user</code></td><td>Username, UID, GID, home, shell</td></tr>
 <tr><td><code>hostname</code></td><td>Machine hostname</td></tr>
 <tr><td><code>working-directory</code></td><td>Current working directory</td></tr>
@@ -991,10 +1113,12 @@ The `attach-file` capability allows the agent to attach files to the conversatio
 
 - **Video**: MP4, WEBM, MOV, AVI
 
-- **Documents**: PDF, JSON, XML
+- **Documents**: PDF, JSON, XML, ZIP
 
-- **Generic**: Any file (as octet-stream)
+- **Text**: `.txt`, `.md`, `.csv`
 
+
+The type is that of the file's extension. Any other file is refused (`files of this type cannot be attached`), and the tool's description says so to the model. A path may be relative to the working directory.
 
 **Limits:**
 
@@ -1094,16 +1218,24 @@ The `execute-command` capability allows the agent to execute arbitrary shell com
   "capability": "execute-command",
   "command": "ls -la"
 }
-
-// Output:
-{
-  "command": "ls -la",
-  "exitCode": 0,
-  "stdout": "...",
-  "stderr": "",
-  "duration": 0.123
-}
 ```
+
+The result is a text:
+
+```
+Command: ls -la
+Exit code: 0
+
+--- stdout ---
+...
+
+--- stderr ---
+
+```
+
+The command runs in the working directory with `sh -c`, and has nothing to read on its standard input.
+
+**Time limit.** A command may run for 30 seconds. Then it is stopped, together with the processes it started, and the call is an error with what it had printed by then. What it did until then is not undone. A command that takes longer can run in the background with its output in a file, `./build.sh > build.log 2>&1 &`, which later calls wait for with `sleep 25; tail build.log`; it goes on after the call that started it. Without the redirection the call waits for the background command too, up to the limit. The argument's description says this to the model.
 
 **Command Filter:** When `CommandFilter` is configured, every command is first passed to the filter on stdin. The filter must output a JSON acceptance object:
 
@@ -1192,7 +1324,7 @@ Lists accessible sessions based on the configured scope.
 
 #### search-sessions
 
-Performs full-text search across accessible sessions.
+Finds the accessible sessions that have at least one of the words of the query in what the user or the model wrote, in upper or lower case. The sessions with the most of the words come first, and of those with equally many the most recently used. `preview` is the passage that has the most of them, at most 300 characters. System prompts and tool results are not searched, and the session that asks is left out.
 
 **Input:**
 
@@ -1213,7 +1345,7 @@ Performs full-text search across accessible sessions.
       "sessionId": "uuid",
       "conversationId": "uuid",
       "turnCount": 15,
-      "preview": "...context around match...",
+      "preview": "...the passage with the most of the words...",
       "matchType": "content"
     }
   ],
@@ -1252,7 +1384,7 @@ Reads session content with optional slicing and filtering.
 
 - `include_thinking` (boolean, optional): Include LLM thinking/reasoning (default: false)
 
-- `include_tool_responses` (boolean, optional): Include tool call responses (default: false)
+- `include_tool_responses` (boolean, optional): Name the tools that answered in each turn; their answers are not included (default: false)
 
 
 **Output:**
@@ -1288,8 +1420,7 @@ Returns aggregate statistics about accessible sessions.
 {
   "totalSessions": 42,
   "totalTurnsAcrossAllSessions": 850,
-  "scope": "subtree",
-  "note": "Use SessionPrint.calculateStatistics for detailed per-session stats"
+  "scope": "subtree"
 }
 ```
 
@@ -1332,7 +1463,9 @@ Returns aggregate statistics about accessible sessions.
 
 The system toolbox exposes a single tool named `system_{name}_system_info` with:
 
-- **Parameter**: `capability` (string) - Which system info to retrieve
+- **Description**: the toolbox's `Description`, then what a model needs to know about the enabled capabilities and can't see in their results
+
+- **Parameter**: `capability` (one of the enabled ones) - What to get or do
 
 - **Additional parameters**: Vary by capability (see individual capability documentation)
 
@@ -1355,6 +1488,7 @@ Example response:
   "data": {
     "utc": "2024-01-15T10:30:00.123456Z",
     "local": "2024-01-15T11:30:00.123456",
+    "weekday": "Monday",
     "timezone": "CET",
     "timezoneOffset": "+0100"
   },
@@ -2234,7 +2368,7 @@ What `output` is depends on the tool:
 ```html
 <table>
 <tr><th>Tool</th><th><code>output</code></th></tr>
-<tr><td>SQLite query</td><td><code>{columns, rows, rowCount}</code>, each row an array in the order of <code>columns</code></td></tr>
+<tr><td>SQLite query</td><td><code>{columns, rows, rowCount}</code>, each row an array in the order of <code>columns</code>; a <code>BLOB</code> that is not text is a table with <code>blobBytes</code>; after a write also <code>changedRows</code>, after several such statements <code>changedRowsByStatement</code>; after several statements also <code>statementsRun</code> and <code>earlierResults</code> (see [SQLite Tools](#sqlite-tools))</td></tr>
 <tr><td>Script tool, helper agent (any tool that gives text)</td><td>A table when the text is a JSON object or array, else the text</td></tr>
 <tr><td>Lua tool</td><td>The array of the values its script returned, or <code>{values, printed}</code> when it printed</td></tr>
 <tr><td>MCP tool</td><td>Its structured content when the server sends some; else its text, read as above, several texts being joined by line breaks; else, with an image or a resource in it, the whole MCP result: <code>output.content</code> is the list of items</td></tr>

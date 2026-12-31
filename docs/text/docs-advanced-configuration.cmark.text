@@ -7,7 +7,11 @@ This guide covers advanced configuration patterns for agents-exe, including recu
 ## Table of Contents
 
 - [Recursive Agent References](#recursive-agent-references )
-- - [Self-References](#self-references )
+- - [Helpers in a Tool Directory](#helpers-in-a-tool-directory )
+
+- [Paths of Tools](#paths-of-tools )
+
+- [Self-References](#self-references )
 
 - [Mutual Recursion](#mutual-recursion )
 
@@ -40,7 +44,7 @@ This guide covers advanced configuration patterns for agents-exe, including recu
 
 ## Recursive Agent References
 
-By default, agents can only reference sub-agents located in their `toolDirectory`. This creates a strict tree hierarchy. However, some use cases require:
+By default, an agent's only sub-agents are the agent files in its [tool directories](#helpers-in-a-tool-directory ). This creates a strict tree hierarchy. However, some use cases require:
 
 - .1 **Self-references**: An agent that can call itself for iterative refinement
 
@@ -67,6 +71,56 @@ When an agent defines `extraAgents`, the system uses a **two-phase initializatio
 
 
 This approach allows cycles in the agent reference graph while preventing runtime failures from missing references.
+
+### Helpers in a Tool Directory
+
+Every agent file (`.json` or `.tramaj`) directly in an agent's `toolDirectory`, or in the directory of a `FileSystemDirectory` entry of its `bashToolboxes`, is a helper of that agent: its model gets a `prompt_agent_<slug>` tool for it, with no reference to write.
+
+- Such a helper has no reference to say how it's called. The agent's `narrowableHelpers` and `helperCallModes` say it for all of them; for a `with`, a `narrowable`, a `call-modes` or a `sandbox` of its own, name it in `extraAgents` as well.
+
+- Each helper is one tool, whatever leads to it. When an agent has a file in its directory and names it in `extraAgents` too, the reference holds.
+
+- When several agents share a helper, by reference or by directory, each is offered it once.
+
+- An agent whose own file is in such a directory is offered itself, too.
+
+- An agent file you don't want offered goes in another directory.
+
+- A relative directory starts from the agent file's directory, for the agent files and the bash tools in it alike: see [Paths of Tools](#paths-of-tools ).
+
+
+`agents-exe check --agent-file agent.json --tools list` lists the tools an agent has, its helpers included.
+
+### Paths of Tools
+
+A relative path in `toolDirectory` and `bashToolboxes` (a directory, a single tool, the backends of a capability) starts from the directory of the agent file that has it, like the paths of `extraAgents`. It doesn't matter where the command is started, and a helper in another directory has its own tools:
+
+```
+project/
+  boss.json              "toolDirectory": "tools"   -> project/tools
+  tools/
+  helpers/
+    amy.json             "toolDirectory": "tools"   -> project/helpers/tools
+    tools/
+```
+
+An absolute path is taken as it is. A `~` isn't expanded. The agent doesn't load when there is nothing at the path; the message names the places tried.
+
+**The working directory.** Bash tools used to be looked for from the working directory instead. What is there is still used, and loading warns with the path to write instead:
+
+```html
+<table>
+<tr><th>at this path</th><th>the agent has</th></tr>
+<tr><td>only beside the agent file</td><td>that</td></tr>
+<tr><td>only from the working directory</td><td>that, with a warning. Agent files in it aren't its helpers, unlike those in a directory beside the agent file</td></tr>
+<tr><td>a directory in both places</td><td>the tools of its own directory, and those of the other with a warning. Of two tools with one name, its own</td></tr>
+<tr><td>a single tool or a backend in both places</td><td>its own, with a warning</td></tr>
+</table>
+```
+
+There is no warning when the agent names the working directory's directory by another path as well, or when that directory has no tool. If some of its tools don't load, the warning says so and none of them is added to the agent's own.
+
+Where a tool runs isn't concerned: that is the working directory of the command, or what the tool's `runtime` says. `skillSources` still start from the working directory.
 
 ### Self-References
 
@@ -119,7 +173,7 @@ Use cases:
 
 A reference can also say what a call to the helper may mean, with `"call-modes"` (`return`, `detached`, `tail`; the first is the default) and `"report"`; the agent-level `helperCallModes` covers helpers found through `toolDirectory`, and `maxDetachedHelpers` bounds a session's detached helpers. See [Detached helpers](/docs-agents-server.html#detached-helpers ).
 
-`"narrowable": false` in a reference, or `"narrowableHelpers": false` in the agent for all its helpers, takes `bindings`, `with`, `as`, `describe_agent` and `derive_agent` out of what the model is offered. This makes each request shorter. See [Switching narrowing off](/docs-parameters-and-bindings.html#switching-narrowing-off ).
+`"narrowable": true` in a reference, or `"narrowableHelpers": true` in the agent for all its helpers, lets the model fix some of a helper's tool arguments in a call: `bindings`, `with`, `as`, `describe_agent` and `derive_agent`. It is off by default, which keeps each request shorter. See [Switching narrowing on](/docs-parameters-and-bindings.html#switching-narrowing-on ).
 
 `tail` in `"call-modes"` lets the agent hand its session over to the helper (a tail call), and the agent-level `compaction` option makes the runner replace a long conversation by a summary:
 
@@ -133,7 +187,7 @@ The System Toolbox capability `compact` lets the model do it itself. See [Tail c
 
 Compaction can't help when one tool result alone is too big for the model. The agent-level `toolResultMaxBytes` (default `32768`, `0` for no cap) caps the text of each tool result sent to the LLM: a longer one goes as its head and tail around a line saying what was left out. The session keeps the whole result; the cut is made when the request is built. See [One tool result's size](/docs-agents-server.html#one-tool-results-size-toolresultmaxbytes ).
 
-The agent-level `sendImages` (default `true`) says whether requests to the LLM carry images. With `false`, for a model that takes none, each image is replaced by a line. Unset, a request the provider refuses over its images is made once more without them. See [A model that takes no images](/docs-tools.html#a-model-that-takes-no-images ).
+The agent-level `sendImages` (default `true`) says whether requests to the LLM carry images. With `false`, for a model that takes none, each image is replaced by a line. Unset, a request the provider refuses over its images is made once more without them (an image the user has just attached: on `resume`). See [A model that takes no images](/docs-tools.html#a-model-that-takes-no-images ).
 
 The agent-level `runLimits` caps what one run may do: requests to the model, tokens, calls of a tool, tokens of one answer. Off unless set:
 
@@ -198,9 +252,18 @@ data ExtraAgentRef = ExtraAgentRef
 <table>
 <tr><th>Field</th><th>Type</th><th>Description</th></tr>
 <tr><td><code>slug</code></td><td>string</td><td>Must match the target agent's actual <code>slug</code> as defined in its JSON file</td></tr>
-<tr><td><code>path</code></td><td>string</td><td>Relative or absolute path to the agent's JSON file</td></tr>
+<tr><td><code>path</code></td><td>string</td><td>Absolute path to the agent's file, or a path relative to the directory of the file with the reference</td></tr>
 </table>
 ```
+
+**One file is one agent, however its path is written.** `bob.json`, `helpers/../bob.json`, its absolute path and a symbolic link to it all lead to the same agent, so agents in different directories can share a helper or reference each other. Two different files with the same slug are refused, copies included.
+
+- Messages, `check` and logs show the path that led to the file first: the root agent's own path, then those in its file, then those in its helpers' files.
+
+- Relative paths in an agent file start from the directory of that path. When a symbolic link in another directory leads to the file too, a warning names both paths (`check` and `run` show it, `serve` logs it, the terminal UI doesn't show it).
+
+- A path is read as the system reads it: after a directory that is a symbolic link, `..` is the parent of the directory it leads to.
+
 
     **Warning**: A common mistake is to use an arbitrary name for the `slug` field in `extraAgents`. This will cause a `MissingAgentReference` error because the system cannot find an agent with that slug. Always ensure the slug in `extraAgents` matches the `slug` field in the target agent's configuration file.
 
@@ -688,8 +751,13 @@ Using `"slug": "helper"` or any other name will cause the error.
 **Problem:** The same slug is defined in multiple files.
 
 ```
-ReferenceError (DuplicateAgentSlug "helper" ["./a/helper.json", "./b/helper.json"])
+ReferenceError: Duplicate agent slug 'helper'
+  This slug is defined in multiple files:
+    - a/helper.json
+    - b/helper.json
 ```
+
+These are two files. Several paths of one file, symbolic links included, are no duplicate.
 
 **Solutions:**
 

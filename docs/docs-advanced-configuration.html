@@ -1,10 +1,14 @@
-<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Advanced Configuration</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/docs-advanced-configuration.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="This guide covers advanced configuration patterns for agents-exe, including recursive agent references, mutual recursion, and runtime safety controls. ## Table of Contents - [Recursive Agent References](#recursive-agent-references) - [Self-"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Advanced Configuration"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="This guide covers advanced configuration patterns for agents-exe, including recursive agent references, mutual recursion, and runtime safety controls. ## Table of Contents - [Recursive Agent References](#recursive-agent-references) - [Self-"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Advanced Configuration"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/docs-advanced-configuration.html"><meta property="og:description" content="This guide covers advanced configuration patterns for agents-exe, including recursive agent references, mutual recursion, and runtime safety controls. ## Table of Contents - [Recursive Agent References](#recursive-agent-references) - [Self-"><meta name="article:published_time" content="2026-12-28T13:35:18Z"><meta name="article:modified_time" content="2026-12-28T13:35:18Z"><meta name="ks:article_json" content="/agents-exe/json/docs-advanced-configuration.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/docs-advanced-configuration.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-28T13:35:18Z","datePublished":"2026-12-28T13:35:18Z","description":"This guide covers advanced configuration patterns for agents-exe, including recursive agent references, mutual recursion, and runtime safety controls. ## Table of Contents - [Recursive Agent References](#recursive-agent-references) - [Self-","headline":"Advanced Configuration","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/docs-advanced-configuration.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><a href="/agents-exe/sponsors.html" class="sponsors-link">Sponsors</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/agents-exe/docs.html">Documentation</a></li><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li><li><a href="/agents-exe/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/agents-exe/article-architecture.html">How agents-exe is put together</a></li><li><a href="/agents-exe/article-serve.html">serve: a container and a config per session</a></li><li><a href="/agents-exe/comparison.html">How agents-exe compares</a></li><li><a href="/agents-exe/agent-harnesses.html">agents-exe among agent harnesses</a></li><li><a href="/agents-exe/demo.html">See it work: four agents on one screen</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/agents-exe/howtos.html">How-tos</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li><li><a href="/agents-exe/docs-web-summarizer.html">Example: summarize a list of web pages, driven by projectz</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/agents-exe/reference.html">Reference</a></li><li><a href="/agents-exe/commands.html">Command reference</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-advanced-configuration.html" class="doc-nav-current" aria-current="page">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agents-server.html">agents-server: agents over HTTP</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-session-sandboxes.html">Session sandboxes</a></li><li><a href="/agents-exe/docs-tools.html">Tool System</a></li><li><a href="/agents-exe/docs-binary-tool.html">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-budgets.html">Budgets (buckette)</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/agents-exe/log.html">Log</a></li><li><a href="/agents-exe/session-sandboxes-design.html">A session that carries its machine</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/agents-exe/specs.html">Specs</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#advanced-configuration">Advanced Configuration</a></li><li class="doc-toc-level-3"><a href="#table-of-contents">Table of Contents</a></li><li class="doc-toc-level-3"><a href="#recursive-agent-references">Recursive Agent References</a></li><li class="doc-toc-level-3"><a href="#recursion-safety">Recursion Safety</a></li><li class="doc-toc-level-3"><a href="#configuration-examples">Configuration Examples</a></li><li class="doc-toc-level-3"><a href="#best-practices">Best Practices</a></li><li class="doc-toc-level-3"><a href="#troubleshooting">Troubleshooting</a></li><li class="doc-toc-level-3"><a href="#summary">Summary</a></li></ul></nav><article><header class="heading"><h1>Advanced Configuration</h1><p>On <span>Mon, 28 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 1347 words, 29 code snippets, 19 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/docs-MIGRATION-GUIDE.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">11/30</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/docs-export-import.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/advanced-configuration.md"><code>documentation/advanced-configuration.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
+<!DOCTYPE HTML><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="index, follow"><title>agents-exe - Advanced Configuration</title><link rel="icon" type="image/x-icon" href="/agents-exe/images/favicon.png"><link rel="canonical" href="https://lucasdicioccio.github.io/agents-exe/docs-advanced-configuration.html"><link rel="alternate" type="application/atom+xml" title="Atom Feed" href="https://lucasdicioccio.github.io/agents-exe/atom.xml"><meta name="author" content="Lucas DiCioccio"><meta name="keywords" content="docs, guide, documentation"><meta name="description" content="This guide covers advanced configuration patterns for agents-exe, including recursive agent references, mutual recursion, and runtime safety controls. ## Table of Contents - [Recursive Agent References](#recursive-agent-references) - [Helpe"><meta name="twitter:card" content="summary"><meta name="twitter:title" content="agents-exe - Advanced Configuration"><meta name="twitter:site" content="@lucasdicioccio"><meta name="twitter:creator" content="@lucasdicioccio"><meta property="twitter:description" content="This guide covers advanced configuration patterns for agents-exe, including recursive agent references, mutual recursion, and runtime safety controls. ## Table of Contents - [Recursive Agent References](#recursive-agent-references) - [Helpe"><meta name="type" property="og:type" content="article"><meta name="title" property="og:title" content="agents-exe - Advanced Configuration"><meta property="og:site_name" content="agents-exe"><meta name="url" property="og:url" content="https://lucasdicioccio.github.io/agents-exe/docs-advanced-configuration.html"><meta property="og:description" content="This guide covers advanced configuration patterns for agents-exe, including recursive agent references, mutual recursion, and runtime safety controls. ## Table of Contents - [Recursive Agent References](#recursive-agent-references) - [Helpe"><meta name="article:published_time" content="2026-12-31T16:25:31Z"><meta name="article:modified_time" content="2026-12-31T16:25:31Z"><meta name="ks:article_json" content="/agents-exe/json/docs-advanced-configuration.cmark.json"><meta name="ks:article_text" content="/agents-exe/text/docs-advanced-configuration.cmark.text"><script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","author":{"@type":"Person","name":"Lucas DiCioccio"},"dateModified":"2026-12-31T16:25:31Z","datePublished":"2026-12-31T16:25:31Z","description":"This guide covers advanced configuration patterns for agents-exe, including recursive agent references, mutual recursion, and runtime safety controls. ## Table of Contents - [Recursive Agent References](#recursive-agent-references) - [Helpe","headline":"Advanced Configuration","mainEntityOfPage":{"@id":"https://lucasdicioccio.github.io/agents-exe/docs-advanced-configuration.html","@type":"WebPage"},"publisher":{"@type":"Organization","name":"agents-exe"}}</script><meta name="article:tag" content="docs"><meta name="article:tag" content="guide"><meta name="article:tag" content="documentation"><style>@import "/agents-exe/css/dev.css";@import "/agents-exe/css/colors.css";@import "/agents-exe/css/article.css";@import "/agents-exe/css/navigation.css";@import "/agents-exe/css/documentation.css";</style></head><body><nav id="site-navigation" class="nav"><a href="/agents-exe/" class="home-link">Home</a><a href="/agents-exe/sponsors.html" class="sponsors-link">Sponsors</a><div id="doc-search" data-index="/agents-exe/json/doc-search.json"><script type="text/javascript" src="/agents-exe/js/doc-search.js" async></script></div></nav><div class="main doc-layout"><nav class="doc-nav"><details class="doc-nav-menu" open><summary class="doc-nav-title">Documentation</summary><p class="doc-nav-group">Start here</p><ul><li><a href="/agents-exe/docs.html">Documentation</a></li><li><a href="/agents-exe/getting-started.html">Getting started with agents-exe</a></li><li><a href="/agents-exe/sponsors.html">Sponsors</a></li></ul><p class="doc-nav-group">Articles</p><ul><li><a href="/agents-exe/article-architecture.html">How agents-exe is put together</a></li><li><a href="/agents-exe/article-serve.html">serve: a container and a config per session</a></li><li><a href="/agents-exe/comparison.html">How agents-exe compares</a></li><li><a href="/agents-exe/agent-harnesses.html">agents-exe among agent harnesses</a></li><li><a href="/agents-exe/demo.html">See it work: four agents on one screen</a></li></ul><p class="doc-nav-group">How-tos</p><ul><li><a href="/agents-exe/howtos.html">How-tos</a></li><li><a href="/agents-exe/docs-durable-workflows-howto.html">Durable Workflows How-To</a></li><li><a href="/agents-exe/docs-ITERATIVE-WORKFLOW.html">Iterative Development Workflow</a></li><li><a href="/agents-exe/docs-web-summarizer.html">Example: summarize a list of web pages, driven by projectz</a></li></ul><p class="doc-nav-group">Reference</p><ul><li><a href="/agents-exe/reference.html">Reference</a></li><li><a href="/agents-exe/commands.html">Command reference</a></li><li><a href="/agents-exe/docs-cli-commands.html">CLI Reference</a></li><li><a href="/agents-exe/docs-advanced-configuration.html" class="doc-nav-current" aria-current="page">Advanced Configuration</a></li><li><a href="/agents-exe/docs-agents-server.html">agents-server: agents over HTTP</a></li><li><a href="/agents-exe/docs-tui.html">Terminal UI (TUI)</a></li><li><a href="/agents-exe/docs-sessions.html">Session Management</a></li><li><a href="/agents-exe/docs-async-tool-calls.html">Asynchronous Tool Calls</a></li><li><a href="/agents-exe/docs-session-sandboxes.html">Session sandboxes</a></li><li><a href="/agents-exe/docs-tools.html">Tool System</a></li><li><a href="/agents-exe/docs-binary-tool.html">Adding New Executable-Program Tools</a></li><li><a href="/agents-exe/docs-parameters-and-bindings.html">Parameters, bindings, and narrowing sub-agents</a></li><li><a href="/agents-exe/docs-agent-templates.html">Agent templates</a></li><li><a href="/agents-exe/docs-mcp.html">MCP Protocol</a></li><li><a href="/agents-exe/docs-budgets.html">Budgets (buckette)</a></li><li><a href="/agents-exe/docs-file-loader.html">File Loader</a></li><li><a href="/agents-exe/docs-internal-tool-mapping.html">Internal Tool Mapping Documentation</a></li><li><a href="/agents-exe/docs-architecture.html">Architecture</a></li><li><a href="/agents-exe/docs-OS-API.html">OS Model API Reference</a></li><li><a href="/agents-exe/docs-export-import.html">Export/Import</a></li></ul><p class="doc-nav-group">Log</p><ul><li><a href="/agents-exe/log.html">Log</a></li><li><a href="/agents-exe/session-sandboxes-design.html">A session that carries its machine</a></li></ul><p class="doc-nav-group">Developer notes</p><ul><li><a href="/agents-exe/docs-README.html">Agents - AI Agent Framework</a></li><li><a href="/agents-exe/docs-AI-CONTEXT.html">AI Context - Working on the Agents Framework</a></li><li><a href="/agents-exe/docs-MIGRATION-GUIDE.html">Migration Guide</a></li><li><a href="/agents-exe/docs-sqq-flow.html">SQQ Agent Flow Documentation</a></li><li><a href="/agents-exe/docs-sqq-dag.html">Analysis of Issue Dependencies and DAG-Aware Agent Processing</a></li></ul><p class="doc-nav-group">Design specs</p><ul><li><a href="/agents-exe/specs.html">Specs</a></li></ul></details></nav><nav class="doc-toc"><p class="doc-toc-title">On this page</p><ul><li class="doc-toc-level-2"><a href="#advanced-configuration">Advanced Configuration</a></li><li class="doc-toc-level-3"><a href="#table-of-contents">Table of Contents</a></li><li class="doc-toc-level-3"><a href="#recursive-agent-references">Recursive Agent References</a></li><li class="doc-toc-level-3"><a href="#recursion-safety">Recursion Safety</a></li><li class="doc-toc-level-3"><a href="#configuration-examples">Configuration Examples</a></li><li class="doc-toc-level-3"><a href="#best-practices">Best Practices</a></li><li class="doc-toc-level-3"><a href="#troubleshooting">Troubleshooting</a></li><li class="doc-toc-level-3"><a href="#summary">Summary</a></li></ul></nav><article><header class="heading"><h1>Advanced Configuration</h1><p>On <span>Thu, 31 Dec 2026</span>, by <a href="https://twitter.com/lucasdicioccio">@lucasdicioccio</a>, 1896 words, 30 code snippets, 23 links, 0images.</p><div class="topiclist"><div class="topic"><span class="topic-nav topic-prev-link"><a class="topic-nav-link" href="/agents-exe/docs-MIGRATION-GUIDE.html">‹</a></span><a class="topic-link" href="/agents-exe/topics/docs.html"><span class="topic-name">docs</span><span class="topic-count">11/30</span></a><span class="topic-nav topic-next-link"><a class="topic-nav-link" href="/agents-exe/docs-export-import.html">›</a></span></div></div></header><div class="main-article"><section class="main-section"><p><em>Generated from <a href="https://github.com/lucasdicioccio/agents-exe/blob/main/documentation/advanced-configuration.md"><code>documentation/advanced-configuration.md</code></a>, the repository is the canonical source and may be ahead of this page.</em></p>
 <h2 id="advanced-configuration">Advanced Configuration</h2>
 <p>This guide covers advanced configuration patterns for agents-exe, including recursive agent references, mutual recursion, and runtime safety controls.</p>
 <h3 id="table-of-contents">Table of Contents</h3>
 <ul>
 <li><a href="#recursive-agent-references">Recursive Agent References</a>
 <ul>
+<li><a href="#helpers-in-a-tool-directory">Helpers in a Tool Directory</a>
+</li>
+<li><a href="#paths-of-tools">Paths of Tools</a>
+</li>
 <li><a href="#self-references">Self-References</a>
 </li>
 <li><a href="#mutual-recursion">Mutual Recursion</a>
@@ -38,7 +42,7 @@
 </ul>
 <hr />
 <h3 id="recursive-agent-references">Recursive Agent References</h3>
-<p>By default, agents can only reference sub-agents located in their <code>toolDirectory</code>. This creates a strict tree hierarchy. However, some use cases require:</p>
+<p>By default, an agent’s only sub-agents are the agent files in its <a href="#helpers-in-a-tool-directory">tool directories</a>. This creates a strict tree hierarchy. However, some use cases require:</p>
 <ol>
 <li><strong>Self-references</strong>: An agent that can call itself for iterative refinement
 </li>
@@ -63,6 +67,63 @@
 </li>
 </ol>
 <p>This approach allows cycles in the agent reference graph while preventing runtime failures from missing references.</p>
+<h4 id="helpers-in-a-tool-directory">Helpers in a Tool Directory</h4>
+<p>Every agent file (<code>.json</code> or <code>.tramaj</code>) directly in an agent’s <code>toolDirectory</code>, or
+in the directory of a <code>FileSystemDirectory</code> entry of its <code>bashToolboxes</code>, is a
+helper of that agent: its model gets a <code>prompt_agent_&lt;slug&gt;</code> tool for it, with no
+reference to write.</p>
+<ul>
+<li>Such a helper has no reference to say how it’s called. The agent’s
+<code>narrowableHelpers</code> and <code>helperCallModes</code> say it for all of them; for a <code>with</code>,
+a <code>narrowable</code>, a <code>call-modes</code> or a <code>sandbox</code> of its own, name it in
+<code>extraAgents</code> as well.
+</li>
+<li>Each helper is one tool, whatever leads to it. When an agent has a file in its
+directory and names it in <code>extraAgents</code> too, the reference holds.
+</li>
+<li>When several agents share a helper, by reference or by directory, each is
+offered it once.
+</li>
+<li>An agent whose own file is in such a directory is offered itself, too.
+</li>
+<li>An agent file you don’t want offered goes in another directory.
+</li>
+<li>A relative directory starts from the agent file’s directory, for the agent files
+and the bash tools in it alike: see <a href="#paths-of-tools">Paths of Tools</a>.
+</li>
+</ul>
+<p><code>agents-exe check --agent-file agent.json --tools list</code> lists the tools an agent
+has, its helpers included.</p>
+<h4 id="paths-of-tools">Paths of Tools</h4>
+<p>A relative path in <code>toolDirectory</code> and <code>bashToolboxes</code> (a directory, a single
+tool, the backends of a capability) starts from the directory of the agent file
+that has it, like the paths of <code>extraAgents</code>. It doesn’t matter where the command
+is started, and a helper in another directory has its own tools:</p>
+<pre><code>project/
+  boss.json              &quot;toolDirectory&quot;: &quot;tools&quot;   -&gt; project/tools
+  tools/
+  helpers/
+    amy.json             &quot;toolDirectory&quot;: &quot;tools&quot;   -&gt; project/helpers/tools
+    tools/
+</code></pre>
+<p>An absolute path is taken as it is. A <code>~</code> isn’t expanded. The agent doesn’t load
+when there is nothing at the path; the message names the places tried.</p>
+<p><strong>The working directory.</strong> Bash tools used to be looked for from the working
+directory instead. What is there is still used, and loading warns with the path to
+write instead:</p>
+<table>
+<tr><th>at this path</th><th>the agent has</th></tr>
+<tr><td>only beside the agent file</td><td>that</td></tr>
+<tr><td>only from the working directory</td><td>that, with a warning. Agent files in it aren't its helpers, unlike those in a directory beside the agent file</td></tr>
+<tr><td>a directory in both places</td><td>the tools of its own directory, and those of the other with a warning. Of two tools with one name, its own</td></tr>
+<tr><td>a single tool or a backend in both places</td><td>its own, with a warning</td></tr>
+</table>
+<p>There is no warning when the agent names the working directory’s directory by
+another path as well, or when that directory has no tool. If some of its tools
+don’t load, the warning says so and none of them is added to the agent’s own.</p>
+<p>Where a tool runs isn’t concerned: that is the working directory of the command,
+or what the tool’s <code>runtime</code> says. <code>skillSources</code> still start from the working
+directory.</p>
 <h4 id="self-references">Self-References</h4>
 <p>An agent can reference itself to implement iterative refinement patterns:</p>
 <pre><code>┌─────────────────┐
@@ -108,11 +169,11 @@
 <code>&quot;report&quot;</code>; the agent-level <code>helperCallModes</code> covers helpers found through
 <code>toolDirectory</code>, and <code>maxDetachedHelpers</code> bounds a session’s detached
 helpers. See <a href="/agents-exe/docs-agents-server.html#detached-helpers">Detached helpers</a>.</p>
-<p><code>&quot;narrowable&quot;: false</code> in a reference, or <code>&quot;narrowableHelpers&quot;: false</code> in the
-agent for all its helpers, takes <code>bindings</code>, <code>with</code>, <code>as</code>, <code>describe_agent</code>
-and <code>derive_agent</code> out of what the model is offered. This makes each request
-shorter. See
-<a href="/agents-exe/docs-parameters-and-bindings.html#switching-narrowing-off">Switching narrowing off</a>.</p>
+<p><code>&quot;narrowable&quot;: true</code> in a reference, or <code>&quot;narrowableHelpers&quot;: true</code> in the
+agent for all its helpers, lets the model fix some of a helper’s tool arguments
+in a call: <code>bindings</code>, <code>with</code>, <code>as</code>, <code>describe_agent</code> and <code>derive_agent</code>. It is
+off by default, which keeps each request shorter. See
+<a href="/agents-exe/docs-parameters-and-bindings.html#switching-narrowing-on">Switching narrowing on</a>.</p>
 <p><code>tail</code> in <code>&quot;call-modes&quot;</code> lets the agent hand its session over to the helper
 (a tail call), and the agent-level <code>compaction</code> option makes the runner
 replace a long conversation by a summary:</p>
@@ -129,7 +190,7 @@ result; the cut is made when the request is built. See
 <p>The agent-level <code>sendImages</code> (default <code>true</code>) says whether requests to the LLM
 carry images. With <code>false</code>, for a model that takes none, each image is replaced
 by a line. Unset, a request the provider refuses over its images is made once
-more without them. See
+more without them (an image the user has just attached: on <code>resume</code>). See
 <a href="/agents-exe/docs-tools.html#a-model-that-takes-no-images">A model that takes no images</a>.</p>
 <p>The agent-level <code>runLimits</code> caps what one run may do: requests to the model,
 tokens, calls of a tool, tokens of one answer. Off unless set:</p>
@@ -179,8 +240,25 @@ not any other name.</p>
 <table>
 <tr><th>Field</th><th>Type</th><th>Description</th></tr>
 <tr><td><code>slug</code></td><td>string</td><td>Must match the target agent's actual <code>slug</code> as defined in its JSON file</td></tr>
-<tr><td><code>path</code></td><td>string</td><td>Relative or absolute path to the agent's JSON file</td></tr>
+<tr><td><code>path</code></td><td>string</td><td>Absolute path to the agent's file, or a path relative to the directory of the file with the reference</td></tr>
 </table>
+<p><strong>One file is one agent, however its path is written.</strong> <code>bob.json</code>,
+<code>helpers/../bob.json</code>, its absolute path and a symbolic link to it all lead to the
+same agent, so agents in different directories can share a helper or reference
+each other. Two different files with the same slug are refused, copies included.</p>
+<ul>
+<li>Messages, <code>check</code> and logs show the path that led to the file first: the root
+agent’s own path, then those in its file, then those in its helpers’ files.
+</li>
+<li>Relative paths in an agent file start from the directory of that path. When a
+symbolic link in another directory leads to the file too, a warning
+names both paths (<code>check</code> and <code>run</code> show it, <code>serve</code> logs it, the terminal UI
+doesn’t show it).
+</li>
+<li>A path is read as the system reads it: after a directory that is a symbolic
+link, <code>..</code> is the parent of the directory it leads to.
+</li>
+</ul>
 <blockquote>
 <p><strong>Warning</strong>: A common mistake is to use an arbitrary name for the <code>slug</code> field
 in <code>extraAgents</code>. This will cause a <code>MissingAgentReference</code> error because the
@@ -537,8 +615,13 @@ the <code>extraAgents</code> slug is <code>&quot;task-planner&quot;</code> which
 <span id="8"><a href="#8" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div></div><p>Using <code>&quot;slug&quot;: &quot;helper&quot;</code> or any other name will cause the error.</p>
 <h4 id="duplicateagentslug-error">“DuplicateAgentSlug” Error</h4>
 <p><strong>Problem:</strong> The same slug is defined in multiple files.</p>
-<pre><code>ReferenceError (DuplicateAgentSlug &quot;helper&quot; [&quot;./a/helper.json&quot;, &quot;./b/helper.json&quot;])
+<pre><code>ReferenceError: Duplicate agent slug 'helper'
+  This slug is defined in multiple files:
+    - a/helper.json
+    - b/helper.json
 </code></pre>
+<p>These are two files. Several paths of one file, symbolic links included, are no
+duplicate.</p>
 <p><strong>Solutions:</strong></p>
 <ol>
 <li>Rename one of the agents

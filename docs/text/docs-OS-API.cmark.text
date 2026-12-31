@@ -130,6 +130,8 @@ world <- atomically $ do
     pure w''
 ```
 
+Registering returns a new `World`; the one passed in still has no such store. `setComponent` on a type without a store throws `ComponentStoreMissing`. The other operations find nothing: `getComponent` gives `Nothing`, `modifyComponent` and `removeComponent` do nothing.
+
 ### Entity Operations
 
 ```haskell
@@ -162,7 +164,8 @@ agentIds <- atomically $ allEntitiesWithComponent @AgentConfig world
 -- | Get a component for an entity.
 getComponent :: (Component a, Typeable a) => World -> EntityId -> STM (Maybe a)
 
--- | Set a component for an entity.
+-- | Set a component for an entity. Throws ComponentStoreMissing if this World
+-- has no store for the component type.
 setComponent :: (Component a, Typeable a) => World -> EntityId -> a -> STM ()
 
 -- | Modify a component for an entity.
@@ -561,6 +564,8 @@ initHttpAccess :: Int -> ResourceId -> IO HttpAccess
 
 ### Conversation Components
 
+The programs register stores for `ToolCallConfig` and `ToolCallState` only: each tool call is an entity. The other components of this section are types for a library user, who registers their stores. A helper's run is not in the `World`: it is reported as events (see [OS Events](#os-events )) and, under `serve` and `tui`, kept as a session with a parent.
+
 ```haskell
 data ConversationConfig = ConversationConfig
     { conversationTitle :: Maybe Text
@@ -686,6 +691,13 @@ currentFrameType :: Lineage -> Maybe FrameType
 
 ```haskell
 import System.Agents.OS.Conversation
+
+-- Register the stores
+world <- atomically $ do
+    w1 <- registerComponentStore world0 (Proxy @ConversationConfig)
+    w2 <- registerComponentStore w1 (Proxy @ConversationState)
+    w3 <- registerComponentStore w2 (Proxy @TurnConfig)
+    registerComponentStore w3 (Proxy @TurnState)
 
 -- Create conversation
 convId <- createEntity

@@ -256,7 +256,7 @@ See [Durable Workflows How-To](/docs-durable-workflows-howto.html ) for a full w
 
 - .1 Make your changes
 
-- .1 Run tests: `cabal test`
+- .1 Run tests: `cabal test`, and build what it skips: `cabal build all --enable-benchmarks -ftui-e2e`
 
 - .1 Submit a pull request
 
