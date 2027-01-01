@@ -715,8 +715,12 @@ transaction stays open meanwhile. SQLite has no claims (`sstClaims`).
 The turns of a session show a call as running until its next run, also when a
 restart cut it off or it ended after its run. `callsMayRun` tells: one that this process
 runs does; another one can't without coordination, where this process is the only
-one; with coordination it may, unless the session was taken over from a server
-that died (`srLostCalls`). `evictIdle` asks the same.
+one; with coordination it may, unless this process started it, or the session was
+taken over from a server that died (`srKnownCalls`). What is known is one start of
+the call: its id and its entity, which is new when the call is run again after a
+restart. So the process reads the session again before it takes a call for ended,
+and finds there whether another server has started it since. `evictIdle` asks the
+same.
 
 **Recovering a stuck sandbox** (built after the core delivery). A session
 stuck in `failed` or `ready` on its sandbox is recovered by an operator

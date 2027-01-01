@@ -1,4 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -37,6 +38,7 @@ import System.Agents.AgentTree (LoadedApiKeys (..), OSAgentNode (..))
 import System.Agents.Host
 import System.Agents.Host.Coordination
 import System.Agents.Host.Runner
+import System.Agents.OS.Core.Types (newEntityId)
 import System.Agents.Session.Async (mkSqliteContinuationStore)
 import System.Agents.Session.Base hiding (SessionProgress (..))
 import System.Agents.Session.Mailbox (MailStore (..), WatchRequest (..))
@@ -73,6 +75,17 @@ tests =
             , testCase "a server that died in a run: once the session is taken over, its sandbox is stopped" deadInRunTest
             , testCase "a call lost in such a session stays known as lost once it was dropped from memory; another server's holds" lostCallEvictedTest
             , testCase "a run holds its lease before it looks at its sandbox, and while it waits for it" leaseBeforeSandboxTest
+            , testGroup
+                "a background call that ended after its run"
+                [ testCase "the server that ran it stops the sandbox" endedCallStoppedTest
+                , testCase "that server drops the session at the TTL, also once it was loaded again, and keeps the result" endedCallEvictedTest
+                , testCase "run again by another server, it holds until it ended there" movedCallTest
+                , testCase "it holds while another server runs the session, and while the database does not answer" doubtfulCallTest
+                , testCase "a fork made while it ran is dropped too" forkedCallTest
+                , testCase "the same call in a session that this server did not run holds" sameCallElsewhereTest
+                , testCase "what is remembered goes with the result, and with the session" forgottenCallTest
+                , testCase "what is remembered is bounded, sessions in memory aside" boundedTest
+                ]
             ]
         ]
 
@@ -423,6 +436,156 @@ leaseBeforeSandboxTest = withSandboxes "test-agent" ("{" <> sandboxKey "" <> "}"
             (done, _) <- expectRight =<< awaitRun runnerB sid 5
             done.smStatus @?= StatusIdle
         stoppedBy (server "c" mockCompletion) mgr sid
+
+{- | Server @a@ has a session with a call that runs until the last argument is
+run. The first one is another server to start: one that runs would stop the
+sandbox by itself, as it does not have the session in memory.
+-}
+withEndingCall :: NominalDiffTime -> (Host -> Host) -> (IO Host -> Cluster -> SandboxManager -> SessionRunner -> SessionId -> IO () -> Assertion) -> Assertion
+withEndingCall ttl change k = withSandboxes "test-agent" ("{" <> sandboxKey "" <> ", " <> drop 1 backgroundAll) $ \cluster server mgr -> do
+    gate <- newEmptyMVar
+    atomically $ writeTVar cluster.clNode.osNodeTools [gatedTool gate]
+    hostA <- server "a" (firstThen [slowCall])
+    withRunner (change hostA{hostLiveSessionTtl = ttl}) $ \runnerA -> do
+        sid <- withBackgroundCall runnerA
+        k (server "b" mockCompletion) cluster mgr runnerA sid $ do
+            putMVar gate ()
+            waitUntil $ heartbeat runnerA >> null <$> usesOf mgr sid
+
+liveSessions :: SessionRunner -> IO Int
+liveSessions runner = (.rsLiveSessions) <$> runnerStats runner
+
+-- | Store the session with its calls changed, as another server would after a run.
+storeCalls :: Cluster -> SessionId -> (TrackedToolCall -> TrackedToolCall) -> IO ()
+storeCalls cluster sid change = do
+    Just (sess, meta) <- cluster.clStores.hsSessions.sbLoadMeta sid
+    void $ expectRight =<< cluster.clStores.hsSessions.sbCompareAndStore meta sess{turns = map turn sess.turns}
+  where
+    turn (PartialUserTurn p u) = PartialUserTurn p{pTrackedToolCalls = map change p.pTrackedToolCalls} u
+    turn t = t
+
+-- | Several passes of the idle step of this server, and it has stopped nothing.
+holdsUp :: SessionRunner -> SandboxManager -> SessionId -> Assertion
+holdsUp runner mgr sid = do
+    sequence_ [sandboxIdleTick runner >>= (@?= []) >> threadDelay 20_000 | _ <- [1 .. 5 :: Int]]
+    stateOf mgr sid >>= (@?= Just SbRunning)
+
+stops :: SessionRunner -> SandboxManager -> SessionId -> Assertion
+stops runner mgr sid = waitUntil $ sandboxIdleTick runner >> (== Just SbStopped) <$> stateOf mgr sid
+
+endedCallStoppedTest :: Assertion
+endedCallStoppedTest = withEndingCall 900 id $ \other _ mgr runnerA sid end -> do
+    holdsUp runnerA mgr sid
+    leftAlone other mgr sid
+    end
+    stops runnerA mgr sid
+    -- it is the sandbox's idle step that did it: the session is still there
+    liveSessions runnerA >>= (@?= 1)
+    hasBackgroundCall <$> currentSession runnerA sid >>= assertBool "shown as running until the next run"
+
+endedCallEvictedTest :: Assertion
+endedCallEvictedTest = withEndingCall 0.3 id $ \_ _ mgr runnerA sid end -> do
+    threadDelay 900_000
+    liveSessions runnerA >>= (@?= 1)
+    end
+    waitUntil $ (== 0) <$> liveSessions runnerA
+    -- a client looks at it: loaded, and dropped again
+    _ <- expectRight =<< ensureRunning mgr sid
+    armIdle mgr sid
+    _ <- expectRight =<< setSessionParams runnerA sid Map.empty
+    liveSessions runnerA >>= (@?= 1)
+    stops runnerA mgr sid
+    waitUntil $ (== 0) <$> liveSessions runnerA
+    _ <- expectRight =<< resume runnerA sid UntilBlocked Map.empty
+    waitUntil $ (== [TextResponse "slow result"]) . results <$> currentSession runnerA sid
+  where
+    results :: Session -> [UserToolResponse]
+    results sess = [res | UserTurn content _ <- sess.turns, (_, res) <- content.userToolResponses]
+
+{- | The other server is of an earlier version: after its run, nothing but the
+session tells that it started the call again, under the same id.
+-}
+movedCallTest :: Assertion
+movedCallTest = withEndingCall 0.3 id $ \_ cluster mgr runnerA sid end -> do
+    again <- newEntityId
+    -- while it still runs here, so that no idle step comes before
+    storeCalls cluster sid $ \tc -> tc{tcEntityId = Just again}
+    end
+    holdsUp runnerA mgr sid
+    threadDelay 900_000
+    liveSessions runnerA >>= (@?= 1)
+    storeCalls cluster sid $ \tc -> tc{tcState = Completed, tcResult = Just (TextResponse "there")}
+    stops runnerA mgr sid
+    waitUntil $ (== 0) <$> liveSessions runnerA
+
+doubtfulCallTest :: Assertion
+doubtfulCallTest = do
+    down <- newTVarIO False
+    let failing host = host{hostBackend = host.hostBackend{sbLoadMeta = \s -> readTVarIO down >>= \d -> if d then ioError (userError "no database") else host.hostBackend.sbLoadMeta s}}
+    withEndingCall 0.3 failing $ \_ cluster mgr runnerA sid end -> do
+        let lease = atomically . modifyTVar' cluster.clLeases
+        lease (Map.insert sid ("old", 3600))
+        end
+        holdsUp runnerA mgr sid
+        threadDelay 900_000
+        liveSessions runnerA >>= (@?= 1)
+        atomically $ writeTVar down True
+        lease (Map.delete sid)
+        holdsUp runnerA mgr sid
+        threadDelay 900_000
+        liveSessions runnerA >>= (@?= 1)
+        -- and the server goes on looking
+        atomically $ writeTVar down False
+        stops runnerA mgr sid
+        waitUntil $ (== 0) <$> liveSessions runnerA
+
+forkedCallTest :: Assertion
+forkedCallTest = withEndingCall 0.3 id $ \_ _ _ runnerA sid end -> do
+    forked <- expectRight =<< forkSession runnerA Nothing sid Nothing Nothing
+    hasBackgroundCall <$> currentSession runnerA forked.smSessionId >>= assertBool "the fork shows the call"
+    threadDelay 900_000
+    liveSessions runnerA >>= (@?= 2)
+    end
+    waitUntil $ (== 0) <$> liveSessions runnerA
+
+sameCallElsewhereTest :: Assertion
+sameCallElsewhereTest = withEndingCall 0.3 id $ \_ cluster mgr runnerA sid end -> do
+    other <- newSessionId
+    sess <- currentSession runnerA sid
+    now <- getCurrentTime
+    _ <- expectRight =<< cluster.clStores.hsSessions.sbCompareAndStore (freshSessionMeta other now){smAgent = Just "test-agent", smStatus = StatusReady} sess{sessionId = other}
+    _ <- createRecord mgr other (defaultSandboxSpec "img"){specIdleAfterSeconds = Just 0, specIdleThen = Just IdleStop} False
+    _ <- expectRight =<< ensureRunning mgr other
+    armIdle mgr other
+    _ <- expectRight =<< pauseSession runnerA other
+    liveSessions runnerA >>= (@?= 2)
+    end
+    stops runnerA mgr sid
+    waitUntil $ (== 1) <$> liveSessions runnerA
+    holdsUp runnerA mgr other
+    threadDelay 900_000
+    liveSessions runnerA >>= (@?= 1)
+
+forgottenCallTest :: Assertion
+forgottenCallTest = withEndingCall 900 id $ \_ _ _ runnerA sid end -> do
+    knownCallCount runnerA >>= (@?= 1)
+    forked <- expectRight =<< forkSession runnerA Nothing sid Nothing Nothing
+    knownCallCount runnerA >>= (@?= 2)
+    end
+    _ <- expectRight =<< deleteSession runnerA forked.smSessionId DeleteForReal
+    knownCallCount runnerA >>= (@?= 1)
+    _ <- expectRight =<< resume runnerA sid UntilBlocked Map.empty
+    waitUntil (stoppedOn runnerA sid)
+    hasBackgroundCall <$> currentSession runnerA sid >>= (@?= False)
+    knownCallCount runnerA >>= (@?= 0)
+
+boundedTest :: Assertion
+boundedTest = do
+    let m = Map.fromList [(n, ()) | n <- [1 .. 10 :: Int]]
+    dropExcess 10 (const False) m @?= m
+    Map.size (dropExcess 4 (const False) m) @?= 4
+    Map.keys (dropExcess 4 (<= 3) m) @?= [1, 2, 3, 10]
+    Map.keys (dropExcess 4 (> 2) m) @?= [3 .. 10]
 
 -------------------------------------------------------------------------------
 -- Fixtures

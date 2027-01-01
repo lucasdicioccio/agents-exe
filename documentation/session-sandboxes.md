@@ -530,7 +530,13 @@ stops one, a server asks the database whether another server uses it:
   the process or the call is over. With `idle.ignoreServices`, a service is not
   noted.
 
-A call that a session shows as running, and that no note tells of, may be
+A session shows a background call as running until its next run, also when the
+call ended meanwhile. A server that ran the call itself knows that it ended, and
+the call holds nothing up there any more. Before it stops the sandbox, it asks the
+database whether another server runs the session or started the call again. It
+forgets its calls when it is restarted.
+
+Any other call that a session shows as running, and that no note tells of, may be
 running on a server of an earlier version. It holds the sandbox up on the servers
 that have the session in memory, unless the session was taken over from a server
 that died: its calls are lost.

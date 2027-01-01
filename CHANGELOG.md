@@ -913,6 +913,13 @@
 - `cabal build all --enable-benchmarks -ftui-e2e` builds every component, the two that a plain `cabal build all` skips included
 - See `documentation/AI-CONTEXT.md` (Build and test)
 
+#### Session sandboxes on Postgres: a background call that ended after its run no longer keeps the container running
+- **Fixed:** with sessions in Postgres, a background tool call that went on after its session's run (after a pause or a cancelled run, for example) and then ended still counted as running on the server that ran it, until the session ran again. That server kept the session's container up and the session in memory. It now applies `idle.then` after the idle time and drops the session at `--live-session-ttl`, as on SQLite. A session in Postgres without a sandbox is dropped likewise
+- A call still counts while it runs, on this server or another one, and when a server can't tell: a call it neither ran nor found lost may run on a server of an earlier version, and one that it ran may have been started again elsewhere (`rerunOnRestart`). So it looks at the session's lease and its stored turns first, and leaves everything alone when the database doesn't answer
+- A server knows this of its own calls until it is restarted. After that, such a call holds as before, in the sessions that somebody opens, until their next run
+- Nothing changes on SQLite, nor in what a session shows. There is no new option
+- See documentation/session-sandboxes.md (Servers that share a database and a machine)
+
 #### Session sandboxes: of several servers on one Postgres database, one at a time stops or snapshots a sandbox
 - **Fixed:** servers that share a Postgres database and a machine could apply `idle.then` to the same idle sandbox in the same seconds: two snapshots, or a `sandbox.failed` event from the late one. The late one could also remove the container that a session had just been resumed in. A server now claims the sandbox in the database first, and the others leave it alone
 - **Fixed:** a session resumed on one server while another one stops or snapshots its sandbox waits, and goes on from the stopped container or the new snapshot. A run takes its session's lease before it looks at the sandbox, no longer after

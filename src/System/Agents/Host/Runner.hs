@@ -3,6 +3,7 @@
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
 
 {- | Run durable agent sessions inside a long-lived process.
 
@@ -94,6 +95,8 @@ module System.Agents.Host.Runner (
     sandboxRecoveryPlan,
     recoverSessionSandbox,
     sandboxIdleTick,
+    knownCallCount,
+    dropExcess,
     listSandboxFiles,
     readSandboxFileOf,
 
@@ -194,7 +197,9 @@ import System.Agents.Protocol (
     nextEventSeq,
     runnerErrorMessage,
  )
+import qualified System.Agents.OS.Conversation.Types as OSConv
 import System.Agents.OS.Core.Types (EntityId)
+import System.Agents.OS.Core.World (World, getComponent)
 import System.Agents.Session.Async (ContinuationStore (..))
 import System.Agents.Session.Async.Engine (exceptionText, runsInThisProcess, shutdownAsyncEngine)
 import System.Agents.Session.AgentConfig (matchGlob)
@@ -319,13 +324,19 @@ data SessionRunner = SessionRunner
     database could close under them.
     -}
     , srStopListening :: IO ()
-    , srLostCalls :: TVar (Set.Set ToolCallId)
-    {- ^ The calls that sessions taken over from a server that died
-    ('recoverSession') showed as running: they are not, unless a run starts
-    one again. Not in the 'LiveSession', since it is still so after an
-    eviction. Only read with coordination, see 'callsMayRun'.
+    , srKnownCalls :: TVar (Map SessionId (Set.Set StartedCall))
+    {- ^ The calls shown as running that no other server runs: those that this
+    runner started, and those lost with a server that died ('recoverSession').
+    Not in the 'LiveSession', since it is still so after an eviction. Only kept
+    with coordination, see 'callsMayRun' and 'noteKnownCalls'.
     -}
     }
+
+{- | One start of a call. A call that is run again after a restart keeps its id
+and gets another entity ('System.Agents.Session.Step.relaunchLostCalls'), so
+this tells the start made here from a later one on another server.
+-}
+type StartedCall = (ToolCallId, Maybe EntityId)
 
 -- | One active watch: who is watching, and the thread forwarding matches.
 data WatchHandle = WatchHandle
@@ -418,7 +429,7 @@ newSessionRunnerWith config host = do
     remoteRunning <- newTVarIO Set.empty
     remoteEvents <- newTVarIO Set.empty
     tasks <- newTVarIO Map.empty
-    lostCalls <- newTVarIO Set.empty
+    knownCalls <- newTVarIO Map.empty
     self <- newEmptyTMVarIO
     reaper <- async $ do
         runner <- atomically $ readTMVar self
@@ -472,7 +483,7 @@ newSessionRunnerWith config host = do
     unsink <- Budget.registerBudgetSink $ \t -> do
         mRunner <- atomically (tryReadTMVar self)
         for_ mRunner (`budgetEventOf` t)
-    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (scriptLoop : background <> sandboxLoop <> sweepLoop <> diskLoop) tasks (stopListening >> unsink) lostCalls
+    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (scriptLoop : background <> sandboxLoop <> sweepLoop <> diskLoop) tasks (stopListening >> unsink) knownCalls
     atomically $ putTMVar self runner
     for_ host.hostSandbox $ \mgr -> do
         Sandbox.setKeptReporter mgr (runTracer host.hostTracer . keptTrace)
@@ -771,11 +782,13 @@ evictIdle runner = do
         now <- getCurrentTime
         touched <- readTVarIO live.lsLastTouched
         active <- readTVarIO live.lsRun
-        running <- callsMayRun runner live
         let idle = diffUTCTime now touched > runner.srHost.hostLiveSessionTtl
         evicted <- readTVarIO live.lsEvicted
         narrowed <- readTVarIO live.lsNarrowed
-        when (idle && not running && not (isJust active) && not evicted && not narrowed) $ dropLive runner live
+        -- asked last: it may read the database
+        when (idle && not (isJust active) && not evicted && not narrowed) $ do
+            running <- callsMayRun runner live
+            unless running $ dropLive runner live
 
 -------------------------------------------------------------------------------
 -- Events and storage
@@ -927,6 +940,7 @@ store runner live meta sess status detail = do
         -- mailbox's bound ('mbMarkRead').
         mAgent <- readTVarIO live.lsAgent
         forM_ (mAgent >>= (.ctxMailbox)) $ \mb -> mb.mbMarkRead sess.mailCursor
+        when runner.srHost.hostCoordination.coEnabled $ atomically $ noteKnownCalls runner (mAgent >>= (.ctxWorld)) sess
         emit runner live.lsSessionId $ SessionUpdated meta' (headTurn sess)
     pure result
 
@@ -4037,8 +4051,9 @@ recoverSession runner sid = withLive runner sid $ \live -> do
                         | otherwise = sessionStatusOf stored
                 store runner live meta stored status detail >>= \case
                     Right _ -> do
-                        lostCalls <- liveRunningCalls live
-                        atomically $ modifyTVar' runner.srLostCalls (Set.union (Set.fromList lostCalls))
+                        -- whoever ran them is gone
+                        when runner.srHost.hostCoordination.coEnabled $
+                            atomically $ setKnownCalls runner meta.smSessionId (startedCalls stored)
                         if narrowingLost
                             then do
                                 runTracer runner.srHost.hostTracer $ HostNarrowingLost meta.smSessionId
@@ -4237,7 +4252,9 @@ forwardStored runner sid =
                     RunStopped meta.smStatus
         Nothing -> do
             owner <- ownerOfLive runner sid
-            atomically $ modifyTVar' runner.srRemoteRunning (Set.delete sid)
+            atomically $ do
+                modifyTVar' runner.srRemoteRunning (Set.delete sid)
+                setKnownCalls runner sid Set.empty
             mLive <- lookupLive runner sid
             forM_ mLive $ \live -> withMVar live.lsLock $ \_ -> do
                 active <- readTVarIO live.lsRun
@@ -4317,6 +4334,7 @@ deleteSession runner sid mode =
                     stopSessionProcesses globalProcessRegistry s
                     host.hostBackend.sbDelete s
                     dropLive runner live
+                    atomically $ setKnownCalls runner s Set.empty
                     emitOwned runner s mOwner (SessionDeleted s)
                     pure $ Right n
         case deleted of
@@ -4469,19 +4487,26 @@ sandboxIdleTick runner = case runner.srHost.hostSandbox of
     Nothing -> pure []
     Just mgr -> Sandbox.idleTick mgr $ \owner r -> do
         users <- sandboxUsers mgr owner
-        here <- or <$> mapM (holds mgr r owner) users
-        held <- if here then pure True else sandboxUsedElsewhere runner mgr owner
+        -- The turns are asked last: what another server started since is in
+        -- them once its run has given its lease back.
+        held <-
+            anyM
+                [ or <$> mapM (holds mgr r) users
+                , sandboxUsedElsewhere runner mgr owner
+                , mapM (lookupLive runner) users >>= fmap or . mapM (mayRunCalls mgr r owner) . catMaybes
+                ]
         if held
             then pure Nothing
             else Just . maybe 0 (length . (.turns) . fst) <$> getSession runner owner
   where
-    holds :: Sandbox.SandboxManager -> SandboxRecord -> SessionId -> SessionId -> IO Bool
-    holds mgr r owner s = do
+    anyM :: [IO Bool] -> IO Bool
+    anyM = foldr (\test rest -> test >>= \yes -> if yes then pure True else rest) (pure False)
+    holds :: Sandbox.SandboxManager -> SandboxRecord -> SessionId -> IO Bool
+    holds mgr r s = do
         live <- lookupLive runner s
         -- its lock is held while a run starts, which is before it has one
         active <- maybe (pure False) (\l -> (||) <$> (isJust <$> readTVarIO l.lsRun) <*> isEmptyMVar l.lsLock) live
-        used <- if active then pure True else usesSandboxHere runner mgr r s
-        if used then pure True else maybe (pure False) (mayRunCalls mgr r owner) live
+        if active then pure True else usesSandboxHere runner mgr r s
     -- Not when the server that may run them is known to have died.
     mayRunCalls :: Sandbox.SandboxManager -> SandboxRecord -> SessionId -> LiveSession -> IO Bool
     mayRunCalls mgr r owner live = do
@@ -4502,18 +4527,93 @@ could run it:
   does. The call was lost with an earlier process, or it ended here and the
   session has not run since to take its result;
 * with coordination, another server may, one of an earlier version that notes
-  nothing included ('noteSandboxUses'). Only the calls of a session that was
-  taken over from a server that died are known to be lost ('srLostCalls').
+  nothing included ('noteSandboxUses'). Only the calls in 'srKnownCalls' are
+  known not to. They are looked up in the session as it is stored now, since
+  another server may have run one of them again since this one last read it.
+
+When in doubt, or when the database does not answer, a call may run.
 -}
 callsMayRun :: SessionRunner -> LiveSession -> IO Bool
 callsMayRun runner live = do
     calls <- liveRunningCalls live
     here <- or <$> mapM runsInThisProcess calls
-    if here || not runner.srHost.hostCoordination.coEnabled
+    if here || null calls || not runner.srHost.hostCoordination.coEnabled
         then pure here
         else do
-            lost <- readTVarIO runner.srLostCalls
-            pure (any (`Set.notMember` lost) calls)
+            latest <- maybe Set.empty (startedCalls . fst) <$> readTVarIO live.lsLatest
+            known <- isKnown latest
+            if not known
+                then pure True
+                else
+                    try (not <$> storedKnown) >>= \case
+                        Right may -> pure may
+                        Left (e :: SomeException)
+                            | isJust (fromException e :: Maybe SomeAsyncException) -> throwIO e
+                            | otherwise -> True <$ runTracer runner.srHost.hostTracer (HostCoordinationFailed (Text.pack (displayException e)))
+  where
+    sid = live.lsSessionId
+    isKnown :: Set.Set StartedCall -> IO Bool
+    isKnown calls = Set.isSubsetOf calls . Map.findWithDefault Set.empty sid <$> readTVarIO runner.srKnownCalls
+
+    -- The lease before the session: a run on another server stores what it
+    -- started before it gives its lease back.
+    storedKnown :: IO Bool
+    storedKnown = do
+        elsewhere <- heldElsewhere runner sid
+        if elsewhere
+            then pure False
+            else runner.srHost.hostBackend.sbLoadMeta sid >>= maybe (pure True) (isKnown . startedCalls . fst)
+
+-- | The calls that the session shows as running.
+startedCalls :: Session -> Set.Set StartedCall
+startedCalls sess = Set.fromList [(tc.tcId, tc.tcEntityId) | PartialUserTurn partial _ <- sess.turns, tc <- partial.pTrackedToolCalls, tc.tcState == Running]
+
+{- | Note which of the calls that this version of the session shows as running no
+other server runs ('srKnownCalls'), and forget its other ones. A call started
+by this runner has its entity in the world of the session's agent, from before
+it runs until after it ended. A call that was known stays so, and a fork knows
+those of its source.
+-}
+noteKnownCalls :: SessionRunner -> Maybe World -> Session -> STM ()
+noteKnownCalls runner mWorld sess = do
+    known <- readTVar runner.srKnownCalls
+    let before = Set.unions [Map.findWithDefault Set.empty s known | s <- sess.sessionId : toList sess.forkedFromSessionId]
+        startedHere (_, mEntity) = case (mWorld, mEntity) of
+            (Just world, Just eid) -> isJust <$> getComponent @OSConv.ToolCallState world eid
+            _ -> pure False
+    now <- filterM (\call -> if Set.member call before then pure True else startedHere call) (Set.toList (startedCalls sess))
+    setKnownCalls runner sess.sessionId (Set.fromList now)
+
+{- | Replace what 'srKnownCalls' has for a session. Of the sessions that are not
+in memory it keeps at most 'maxKnownSessions': the calls of one left out may
+run elsewhere, as far as this server knows.
+-}
+setKnownCalls :: SessionRunner -> SessionId -> Set.Set StartedCall -> STM ()
+setKnownCalls runner sid calls = do
+    known <- readTVar runner.srKnownCalls
+    unless (Set.null calls && Map.notMember sid known) $ do
+        live <- readTVar runner.srLive
+        writeTVar runner.srKnownCalls $
+            if Set.null calls
+                then Map.delete sid known
+                else dropExcess maxKnownSessions (`Map.member` live) (Map.insert sid calls known)
+
+-- | How many calls 'srKnownCalls' holds, for the tests.
+knownCallCount :: SessionRunner -> IO Int
+knownCallCount runner = sum . map Set.size . Map.elems <$> readTVarIO runner.srKnownCalls
+
+maxKnownSessions :: Int
+maxKnownSessions = 10_000
+
+{- | Bring a map that is over the limit back to it, by dropping entries that are
+not to be kept; those to keep stay, however many there are.
+-}
+dropExcess :: (Ord k) => Int -> (k -> Bool) -> Map k v -> Map k v
+dropExcess limit keep m
+    | excess <= 0 = m
+    | otherwise = Map.withoutKeys m (Set.fromList (take excess (filter (not . keep) (Map.keys m))))
+  where
+    excess = Map.size m - limit
 
 -- | The calls that a session's latest version shows as running.
 liveRunningCalls :: LiveSession -> IO [ToolCallId]
