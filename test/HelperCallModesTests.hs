@@ -276,7 +276,7 @@ relationJsonTest = do
     now <- getCurrentTime
     let root = freshSessionMeta (sidN 1) now
         legacyChild = root{smSessionId = sidN 2, smParent = Just (sidN 1)}
-        detached = legacyChild{smRelation = Just RelationDetached, smHelperCall = Just (HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) False ReportFinal Nothing)}
+        detached = legacyChild{smRelation = Just RelationDetached, smHelperCall = Just (HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) False ReportFinal Nothing NoNarrow)}
         field key meta = case Aeson.toJSON meta of
             Aeson.Object o -> Aeson.decode (Aeson.encode o) >>= \(m :: Map.Map Text Aeson.Value) -> Map.lookup key m
             _ -> Nothing
@@ -330,7 +330,7 @@ sqliteMigrationTest = do
     detached <- backend.sbQuery allSessionsQuery{sqRelation = Just RelationDetached}
     length detached @?= 0
     -- A new write records the relation and what the call added.
-    let call = HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) True ReportNone Nothing
+    let call = HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) True ReportNone Nothing NoNarrow
     _ <- expectRight =<< backend.sbCompareAndStore childMeta{smRelation = Just RelationDetached, smHelperCall = Just call} childSess
     Just (_, rewritten) <- backend.sbLoadMeta childSid
     (rewritten.smRelation, rewritten.smHelperCall) @?= (Just RelationDetached, Just call)

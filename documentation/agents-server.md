@@ -120,7 +120,7 @@ using it:
 |---|---|
 | `GET /` | A small chat page, for a person at this machine. Served on a loopback bind, with `--no-tcp`, or when `--auth-tokens` is on; `--no-ui` turns it off. |
 | `GET /openapi.json` | The whole API as an OpenAPI 3 document, generated from the routes. |
-| `GET /healthz` | Liveness and counters. |
+| `GET /healthz` | Who answers, liveness and counters. |
 | `GET /favicon.ico`, `GET /favicon.png` | The project's icon (a PNG, embedded in the binary), so browser tabs show it. |
 
 None of these needs a bearer token: they describe the server, not its
@@ -224,6 +224,27 @@ A PDF is sent as a `file` content part, text is inlined into the message,
 and anything else is sent as an image. So images, PDFs and text files
 (including CSV, JSON, YAML and Markdown) all work; audio and video depend
 on the provider.
+
+### Who answers, and what it can do
+
+`GET /healthz` needs no key. It says `"service": "agents-server"`, so that a
+client can tell this server from anything else on the port, and a `version` such
+as `0.1.0.0+1f0c9a7be2d4`: the version of the package, and a digest of the
+program. Two different programs have different versions; compare them only for
+being equal.
+
+`GET /v1/server` needs the key. It adds `features`, what the server can do that
+an older one could not:
+
+| Feature | |
+|---|---|
+| `session_narrowing` | `POST /v1/sessions` takes [`narrow`](#narrowing-a-session). An older server ignores it. |
+| `script_client_calls` | A Lua script can call the tools the client runs ([Calls of a script](#calls-of-a-script)). Not on a server with a Postgres database, which refuses such a call. |
+| `agent_reload` | `SIGHUP` [reads the agent files again](#reading-the-agent-files-again). It stops an older server. |
+
+A server from before this answers `404`: it has none of them, or can't say
+(`script_client_calls` is older than this list). Ignore names you don't know. They
+are behind the key as they say how the server is set up.
 
 ### An agent for the examples
 
@@ -397,6 +418,75 @@ curl -s localhost:8080/v1/sessions -H 'content-type: application/json' -d '{
   answers `422 tools_fixed`.
 * If the agent later gains a tool with the same name (its file changed,
   `PUT /v1/agents`), the agent's tool wins and the session's is left out.
+
+### Narrowing a session
+
+Whoever creates a session can take tools away from it, and tell its agent
+more, when the agent's file allows it:
+
+```json
+{ "sessionNarrowing": true }
+```
+
+```bash
+curl -s localhost:8080/v1/sessions -H 'content-type: application/json' -d '{
+  "agent": "robot",
+  "prompt": "Review the open pull request.",
+  "narrow": {"instructions": "You only review. Change nothing.",
+             "without_tools": ["bash_deploy", "mcp_github_merge"]}
+}'
+```
+
+Narrowing removes tools and adds text, nothing else: `narrow` with any other
+field answers `400 bad_request`. It is set when the session is created and
+can't be changed afterwards, not by a message and not by the holder of a
+session token.
+
+An agent without the setting answers `403 narrowing_not_allowed`, also for an
+empty `narrow: {}`; `null` is no `narrow`. **A server from before this ignores
+`narrow`** and runs the session with every tool: look for `session_narrowing`
+in [`GET /v1/server`](#who-answers-and-what-it-can-do) first.
+
+**`without_tools`** names tools as the model calls them (see [The tools
+now](#the-tools-now)), at most 1000.
+
+* The model is not told of a removed tool. A call it makes all the same is
+  refused, and so is one from a Lua script's `tools.call`. The tools that
+  describe or activate other tools leave it out.
+* It holds for the whole life of the session: after another agent takes over
+  (a tail call, `continue`), after a compaction, in a fork, after a restart,
+  and on another server of the same database.
+* It holds for its helpers and theirs, for a tool of the same name.
+* Remove `io_prompt_agent_<slug>` to take a helper away, from the session and from
+  its other helpers.
+* A name goes for good: a tool that appears later under it is removed as well.
+* A name that no tool has answers `422 unknown_tools`, which lists them, since
+  it is most likely misspelled. These count as known, as the tool may come
+  later:
+  - a tool behind an activation (a skill, a tool group);
+  - one of the session's own `tools`;
+  - `mcp_<server>_…` for a configured MCP server that is down or has not
+    listed its tools yet. Such a name can't be checked: compare it yourself.
+* A tool from an MCP server that is renamed by its server has another name,
+  and is not removed. To be sure, give the agent's file only the tools it
+  needs.
+
+**`instructions`** follow the agent's system prompt, which stays whole. At most
+32768 bytes of UTF-8 (`422 invalid_narrow`).
+
+* They are part of every request, so a compaction does not lose them.
+* They are for the agent they were given for. An agent that takes the session
+  over gets them only when its own file says `sessionNarrowing: true`, and
+  a helper never does.
+* **They are not secret.** They are stored with the session and shown to whoever
+  can read it, a session token's holder included, and the model may repeat them.
+  Instructions are a request to the model; only `without_tools` is enforced.
+
+The session's view has `narrow: {without_tools, instructions?, agent?}`; the web
+UI shows it behind the **narrowed** badge. A helper's session shows the tools
+it has removed from its caller. When a stored narrowing can't be read, the
+session does not run: `409 narrowing_lost`. A server from before this
+refuses a narrowed session in the same way.
 
 ### The tools now
 
@@ -1374,7 +1464,8 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 |---|---|---|---|
 | `GET /` | | `200 text/html` chat page | 404 when the page is off |
 | `GET /openapi.json` | | `200` OpenAPI 3 document | |
-| `GET /healthz` | | `200 {ok, live_sessions, active_runs}` | |
+| `GET /healthz` | | `200 {ok, service, version, live_sessions, active_runs}`, see [Who answers, and what it can do](#who-answers-and-what-it-can-do) | |
+| `GET /v1/server` | | `200 {service, version, features}` | |
 | `GET /favicon.ico`, `GET /favicon.png` | | `200 image/png` | |
 | `POST /mcp` | JSON-RPC message or batch | `200` JSON-RPC answer, or `202` | see [MCP over HTTP](#mcp-over-http) |
 | `GET /v1/agents` | | `200 [{slug, description, model, system_prompt, tools, parameters, helpers, source, template_parameters?, …}]` | |
@@ -1382,7 +1473,7 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `GET /v1/agents/:slug/tools` | | `200` tool list, see [The tools now](#the-tools-now) | 404 `unknown_agent` |
 | `PUT /v1/agents/:slug` | agent configuration | `201` (new) or `200` agent | 403 `agent_edits_disabled` / `forbidden`, 400 `agent_uses_files` / `agent_invalid_paths` / `unknown_helper` / `helper_cycle` / `agent_failed_to_load` / `bad_request`, 409 `agent_defined_by_file` |
 | `DELETE /v1/agents/:slug` | | `200 {deleted}` | 403, 404 `unknown_agent`, 409 `agent_defined_by_file` / `agent_in_use` |
-| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?, name?, template_params?}` | `201` session (with `session_token` once, when asked), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent), 400 `bad_request`, 422 `invalid_name`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
+| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?, name?, template_params?, narrow?}` | `201` session (with `session_token` once, when asked), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent), 400 `bad_request`, 422 `invalid_name`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), 403 `narrowing_not_allowed` and 422 `unknown_tools` / `invalid_narrow` (see [Narrowing a session](#narrowing-a-session)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
 | `DELETE /v1/sessions/:id/token` | none | `200` session | 404; revokes the session's token, also during a run |
 | `PUT /v1/sessions/:id/name` | `{name}` (a string, or `null`) | `200` session metadata | 404, 400 `bad_request`, 422 `invalid_name`, 409 `archived`; see [Naming a session](#naming-a-session) |
 | `GET /v1/sessions?agent=&status=&parent=&limit=&before=` | | `200 {sessions, next_before}` | 400 `bad_request` |
@@ -2289,6 +2380,62 @@ their tokens stay valid across restarts.
 
 ---
 
+## Reading the agent files again
+
+`SIGHUP` makes the server read its agent files again, without a restart and
+with no run stopped:
+
+```bash
+sudo systemctl reload agents-server     # or: kill -HUP <pid>
+```
+
+What it reads are the `--agent-file`s it was started with. `agents-exe serve`
+without `--agent-file` and `--agent` reads `agentsFiles` and
+`agentsDirectories` of its configuration again, so it finds files that were
+added. Nothing in the API does this: who can only call the API can't make the
+server load a file.
+
+| The file is | New sessions | Open sessions |
+|---|---|---|
+| new | can use the agent | |
+| changed, or a file it uses is (a helper, a tool, a skill) | get the new version | keep the version they have |
+| broken | get the last version that loaded | keep the version they have |
+| deleted, or not listed any more | `404 unknown_agent` | keep the version they have |
+
+* An open session is one that ran or was created since the server started. It
+  keeps its version as long as the server runs, also when it is idle beyond
+  `--live-session-ttl`. A session from before the start takes the version there
+  is when it next runs.
+* **After a restart** every session gets the file as it is then, as
+  always. If it was deleted, the session can be read, not resumed.
+* A version is the agent's settings and its list of tools. The script of a bash
+  tool runs from its file, so an edit of a script that is there already counts at
+  once, for open sessions too, as it did before.
+* A fork, and `continue` with an `agent`, take the current version.
+* A file that doesn't load is logged with the reason (`agents.file_not_loaded`),
+  and doesn't keep the others from loading. So is a file with the slug of
+  another: the file that has it keeps it.
+* When the configuration itself can't be read, nothing changes
+  (`agents.not_reloaded`).
+* A `.tramaj` template that takes its values from the session is read again in the
+  same way. Its text counts as it was at the last reload: an edit without a
+  signal changes nothing.
+* The limits the server was started with (images, mounts, network, capabilities)
+  apply to a file that is read again as they did at the start.
+* Read at the start only, and not again: API keys, `--set` and `--pin`, template
+  libraries, tokens, every other setting. An agent stored in the database that
+  a file's slug hid at the start is not loaded until a restart.
+* The MCP servers of a replaced version stop once no session has it, idle ones
+  counted: they can run until these sessions are deleted or the server restarts.
+* Several signals in a row make one reload; one that comes during a reload makes
+  one more after it. `agents.reloaded` in the log says what changed.
+* Each server of a shared database reads its own files: signal all of them.
+
+A terminal that closes sends the same signal. A server started in one still
+stops then, unless it runs under `nohup`.
+
+---
+
 ## Running as a service
 
 Both `agents-server` and `agents-exe serve` are already service-ready: every
@@ -2338,6 +2485,8 @@ ExecStart=/usr/local/bin/agents-exe serve \
     --port 8080 \
     --auth-tokens /etc/agents-server/tokens.json \
     --shutdown-grace 10
+# systemctl reload: read the agent files again.
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2
 # The database directory must exist and be writable before the first start.
@@ -2491,12 +2640,16 @@ and, when known, `session_id`:
 | `llm.http` | `method`, `host`, `path`, `status` |
 | `sessions.recovered` | `session_ids` |
 | `sessions.params_required` | `session_id`, `params`: a recovered session whose running calls were failed because these required parameters are no longer bound |
+| `agents.reloaded` | `added`, `changed`, `removed`, `unchanged` (slugs), `failed` (how many files): the agent files were [read again](#reading-the-agent-files-again) |
+| `agents.file_not_loaded` | `file`, `reason`, `kept` (the slug whose last good version stays, if any): a file that did not load then |
+| `agents.not_reloaded` | `reason`: nothing was read again |
 | `agents.stored_skipped` | `slug`, `reason`: a stored agent hidden by an agent file |
 | `agent_tree.warning` | `message`: an agent loaded, but not as its file asks, such as skills from a git repository that is out of reach |
 | `agent_tree`, `tool`, `tool.portal` | `event`: what the agent loader and the tools reported |
 | `llm.images_refused` | `images`, `files`, `error`: the provider refused a request with that many images and files (PDFs); it is made again without them |
 | `llm.backoff` | `attempt`, `delay_seconds` |
 | `tool_call.queued`, `tool_call.started`, `tool_call.progressed`, `tool_call.completed`, `tool_call.failed`, `tool_call.timed_out`, `tool_call.cancelled` | `session_id`, `conversation_id`, `tool_call_id`, `tool`, `provider_call_id`, and per step `queued_ms`, `elapsed_ms`, `error`, `timeout_seconds`, `payload_bytes`; `sub_agent` for a sub-agent's call. The lifecycle of a background tool call, see [async-tool-calls.md](async-tool-calls.md) (Logs) |
+| `server.hangup` | `SIGHUP` came |
 | `server.signal`, `server.stopping`, `server.stopped`, `server.failed` | |
 
 Prompts, LLM payloads, HTTP headers, and API keys are never logged.

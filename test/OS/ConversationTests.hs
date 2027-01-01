@@ -956,6 +956,7 @@ mkAgentWithWorld world mode policy =
         , ctxAsyncTracer = silent
         , ctxParams = mempty
         , ctxInheritedBindings = []
+        , ctxRemovedTools = mempty
         , ctxMailbox = Nothing
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing

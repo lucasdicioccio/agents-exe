@@ -765,7 +765,7 @@ withHostTest =
         writeFile keysFile "{\"keys\": []}"
         let cfg = (defaultHostConfig [agentFile] (Just keysFile) dbFile){hcCompletion = Just (const mockCompletion)}
         withHost cfg silent $ \host -> do
-            Map.keys host.hostAgents @?= ["smoke"]
+            hostFileAgents host >>= \agents -> Map.keys agents @?= ["smoke"]
             withSessionRunner host $ \runner -> do
                 meta <- expectRight =<< createSession runner "smoke" (message "hello") (Just UntilBlocked)
                 (idle, _) <- expectRight =<< awaitRun runner meta.smSessionId 5
@@ -2308,9 +2308,10 @@ testHost nodes complete = do
     watches <- mkSqliteWatchStore conn
     let deps = (defaultAgentDeps NoApiKeysFile){adContinuationStore = Just store, adCompletion = Just complete}
     stored <- noStoredAgents
+    files <- fixedFileAgents nodes
     pure
         Host
-            { hostAgents = Map.fromList [(Base.slug n.osNodeConfig, n) | n <- nodes]
+            { hostFiles = files
             , hostStoredAgents = stored
             , hostDeps = deps
             , hostSubAgentDeps = deps{adSessionSink = SinkBackend backend}
@@ -2324,7 +2325,6 @@ testHost nodes complete = do
             , hostStreamTokens = False
             , hostProcessParams = mempty
             , hostSandbox = Nothing
-            , hostTemplateAgents = mempty
             , hostLiveSessionTtl = 15 * 60
             }
 

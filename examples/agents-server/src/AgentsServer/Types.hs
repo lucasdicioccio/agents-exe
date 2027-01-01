@@ -26,6 +26,8 @@ module AgentsServer.Types (
     -- * Responses
     ErrorBody (..),
     HealthBody (..),
+    ServerBody (..),
+    NarrowBody (..),
     AgentBody (..),
     SessionMetaBody (..),
     RenameBody (..),
@@ -287,6 +289,8 @@ data CreateSessionBody = CreateSessionBody
     {- ^ Values for the parameters the agent's @.tramaj@ template reads and
     the operator did not supply (the agent's @template_parameters@).
     -}
+    , csNarrow :: Maybe NarrowBody
+    -- ^ What this session goes without, for an agent whose file says @sessionNarrowing: true@.
     }
     deriving (Show, Eq, Generic)
 
@@ -316,6 +320,7 @@ instance ToSchema CreateSessionBody where
                     \change them. A name the agent's tools already have, or one given twice, answers \
                     \422 tool_name_clash."
                 )
+            , ("narrow", says "Narrow this session: take tools away, add text after the system prompt. Only for an agent whose file says sessionNarrowing: true (403 narrowing_not_allowed otherwise). It cannot be changed afterwards. A server older than this ignores it: look for session_narrowing in GET /v1/server first.")
             , ("name", says "A name for the session, shown by the UIs instead of its agent: trimmed, at most 120 characters, no control characters (422 invalid_name). Change it with PUT /v1/sessions/{id}/name.")
             ,
                 ( "template_params"
@@ -636,9 +641,57 @@ instance Aeson.FromJSON ErrorBody where
 instance ToSchema ErrorBody where
     declareNamedSchema = genericDeclareNamedSchema (bodySchemaOptions 2)
 
+-- | The @narrow@ of @POST \/v1\/sessions@, and of a session's metadata.
+data NarrowBody = NarrowBody
+    { nbInstructions :: Maybe Text
+    , nbWithoutTools :: Maybe [Text]
+    }
+    deriving (Show, Eq, Generic)
+
+instance Aeson.ToJSON NarrowBody where
+    toJSON = Aeson.genericToJSON (bodyOptions 2){Aeson.omitNothingFields = True}
+
+instance Aeson.FromJSON NarrowBody where
+    parseJSON = Aeson.genericParseJSON (bodyOptions 2)
+
+instance ToSchema NarrowBody where
+    declareNamedSchema p =
+        withFieldDocs
+            [ ("instructions", says "Text that follows the agent's own system prompt, at most 32768 bytes (422 invalid_narrow). Not a secret: whoever reads the session reads it, and so does the model. It holds for the agent it was given for, not for its helpers.")
+            , ("without_tools", says "Tools the session goes without, by the name the model calls them (GET /v1/agents/{slug}/tools): at most 1000. The model is not told of them, and every call to one is refused, also from a script, by a helper, or after the session goes on with another agent. A name the agent does not have is refused (422 unknown_tools).")
+            ]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
+
+-- | @GET \/v1\/server@.
+data ServerBody = ServerBody
+    { svService :: Text
+    , svVersion :: Text
+    , svFeatures :: [Text]
+    }
+    deriving (Show, Eq, Generic)
+
+instance Aeson.ToJSON ServerBody where
+    toJSON = Aeson.genericToJSON (bodyOptions 2)
+
+instance Aeson.FromJSON ServerBody where
+    parseJSON = Aeson.genericParseJSON (bodyOptions 2)
+
+instance ToSchema ServerBody where
+    declareNamedSchema p =
+        withFieldDocs
+            [ ("service", says "Always agents-server.")
+            , ("version", says "As in /healthz.")
+            , ("features", says "What this server can do that an older one could not: agent_reload (SIGHUP reads the agent files again), session_narrowing (narrow in POST /v1/sessions), script_client_calls (a Lua script can call the tools the client runs; not on a server that keeps its sessions in Postgres). Ignore the names you do not know.")
+            ]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
+
 -- | @GET \/healthz@.
 data HealthBody = HealthBody
     { hbOk :: Bool
+    , hbService :: Text
+    -- ^ Always @agents-server@: who answers.
+    , hbVersion :: Text
+    -- ^ Differs between two builds; only to be compared for equality.
     , hbLiveSessions :: Int
     , hbActiveRuns :: Int
     }
@@ -651,7 +704,12 @@ instance Aeson.FromJSON HealthBody where
     parseJSON = Aeson.genericParseJSON (bodyOptions 2)
 
 instance ToSchema HealthBody where
-    declareNamedSchema = genericDeclareNamedSchema (bodySchemaOptions 2)
+    declareNamedSchema p =
+        withFieldDocs
+            [ ("service", says "Always agents-server.")
+            , ("version", says "The package's version and a digest of the program, such as 0.1.0.0+1f0c9a7be2d4: two builds differ. It says nothing about which is newer, nor what a server can do: see GET /v1/server.")
+            ]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
 {- | One agent, as @GET \/v1\/agents@\/@GET \/v1\/agents\/:slug@ answer it
 (@todos/os-as-standalone-server.md@ Phase 3a: an 'AgentDescriptor', model,
@@ -696,8 +754,8 @@ instance ToSchema AgentBody where
             , ("description", says "What the agent announces about itself.")
             , ("model", says "The model name configured for this agent.")
             , ("system_prompt", says "The agent's system prompt, one string per line.")
-            , ("tools", says "The tools it can call, each {name, description, activation}.")
-            , ("parameters", says "The agent's declared parameters (name, secret, scope, required, bound, pinned).")
+            , ("tools", says "The tools it can call, each {name, description, activation, source}. source is {kind, name}, as in GET /v1/agents/{slug}/tools.")
+            , ("parameters", says "The agent's declared parameters (name, secret, scope, required, bound, pinned, type, default). type is string for a secret or a parameter with a default, any otherwise: no agent file declares one. default is there only for a parameter whose default is written out in the agent file and that is not a secret.")
             , ("helpers", says "Slugs of this agent's sub-agents (helpers), if any.")
             , ("source", oneOfValues "Where the definition comes from." ["file", "database"])
             , ("config", says "The stored configuration, for database agents only.")
@@ -781,6 +839,8 @@ data SessionMetaBody = SessionMetaBody
     -- ^ The name a person gave the session; absent when unnamed.
     , smbTemplateParams :: Maybe (Map Text RawJson)
     -- ^ The values its agent's template was evaluated with; absent when none.
+    , smbNarrow :: Maybe RawJson
+    -- ^ How it was narrowed; absent when it was not.
     }
     deriving (Show, Eq, Generic)
 
@@ -802,6 +862,7 @@ instance ToSchema SessionMetaBody where
             , ("tools", says "The tools this session declared for itself at creation (POST /v1/sessions `tools`); absent when none.")
             , ("name", says "The name a person gave the session (POST /v1/sessions `name`, PUT /v1/sessions/{id}/name), which UIs show instead of its agent; absent when unnamed.")
             , ("template_params", says "The values the session's agent template was evaluated with (POST /v1/sessions `template_params`), pinned for the session's life; absent when its agent is not such a template.")
+            , ("narrow", says "How the session was narrowed when it was created (POST /v1/sessions `narrow`): {without_tools, instructions, agent}, agent being the one the instructions were given for. A helper's session shows the removed tools it has from its caller. {unreadable: true} when this server cannot read it: the session then does not run (409 narrowing_lost). Absent when it was not narrowed.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 3) p
 

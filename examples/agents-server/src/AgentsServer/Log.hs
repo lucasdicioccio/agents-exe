@@ -28,6 +28,7 @@ import qualified Data.Aeson as Aeson
 import Data.Aeson.Types (Pair)
 import qualified Data.ByteString.Char8 as Char8
 import qualified Data.ByteString.Lazy.Char8 as LChar8
+import Data.Foldable (for_)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -41,7 +42,7 @@ import System.IO (Handle, hFlush)
 import qualified System.Agents.AgentFactory as AgentFactory
 import System.Agents.AgentTree (treeWarning)
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
-import System.Agents.Host (HostTrace (..))
+import System.Agents.Host (HostTrace (..), ReloadReport (..))
 import qualified System.Agents.HttpClient as HttpClient
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 import System.Agents.Session.Async.Engine (asyncTraceFields, asyncTraceKind)
@@ -80,6 +81,11 @@ hostTraceLogger logger = Tracer $ \case
     HostRunLeaseLost sid -> logLine logger "run.lease_lost" ["session_id" .= sid]
     HostCoordinationFailed reason -> logLine logger "coordination.failed" ["reason" .= reason]
     HostStoredAgentSkipped slug reason -> logLine logger "agents.stored_skipped" ["slug" .= slug, "reason" .= reason]
+    HostAgentsReloaded r -> do
+        for_ r.rrFailed $ \(file, reason, kept) ->
+            logLine logger "agents.file_not_loaded" ["file" .= file, "reason" .= reason, "kept" .= kept]
+        logLine logger "agents.reloaded" ["added" .= r.rrAdded, "changed" .= r.rrChanged, "removed" .= r.rrRemoved, "unchanged" .= r.rrUnchanged, "failed" .= length r.rrFailed]
+    HostAgentsNotReloaded reason -> logLine logger "agents.not_reloaded" ["reason" .= reason]
     HostSandboxReconciled report -> logLine logger "sandbox.reconciled" ["report" .= report]
     HostSandboxKept containers snapshots why commands -> logLine logger "sandbox.kept" ["containers" .= containers, "snapshots" .= snapshots, "reason" .= why, "remove_with" .= commands]
     HostSandboxDeclarationIgnored sid agent kept declared -> logLine logger "sandbox.declaration_ignored" ["session_id" .= sid, "agent" .= agent, "image_kept" .= kept, "image_declared" .= declared]

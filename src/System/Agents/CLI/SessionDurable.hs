@@ -457,7 +457,7 @@ handleRunIsolated store apiKeysFile agentFiles sid = do
                 , Ctx.tecsAllowedTools = []
                 , Ctx.tecsParentConversation = Nothing
                 , Ctx.tecsParams = mempty
-                , Ctx.tecsInheritedBindings = []
+                , Ctx.tecsInheritedBindings = [], Ctx.tecsRemovedTools = Nothing
                 }
 
 -- | Short human-readable summary of a tool response.

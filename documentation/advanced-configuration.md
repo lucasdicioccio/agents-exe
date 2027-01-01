@@ -185,6 +185,10 @@ more without them (an image the user has just attached: on `resume`), and so is
 one refused over a PDF, which this setting doesn't concern. See
 [A model that takes no images](tools.md#a-model-that-takes-no-images).
 
+The agent-level `sessionNarrowing` (default `false`) lets whoever creates a
+session on a server take tools away from it and add instructions. See
+[Narrowing a session](agents-server.md#narrowing-a-session).
+
 The agent-level `runLimits` caps what one run may do: requests to the model,
 tokens, calls of a tool, tokens of one answer. Off unless set:
 

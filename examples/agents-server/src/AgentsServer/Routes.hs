@@ -17,6 +17,7 @@ hand instead, because OpenAPI models neither of them well:
 module AgentsServer.Routes (
     DocumentedAPI,
     HealthAPI,
+    ServerAPI,
     AgentsAPI,
     SessionsAPI,
     ContinuationsAPI,
@@ -35,6 +36,7 @@ reference table of @docs\/agents-server.md@.
 -}
 type DocumentedAPI =
     HealthAPI
+        :<|> ServerAPI
         :<|> AgentsAPI
         :<|> SessionsAPI
         :<|> ContinuationsAPI
@@ -49,9 +51,18 @@ type WaitParams rest =
 
 type HealthAPI =
     Summary "Liveness, and how much the server is doing"
-        :> Description "The only endpoint that needs no bearer token."
+        :> Description "The only endpoint that needs no bearer token. `service` and `version` say who answers."
         :> "healthz"
         :> Get '[JSON] HealthBody
+
+type ServerAPI =
+    Summary "What this server is, and can do"
+        :> Description
+            "The same service and version as /healthz, and the names of what this server can do that an \
+            \older one could not. A server without this path (404) has none of them."
+        :> "v1"
+        :> "server"
+        :> Get '[JSON] ServerBody
 
 type AgentsAPI =
     "v1"

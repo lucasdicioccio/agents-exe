@@ -183,6 +183,18 @@
 
 ### New Features
 
+#### `serve`: narrow one session, read agent files again, and ask a server what it can do
+- Nothing that works today changes, with one exception: **what to check:** `SIGHUP` used to stop a server and now makes it read its agent files again. Scripts that stop a server with it must send `SIGTERM`. A terminal that closes still stops the server
+- **Narrowing a session:** `POST /v1/sessions` takes `narrow: {instructions?, without_tools?}` for an agent whose file says `"sessionNarrowing": true`. The session goes without these tools, wherever a call comes from (the model, a script, a helper, the next agent after a tail call), and its agent reads the instructions after its own. It is stored with the session, kept by forks and restarts, shown as `narrow` in the session's view and in the web UI, and can't be changed afterwards. Errors: `403 narrowing_not_allowed`, `422 unknown_tools`, `422 invalid_narrow`
+- The instructions are not secret: who reads the session reads them. An older server ignores `narrow`: check `features` first (below)
+- A server from before this, on the same database, refuses to run a narrowed session (`409 narrowing_lost`)
+- **Reading agent files again:** `SIGHUP` reads the agent files again, also those new in `agentsFiles` and `agentsDirectories`. Sessions that are open keep the version they have until the server restarts. A file that does not load keeps its last good version, and the log says why. The systemd units in `bundling/` have an `ExecReload`: run `systemctl reload` only with a server that has this
+- **`GET /v1/agents`:** parameters have a `type`, and a `default` when it is a literal and not secret; tools have a `source`, as in `/v1/agents/:slug/tools`
+- **`GET /healthz`** adds `service: "agents-server"` and a `version` that differs between two builds. `GET /v1/server`, new and behind the key, adds `features`: `session_narrowing`, `script_client_calls`, `agent_reload`
+- `agents-exe check` says when an agent's sessions may be narrowed
+- See documentation/agents-server.md (Narrowing a session; Reading the agent files again; Who answers, and what it can do)
+- Library: `Session.Narrow`, `Host.Fingerprint`, `Host.ToolSource`, `AgentsServer.Build`, new; `Base.sessionNarrowing`; `Runner.createSessionWithNarrow`, `rereadAgentFiles`; `Host.reloadAgentFiles`, and `hostFileAgents` and `hostFileTemplates` (in `IO`) instead of the fields `hostAgents` and `hostTemplateAgents`; `lookupTemplateAgent` is in `IO`; `HelperCallInfo.hciNarrow`, `SubagentNarrowing.snSession`, `AgentDeps.adRemovedTools` and `adInstructions`, `Agent.ctxRemovedTools`, `ToolExecutionContext.ctxRemovedTools`; `AgentParameter.apType` and `apDefault`, `ToolDescriptor.tdSource`
+
 #### Lua scripts can call the tools that the client runs
 - On agents-server and in the TUI, `tools.call` in a Lua script now works for declared tools: those of a `DeclaredToolbox`, and the `tools` a session was created with. The script waits, its call shows up in `pending` and in `calls.deferred` like a deferred call of the model, and the script goes on with the posted result. So one script can go through hundreds of items without a completion for each. It was an error before
 - **What to do:** name the tools in the toolbox's `AllowedTools`. Nothing changes for an agent that doesn't

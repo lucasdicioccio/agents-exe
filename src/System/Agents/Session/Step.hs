@@ -1933,6 +1933,7 @@ buildContext agent sess convId =
               Ctx.ctxDerivedNarrowings = Bindings.deriveAgentTable sess
             , Ctx.ctxParams = agent.ctxParams
             , Ctx.ctxInheritedBindings = agent.ctxInheritedBindings
+            , Ctx.ctxRemovedTools = agent.ctxRemovedTools
             , -- A script's call to the client is recorded as a deferred one is.
               Ctx.ctxClientCalls = (\() -> recordScriptCall agent.ctxContinuationStore) <$> agent.ctxClientCalls
             }

@@ -345,7 +345,7 @@ metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, u
             , smSecurity = decodeSecurity security
             , smTools = decodeSessionTools tools
             , smRelation = relation >>= parseSessionRelation
-            , smHelperCall = helperCall >>= decodeHelperCall
+            , smHelperCall = decodeHelperCall <$> helperCall
             , smName = name
             , smTemplateParams = fromMaybe mempty (decodeJson templateParams)
             }

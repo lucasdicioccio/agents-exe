@@ -252,6 +252,7 @@ module System.Agents.Session.Base (
     noNarrowing,
 ) where
 
+import Data.Set (Set)
 import Data.Text (Text)
 import Prod.Tracer (Tracer)
 
@@ -519,6 +520,12 @@ data Agent r = Agent
     on this agent itself (@todos/tool-partial-application.md@, §8.3).
     Copied into every tool call's 'ToolExecutionContext' by 'buildContext',
     same as 'ctxParams'.
+    -}
+    , ctxRemovedTools :: Set Text
+    {- ^ The tools the session's creator took from it
+    ("System.Agents.Session.Narrow"). The agent is built without them; this
+    says so to what its tool calls start. Copied into every tool call's
+    'ToolExecutionContext' by 'buildContext'.
     -}
     , ctxMailbox :: Maybe Mailbox
     {- ^ Optional mailbox (@todos/session-mailbox.md@, Phase 1). When

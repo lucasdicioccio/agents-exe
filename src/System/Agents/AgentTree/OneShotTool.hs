@@ -29,6 +29,7 @@ import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Char8 as CByteString
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -67,6 +68,7 @@ import System.Agents.Session.Base (
  )
 import qualified System.Agents.Session.Base as SessionBase
 import System.Agents.Session.Loop (run)
+import System.Agents.Session.Narrow (SessionNarrow (..), noSessionNarrow)
 import qualified System.Agents.SessionStore as SessionStore
 import System.Agents.ToolRegistration (
     ToolRegistration,
@@ -403,6 +405,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                     , SessionBase.snReport = helperRef.hrReport
                     , SessionBase.snSandbox = helperRef.hrSandbox
                     , SessionBase.snBudget = Nothing
+                    , SessionBase.snSession = noSessionNarrow{narrowWithoutTools = Set.toList ctx.ctxRemovedTools}
                     }
         -- @todos/buckette-integration.md@ §7: the helper's share of this
         -- session's budget, taken before it starts (a refused share is a
@@ -496,6 +499,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                     , SessionBase.snReport = helperRef.hrReport
                     , SessionBase.snSandbox = Nothing
                     , SessionBase.snBudget = Nothing
+                    , SessionBase.snSession = noSessionNarrow{narrowWithoutTools = Set.toList ctx.ctxRemovedTools}
                     }
             request =
                 SessionBase.ContinueCall
@@ -574,7 +578,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
         sessionAgent0 <-
             buildAgent
                 (contramap OneShotTrace tracer)
-                deps
+                deps{AgentFactory.adRemovedTools = ctx.ctxRemovedTools}
                 (SubAgent parentBaseConvId subcallCallStack)
                 subcallBaseConvId
                 nodeForCall

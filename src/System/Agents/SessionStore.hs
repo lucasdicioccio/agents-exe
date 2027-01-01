@@ -43,6 +43,9 @@ module System.Agents.SessionStore (
     maxSessionNameLength,
     normalizeSessionName,
     HelperCallInfo (..),
+    StoredNarrow (..),
+    storedNarrow,
+    smNarrow,
     encodeHelperCall,
     decodeHelperCall,
     effectiveRelation,
@@ -129,7 +132,7 @@ import Data.List (isInfixOf, isPrefixOf, sortOn)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -146,6 +149,7 @@ import System.IO.Error (ioeGetErrorString)
 import qualified System.Posix.Files as Posix
 
 import System.Agents.Base (ConversationId (..), DeclaredToolSpec)
+import System.Agents.Session.Narrow (SessionNarrow, isNoNarrow)
 import System.Agents.SessionSandbox.Spec (HelperSandbox)
 import System.Agents.Session.Types (
     HelperReportMode (..),
@@ -274,8 +278,9 @@ data SessionMeta = SessionMeta
     , smHelperCall :: Maybe HelperCallInfo
     {- ^ What the helper call that created this session added to its agent
     (§4.6): kept so that a host that rebuilds the agent (after a restart or
-    an eviction) narrows it the same way, or refuses to run it. Never
-    serialized to a client.
+    an eviction) narrows it the same way, or refuses to run it. Also holds
+    what the session's creator removed from its agent ('hciNarrow'), which is
+    the only part a client is shown (@narrow@).
     -}
     , smName :: Maybe Text
     {- ^ A name a person gave the session, shown by the UIs instead of its
@@ -340,37 +345,80 @@ data HelperCallInfo = HelperCallInfo
     -- ^ For a detached helper: whether its run ends are mailed to its parent.
     , hciSandbox :: Maybe HelperSandbox
     -- ^ @todos/session-sandbox.md@ §5.2: the helper's sandbox; 'Nothing' is @share@.
+    , hciNarrow :: StoredNarrow
+    -- ^ What the creator of the session, or of the one that called it, removed.
     }
     deriving (Show, Eq)
 
+-- | The session narrowing in what is stored.
+data StoredNarrow
+    = NoNarrow
+    | Narrowed SessionNarrow
+    | {- | What is stored cannot be read (damaged, or written by a newer
+      server), with what it is. The session does not run: fail closed.
+      -}
+      NarrowUnreadable Aeson.Value
+    deriving (Show, Eq)
+
+-- | 'NoNarrow' for a narrowing that does nothing.
+storedNarrow :: SessionNarrow -> StoredNarrow
+storedNarrow n
+    | isNoNarrow n = NoNarrow
+    | otherwise = Narrowed n
+
+-- | A session's stored narrowing.
+smNarrow :: SessionMeta -> StoredNarrow
+smNarrow = maybe NoNarrow (.hciNarrow) . (.smHelperCall)
+
+{- | A session with a narrowing is written with @secret_part@ set, and the
+real value beside it: a server that does not know @narrow@ then refuses to
+run the session, as one whose narrowing it lost, instead of running it with
+all its tools.
+-}
 instance Aeson.ToJSON HelperCallInfo where
-    toJSON h =
-        Aeson.object $
+    toJSON h = case h.hciNarrow of
+        NarrowUnreadable raw -> raw
+        NoNarrow -> Aeson.object (base h.hciSecretPart)
+        Narrowed n -> Aeson.object (base True <> ["narrow" Aeson..= n, "call_secret_part" Aeson..= h.hciSecretPart])
+      where
+        base secret =
             [ "here" Aeson..= h.hciHere
             , "rest" Aeson..= h.hciRest
             , "with" Aeson..= h.hciWith
-            , "secret_part" Aeson..= h.hciSecretPart
+            , "secret_part" Aeson..= secret
             , "report" Aeson..= h.hciReport
             ]
                 <> maybe [] (\m -> ["sandbox" Aeson..= m]) h.hciSandbox
 
 instance Aeson.FromJSON HelperCallInfo where
-    parseJSON = Aeson.withObject "HelperCallInfo" $ \o ->
+    parseJSON = Aeson.withObject "HelperCallInfo" $ \o -> do
+        narrow <- o Aeson..:? "narrow"
+        secret <- o Aeson..:? "secret_part"
+        ownSecret <- o Aeson..:? "call_secret_part"
         HelperCallInfo
             <$> (fromMaybe [] <$> o Aeson..:? "here")
             <*> (fromMaybe [] <$> o Aeson..:? "rest")
             <*> (fromMaybe Map.empty <$> o Aeson..:? "with")
-            <*> (fromMaybe False <$> o Aeson..:? "secret_part")
+            <*> pure (fromMaybe False (if isJust narrow then ownSecret <|> secret else secret))
             <*> (fromMaybe ReportFinal <$> o Aeson..:? "report")
             <*> o Aeson..:? "sandbox"
+            <*> pure (maybe NoNarrow storedNarrow narrow)
+
+-- | What is stored, or that it cannot be read.
+helperCallFromValue :: Aeson.Value -> HelperCallInfo
+helperCallFromValue raw = case Aeson.fromJSON raw of
+    Aeson.Success call -> call
+    Aeson.Error _ -> HelperCallInfo [] [] Map.empty True ReportFinal Nothing (NarrowUnreadable raw)
 
 -- | The JSON kept in the @helper_call@ column.
 encodeHelperCall :: HelperCallInfo -> Text
 encodeHelperCall = TextEnc.decodeUtf8 . LByteString.toStrict . Aeson.encode
 
--- | Read the @helper_call@ column back; anything unreadable is none.
-decodeHelperCall :: Text -> Maybe HelperCallInfo
-decodeHelperCall = Aeson.decodeStrict' . TextEnc.encodeUtf8
+{- | Read the @helper_call@ column back. What cannot be read counts as a
+narrowing that is lost ('NarrowUnreadable'), never as none.
+-}
+decodeHelperCall :: Text -> HelperCallInfo
+decodeHelperCall raw = helperCallFromValue (fromMaybe (Aeson.String raw) (Aeson.decodeStrict' (TextEnc.encodeUtf8 raw)))
 
 {- | The delegation controls of a session (@todos/tool-partial-application.md@
 §5.1): @seal@ freezes its parameters against everyone but its owner, and a
@@ -428,6 +476,10 @@ instance Aeson.ToJSON SessionMeta where
                 <> ["relation" Aeson..= rel | Just rel <- [effectiveRelation m]]
                 <> ["name" Aeson..= n | Just n <- [m.smName]]
                 <> ["template_params" Aeson..= m.smTemplateParams | not (Map.null m.smTemplateParams)]
+                <> case smNarrow m of
+                    NoNarrow -> []
+                    Narrowed n -> ["narrow" Aeson..= n]
+                    NarrowUnreadable _ -> ["narrow" Aeson..= Aeson.object ["unreadable" Aeson..= True]]
 
 instance Aeson.FromJSON SessionMeta where
     parseJSON = Aeson.withObject "SessionMeta" $ \v ->
@@ -445,9 +497,16 @@ instance Aeson.FromJSON SessionMeta where
             <*> ((\sealed -> SessionSecurity (fromMaybe False sealed) Nothing) <$> v Aeson..:? "sealed")
             <*> (fromMaybe [] <$> v Aeson..:? "tools")
             <*> v Aeson..:? "relation"
-            <*> v Aeson..:? "helper_call"
+            <*> helperCallOf v
             <*> v Aeson..:? "name"
             <*> (fromMaybe Map.empty <$> v Aeson..:? "template_params")
+      where
+        -- A file's sidecar has all of it; a server's answer has @narrow@ only.
+        helperCallOf v =
+            v Aeson..:? "helper_call" >>= \case
+                Just raw -> pure (Just (helperCallFromValue raw))
+                Nothing ->
+                    fmap (\n -> helperCallFromValue (Aeson.object ["narrow" Aeson..= (n :: Aeson.Value)])) <$> v Aeson..:? "narrow"
 
 -- | Metadata for a session that was never stored (version 0).
 freshSessionMeta :: SessionId -> UTCTime -> SessionMeta
@@ -637,7 +696,16 @@ fileSessionBackend (FileSessionStore path) =
     readMeta sid = do
         let p = metaPath sid
         exists <- doesFileExist p
-        if exists then Aeson.decodeStrict' <$> ByteString.readFile p else pure Nothing
+        if exists
+            then do
+                raw <- ByteString.readFile p
+                case Aeson.decodeStrict' raw of
+                    Just meta -> pure (Just meta)
+                    -- It may have held a narrowing: the session does not run.
+                    Nothing -> do
+                        mtime <- getModificationTime p
+                        pure (Just (freshSessionMeta sid mtime){smHelperCall = Just (decodeHelperCall (TextEnc.decodeUtf8Lenient raw))})
+            else pure Nothing
 
     write :: SessionMeta -> Session -> IO ()
     write meta sess = do
@@ -832,7 +900,7 @@ metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, u
             , smSecurity = decodeSecurity security
             , smTools = decodeSessionTools tools
             , smRelation = relation >>= parseSessionRelation
-            , smHelperCall = helperCall >>= decodeHelperCall
+            , smHelperCall = decodeHelperCall <$> helperCall
             , smName = name
             , smTemplateParams = fromMaybe Map.empty (Aeson.decodeStrict' (TextEnc.encodeUtf8 templateParams))
             }

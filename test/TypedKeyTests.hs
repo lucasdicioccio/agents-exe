@@ -23,7 +23,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty
 import Test.Tasty.HUnit
 
-import System.Agents.Host (Host (..), HostError (..), defaultHostConfig, withHost)
+import System.Agents.Host (HostError (..), defaultHostConfig, hostFileAgents, withHost)
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 import System.Agents.TypedKey
 
@@ -133,7 +133,7 @@ load :: [(Text, Text -> Aeson.Value)] -> IO (Either HostError [Text])
 load agents = withSystemTempDirectory "typed-key" $ \dir -> do
     let file slug = dir </> (Text.unpack slug <> ".json")
     forM_ agents $ \(slug, json) -> Aeson.encodeFile (file slug) (json slug)
-    try (withHost (defaultHostConfig [file (fst (head' agents))] Nothing (dir </> "host.db")) silent (pure . Map.keys . hostAgents))
+    try (withHost (defaultHostConfig [file (fst (head' agents))] Nothing (dir </> "host.db")) silent (fmap Map.keys . hostFileAgents))
   where
     head' = \case
         (x : _) -> x

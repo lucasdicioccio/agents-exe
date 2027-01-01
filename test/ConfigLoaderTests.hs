@@ -167,7 +167,7 @@ writeAgentFile dir name slugName = do
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
                 , interruptScope = Nothing
-                , wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing, toolResultMaxBytes = Nothing, sendImages = Nothing, apiKeyParam = Nothing, runLimits = Nothing
+                , wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing, toolResultMaxBytes = Nothing, sendImages = Nothing, apiKeyParam = Nothing, runLimits = Nothing, sessionNarrowing = Nothing
                 }
     LByteString.writeFile path (Aeson.encode (AgentDescription agent))
     pure path

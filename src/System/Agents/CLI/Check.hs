@@ -410,7 +410,9 @@ printAgentCheckOS opts tree = do
             <> agent.announce
             <> " ("
             <> Text.pack (show toolCount)
-            <> " tools)"
+            <> " tools"
+            <> (if agent.sessionNarrowing == Just True then ", a session may be narrowed" else "")
+            <> ")"
 
     -- Print tool information based on the selected mode
     case opts.toolsOutputMode of

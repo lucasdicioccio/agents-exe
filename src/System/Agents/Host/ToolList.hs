@@ -39,16 +39,13 @@ import Control.Concurrent.STM (readTVarIO)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import Data.Digest.Pure.MD5 (md5)
-import Data.List (sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing)
-import Data.Ord (Down (..))
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (UTCTime, getCurrentTime)
 import qualified Data.UUID as UUID
-import System.FilePath (takeFileName)
 
 import System.Agents.AgentTree (OSAgentNode (..))
 import qualified System.Agents.Base as Base
@@ -57,16 +54,17 @@ import System.Agents.Budget.Types (ResourceDecl (..))
 import System.Agents.Combinators.ProgressiveDisclosure (Disclosure (..), discloseTools)
 import System.Agents.Host (Host (..), lookupAgent)
 import System.Agents.AgentFactory (AgentDeps (..))
+import System.Agents.Host.ToolSource (toolSource)
 import System.Agents.Host.Runner (RunnerError (..), SessionRunner, SessionToolSetup (..), sessionToolSetup)
 import System.Agents.Session.Base (Session (..), SessionId (..), TurnId (..))
 import qualified System.Agents.SessionSandbox.Mcp as SessionMcp
 import System.Agents.SessionSandbox.Spec (SandboxSpec (..))
-import System.Agents.SessionStore (SessionMeta (..))
+import System.Agents.Session.Narrow (removedTools)
+import System.Agents.SessionStore (SessionMeta (..), StoredNarrow (..), smNarrow)
 import System.Agents.ToolRegistration (ToolRegistration (..), mcp2LLMName, toolDeclaredBackground, toolDeclaredResources)
 import System.Agents.ToolSchema (ParamProperty (..), ToolDescription (..), ToolName (..), jsonSchema)
 import System.Agents.Tools.Activation (Activation)
 import System.Agents.Tools.Base (Tool (..), ToolDef (..))
-import qualified System.Agents.Tools.IO as IOTools
 import System.Agents.Tools.Isolated (isolatesToolDef)
 import qualified System.Agents.Tools.McpToolbox as McpToolbox
 import System.Agents.Tools.Params.Types (Params)
@@ -213,7 +211,7 @@ sessionToolList host runner sid =
 
 buildToolList :: Host -> OSAgentNode -> Maybe (SessionId, SessionMeta) -> Session -> Params -> [ToolRegistration] -> Bool -> IO ToolList
 buildToolList host node mSession session params sessionTools live = do
-    nodeRegs <- readTVarIO node.osNodeTools
+    allRegs <- readTVarIO node.osNodeTools
     exposeBindings <- readTVarIO node.osNodeExposeBindings
     servers <- readTVarIO node.osNodeMcpServers
     budgetOn <-
@@ -223,8 +221,15 @@ buildToolList host node mSession session params sessionTools live = do
     -- As 'System.Agents.AgentFactory.buildAgent': a session tool whose name
     -- the node already has is left out.
     let nodeNames = Set.fromList (map registrationName nodeRegs)
-        regs = nodeRegs <> filter (\r -> not (registrationName r `Set.member` nodeNames)) sessionTools
-        disclosure = discloseTools session params exposeBindings regs
+        regs = nodeRegs <> filter (\r -> not (registrationName r `Set.member` nodeNames)) (kept sessionTools)
+        disclosed = discloseTools session params exposeBindings regs
+        disclosure = disclosed{disclosedMeta = kept disclosed.disclosedMeta}
+        -- What the session was created without ("System.Agents.Session.Narrow").
+        removed = case smNarrow . snd <$> mSession of
+            Just (Narrowed n) -> removedTools n
+            _ -> Set.empty
+        kept = filter (\r -> not (registrationName r `Set.member` removed))
+        nodeRegs = kept allRegs
         cfg = node.osNodeConfig
         ctx =
             ToolContext
@@ -232,7 +237,7 @@ buildToolList host node mSession session params sessionTools live = do
                 , tcBudgeted = budgetOn && isJust (Base.budget cfg)
                 , tcMcpServers = map (.name) servers
                 }
-    mcp <- mapM (describeServer (fst <$> mSession) nodeRegs) servers
+    mcp <- mapM (describeServer (fst <$> mSession) allRegs) servers
     now <- getCurrentTime
     pure
         ToolList
@@ -316,36 +321,6 @@ describeTool ctx active reg =
             ra <- rt.runtimeRunAs
             pure (ra.runAsUser <> maybe "" (":" <>) ra.runAsGroup)
         _ -> Nothing
-
-{- | Where a tool comes from: a kind and, when there is one, the toolbox,
-server, script or helper. Tools built as IO scripts (OpenAPI and PostgREST
-operations, helpers, the helper-management tools) are told apart by the
-prefix of their name, which their toolbox sets.
--}
-toolSource :: [Text] -> Text -> ToolDef -> (Text, Maybe Text)
-toolSource servers name = \case
-    BashTool script -> ("bash", Just (Text.pack (takeFileName script.scriptPath)))
-    MCPTool _ ->
-        -- The longest server name that prefixes the tool's: "a_b" wins over "a".
-        case sortOn (Down . Text.length) [s | s <- servers, ("mcp_" <> s <> "_") `Text.isPrefixOf` name] of
-            (s : _) -> ("mcp", Just s)
-            [] -> ("mcp", Nothing)
-    IOTool io
-        | Just slug <- Text.stripPrefix "prompt_agent_" io.ioSlug -> ("helper", Just slug)
-        | "openapi_" `Text.isPrefixOf` io.ioSlug -> ("openapi", Nothing)
-        | "postgrest_" `Text.isPrefixOf` io.ioSlug -> ("postgrest", Nothing)
-        | otherwise -> ("builtin", Just io.ioSlug)
-    OpenAPITool box _ -> ("openapi", Just box)
-    PostgRESTool box _ -> ("postgrest", Just box)
-    SqliteTool _ -> ("builtin", Just "sqlite")
-    SystemTool _ -> ("builtin", Just "system")
-    DeveloperTool _ -> ("builtin", Just "developer")
-    LuaTool box _ -> ("lua", Just box)
-    MetaTool op -> ("meta", Just op)
-    SkillScriptTool _ -> ("skill", Nothing)
-    DeclaredTool box
-        | box == "session" -> ("session", Nothing)
-        | otherwise -> ("declared", Just box)
 
 -- | The JSON Schema of a tool's arguments, as 'jsonSchema' gives it to the model.
 schemaOf :: [ParamProperty] -> Aeson.Value

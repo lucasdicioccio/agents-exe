@@ -58,6 +58,7 @@ import AgentsServer.Log (failureCategory, failureReason, failureReasonLimit, hos
 import AgentsServer.Server (ServerOptions (..), agentsServerOptions, runServer)
 import MarkdownTests (markdownTests)
 import TemplateFormTests (templateFormTests)
+import NarrowReloadTests (narrowReloadTests)
 import TypedKeyServerTests (typedKeyServerTests)
 import Control.Exception (IOException, SomeException, finally, try)
 import qualified Options.Applicative as Options
@@ -178,6 +179,7 @@ tests =
         , markdownTests
         , templateFormTests
         , typedKeyServerTests
+        , narrowReloadTests
         ]
 
 -------------------------------------------------------------------------------
@@ -1786,6 +1788,7 @@ corsWildcardStartupTest = withSystemTempDirectory "agents-server-cors" $ \dir ->
     let opts =
             ServerOptions
                 { soAgentFiles = ["/nonexistent/agent.json"]
+                , soCurrentAgentFiles = pure ["/nonexistent/agent.json"]
                 , soApiKeysFile = Just "/nonexistent/keys.json"
                 , soDatabase = dir </> "agents.db"
                 , soBind = "127.0.0.1"
@@ -1911,6 +1914,7 @@ ownerApiKeysStartupTest = withSystemTempDirectory "agents-server-owner-keys" $ \
     let opts =
             ServerOptions
                 { soAgentFiles = ["/nonexistent/agent.json"]
+                , soCurrentAgentFiles = pure ["/nonexistent/agent.json"]
                 , soApiKeysFile = Just "/nonexistent/keys.json"
                 , soDatabase = dir </> "agents.db"
                 , soBind = "127.0.0.1"
@@ -2173,6 +2177,7 @@ openApiTest = do
                 , "/v1/agents/{slug}/tools"
                 , "/v1/continuations/{token}"
                 , "/v1/events"
+                , "/v1/server"
                 , "/v1/sessions"
                 , "/v1/sessions/{id}"
                 , "/v1/sessions/{id}/budget-decision"
@@ -2202,7 +2207,8 @@ openApiTest = do
                 mapM_
                     (\f -> assertBool (Text.unpack (name <> " documents " <> f)) (f `elem` bodyProps name))
                     fields
-        expectFields "CreateSessionBody" ["agent", "prompt", "media", "run", "parent", "params", "seal", "session_token"]
+        expectFields "CreateSessionBody" ["agent", "prompt", "media", "run", "parent", "params", "seal", "session_token", "narrow"]
+        expectFields "HealthBody" ["ok", "service", "version", "live_sessions", "active_runs"]
         expectFields "MessageBody" ["prompt", "media", "run", "interrupt", "params"]
         expectFields "ResumeBody" ["mode", "params"]
         expectFields "ContinuationBody" ["result", "resume", "params"]
@@ -2961,6 +2967,7 @@ socketServerOptions :: FilePath -> Int -> ServerOptions
 socketServerOptions dir port =
     ServerOptions
         { soAgentFiles = [dir </> "agent.json"]
+        , soCurrentAgentFiles = pure [dir </> "agent.json"]
         , soApiKeysFile = Just (dir </> "keys.json")
         , soDatabase = dir </> "agents.db"
         , soBind = "127.0.0.1"

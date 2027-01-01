@@ -49,6 +49,8 @@ module System.Agents.Host.Runner (
     createSessionSecured,
     createSessionWithTools,
     createSessionWithTemplate,
+    createSessionWithNarrow,
+    rereadAgentFiles,
     updateSessionSecurity,
     spawnSession,
     sessionOwner,
@@ -128,7 +130,7 @@ module System.Agents.Host.Runner (
 ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.Async (Async, async, asyncWithUnmask, cancel, waitCatch, withAsync)
+import Control.Concurrent.Async (Async, async, asyncWithUnmask, cancel, poll, waitCatch, withAsync)
 import Control.Concurrent.MVar (MVar, isEmptyMVar, newMVar, withMVar)
 import Control.Concurrent.STM
 import Control.Exception (Exception, SomeAsyncException, SomeException, bracket, displayException, finally, fromException, mask_, onException, throwIO, try)
@@ -193,6 +195,7 @@ import System.Agents.Protocol (
     SandboxTotals (..),
     SubscribeScope (..),
     ToolDescriptor (..),
+    ToolSourceInfo (..),
     eventKind,
     nextEventSeq,
     runnerErrorMessage,
@@ -206,6 +209,7 @@ import System.Agents.Session.AgentConfig (matchGlob)
 import System.Agents.Session.Base hiding (SessionProgress (..))
 import System.Agents.Session.ClientCalls (closeLostScripts, closeScripts, keepAnswered, scriptOver)
 import System.Agents.Session.Continue
+import System.Agents.Session.Narrow
 import System.Agents.Session.OpenAI (RefusedWithImages (..))
 import System.Agents.Session.Step (
     amendHeadTurnWithMail,
@@ -229,6 +233,9 @@ import System.Agents.SessionStore (
     SessionQuery (..),
     SessionSecurity (..),
     HelperCallInfo (..),
+    StoredNarrow (..),
+    smNarrow,
+    storedNarrow,
     effectiveRelation,
     VersionConflict,
     allSessionsQuery,
@@ -236,7 +243,11 @@ import System.Agents.SessionStore (
     noSecurity,
     sessionIdToConversationId,
  )
-import System.Agents.ToolRegistration (ToolRegistration (..), registerDeclaredTool)
+import System.Agents.Host.ToolSource (toolSource)
+import System.Agents.ToolRegistration (ToolRegistration (..), mcp2LLMName, registerDeclaredTool)
+import System.Agents.Tools.Base (Tool (..))
+import qualified System.Agents.Tools.McpToolbox as McpToolbox
+import System.Agents.Tools.Secrets (SecretSource (..))
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
 import System.Agents.Tools.ScriptService (globalProcessRegistry, handleStatus, isFinal, sessionHandles, stopSessionProcesses)
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
@@ -332,6 +343,15 @@ data SessionRunner = SessionRunner
     Not in the 'LiveSession', since it is still so after an eviction. Only kept
     with coordination, see 'callsMayRun' and 'noteKnownCalls'.
     -}
+    , srPinned :: TVar (Map SessionId (Map Text OSAgentNode))
+    {- ^ The version of its agent each session has that ran in this process, by
+    the agent's slug ('pinNode'). Two for a moment while it goes on with
+    another agent.
+    -}
+    , srReplaced :: TVar [OSAgentNode]
+    -- ^ Trees taken out of service by 'rereadAgentFiles' that some session still has.
+    , srReleased :: TVar [TVar [IO ()]]
+    -- ^ The nodes of those released since, by their 'osNodeRelease'.
     }
 
 {- | One start of a call. A call that is run again after a restart keeps its id
@@ -495,7 +515,10 @@ newSessionRunnerWith config host = do
     unsink <- Budget.registerBudgetSink $ \t -> do
         mRunner <- atomically (tryReadTMVar self)
         for_ mRunner (`budgetEventOf` t)
-    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (scriptLoop : background <> sandboxLoop <> sweepLoop <> diskLoop) tasks (stopListening >> unsink) knownCalls
+    pinned <- newTVarIO Map.empty
+    replacedTrees <- newTVarIO []
+    releasedNodes <- newTVarIO []
+    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (scriptLoop : background <> sandboxLoop <> sweepLoop <> diskLoop) tasks (stopListening >> unsink) knownCalls pinned replacedTrees releasedNodes
     atomically $ putTMVar self runner
     for_ host.hostSandbox $ \mgr -> do
         Sandbox.setKeptReporter mgr (runTracer host.hostTracer . keptTrace)
@@ -991,7 +1014,7 @@ sessionAgent runner live meta =
     readTVarIO live.lsAgent >>= \case
         Just agent -> pure (Right agent)
         Nothing ->
-            agentNodeFor runner meta >>= \case
+            pinnedAgentNode >>= \case
                 Left err -> pure (Left err)
                 Right declared -> case meta.smHelperCall of
                     -- @todos/helper-call-modes.md@ §4.6: the secret part of
@@ -1004,10 +1027,17 @@ sessionAgent runner live meta =
                         owner <- rootOwner runner meta.smOwner meta.smParent
                         let narrowing = maybe noNarrowing persistedNarrowing mCall
                         node <- narrowedNode declared narrowing.snHere
-                        built <- newAgent runner live owner meta.smTools meta.smRelation node
+                        built <- newAgent runner live owner meta.smTools meta.smRelation narrowing.snSession node
                         let agent = if isNarrowed narrowing then applyNarrowing narrowing built else built
                         atomically $ writeTVar live.lsAgent (Just agent)
                         pure $ Right agent
+  where
+    pinnedAgentNode =
+        agentNodeFor runner meta >>= \case
+            Left err -> pure (Left err)
+            Right node -> do
+                kept <- pinNode runner meta.smSessionId (fromMaybe "" meta.smAgent) node
+                if kept then pure (Right node) else pinnedAgentNode
 
 {- | Mark a helper session whose secret narrowing is gone as failed
 (@narrowing_lost@), once, and tell its parent when it is a detached helper
@@ -1045,7 +1075,24 @@ helperCallInfo narrowing =
             any sbSecret (narrowing.snHere <> narrowing.snRest) || any (.pvSecret) (Map.elems narrowing.snWith)
         , hciReport = narrowing.snReport
         , hciSandbox = narrowing.snSandbox
+        , hciNarrow = storedNarrow narrowing.snSession
         }
+
+{- | A session's narrowing by its creator, from what is stored: 'Nothing'
+when that cannot be read, and the session must not run.
+-}
+sessionNarrowOf :: SessionMeta -> Maybe SessionNarrow
+sessionNarrowOf meta = case smNarrow meta of
+    NoNarrow -> Just noSessionNarrow
+    Narrowed n -> Just n
+    NarrowUnreadable _ -> Nothing
+
+-- | What an archive or a fork of a session is stored with: its narrowing, not its helper call.
+narrowingOnly :: SessionMeta -> Maybe HelperCallInfo
+narrowingOnly meta = case smNarrow meta of
+    NoNarrow -> Nothing
+    Narrowed n -> Just (helperCallInfo noNarrowing{snSession = n})
+    NarrowUnreadable _ -> meta.smHelperCall
 
 -- | The narrowing a stored 'HelperCallInfo' gives back: its non-secret part.
 persistedNarrowing :: HelperCallInfo -> SubagentNarrowing
@@ -1056,6 +1103,11 @@ persistedNarrowing call =
         , snWith = Map.map (\v -> ParamValue v False) call.hciWith
         , snReport = call.hciReport
         , snSandbox = call.hciSandbox
+        , snSession = case call.hciNarrow of
+            Narrowed n -> n
+            -- Read back as having a secret part, so 'sessionAgent' never gets here.
+            NarrowUnreadable _ -> noSessionNarrow
+            NoNarrow -> noSessionNarrow
         }
 
 {- | The helper's node with the bindings addressed at it wrapping a copy of
@@ -1120,8 +1172,8 @@ resume. Its tool list re-reads 'LiveSession.lsParams' fresh on every turn
 reappears as the session's own parameters are set, without ever rebuilding
 the agent.
 -}
-newAgent :: SessionRunner -> LiveSession -> Maybe Text -> [Base.DeclaredToolSpec] -> Maybe SessionRelation -> OSAgentNode -> IO RunnerAgent
-newAgent runner live owner sessionTools relation node = do
+newAgent :: SessionRunner -> LiveSession -> Maybe Text -> [Base.DeclaredToolSpec] -> Maybe SessionRelation -> SessionNarrow -> OSAgentNode -> IO RunnerAgent
+newAgent runner live owner sessionTools relation narrow node = do
     atomically $ writeTVar live.lsNode (Just node)
     let host = runner.srHost
         sid = live.lsSessionId
@@ -1137,6 +1189,8 @@ newAgent runner live owner sessionTools relation node = do
                     { adLiveParams = readTVarIO live.lsParams
                     , adBudgetOwner = owner
                     , adHelperSession = isJust relation || isJust parent
+                    , adRemovedTools = removedTools narrow
+                    , adInstructions = instructionsFor (Base.slug node.osNodeConfig) (Base.sessionNarrowing node.osNodeConfig == Just True) narrow
                     , adTypedKey = sessionKeySource runner live <$> agentKeySlot node.osNodeConfig
                     , adSessionTools =
                         map (registerDeclaredTool sessionToolboxName) sessionTools
@@ -1222,19 +1276,24 @@ narrowing is gone (only non-secret values could be persisted, and bindings
 may be secret), so a narrowed child resumed later runs un-narrowed.
 -}
 serverRunSubagent :: SessionRunner -> OSAgentNode -> SessionId -> Text -> SubagentNarrowing -> Text -> IO (Either Text (SessionId, IO (Either Text Text)))
-serverRunSubagent runner rootNode parentSid slug narrowing prompt = do
+serverRunSubagent runner rootNode parentSid slug asked prompt = do
     -- A detached helper may also be one of the host's own agents (what
     -- @spawn-session@ always resolved against).
     fromRegistry <- if detached then lookupAgent runner.srHost slug else pure Nothing
-    case (narrowing.snNode >>= fromDynamic) <|> findHelperNode rootNode slug <|> fromRegistry of
+    case (asked.snNode >>= fromDynamic) <|> findHelperNode rootNode slug <|> fromRegistry of
         Nothing -> pure $ Left ("no such helper: " <> slug)
         Just declared -> do
             mParent <- runner.srHost.hostBackend.sbLoadMeta parentSid
             let mOwner = mParent >>= (.smOwner) . snd
+                -- What the calling session goes without, its helper does too:
+                -- what the call says (its caller may run in-tool), and what
+                -- is stored with the session.
+                inherited = maybe (Just noSessionNarrow) (sessionNarrowOf . snd) mParent
+                narrowing = asked{snSession = onlyRemovals (asked.snSession <> fromMaybe noSessionNarrow inherited)}
                 parentAgent = mParent >>= (.smAgent) . snd
                 narrowed = isNarrowed narrowing
                 call = helperCallInfo narrowing
-            refused <- if detached then detachedLimitReached runner parentSid (snd <$> mParent) else pure Nothing
+            refused <- if isNothing inherited then pure (Just (runnerErrorText (NarrowingLost parentSid))) else if ("io_prompt_agent_" <> slug) `elem` narrowing.snSession.narrowWithoutTools then pure (Just ("no such helper: " <> slug)) else if detached then detachedLimitReached runner parentSid (snd <$> mParent) else pure Nothing
             case refused of
                 Just err -> pure (Left err)
                 Nothing -> do
@@ -1242,6 +1301,8 @@ serverRunSubagent runner rootNode parentSid slug narrowing prompt = do
                     -- session only.
                     node <- narrowedNode declared narrowing.snHere
                     sid <- newSessionId
+                    -- The un-narrowed helper: what it is narrowed by is stored.
+                    _ <- pinNode runner sid slug declared
                     -- @todos/buckette-integration.md@ §7: the share the call
                     -- took is the child's, before the child runs.
                     Delegation.claimToken narrowing.snBudget (budgetKey sid)
@@ -1254,7 +1315,7 @@ serverRunSubagent runner rootNode parentSid slug narrowing prompt = do
                         origin =
                             SessionOrigin
                                 { soRelation = Just (if detached then RelationDetached else RelationCall)
-                                , soHelperCall = if detached || narrowed || isJust narrowing.snSandbox then Just call else Nothing
+                                , soHelperCall = if detached || narrowed || isJust narrowing.snSandbox || not (isNoNarrow narrowing.snSession) then Just call else Nothing
                                 , soAdjust = if narrowed then Just (applyNarrowing narrowing) else Nothing
                                 , soTemplateParams = Map.empty
                                 }
@@ -1278,10 +1339,10 @@ serverRunSubagent runner rootNode parentSid slug narrowing prompt = do
                             awaited False
                             void $ spawnTracked runner $ wakeOnMail runner [UserMessages 0] sid
                     case result of
-                        Left err -> awaited False >> pure (Left (runnerErrorText err))
+                        Left err -> awaited False >> unpinExcept runner sid Nothing >> pure (Left (runnerErrorText err))
                         Right meta -> pure $ Right (meta.smSessionId, (waitForChild runner meta.smSessionId `onException` awaited False) <* answered)
   where
-    detached = narrowing.snMode == CallDetached
+    detached = asked.snMode == CallDetached
 
 {- | 'Just' the refusal when a session already has as many live detached
 helpers as its agent allows (@maxDetachedHelpers@, default 8;
@@ -1691,7 +1752,10 @@ sessionNodeFor runner live meta = do
 agentNodeFor :: SessionRunner -> SessionMeta -> IO (Either RunnerError OSAgentNode)
 agentNodeFor runner meta = case meta.smAgent of
     Nothing -> pure $ Left $ UnknownAgent ""
-    Just slug -> maybe (Left (UnknownAgent slug)) Right <$> resolve (16 :: Int) meta slug
+    Just slug ->
+        pinnedNode runner meta.smSessionId slug >>= \case
+            Just node -> pure (Right node)
+            Nothing -> maybe (Left (UnknownAgent slug)) Right <$> resolve (16 :: Int) meta slug
   where
     -- A session with a parent runs one of that parent's helpers, which the
     -- host's own registry may not know: look in the parent agent's tree
@@ -1743,7 +1807,7 @@ Values for any other agent are refused, as are values a template does not
 ask for, and a template without all of its values.
 -}
 rootNodeFor :: SessionRunner -> Text -> Map ParamName Aeson.Value -> IO (Either RunnerError OSAgentNode)
-rootNodeFor runner slug values = case lookupTemplateAgent runner.srHost slug of
+rootNodeFor runner slug values = lookupTemplateAgent runner.srHost slug >>= \case
     Just ta -> case checkTemplateValues ta values of
         Left err -> pure (Left err)
         Right () -> either (Left . TemplateFailed) Right <$> instantiateTemplateAgent ta values
@@ -1767,8 +1831,8 @@ annotation, 'tpClosed') must be among the proposed ones. Checked when a
 session is created only: a session keeps the values it was created with
 when the template's list changes later.
 -}
-checkClosedTemplateValues :: SessionRunner -> Text -> Map ParamName Aeson.Value -> Either RunnerError ()
-checkClosedTemplateValues runner slug values = case lookupTemplateAgent runner.srHost slug of
+checkClosedTemplateValues :: SessionRunner -> Text -> Map ParamName Aeson.Value -> IO (Either RunnerError ())
+checkClosedTemplateValues runner slug values = (<$> lookupTemplateAgent runner.srHost slug) $ \case
     Nothing -> Right ()
     Just ta -> case [p | p <- ta.taParams, p.tpClosed, Just v <- [Map.lookup p.tpName values], v `notElem` p.tpProposed] of
         [] -> Right ()
@@ -1789,9 +1853,84 @@ values pinned on the session ('smTemplateParams'), any other agent from the
 host's registry.
 -}
 sessionRootNode :: SessionRunner -> SessionMeta -> Text -> IO (Maybe OSAgentNode)
-sessionRootNode runner meta slug = case lookupTemplateAgent runner.srHost slug of
-    Just _ -> either (const Nothing) Just <$> rootNodeFor runner slug meta.smTemplateParams
-    Nothing -> lookupAgent runner.srHost slug
+sessionRootNode runner meta slug =
+    pinnedNode runner meta.smSessionId slug >>= \case
+        Just node -> pure (Just node)
+        Nothing ->
+            lookupTemplateAgent runner.srHost slug >>= \case
+                Just _ -> either (const Nothing) Just <$> rootNodeFor runner slug meta.smTemplateParams
+                Nothing -> lookupAgent runner.srHost slug
+
+-------------------------------------------------------------------------------
+-- Agent files read again while the runner runs
+-------------------------------------------------------------------------------
+
+-- | The version of an agent a session has, if it ran (or was made) in this process.
+pinnedNode :: SessionRunner -> SessionId -> Text -> IO (Maybe OSAgentNode)
+pinnedNode runner sid slug = (>>= Map.lookup slug) . Map.lookup sid <$> readTVarIO runner.srPinned
+
+{- | Keep a session on the version of its agent it has now, for as long as
+this process runs: an eviction drops its agent, and the agent's file may be
+read again before the session's next run. Only for the agents of files and
+their helpers; an edit of a stored agent reaches its sessions as they are
+evicted, as before.
+
+'False': the version was taken out of service meanwhile, and its MCP servers
+may be stopped: look the agent up again.
+-}
+pinNode :: SessionRunner -> SessionId -> Text -> OSAgentNode -> IO Bool
+pinNode runner sid slug node =
+    atomically $ do
+        roots <- hostFileRoots runner.srHost
+        released <- readTVar runner.srReleased
+        replaced <- readTVar runner.srReplaced
+        if osNodeRelease node `elem` released
+            then pure False
+            else do
+                when (any (node `isBelow`) (roots <> replaced)) $
+                    modifyTVar' runner.srPinned (Map.insertWith Map.union sid (Map.singleton slug node))
+                pure True
+
+-- | Forget the versions a session had, but the one of this agent, if any.
+unpinExcept :: SessionRunner -> SessionId -> Maybe Text -> IO ()
+unpinExcept runner sid keep =
+    atomically $ modifyTVar' runner.srPinned (Map.update (kept . Map.filterWithKey (\slug _ -> Just slug == keep)) sid)
+  where
+    kept m = if Map.null m then Nothing else Just m
+
+-- | Whether a node is this tree's root or one of its helpers, also as a copy with other tools.
+isBelow :: OSAgentNode -> OSAgentNode -> Bool
+isBelow node root = osNodeRelease node == osNodeRelease root || any (isBelow node) root.osNodeChildren
+
+{- | Read the agent files again ('reloadAgentFiles'), given the files there
+are, or why they cannot be told. New sessions get what is there now. A
+session that ran in this process keeps the version it has, also after an
+eviction, until it is deleted or goes on with another agent; a replaced
+version is released (its MCP servers stop) once no session has it.
+-}
+rereadAgentFiles :: SessionRunner -> Either Text [FilePath] -> IO (Maybe ReloadReport)
+rereadAgentFiles runner = \case
+    Left why -> do
+        runTracer host.hostTracer (HostAgentsNotReloaded why)
+        pure Nothing
+    Right files -> do
+        report <- reloadAgentFiles host (\gone -> modifyTVar' runner.srReplaced (gone <>)) files
+        runTracer host.hostTracer (HostAgentsReloaded report)
+        forM_ report.rrReplaced $ \root ->
+            void $ async $ do
+                atomically $ do
+                    lives <- readTVar runner.srLive
+                    live <- traverse (readTVar . (.lsNode)) (Map.elems lives)
+                    pinned <- concatMap Map.elems . Map.elems <$> readTVar runner.srPinned
+                    when (any (`isBelow` root) (catMaybes live <> pinned)) retry
+                    modifyTVar' runner.srReplaced (filter (not . isBelow root))
+                    modifyTVar' runner.srReleased (map osNodeRelease (treeNodes root) <>)
+                releaseAgentNode root
+        pure (Just report)
+  where
+    host = runner.srHost
+    treeNodes :: OSAgentNode -> [OSAgentNode]
+    treeNodes n = n : concatMap treeNodes n.osNodeChildren
 
 -- | The parameters an agent declares.
 nodeParameterDecls :: OSAgentNode -> [ParameterDecl]
@@ -2271,13 +2410,14 @@ resolveContinueTarget runner live meta target mNarrowing = do
                 Nothing -> Left "the session's agent is not known to this host any more"
         Just slug -> do
             fromRegistry <- lookupAgent runner.srHost slug
+            template <- lookupTemplateAgent runner.srHost slug
             let handed = mNarrowing >>= (.snNode) >>= fromDynamic
                 helper = current >>= \node -> findHelperNode node slug
                 itself = current >>= \node -> if Base.slug node.osNodeConfig == slug then Just node else Nothing
             pure $ case handed <|> helper <|> fromRegistry <|> itself of
                 Just node -> Right (slug, node, False)
                 Nothing
-                    | Just _ <- lookupTemplateAgent runner.srHost slug ->
+                    | isJust template ->
                         Left (slug <> " is an agent template whose parameters a new session supplies: start a new session with it instead")
                     | otherwise -> Left ("no such agent: " <> slug)
 
@@ -2374,6 +2514,7 @@ continueLocked runner live agent sess meta req strict prompt = do
             clashes <- if same then pure [] else sessionToolClashes declared meta.smTools
             case clashes of
                 (_ : _) -> pure $ Left (toolClashText slug clashes)
+                [] | isNothing (sessionNarrowOf meta) -> pure $ Left (runnerErrorMessage (NarrowingLost sid))
                 [] -> do
                     mapM_ (cancelAttachedCall agent) running
                     writeArchive
@@ -2403,6 +2544,7 @@ continueLocked runner live agent sess meta req strict prompt = do
                     atomically $ do
                         writeTVar live.lsAgent (Just agent')
                         writeTVar live.lsCompactFloor 0
+                    unpinExcept runner sid (Just slug)
                     emit runner sid $ SessionContinued archiveId meta.smAgent (Just slug) req.crReason
                     pure $ Right (agent', sess', meta')
   where
@@ -2424,6 +2566,8 @@ continueLocked runner live agent sess meta req strict prompt = do
                         , smStatus = StatusIdle
                         , smTools = meta.smTools
                         , smSecurity = meta.smSecurity
+                        , -- A fork of the archive goes without the same tools.
+                          smHelperCall = narrowingOnly meta
                         }
             void $ backend.sbCompareAndStore archiveMeta (archiveOf archiveId sess)
             -- @todos/session-sandbox.md@ §5, §7: the instance is carried
@@ -2434,6 +2578,7 @@ continueLocked runner live agent sess meta req strict prompt = do
     rebuild :: Text -> OSAgentNode -> SubagentNarrowing -> Params -> IO (RunnerAgent, Maybe HelperCallInfo)
     rebuild toSlug declared narrowing overlay = do
         sandboxOnSwap runner sid toSlug declared
+        _ <- pinNode runner sid toSlug declared
         node <- narrowedNode declared narrowing.snHere
         owner <- rootOwner runner meta.smOwner meta.smParent
         -- §5.3: the session keeps the values the called agent declares.
@@ -2441,11 +2586,13 @@ continueLocked runner live agent sess meta req strict prompt = do
             modifyTVar' live.lsParams (carryOverParams [d.paramName | d <- nodeParameterDecls declared] Map.empty)
                 -- A key typed for another agent or endpoint is of no use any more.
                 >> modifyTVar' live.lsLlmKeys (Map.filterWithKey (\slot _ -> Just slot == agentKeySlot declared.osNodeConfig))
-        built <- newAgent runner live owner meta.smTools meta.smRelation node
+        -- What the session goes without, it goes without in every frame.
+        let sessionNarrow = fromMaybe noSessionNarrow (sessionNarrowOf meta) <> narrowing.snSession
+        built <- newAgent runner live owner meta.smTools meta.smRelation sessionNarrow node
         forM_ agent.ctxAsyncEngine shutdownAsyncEngine
         let narrowed = isNarrowed narrowing
             report = maybe ReportFinal (.hciReport) meta.smHelperCall
-            stored = (helperCallInfo narrowing){hciReport = report}
+            stored = (helperCallInfo narrowing{snSession = sessionNarrow}){hciReport = report}
             call
                 | narrowed || isJust meta.smHelperCall = Just stored
                 | otherwise = Nothing
@@ -2491,9 +2638,12 @@ continueSession runner sid params =
                     pure $ Left $ ContinueRefused "a \"prompt\" is required, unless \"compact\" is set"
                 | otherwise ->
                     resolveContinueTarget runner live meta (if params.cnCompact then Nothing else params.cnAgent) Nothing >>= \case
-                        Left err -> pure $ Left $ case (if params.cnCompact then Nothing else params.cnAgent) of
-                            Just slug | Nothing <- lookupTemplateAgent runner.srHost slug -> UnknownAgent slug
-                            _ -> ContinueRefused err
+                        Left err -> do
+                            let asked = if params.cnCompact then Nothing else params.cnAgent
+                            template <- maybe (pure Nothing) (lookupTemplateAgent runner.srHost) asked
+                            pure $ Left $ case asked of
+                                Just slug | isNothing template -> UnknownAgent slug
+                                _ -> ContinueRefused err
                         Right (slug, node, same) ->
                             (if same then pure [] else sessionToolClashes node meta.smTools) >>= \case
                                 clashes@(_ : _) -> pure $ Left $ ToolNameClash clashes
@@ -3056,26 +3206,104 @@ without all of them (@template_params_required@).
 -}
 createSessionWithTemplate :: SessionRunner -> Maybe SessionId -> Maybe Text -> Text -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> SessionSecurity -> [Base.DeclaredToolSpec] -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
 createSessionWithTemplate runner parent owner slug message mode supplied security tools templateValues =
-    either (pure . Left) (const (rootNodeFor runner slug templateValues)) (checkClosedTemplateValues runner slug templateValues) >>= \case
+    createSessionWithNarrow runner parent owner slug message mode supplied security tools templateValues Nothing
+
+{- | 'createSessionWithTemplate' for a session that goes without some of its
+agent's tools, and whose agent is told something more (@narrow@ on
+@POST \/v1\/sessions@, "System.Agents.Session.Narrow"). Only for an agent
+whose file sets @sessionNarrowing@ (@narrowing_not_allowed@). A name that is
+no tool of the agent, its helpers or the session is refused
+(@unknown_tools@), see 'unknownToolNames'. Fixed for the session's life. A
+session created under a parent also goes without what the parent does.
+-}
+createSessionWithNarrow :: SessionRunner -> Maybe SessionId -> Maybe Text -> Text -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> SessionSecurity -> [Base.DeclaredToolSpec] -> Map ParamName Aeson.Value -> Maybe SessionNarrow -> IO (Either RunnerError SessionMeta)
+createSessionWithNarrow runner parent owner slug message mode supplied security tools templateValues requested = do
+  sid <- newSessionId
+  let resolveRoot =
+        checkClosedTemplateValues runner slug templateValues >>= \case
+            Left err -> pure (Left err)
+            Right () ->
+                rootNodeFor runner slug templateValues >>= \case
+                    Left err -> pure (Left err)
+                    -- Its version, before anything can take it out of service.
+                    Right node -> pinNode runner sid slug node >>= \kept -> if kept then pure (Right node) else resolveRoot
+      orUnpin act = (act `onException` unpinExcept runner sid Nothing) >>= \result -> do
+        when (either (const True) (const False) result) $ unpinExcept runner sid Nothing
+        pure result
+  orUnpin $ resolveRoot >>= \case
         Left err -> pure $ Left err
         Right node ->
             sessionToolClashes node tools >>= \case
                 clashes@(_ : _) -> pure $ Left $ ToolNameClash clashes
-                [] -> do
-                    sid <- newSessionId
+                [] -> narrowFor node >>= \case
+                  Left err -> pure $ Left err
+                  Right narrow -> do
                     -- A session a client creates under a parent is a session
                     -- of its own next to it (@todos/helper-call-modes.md@
                     -- §7.1): detached, and silent, since nothing asked for
                     -- its answers.
                     let base = plainOrigin{soTemplateParams = templateValues}
                         origin = case parent of
-                            Nothing -> base
+                            Nothing | isNoNarrow narrow -> base
+                            Nothing -> base{soHelperCall = Just (helperCallInfo noNarrowing{snSession = narrow})}
                             Just _ ->
                                 base
                                     { soRelation = Just RelationDetached
-                                    , soHelperCall = Just (helperCallInfo noNarrowing{snReport = ReportNone})
+                                    , soHelperCall = Just (helperCallInfo noNarrowing{snReport = ReportNone, snSession = narrow})
                                     }
                     createSessionForNodeAt runner sid parent owner slug node origin security tools message mode supplied
+  where
+    narrowFor :: OSAgentNode -> IO (Either RunnerError SessionNarrow)
+    narrowFor node = do
+        inherited <- case parent of
+            Nothing -> pure (Right noSessionNarrow)
+            Just parentSid ->
+                runner.srHost.hostBackend.sbLoadMeta parentSid >>= \case
+                    Nothing -> pure (Right noSessionNarrow)
+                    Just (_, meta) -> pure $ maybe (Left (NarrowingLost parentSid)) (Right . onlyRemovals) (sessionNarrowOf meta)
+        case (inherited, requested) of
+            (Left err, _) -> pure (Left err)
+            (Right above, Nothing) -> pure (Right above)
+            (Right above, Just asked)
+                | Base.sessionNarrowing node.osNodeConfig /= Just True -> pure $ Left $ NarrowingNotAllowed slug
+                | Just why <- narrowRequestProblem asked -> pure $ Left $ InvalidNarrow why
+                | otherwise ->
+                    unknownToolNames node tools asked.narrowWithoutTools >>= \case
+                        unknown@(_ : _) -> pure $ Left $ UnknownTools unknown
+                        [] -> pure $ Right (asked{narrowAgent = slug <$ asked.narrowInstructions} <> above)
+
+{- | The names that are no tool a session of the agent could have: not one of
+the agent's own, of a helper's at any depth, of the session's own, or one
+that is made for a session (the toolgroup tools, @io_message_parent@).
+
+An MCP server lists its tools when the agent is loaded. A name with the
+prefix of one of these agents' servers is no mistake when the server lists it
+by now, or cannot say (it is down, or has listed nothing): it is accepted,
+and the tool stays removed when the agent gets it later.
+-}
+unknownToolNames :: OSAgentNode -> [Base.DeclaredToolSpec] -> [Text] -> IO [Text]
+unknownToolNames _ _ [] = pure []
+unknownToolNames root tools names = do
+    let nodes = Map.elems (below Map.empty root)
+    registered <- concat <$> mapM (readTVarIO . osNodeTools) nodes
+    servers <- concat <$> mapM (readTVarIO . osNodeMcpServers) nodes
+    later <- forM servers $ \box -> do
+        listed <- readTVarIO box.toolsList
+        -- A server run in each session's sandbox has no connection here to be up.
+        ended <- if isJust box.sessionResolver then pure False else isJust <$> poll box.job
+        pure $ \wanted -> ("mcp_" <> box.name <> "_") `Text.isPrefixOf` wanted && (ended || null listed || wanted `elem` map (getToolName . mcp2LLMName box) listed)
+    let known =
+            Set.fromList $
+                [getToolName r.declareTool.toolDescriptionName | r <- Helpers.messageParentTool : registered]
+                    <> map (.declaredToolName) tools
+                    <> [n | any (isJust . (.toolActivation)) registered, n <- ["meta_activate_tool", "meta_deactivate_tool", "meta_discover_tools"]]
+    pure [n | n <- names, n `Set.notMember` known, not (any ($ n) later)]
+  where
+    -- Helpers may call each other in a circle.
+    below :: Map Text OSAgentNode -> OSAgentNode -> Map Text OSAgentNode
+    below seen node
+        | Map.member (Base.slug node.osNodeConfig) seen = seen
+        | otherwise = foldl below (Map.insert (Base.slug node.osNodeConfig) node seen) node.osNodeChildren
 
 {- | Change a session's delegation controls (e.g. revoke its session token)
 at any time, also while a run is active: the new value is stored with a
@@ -3137,7 +3365,8 @@ createSessionForNodeAt runner sid parent owner slug node origin security tools m
       -- refuse it (sending the call back to the in-tool path, which knows
       -- neither the session's owner nor its keys).
       agentOwner <- rootOwner runner owner parent
-      built <- newAgent runner live agentOwner tools origin.soRelation node
+      let narrow = maybe noSessionNarrow ((.snSession) . persistedNarrowing) origin.soHelperCall
+      built <- newAgent runner live agentOwner tools origin.soRelation narrow node
       atomically $ do
           writeTVar live.lsAgent (Just (maybe built ($ built) adjust))
           when (isJust adjust && maybe True (.hciSecretPart) origin.soHelperCall) $ writeTVar live.lsNarrowed True
@@ -3745,6 +3974,7 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
         Just (sourceSess, sourceMeta) -> case atTurn of
             Just idx
                 | idx < 0 || idx >= length sourceSess.turns -> pure $ Left $ UnknownTurn sourceSid idx
+            _ | isNothing (sessionNarrowOf sourceMeta) -> pure $ Left $ NarrowingLost sourceSid
             _ -> resolveAgent sourceSess sourceMeta
   where
     resolveAgent :: Session -> SessionMeta -> IO (Either RunnerError SessionMeta)
@@ -3801,6 +4031,7 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
                     , smParent = forkParent
                     , smParams = sourceMeta.smParams
                     , smTools = sourceMeta.smTools
+                    , smHelperCall = narrowingOnly sourceMeta
                     , smTemplateParams = keptTemplateParams sourceMeta slug
                     }
         withLive runner newSid $ \live -> forgetKeysOnFailure live $ do
@@ -3931,7 +4162,7 @@ listAgents :: SessionRunner -> IO [AgentDescriptor]
 listAgents runner = do
     agents <- hostAllAgents runner.srHost
     loaded <- mapM (uncurry (agentDescriptor runner)) (Map.toList agents)
-    let templates = map (templateDescriptor runner) (Map.elems runner.srHost.hostTemplateAgents)
+    templates <- map (templateDescriptor runner) . Map.elems <$> hostFileTemplates runner.srHost
     pure $ sortOn (.adSlug) (loaded <> templates)
 
 -- | One root agent's descriptor, by slug; 'Nothing' if there is none.
@@ -3940,7 +4171,7 @@ getAgent runner slug = do
     agents <- hostAllAgents runner.srHost
     case Map.lookup slug agents of
         Just found -> Just <$> agentDescriptor runner slug found
-        Nothing -> pure $ templateDescriptor runner <$> lookupTemplateAgent runner.srHost slug
+        Nothing -> fmap (templateDescriptor runner) <$> lookupTemplateAgent runner.srHost slug
 
 {- | A template agent's descriptor ('TemplateAgent'): what its template
 describes with placeholder values, the parameters a session supplies under
@@ -3979,8 +4210,28 @@ templateDescriptor runner ta =
             , apScope = d.paramScope
             , apRequired = d.paramRequired
             , apBound = Map.member d.paramName host.hostProcessParams || isJust d.paramDefault
+            , apType = Just (parameterType d)
+            , apDefault = shownDefault d
             , apPinned = d.paramScope == ScopeProcess || d.paramName `Set.member` pinnedNames
             }
+
+{- | What a client may send for a parameter. A declaration has no type: a
+secret is refused unless it is a string, and every default is text; for any
+other parameter any JSON value is taken.
+-}
+parameterType :: ParameterDecl -> Text
+parameterType d
+    | d.paramSecret || isJust d.paramDefault = "string"
+    | otherwise = "any"
+
+{- | A parameter's default, when it is written in the agent's file and the
+parameter is not secret. One read from a file, an environment variable, a
+command, a key or another parameter is never shown, nor its place.
+-}
+shownDefault :: ParameterDecl -> Maybe Text
+shownDefault d = case d.paramDefault of
+    Just (Given t) | not d.paramSecret -> Just t
+    _ -> Nothing
 
 llmKeyRequest :: Base.Agent -> Maybe LlmKeyRequest
 llmKeyRequest agent = (\slot -> LlmKeyRequest slot.ksParam slot.ksEndpoint) <$> agentKeySlot agent
@@ -3990,6 +4241,7 @@ agentDescriptor :: SessionRunner -> Text -> (AgentSource, OSAgentNode) -> IO Age
 agentDescriptor runner slug (source, node) = do
     tools <- readTVarIO node.osNodeTools
     resolved <- readTVarIO node.osNodeParams
+    servers <- readTVarIO node.osNodeMcpServers
     let host = runner.srHost
         cfg = node.osNodeConfig
         pinnedNames = Set.fromList [n | (n, pv) <- Map.toList host.hostProcessParams, pv.pvPinned]
@@ -4003,6 +4255,8 @@ agentDescriptor runner slug (source, node) = do
                 , apScope = d.paramScope
                 , apRequired = d.paramRequired
                 , apBound = Map.member d.paramName resolved
+                , apType = Just (parameterType d)
+                , apDefault = shownDefault d
                 , apPinned = d.paramScope == ScopeProcess || d.paramName `Set.member` pinnedNames
                 }
         toTool :: ToolRegistration -> ToolDescriptor
@@ -4011,6 +4265,7 @@ agentDescriptor runner slug (source, node) = do
                 { tdName = tr.declareTool.toolDescriptionName.getToolName
                 , tdDescription = tr.declareTool.toolDescriptionText
                 , tdActivation = tr.toolActivation
+                , tdSource = Just (uncurry ToolSourceInfo (toolSource (map (.name) servers) tr.declareTool.toolDescriptionName.getToolName tr.innerTool.toolDef))
                 }
         (src, updatedAt, updatedBy, config) = case source of
             FromFile -> ("file", Nothing, Nothing, Nothing)
@@ -4508,6 +4763,7 @@ deleteSession runner sid mode =
                     host.hostBackend.sbDelete s
                     dropLive runner live
                     atomically $ setKnownCalls runner s Set.empty
+                    unpinExcept runner s Nothing
                     emitOwned runner s mOwner (SessionDeleted s)
                     pure $ Right n
         case deleted of
@@ -5015,6 +5271,7 @@ sessionToolSetup :: SessionRunner -> SessionId -> IO (Either RunnerError Session
 sessionToolSetup runner sid =
     getSession runner sid >>= \case
         Nothing -> pure (Left (UnknownSession sid))
+        Just (_, meta) | isNothing (sessionNarrowOf meta) -> pure (Left (NarrowingLost sid))
         Just (sess, meta) -> do
             mLive <- lookupLive runner sid
             liveNode <- case mLive of

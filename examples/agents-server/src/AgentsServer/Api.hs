@@ -45,6 +45,7 @@ import Network.HTTP.Types
 import Network.Wai
 import Text.Read (readMaybe)
 
+import AgentsServer.Build (serverFeatures, serverVersion)
 import AgentsServer.Auth (AuthTokens, authenticate, bearerToken, mintSessionToken, tokenDigest)
 import AgentsServer.Mcp (McpContext (..), handleMcp)
 import AgentsServer.OpenApi (apiDocument)
@@ -61,6 +62,7 @@ import System.Agents.Protocol (
     runnerErrorMessage,
  )
 import System.Agents.Session.Base (ContinuationToken (..), MessageId (..), Priority (..), laneCounts, mailboxMaxInterrupts, mailboxMaxUnread, Session, SessionId (..), SessionStatus (..), UserToolResponse (..), parseSessionRelation, parseSessionStatus, pendingDeferredCalls)
+import System.Agents.Session.Narrow (parseNarrowRequest)
 import System.Agents.Session.Wake (findSessionForToken)
 import System.Agents.SessionSandbox.Files (FileContent (..))
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
@@ -156,6 +158,9 @@ fromRunnerError e = ApiError (statusFor (runnerErrorCode e)) (runnerErrorCode e)
         "tool_name_clash" -> status422
         "mailbox_full" -> status429
         "narrowing_lost" -> status409
+        "narrowing_not_allowed" -> status403
+        "unknown_tools" -> status422
+        "invalid_narrow" -> status422
         "archived" -> status409
         "continue_refused" -> status422
         "sandbox_failed" -> status503
@@ -263,6 +268,7 @@ routeSessionToken env req sid path = case (requestMethod req, path) of
 
 routeAuthenticated :: ServerEnv -> Request -> Caller -> [Text] -> IO Response
 routeAuthenticated env req caller path = case (requestMethod req, path) of
+    ("GET", ["v1", "server"]) -> pure (serverH env)
     ("GET", ["v1", "agents"]) -> listAgents env
     ("GET", ["v1", "agents", slug]) -> getAgentH env slug
     ("GET", ["v1", "agents", slug, "tools"]) -> agentToolsH env slug
@@ -313,6 +319,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
         [] -> env.envUI
         ["healthz"] -> True
         ["openapi.json"] -> True
+        ["v1", "server"] -> True
         ["v1", "agents"] -> True
         ["v1", "agents", _] -> True
         ["v1", "agents", _, "tools"] -> True
@@ -485,7 +492,18 @@ authorize env (Caller (Just owner)) sid =
 healthz :: ServerEnv -> IO Response
 healthz env = do
     stats <- runnerStats env.envRunner
-    pure $ json status200 $ Aeson.object (["ok" .= True, "live_sessions" .= stats.rsLiveSessions, "active_runs" .= stats.rsActiveRuns] <> ["sandboxes" .= t | Just t <- [stats.rsSandboxes]])
+    pure $ json status200 $ Aeson.object (["ok" .= True, "service" .= serviceName, "version" .= serverVersion, "live_sessions" .= stats.rsLiveSessions, "active_runs" .= stats.rsActiveRuns] <> ["sandboxes" .= t | Just t <- [stats.rsSandboxes]])
+
+{- | What this server is and can do (@GET \/v1\/server@): 'serverFeatures'.
+Behind the key, unlike the version in @\/healthz@, since it says how the
+server is set up.
+-}
+serverH :: ServerEnv -> Response
+serverH env = json status200 $ Aeson.object ["service" .= serviceName, "version" .= serverVersion, "features" .= serverFeatures env.envHost]
+
+-- | The name by which a client knows this server from any other.
+serviceName :: Text
+serviceName = "agents-server"
 
 {- | Every root agent, as an 'AgentDescriptor' (G6, @todos/os-as-standalone-server.md@
 Phase 3a): its description, model, system prompt, tools (name, description,
@@ -568,7 +586,7 @@ createH :: ServerEnv -> Request -> Caller -> IO Response
 createH env req (Caller owner) = do
     w <- waitParams req
     body <- jsonBody req
-    (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams) <- parseBody body $ \o -> do
+    (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow) <- parseBody body $ \o -> do
         agent <- o .: "agent"
         msg <- optionalMessageFields o
         mode <- runField o
@@ -583,7 +601,9 @@ createH env req (Caller owner) = do
         -- Values for the parameters the agent's template reads (see
         -- GET /v1/agents template_parameters), pinned on the session.
         templateParams <- objectField "template_params" o
-        pure (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams)
+        -- What the session goes without, and what its agent is told besides.
+        narrow <- o .:? "narrow" >>= traverse parseNarrowRequest
+        pure (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow)
     name <- maybe (pure Nothing) sessionName rawName
     when (wantToken && isNothing env.envAuth) $
         badRequest "session_token needs authentication (--auth-tokens): without it every caller already has full access"
@@ -593,7 +613,7 @@ createH env req (Caller owner) = do
     -- unknown session otherwise, see 'authorize'). Owner-wise the child
     -- is still the caller's: 'sessionOwner' walks up to the root anyway.
     mapM_ (authorize env (Caller owner)) parent
-    meta <- orThrow $ createSessionWithTemplate env.envRunner parent owner agent msg mode params (SessionSecurity seal (tokenDigest . Text.encodeUtf8 <$> minted)) tools templateParams
+    meta <- orThrow $ createSessionWithNarrow env.envRunner parent owner agent msg mode params (SessionSecurity seal (tokenDigest . Text.encodeUtf8 <$> minted)) tools templateParams narrow
     let sid = meta.smSessionId
     -- Named right after it is stored: a name is no part of its version.
     mapM_ (\n -> orThrow (renameSession env.envRunner sid (Just n))) name
