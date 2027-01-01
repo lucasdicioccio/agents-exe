@@ -146,6 +146,7 @@ import qualified HelperDiscoveryTests
 import qualified ToolPathsTests
 import qualified SessionSandboxLimitsTests
 import qualified SessionSandboxOwnershipTests
+import qualified SessionSandboxStartTests
 import qualified SessionSandboxTests
 import qualified SessionSandboxRunnerTests
 import qualified TailCallTests
@@ -290,6 +291,7 @@ tests =
         , SessionSandboxTests.tests
         , SessionSandboxLimitsTests.tests
         , SessionSandboxOwnershipTests.tests
+        , SessionSandboxStartTests.tests
         , SessionSandboxRunnerTests.tests
         , TailCallTests.tests
         , McpImageTests.tests

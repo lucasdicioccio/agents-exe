@@ -34,7 +34,7 @@ import qualified Data.CaseInsensitive as CI
 import Data.Foldable (asum)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
@@ -66,6 +66,7 @@ import System.Agents.Session.Narrow (parseNarrowRequest)
 import System.Agents.Session.Wake (findSessionForToken)
 import System.Agents.SessionSandbox.Files (FileContent (..))
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
+import System.Agents.SessionSandbox.Store (SandboxOrigin (..))
 import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..), SessionSecurity (..), allSessionsQuery, normalizeSessionName)
 import System.Agents.Tools.Params.Types (ParamName)
 
@@ -167,6 +168,10 @@ fromRunnerError e = ApiError (statusFor (runnerErrorCode e)) (runnerErrorCode e)
         "sandbox_elsewhere" -> status409
         "sandbox_recover_refused" -> status409
         "no_sandbox" -> status404
+        "agent_without_sandbox" -> status422
+        "source_without_sandbox" -> status409
+        "source_sandbox_gone" -> status409
+        "sandbox_mismatch" -> status422
         "sandbox_not_running" -> status409
         "sandbox_file_not_found" -> status404
         "sandbox_file_wrong_kind" -> status400
@@ -586,7 +591,7 @@ createH :: ServerEnv -> Request -> Caller -> IO Response
 createH env req (Caller owner) = do
     w <- waitParams req
     body <- jsonBody req
-    (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow) <- parseBody body $ \o -> do
+    (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow, sandboxFrom) <- parseBody body $ \o -> do
         agent <- o .: "agent"
         msg <- optionalMessageFields o
         mode <- runField o
@@ -603,7 +608,9 @@ createH env req (Caller owner) = do
         templateParams <- objectField "template_params" o
         -- What the session goes without, and what its agent is told besides.
         narrow <- o .:? "narrow" >>= traverse parseNarrowRequest
-        pure (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow)
+        -- The session whose sandbox's files this one's starts with.
+        sandboxFrom <- o .:? "sandbox_from"
+        pure (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow, sandboxFrom)
     name <- maybe (pure Nothing) sessionName rawName
     when (wantToken && isNothing env.envAuth) $
         badRequest "session_token needs authentication (--auth-tokens): without it every caller already has full access"
@@ -613,16 +620,26 @@ createH env req (Caller owner) = do
     -- unknown session otherwise, see 'authorize'). Owner-wise the child
     -- is still the caller's: 'sessionOwner' walks up to the root anyway.
     mapM_ (authorize env (Caller owner)) parent
-    meta <- orThrow $ createSessionWithNarrow env.envRunner parent owner agent msg mode params (SessionSecurity seal (tokenDigest . Text.encodeUtf8 <$> minted)) tools templateParams narrow
-    let sid = meta.smSessionId
+    -- The same of the session whose files are copied: another owner's is unknown.
+    mapM_ (authorize env (Caller owner)) sandboxFrom
+    created <- createSessionOnSandboxOf env.envRunner sandboxFrom parent owner agent msg mode params (SessionSecurity seal (tokenDigest . Text.encodeUtf8 <$> minted)) tools templateParams narrow
+    -- One whose run was refused is there all the same: it is named, and its
+    -- id and token are in the error's answer.
+    sid <- case created of
+        Right meta -> pure meta.smSessionId
+        Left (CreatedNotRunning sid _) -> pure sid
+        Left err -> throwIO (fromRunnerError err)
     -- Named right after it is stored: a name is no part of its version.
     mapM_ (\n -> orThrow (renameSession env.envRunner sid (Just n))) name
-    view <- afterRun env w sid
-    pure $
-        responseLBS
-            status201
-            [(hContentType, jsonType), ("Location", "/v1/sessions/" <> Text.encodeUtf8 (showId sid))]
-            (Aeson.encode (withToken minted view))
+    origin <- if isJust sandboxFrom then sessionSandboxOrigin env.envRunner sid else pure Nothing
+    let answer status answered =
+            responseLBS
+                status
+                [(hContentType, jsonType), ("Location", "/v1/sessions/" <> Text.encodeUtf8 (showId sid))]
+                (Aeson.encode (withToken minted (withFields answered ["sandbox_from" .= o{orNotice = Nothing} | Just o <- [origin]])))
+    case created of
+        Left err -> let ApiError status _ _ = fromRunnerError err in pure (answer status (Aeson.toJSON err))
+        Right _ -> answer status201 <$> afterRun env w sid
   where
     withToken (Just token) (Aeson.Object o) = Aeson.Object (KeyMap.insert "session_token" (Aeson.String token) o)
     withToken _ v = v

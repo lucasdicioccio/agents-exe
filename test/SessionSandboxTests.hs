@@ -8,7 +8,7 @@ placement, the operator's defaults against the agent file's values, and the
 lifecycle of §5 and §8 against a fake backend; then the podman backend
 itself, skipped where podman or the test image is missing.
 -}
-module SessionSandboxTests (tests, longAgo, fakeBackend, FakeBackend (..), FakeInstance (..)) where
+module SessionSandboxTests (tests, longAgo, fakeBackend, FakeBackend (..), FakeInstance (..), withPodman, testImage, execIn) where
 
 import Control.Concurrent.STM
 import Control.Exception (SomeException, try)
@@ -182,7 +182,7 @@ specTests =
 -------------------------------------------------------------------------------
 
 recordOn :: Text -> SandboxRecord
-recordOn h = SandboxRecord "fake" SbNone Nothing (defaultSandboxSpec "img") Nothing (SandboxHostId h) Nothing Nothing False Nothing Nothing []
+recordOn h = SandboxRecord "fake" SbNone Nothing (defaultSandboxSpec "img") Nothing (SandboxHostId h) Nothing Nothing False Nothing Nothing [] Nothing Nothing
 
 placementTests :: TestTree
 placementTests =
@@ -298,6 +298,7 @@ fakeBackend host = do
                 , sbSnapshotLabels = \r -> (\m -> if Set.member r.snName m then LabelsFound ofSnapshot else LabelsGone) <$> readTVarIO snaps
                 , sbSnapshotExists = \r -> Set.member r.snName <$> readTVarIO snaps
                 , sbDiskUsed = \_ _ -> pure (Right 0)
+                , sbSnapshotAdds = \_ _ -> pure (Just 0)
                 , sbImageLayers = \n -> pure (Just [ImageLayer n 1000])
                 , sbExec = \r req -> Launch "fake-exec" (Text.unpack r.irName : req.erArgv) [] req.erWorkdir
                 }

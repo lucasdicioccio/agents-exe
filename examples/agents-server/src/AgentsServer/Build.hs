@@ -55,8 +55,10 @@ server can do it.
   @session.failed@. A server without it says nothing but the text.
 * @model_timeout@: @modelTimeoutSeconds@ in an agent's file. A server without
   it ignores the setting.
+* @sandbox_from@: @sandbox_from@ on @POST \/v1\/sessions@. A server without it
+  ignores the field: the session starts from its image.
 -}
 serverFeatures :: Host -> [Text]
 serverFeatures host =
-    ["agent_reload", "session_narrowing", "failure_cause", "model_timeout"]
+    ["agent_reload", "session_narrowing", "failure_cause", "model_timeout", "sandbox_from"]
         <> ["script_client_calls" | not host.hostCoordination.coEnabled]

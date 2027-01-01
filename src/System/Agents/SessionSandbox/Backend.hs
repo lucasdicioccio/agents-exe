@@ -174,7 +174,7 @@ data SandboxError
 sandboxErrorText :: SandboxError -> Text
 sandboxErrorText = \case
     SandboxFailed step msg -> "sandbox_failed: " <> step <> ": " <> msg
-    SandboxCapReached n -> "sandbox_failed: the cap of " <> Text.pack (show n) <> " running session sandboxes on this host is reached (--session-sandbox-max-running)"
+    SandboxCapReached n -> "sandbox_failed: the cap of " <> Text.pack (show n) <> " running session sandboxes on this host is reached (--session-sandbox-max-running). Try again once one of them has stopped: each does after its session was idle for a while, when it is asked to (POST /v1/sessions/:id/sandbox/stop), or with its session's deletion"
     SandboxElsewhere h -> "sandbox_elsewhere: this session's sandbox lives on host " <> hostIdText h
     SandboxQuotaReached n -> "sandbox_failed: snapshot: the disk quota of " <> Text.pack (show n) <> " MB for snapshots is reached (--session-sandbox-disk-quota-mb)"
     SandboxNotOurs name why -> "sandbox_failed: " <> name <> " is left as it is: " <> why
@@ -221,6 +221,11 @@ data SandboxBackend = SandboxBackend
     , sbDiskUsed :: InstanceRef -> SandboxSpec -> IO (Either SandboxError Integer)
     {- ^ The bytes a session has written: this instance's own files, and what
     the snapshot it was created from adds to the spec's image.
+    -}
+    , sbSnapshotAdds :: SnapshotRef -> SandboxSpec -> IO (Maybe Integer)
+    {- ^ The bytes a snapshot adds to the image its first session started
+    from, as 'sbDiskUsed' counts them; 'Nothing' when unknown. The spec names
+    that image, for a snapshot that does not say its size.
     -}
     , sbImageLayers :: Text -> IO (Maybe [ImageLayer])
     -- ^ The layers of an image or a snapshot, by name; 'Nothing' when unknown.
