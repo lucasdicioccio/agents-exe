@@ -14,6 +14,7 @@ its decisions and what was measured, in
 - [Running it](#running-it)
 - [What the session does to its sandbox](#what-the-session-does-to-its-sandbox)
 - [Snapshots and lineage](#snapshots-and-lineage)
+- [Starting from an earlier session's sandbox](#starting-from-an-earlier-sessions-sandbox)
 - [Helpers: share, fork, fresh, none](#helpers-share-fork-fresh-none)
 - [What runs inside, what stays on the host](#what-runs-inside-what-stays-on-the-host)
 - [Operator limits: host directories, host network, disk](#operator-limits-host-directories-host-network-disk)
@@ -156,7 +157,7 @@ Each step of a session has one sandbox step, taken under the session's lock:
 | compaction, tail call, client `continue` | the container is carried over untouched; a snapshot taken at the swap is recorded on the archive |
 | fork | the fork starts from a snapshot of its source (see below) |
 | helper call | by the reference's `sandbox` mode, `share` by default |
-| delete | the container and every snapshot of each deleted session are removed |
+| delete | the container and every snapshot of each deleted session are removed, but for snapshots that another session still needs: these go with the last one that does |
 | server restart | records are reconciled with the containers and snapshots that this server's database made |
 
 **Idle** means: no run on the session or on a session sharing its sandbox,
@@ -197,6 +198,7 @@ cover its files and not only its turns:
 | an archive (left behind by a compaction, a tail call or a `continue`) | the snapshot taken at the swap; forking the archive, the undo of a compaction, brings back the files of that moment too |
 | a `share` helper | none of its own: it uses its owner's |
 | a `fork` helper | a snapshot of the caller taken at the call |
+| a session created with [`sandbox_from`](#starting-from-an-earlier-sessions-sandbox) | a snapshot of the named session taken at the creation; not its conversation |
 
 `idle.afterSeconds: 0` takes a snapshot at every run end: it costs one
 commit per run and makes every fork of a prefix exact.
@@ -210,7 +212,11 @@ never dropped, nor a session's newest while it is the only copy of the
 files. Beyond that a session keeps its `snapshot.keep` newest and drops
 those older than `snapshot.maxAgeSeconds`. A recovery's snapshot, and the
 last good snapshot it was taken after, are kept until the session is
-deleted (see below). Each restore and snapshot adds a
+deleted (see below). A snapshot can outlive the session that took it, for a
+fork or a session started from it. It is dropped when no session points at it
+and none counts it among the newest it keeps: at a deletion, after an idle
+step, at the start of the server and every 10 minutes. (Before 0.2.0.0 such a
+snapshot was never dropped; the first start removes those left behind.) Each restore and snapshot adds a
 layer to the image; a snapshot whose image would reach 100 layers is
 committed with `--squash` into one.
 
@@ -276,6 +282,89 @@ record there; an image of a session that still has a record is kept and
 reported as `rrKeptSnapshots` in `sandbox.reconciled`. What another server
 made is never touched: see [Several servers on one
 machine](#several-servers-on-one-machine).
+
+## Starting from an earlier session's sandbox
+
+```
+POST /v1/sessions
+{"agent": "builder", "prompt": "Run the tests.", "sandbox_from": "<session id>"}
+```
+
+The new session's sandbox starts with a copy of the other one's files: what was
+installed, cloned or written there is there. Nothing else comes along, neither
+the conversation, nor the parameters, keys and tools of that session. It is not
+a fork and has no parent (with `parent`, it still gets this copy, not its parent's
+sandbox). A server without `sandbox_from` in the `features` of
+`GET /v1/server` ignores the field, and starts from the image.
+
+Any number of sessions can start from the same one, also at once. Each has its
+own copy: nothing is shared and nothing is merged back. So one session can be
+the prepared machine of many. Set `idle.then` to `stop` or `snapshot` for it
+(the default is `snapshot`): while it has not run since, all of them use one
+snapshot. From a session that is running, each start takes a new one.
+
+**Which moment.** The files are those of when the request is handled. A source
+that is running goes on: its container is paused while it is copied, so a
+program that was writing finds its files in the copy as after a power cut. If
+the source has no container, its newest snapshot is taken, which is how it was
+left. If its container was removed by something else, the newest snapshot is
+taken too, and `changes_lost` is true. The answer says what was copied:
+
+```json
+"sandbox_from": {"session_id": "…", "snapshot": "snap_…", "taken_at": "…",
+                 "turn_count": 12, "changes_lost": false}
+```
+
+`turn_count` is how many turns the source had, or null when that isn't known.
+`GET /v1/sessions/:id/sandbox` has the same as `startedFrom` in its record.
+The model is told once, at the head of the first message: that the sandbox was
+used before, when the files are from, and that it doesn't have that
+conversation.
+
+**What has to fit.** Both agents name the same `image`, letter for letter, and
+what the source added to it is within the disk limit of the new session, if it
+has one. All the rest is the new agent's own: `net`, `resources`, `mounts`,
+`capAdd`, `workdir` and the idle and snapshot settings. A source with
+`net: host` gives no network access to a session with `net: none`. The agents
+may differ. If the `workdir` does, the model is told where the earlier one
+worked. The reverse holds too: files of a session with `net: none` can come to one
+with network access, if that is the agent you start.
+
+| answer | when |
+|---|---|
+| `404 unknown_session` | the session is unknown, deleted, or of another owner: always the same |
+| `422 agent_without_sandbox` | the agent has no `sessionSandbox` |
+| `409 source_without_sandbox` | the earlier session has none, or it never started |
+| `409 source_sandbox_gone` | its container and its snapshot are gone |
+| `422 sandbox_mismatch` | the image differs, or it holds more than the new session may write; the message says which |
+| `409 sandbox_elsewhere` | it is on another host |
+| `503 sandbox_failed` | podman failed or the disk quota is reached. Never an older snapshot without a word. With a `session_id`, see below |
+
+Without a `session_id` in the answer, no session was created.
+
+**Secrets.** Secrets reach tools as variables of one process, never through the
+container's configuration, so the copy has none of them. `/dev/shm` and
+mounted directories are not copied either. **Files are copied, whatever is in
+them**: a token that a tool or the earlier agent wrote (`~/.netrc`,
+`~/.git-credentials`, a shell history, `/tmp`) is in the copy, and nothing can
+find all of these. The programs there are as the earlier agent left them too,
+and the new session's tools run them with its own secrets. Start only from a
+session that you would trust with those, and prepare a machine without secrets.
+
+**Deleting.** The source can be deleted at any time, and the new session too:
+neither breaks the other. The space of a snapshot is free once no session needs
+it. In a chain, where each session starts from the one before, every link adds
+a layer or two to the image; at 100 layers it is committed as one. The links
+share the layers they have in common. `--session-sandbox-disk-quota-mb` counts
+all snapshots, these included.
+
+**Many at once.** At most 8 sandboxes run at a time on a server
+(`--session-sandbox-max-running`), however they start. With `run` other than
+`none`, a session beyond that is created, but its run does not start:
+`503 sandbox_failed` with the `session_id`, and a message that says so. Don't
+create it again. Its message waits: once another sandbox has stopped (by being
+idle for `idle.afterSeconds`, by `POST .../sandbox/stop`, or by its deletion),
+`POST /v1/sessions/:id/resume` starts it.
 
 ## Helpers: share, fork, fresh, none
 
@@ -715,6 +804,7 @@ tools run as the server's account, outside it: restrict who may store agents
 
 | route | what it does |
 |---|---|
+| `POST /v1/sessions` `{"sandbox_from"}` | starts the new session from a copy of this session's files: see [above](#starting-from-an-earlier-sessions-sandbox) |
 | `GET /v1/sessions/:id/sandbox` | the record (without host paths), its snapshots, the disk they use and the limits; `404 no_sandbox` when the session has none |
 | `POST /v1/sessions/:id/sandbox/stop` | applies the idle step now |
 | `POST /v1/sessions/:id/sandbox/snapshot` `{"label"?}` | takes a snapshot (`reason: manual`) |
@@ -751,4 +841,5 @@ D discards, each pressed twice; A toggles resuming after).
   be added later, but a server never runs or restores another host's
   sandbox.
 - Snapshots hold whatever the tools wrote, so treat them like the
-  conversation: they stay on the host and are deleted with the session.
+  conversation: they stay on the host and are deleted with the session, or with
+  the last one that started from them.

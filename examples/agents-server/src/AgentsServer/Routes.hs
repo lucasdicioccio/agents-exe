@@ -101,7 +101,9 @@ type SessionsAPI =
         :> ( Summary "Start a conversation"
                 :> Description
                     "Creates a session and, unless `run` is \"none\", starts a run. The answer \
-                    \carries a Location header naming the new session."
+                    \carries a Location header naming the new session. When the run cannot start \
+                    \for its sandbox (503 `sandbox_failed`, for example with as many running as the \
+                    \server allows), the session exists all the same: the error has its `session_id`."
                 :> WaitParams
                     ( ReqBody '[JSON] CreateSessionBody
                         :> PostCreated '[JSON] SessionBody

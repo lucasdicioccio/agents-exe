@@ -66,9 +66,13 @@ module System.Agents.SessionSandbox.Manager (
     recoveryPlan,
     recoverSandbox,
     takeNotice,
+    takeOriginNotice,
     forkRecord,
+    StartRefusal (..),
+    startRecordFrom,
     archiveSnapshot,
     applyRetention,
+    dropOrphanSnapshots,
 
     -- * Tools (§9)
     hookFor,
@@ -98,7 +102,7 @@ import Control.Concurrent.Async (forConcurrently, race, withAsync)
 import Control.Concurrent.MVar (MVar, isEmptyMVar, newMVar, withMVar)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Control.Concurrent.STM
-import Control.Exception (Exception, SomeAsyncException, SomeException, catch, fromException, mask, onException, throwIO, try)
+import Control.Exception (Exception, SomeAsyncException, SomeException, bracket, catch, fromException, mask, onException, throwIO, try)
 import Control.Monad (filterM, forM, forM_, forever, unless, void, when)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
@@ -106,12 +110,13 @@ import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Foldable (for_)
 import Data.List (sortOn)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, UTCTime, diffUTCTime, getCurrentTime)
+import Data.Time.Format.ISO8601 (iso8601Show)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V4 as UUIDv4
 import System.Environment (getEnvironment)
@@ -330,6 +335,10 @@ data SandboxManager = SandboxManager
     -- ^ Held while the uses of this server are read and noted ('noteUses').
     , smClaimTtl :: NominalDiffTime
     -- ^ How long a claim lasts without being renewed ('withSandboxLock'); shorter in tests.
+    , smStarting :: TVar (Set.Set SessionId)
+    -- ^ The owners whose instance this server is starting: they count as running ('scMaxRunning').
+    , smStartLock :: MVar ()
+    -- ^ Held while the running ones are counted and one more is let in.
     }
 
 newSandboxManager :: SandboxConfig -> SandboxHosts -> SandboxStore -> IO SandboxManager
@@ -349,6 +358,8 @@ newSandboxManager cfg hosts st = do
         <*> pure globalProcessRegistry
         <*> newMVar ()
         <*> pure 30
+        <*> newTVarIO Set.empty
+        <*> newMVar ()
 
 -- | The label of what this manager makes.
 smStoreId :: SandboxManager -> Text
@@ -492,7 +503,7 @@ settle mgr sid =
         Just r | r.recState == SbRunning, isNothing r.recSharedFrom, Just inst <- r.recInstance, Here <- sandboxPlacement mgr.smHosts r, Right b <- localBackend mgr ->
             b.sbStatus inst >>= \case
                 InstanceRunning -> pure (Right ())
-                InstanceStopped -> Right <$> mgr.smStore.sstPut sid r{recState = SbStopped}
+                InstanceStopped -> Right <$> mgr.smStore.sstPut sid r{recState = SbStopped, recStoppedAs = Nothing}
                 InstanceUnknown ->
                     instanceVerdict mgr.smOwner b inst >>= \case
                         NotThere -> Right <$> mgr.smStore.sstPut sid r{recState = SbLost, recInstance = Nothing}
@@ -568,24 +579,29 @@ ownerOf mgr = go (8 :: Int)
 
 -- | A new session's record, state @none@ (§5, create).
 createRecord :: SandboxManager -> SessionId -> SandboxSpec -> Bool -> IO SandboxRecord
-createRecord mgr sid spec bwrap = do
-    let r =
-            SandboxRecord
-                { recBackend = either (const "none") (.sbName) (localBackend mgr)
-                , recState = SbNone
-                , recDetail = Nothing
-                , recSpec = spec
-                , recInstance = Nothing
-                , recHost = mgr.smHosts.shLocal
-                , recSnapshot = Nothing
-                , recSharedFrom = Nothing
-                , recBwrap = bwrap
-                , recLastRunEnded = Nothing
-                , recLostSince = Nothing
-                , recStoppedProcesses = []
-                }
-    mgr.smStore.sstPut sid r
-    pure r
+createRecord mgr sid spec bwrap = r <$ mgr.smStore.sstPut sid r
+  where
+    r = newRecord mgr spec bwrap
+
+-- | The record of a session that starts from its image.
+newRecord :: SandboxManager -> SandboxSpec -> Bool -> SandboxRecord
+newRecord mgr spec bwrap =
+    SandboxRecord
+        { recBackend = either (const "none") (.sbName) (localBackend mgr)
+        , recState = SbNone
+        , recDetail = Nothing
+        , recSpec = spec
+        , recInstance = Nothing
+        , recHost = mgr.smHosts.shLocal
+        , recSnapshot = Nothing
+        , recSharedFrom = Nothing
+        , recBwrap = bwrap
+        , recLastRunEnded = Nothing
+        , recLostSince = Nothing
+        , recStoppedProcesses = []
+        , recOrigin = Nothing
+        , recStoppedAs = Nothing
+        }
 
 {- | A @share@ helper's record (§5.2): no instance of its own, the owner's
 instance used through 'recSharedFrom'. 'Nothing' when the parent has no
@@ -596,7 +612,7 @@ createSharedRecord mgr child parent =
     ownerOf mgr parent >>= \case
         Nothing -> pure Nothing
         Just (owner, orec) -> do
-            let r = orec{recState = orec.recState, recInstance = Nothing, recSnapshot = Nothing, recSharedFrom = Just owner, recLastRunEnded = Nothing, recLostSince = Nothing}
+            let r = orec{recState = orec.recState, recInstance = Nothing, recSnapshot = Nothing, recSharedFrom = Just owner, recLastRunEnded = Nothing, recLostSince = Nothing, recOrigin = Nothing}
             mgr.smStore.sstPut child r
             pure (Just r)
 
@@ -698,11 +714,8 @@ startAllowed mgr b owner r = case r.recInstance of
     startAs :: IO (Either SandboxError InstanceRef)
     startAs = case (r.recState, r.recInstance) of
         (SbRunning, Just inst) -> pure (Right inst)
-        (SbStopped, Just inst) -> do
-            capOk <- underCap
-            if not capOk
-                then pure (Left (SandboxCapReached mgr.smConfig.scMaxRunning))
-                else overIfThere inst >>= \case
+        (SbStopped, Just inst) -> underCap $
+                overIfThere inst >>= \case
                   Just e -> pure (Left e)
                   Nothing ->
                     b.sbStart inst >>= \case
@@ -727,9 +740,20 @@ startAllowed mgr b owner r = case r.recInstance of
         (SbLost, _) -> fromScratch (Just "lost")
         _ -> fromScratch Nothing
 
-    underCap = do
-        n <- countRunning mgr
-        pure (n < mgr.smConfig.scMaxRunning)
+    -- Those that are being started count too: sessions that start at the
+    -- same moment would each find room otherwise.
+    underCap :: IO (Either SandboxError a) -> IO (Either SandboxError a)
+    underCap act = bracket enter (`when` leave) $ \entered ->
+        if entered then act else pure (Left (SandboxCapReached mgr.smConfig.scMaxRunning))
+      where
+        enter = withMVar mgr.smStartLock $ \() -> do
+            running' <- runningHere mgr
+            atomically $ do
+                starting <- readTVar mgr.smStarting
+                let room = Set.size (Set.delete owner (running' <> starting)) < mgr.smConfig.scMaxRunning
+                when room $ writeTVar mgr.smStarting (Set.insert owner starting)
+                pure room
+        leave = atomically $ modifyTVar' mgr.smStarting (Set.delete owner)
 
     -- an instance that is gone is not over the limit: starting it finds out
     overIfThere :: InstanceRef -> IO (Maybe SandboxError)
@@ -744,20 +768,16 @@ startAllowed mgr b owner r = case r.recInstance of
             Left e -> do
                 -- Kept, stopped and recorded, so a delete removes it (§8).
                 _ <- b.sbStop inst
-                mgr.smStore.sstPut owner r{recState = SbStopped, recInstance = Just inst}
+                mgr.smStore.sstPut owner r{recState = SbStopped, recStoppedAs = Nothing, recInstance = Just inst}
                 pure (Left e)
             Right () -> do
-                mgr.smStore.sstPut owner r{recState = SbRunning, recInstance = Just inst, recDetail = Nothing, recLostSince = notice <|> r.recLostSince, recStoppedProcesses = []}
+                mgr.smStore.sstPut owner r{recState = SbRunning, recInstance = Just inst, recDetail = Nothing, recLostSince = notice <|> r.recLostSince, recStoppedProcesses = [], recStoppedAs = Nothing}
                 emitEv mgr owner "started" r.recHost ["backend" .= b.sbName, "from" .= (from :: Text)]
                 pure (Right inst)
 
     -- From the newest snapshot, else from the image.
     fromScratch :: Maybe Text -> IO (Either SandboxError InstanceRef)
-    fromScratch why = do
-        capOk <- underCap
-        if not capOk
-            then pure (Left (SandboxCapReached mgr.smConfig.scMaxRunning))
-            else
+    fromScratch why = underCap $
               restorePoint >>= \case
                Left e -> pure (Left e)
                Right snap -> do
@@ -777,9 +797,11 @@ startAllowed mgr b owner r = case r.recInstance of
                             Right () -> do
                                 let from = maybe "image" (.snapId) snap
                                     notice = case (why, snap) of
-                                        (Just _, Just s) -> Just (restoreLine r.recStoppedProcesses s <> " The instance was lost: every file change since that snapshot is gone.]")
+                                        (Just _, Just s) -> Just (restoredLine r s <> " The instance was lost: every file change since that snapshot is gone.]")
                                         (Just _, Nothing) -> Just "[sandbox lost: a new instance was started from the image, with no snapshot to restore. Every file change made in the sandbox is gone.]"
-                                        (Nothing, Just s) -> Just (restoreLine r.recStoppedProcesses s <> "]")
+                                        -- the first start of a session made from another's: its own line says it
+                                        (Nothing, Just s) | Just s.snapId == startedWith r, isJust (r.recOrigin >>= (.orNotice)) || isJust r.recLostSince -> Nothing
+                                        (Nothing, Just s) -> Just (restoredLine r s <> "]")
                                         (Nothing, Nothing) -> Nothing
                                 running inst from notice
     a <|> c = maybe c Just a
@@ -829,6 +851,12 @@ restoreLine procs s =
         <> ". Files are as they were. "
         <> processesLine procs
 
+-- | 'restoreLine' for this record: the snapshot it started with is counted in the turns of another session.
+restoredLine :: SandboxRecord -> SnapshotRow -> Text
+restoredLine r s
+    | Just s.snapId == startedWith r = "[sandbox restored to the files this session started with, a copy of an earlier session's. " <> processesLine r.recStoppedProcesses
+    | otherwise = restoreLine r.recStoppedProcesses s
+
 {- | What the restore line says of processes (§6.3): the service processes
 the stop took, by tool and handle, when there were some.
 -}
@@ -863,10 +891,11 @@ checkBwrap mgr b r inst
                     Right (_, _, err) -> pure (Left (SandboxFailed "bwrap" ("bwrap is missing or unusable in image " <> r.recSpec.specImage <> ", and a tool of this session needs it (runtime.sandbox): " <> Text.strip (Text.pack err))))
                     Left (e :: SomeException) -> pure (Left (SandboxFailed "bwrap" (Text.pack (show e))))
 
-countRunning :: SandboxManager -> IO Int
-countRunning mgr = do
+-- | The owners whose instance runs on this host, by their records.
+runningHere :: SandboxManager -> IO (Set.Set SessionId)
+runningHere mgr = do
     recs <- mgr.smStore.sstList
-    pure $ length [() | (_, r) <- recs, isNothing r.recSharedFrom, r.recState == SbRunning, r.recHost == mgr.smHosts.shLocal]
+    pure $ Set.fromList [sid | (sid, r) <- recs, isNothing r.recSharedFrom, r.recState == SbRunning, r.recHost == mgr.smHosts.shLocal]
 
 instanceName :: SessionId -> Text
 instanceName sid = "agents-" <> sidText sid
@@ -882,19 +911,34 @@ snapshotRow mgr i = do
         [] -> Nothing
 
 {- | The line a run that starts on an instance other than the one its
-previous run ended on tells the model (§6.3), once.
+previous run ended on tells the model (§6.3), once. Before it, the line of a
+session that started from another's files ('recOrigin').
 -}
 takeNotice :: SandboxManager -> SessionId -> IO (Maybe Text)
-takeNotice mgr sid =
+takeNotice = takeNotices (\r -> (r.recLostSince, r{recLostSince = Nothing}))
+
+{- | Only the line of a session that started from another's files: for an
+agent whose instance starts at a tool call, which is after the run's first
+step.
+-}
+takeOriginNotice :: SandboxManager -> SessionId -> IO (Maybe Text)
+takeOriginNotice = takeNotices ((,) Nothing)
+
+takeNotices :: (SandboxRecord -> (Maybe Text, SandboxRecord)) -> SandboxManager -> SessionId -> IO (Maybe Text)
+takeNotices other mgr sid =
     ownerOf mgr sid >>= \case
-        Nothing -> pure Nothing
-        Just (_, now) | isNothing now.recLostSince -> pure Nothing
-        Just (owner, _) -> withSandboxLock mgr owner (const (pure Nothing)) $ \held ->
+        Just (owner, now) | isJust (fst (taken now)) -> withSandboxLock mgr owner (const (pure Nothing)) $ \held ->
             held.smStore.sstGet owner >>= \case
-                Just r | Just n <- r.recLostSince -> do
-                    held.smStore.sstPut owner r{recLostSince = Nothing}
-                    pure (Just n)
+                Just r | (Just n, r') <- taken r -> Just n <$ held.smStore.sstPut owner r'
                 _ -> pure Nothing
+        _ -> pure Nothing
+  where
+    taken r =
+        let (line, r') = other r
+            origin = r.recOrigin >>= (.orNotice)
+         in case catMaybes [origin, line] of
+                [] -> (Nothing, r)
+                ls -> (Just (Text.intercalate "\n\n" ls), r'{recOrigin = (\o -> o{orNotice = Nothing}) <$> r.recOrigin})
 
 -------------------------------------------------------------------------------
 -- Idle
@@ -990,7 +1034,18 @@ data IdleDone
 record: the turn count to record, or 'Nothing' to do nothing.
 -}
 idleStep :: WhenClaimed -> SandboxManager -> SessionId -> SnapshotReason -> (SandboxRecord -> IO (Maybe (Maybe Int))) -> IO IdleDone
-idleStep how mgr0 sid reason stillIdle = withLocalLock mgr0 sid $ withClaim how mgr0 sid (const (pure LeftToOther)) $ \mgr -> do
+idleStep how mgr0 sid reason stillIdle = do
+    before <- (>>= (.recSnapshot)) <$> mgr0.smStore.sstGet sid
+    done <- idleStepHeld how mgr0 sid reason stillIdle
+    -- It has a snapshot of its own now: the one of another session that it
+    -- started from may be free. At a shutdown, the next start sees to it.
+    when (done == Acted && reason /= ReasonShutdown) $ for_ before $ \old -> do
+        row <- snapshotRow mgr0 old
+        when (maybe False ((/= sid) . (.snapSession)) row) $ releaseSnapshots mgr0 [old]
+    pure done
+
+idleStepHeld :: WhenClaimed -> SandboxManager -> SessionId -> SnapshotReason -> (SandboxRecord -> IO (Maybe (Maybe Int))) -> IO IdleDone
+idleStepHeld how mgr0 sid reason stillIdle = withLocalLock mgr0 sid $ withClaim how mgr0 sid (const (pure LeftToOther)) $ \mgr -> do
     mrec <- mgr.smStore.sstGet sid
     idle <- maybe (pure Nothing) stillIdle mrec
     case mrec of
@@ -1008,7 +1063,7 @@ idleStep how mgr0 sid reason stillIdle = withLocalLock mgr0 sid $ withClaim how 
                         res <- b.sbStop inst
                         case res of
                             Right () -> do
-                                mgr.smStore.sstPut sid r{recState = SbStopped, recLastRunEnded = Nothing, recStoppedProcesses = r.recStoppedProcesses <> procs}
+                                mgr.smStore.sstPut sid r{recState = SbStopped, recStoppedAs = Nothing, recLastRunEnded = Nothing, recStoppedProcesses = r.recStoppedProcesses <> procs}
                                 emitEv mgr sid "stopped" r.recHost []
                                 clearFailures
                                 pure Acted
@@ -1028,7 +1083,7 @@ idleStep how mgr0 sid reason stillIdle = withLocalLock mgr0 sid $ withClaim how 
                                 isStopped <- readIORef stopped
                                 when isStopped $ do
                                     -- its files are in it, and the next run starts it
-                                    mgr.smStore.sstPut sid r{recState = SbStopped, recLastRunEnded = Nothing, recStoppedProcesses = r.recStoppedProcesses <> procs}
+                                    mgr.smStore.sstPut sid r{recState = SbStopped, recStoppedAs = Nothing, recLastRunEnded = Nothing, recStoppedProcesses = r.recStoppedProcesses <> procs}
                                     emitEv mgr sid "stopped" r.recHost []
                                 failed r e "snapshot"
                             Right row -> do
@@ -1197,7 +1252,7 @@ stopNow mgr sid turns =
                                 (Just c, Right b) | c.recState == SbRunning, Just inst <- c.recInstance -> do
                                     stopServersIn held owner
                                     procs <- stopProcessesIn held owner "sandbox stopped"
-                                    b.sbStop inst >>= either (const (pure ())) (\() -> held.smStore.sstPut owner c{recState = SbStopped, recStoppedProcesses = c.recStoppedProcesses <> procs} >> emitEv held owner "stopped" c.recHost [])
+                                    b.sbStop inst >>= either (const (pure ())) (\() -> held.smStore.sstPut owner c{recState = SbStopped, recStoppedAs = Nothing, recStoppedProcesses = c.recStoppedProcesses <> procs} >> emitEv held owner "stopped" c.recHost [])
                                 _ -> pure ()
                     else void (idleStep WaitForIt mgr owner ReasonIdle (\_ -> pure (Just turns)))
                 maybe (Left "the record is gone") Right <$> mgr.smStore.sstGet owner
@@ -1266,6 +1321,7 @@ takeSnapshot mgr b sid r inst reason label turnCount before = do
                 else do
                     -- drop what the rules allow first, then look again
                     _ <- applyRetentionLocked mgr sid
+                    _ <- dropOrphanSnapshots mgr
                     used' <- totalQuotaBytes mgr
                     pure (if used' < fromIntegral mb * 1024 * 1024 then Right () else Left (SandboxQuotaReached mb))
 
@@ -1276,38 +1332,57 @@ snapshotNow :: SandboxManager -> SessionId -> SnapshotReason -> Maybe Text -> In
 snapshotNow mgr sid reason label turnCount =
     ownerOf mgr sid >>= \case
         Nothing -> pure (Left (SandboxFailed "snapshot" "this session has no sandbox"))
-        Just (owner, _) -> withSandboxLock mgr owner (pure . Left) $ \held -> do
-            held.smStore.sstGet owner >>= \case
-                Just r
-                    | Just inst <- r.recInstance
-                    , r.recState `elem` [SbRunning, SbStopped]
-                    , Right b <- localBackend held -> do
-                        res <- takeSnapshot held b owner r inst reason label turnCount (pure (Right ()))
-                        for_ res $ \row -> held.smStore.sstPut owner r{recSnapshot = Just row.snapId}
-                        pure res
-                Just r
-                    | Just s <- r.recSnapshot ->
-                        -- no instance: the newest snapshot is the state
-                        maybe (Left (SandboxFailed "snapshot" "the newest snapshot is gone")) Right <$> snapshotRow mgr s
-                _ -> pure (Left (SandboxFailed "snapshot" "the sandbox has nothing to snapshot yet"))
+        Just (owner, _) -> withSandboxLock mgr owner (pure . Left) $ \held -> snapshotHeld held owner reason label turnCount
+
+-- | 'snapshotNow' for the owner, under its lock.
+snapshotHeld :: SandboxManager -> SessionId -> SnapshotReason -> Maybe Text -> Int -> IO (Either SandboxError SnapshotRow)
+snapshotHeld held owner reason label turnCount =
+    held.smStore.sstGet owner >>= \case
+        Just r
+            | Just inst <- r.recInstance
+            , r.recState `elem` [SbRunning, SbStopped]
+            , Right b <- localBackend held ->
+                snapshotInstance held b owner r inst reason label turnCount
+        Just r
+            | Just s <- r.recSnapshot ->
+                -- no instance: the newest snapshot is the state
+                maybe (Left (SandboxFailed "snapshot" "the newest snapshot is gone")) Right <$> snapshotRow held s
+        _ -> pure (Left (SandboxFailed "snapshot" "the sandbox has nothing to snapshot yet"))
+
+-- | Snapshot the owner's instance as it is, under its lock, and note it as the newest.
+snapshotInstance :: SandboxManager -> SandboxBackend -> SessionId -> SandboxRecord -> InstanceRef -> SnapshotReason -> Maybe Text -> Int -> IO (Either SandboxError SnapshotRow)
+snapshotInstance held b owner r inst reason label turnCount = do
+    res <- takeSnapshot held b owner r inst reason label turnCount (pure (Right ()))
+    for_ res $ \row -> held.smStore.sstPut owner r{recSnapshot = Just row.snapId, recStoppedAs = if r.recState == SbStopped then Just row.snapId else Nothing}
+    pure res
 
 {- | The record of a session that starts from another's files (§5, fork; §7):
 @snapshotted@ from the snapshot taken now (when the source has an
 instance), or the newest one with at most @prefix@ turns. 'Nothing' when
 the source has no sandbox. The text says which turn the files are from.
+
+The record is written before the source's lock is given back: until then the
+source's own record keeps the snapshot, and after it this one does.
 -}
 forkRecord :: SandboxManager -> SessionId -> SessionId -> Maybe Int -> Int -> SnapshotReason -> IO (Maybe (SandboxRecord, Maybe Text))
 forkRecord mgr src dst prefix turnCount reason =
     ownerOf mgr src >>= \case
         Nothing -> pure Nothing
-        Just (owner, orec) -> do
-            chosen <- case prefix of
-                Nothing -> do
-                    now <- snapshotNow mgr owner reason Nothing turnCount
-                    case now of
-                        Right row -> pure (Just row)
-                        Left _ -> newestAtMost owner Nothing
-                Just n -> newestAtMost owner (Just n)
+        Just (owner, orec) ->
+            withSandboxLock
+                mgr
+                owner
+                (const (from owner orec (newestAtMost owner prefix)))
+                ( \held ->
+                    from owner orec $ case prefix of
+                        Nothing -> snapshotHeld held owner reason Nothing turnCount >>= either (const (newestAtMost owner Nothing)) (pure . Just)
+                        Just n -> newestAtMost owner (Just n)
+                )
+  where
+    from :: SessionId -> SandboxRecord -> IO (Maybe SnapshotRow) -> IO (Maybe (SandboxRecord, Maybe Text))
+    from owner orec0 choose = do
+            orec <- fromMaybe orec0 <$> mgr.smStore.sstGet owner
+            chosen <- choose
             let r =
                     orec
                         { recState = if isJust chosen then SbSnapshotted else SbNone
@@ -1316,32 +1391,166 @@ forkRecord mgr src dst prefix turnCount reason =
                         , recSharedFrom = Nothing
                         , recLastRunEnded = Nothing
                         , recDetail = Nothing
-                        , recLostSince = noticeFor <$> chosen
+                        , recLostSince = if fromOrigin && isJust (orec.recOrigin >>= (.orNotice)) then Nothing else noticeFor <$> chosen
+                        , recStoppedAs = Nothing
                         }
-                noticeFor row = restoreLine [] row <> "]"
+                -- its turn count is another conversation's
+                fromOrigin = isJust chosen && ((.snapId) <$> chosen) == startedWith orec
+                noticeFor row
+                    | fromOrigin = "[sandbox: this fork's files are those the source session started with, a copy of an earlier session's; what it changed since is not in it. " <> processesLine [] <> "]"
+                    | otherwise = restoreLine [] row <> "]"
                 note = case (prefix, chosen) of
-                    (Just n, Just row) | row.snapTurnCount /= n -> Just ("[sandbox: this fork's files are from the snapshot taken after turn " <> Text.pack (show row.snapTurnCount) <> " of the source; later file changes are not in it.]")
+                    (Just n, Just row) | row.snapTurnCount /= n, not fromOrigin -> Just ("[sandbox: this fork's files are from the snapshot taken after turn " <> Text.pack (show row.snapTurnCount) <> " of the source; later file changes are not in it.]")
                     (Just _, Nothing) -> Just "[sandbox: the source had no snapshot at or before this turn; this fork starts from the image.]"
                     _ -> Nothing
             mgr.smStore.sstPut dst r
             pure (Just (r, note))
-  where
     -- The source's own snapshots and the chain its newest one comes from
     -- (an archive's snapshot was taken by the session it archives).
     newestAtMost owner limit = do
         rows <- mgr.smStore.sstSnapshots
         orec <- mgr.smStore.sstGet owner
         let byId = Map.fromList [(s.snapId, s) | s <- rows]
-            chain = go (8192 :: Int) (orec >>= (.recSnapshot))
-              where
-                go n (Just i) | n > 0, Just s <- Map.lookup i byId = s : go (n - 1) s.snapParent
-                go _ _ = []
+            chain = maybe [] (lineage byId) orec
             candidates = [s | s <- rows, s.snapSession == owner] <> chain
             fits :: SnapshotRow -> Bool
-            fits s = maybe True (\n -> s.snapTurnCount <= n) limit
+            -- the files it started with are from before its first turn
+            fits s = maybe True (\n -> s.snapTurnCount <= n || Just s.snapId == (orec >>= startedWith)) limit
         pure $ case sortOn (Down . (.snapCreatedAt)) (filter fits candidates) of
             (s : _) -> Just s
             [] -> Nothing
+
+-- | The snapshot of another session that this one's first instance came from.
+startedWith :: SandboxRecord -> Maybe Text
+startedWith r = (.orSnapshot) <$> r.recOrigin
+
+{- | The snapshots a record's files come from, newest first, by 'snapParent'.
+Those before the one it started with ('recOrigin') are another conversation's,
+counted in its turns: no fork of this one goes back to them.
+-}
+lineage :: Map.Map Text SnapshotRow -> SandboxRecord -> [SnapshotRow]
+lineage byId r = go (8192 :: Int) r.recSnapshot
+  where
+    go n (Just i)
+        | n > 0, Just s <- Map.lookup i byId = s : if Just i == startedWith r then [] else go (n - 1) s.snapParent
+    go _ _ = []
+
+-- | Why a session cannot start from another's files.
+data StartRefusal
+    = -- | The source has no sandbox, or no record any more.
+      SourceWithoutSandbox
+    | -- | The source's sandbox was never started, so it has no files.
+      SourceNotStarted
+    | -- | Its container is gone, and so is its newest snapshot, or there was none; what is gone.
+      SourceFilesGone Text
+    | -- | The two sandboxes do not fit, and why.
+      SandboxMismatch Text
+    | StartFailed SandboxError
+    deriving (Show, Eq)
+
+{- | The record of a new session that starts from a copy of another one's
+files, with a spec of its own (@sandbox_from@ on @POST \/v1\/sessions@):
+@snapshotted@, from a snapshot of the source's instance taken now, or from the
+one it already has when it has no instance, or when nothing changed since.
+
+The files fit when both specs name the same image. The network, the resources,
+the mounts, the capabilities and everything else are the new spec's; a source
+that holds more than the new session may write ('diskAllowed') is refused.
+
+An instance that is there and cannot be copied is an error, never a reason to
+take older files. One that is gone is as for the source's own next run: its
+newest snapshot stands, and the record says so.
+
+As for 'forkRecord', the record is written under the source's lock, so that the
+snapshot is never without a record that keeps it: the source may be deleted at
+any moment.
+-}
+startRecordFrom :: SandboxManager -> SessionId -> SessionId -> SandboxSpec -> Bool -> Int -> IO (Either StartRefusal SandboxRecord)
+startRecordFrom mgr src dst spec bwrap turnCount =
+    ownerOf mgr src >>= \case
+        Nothing -> pure (Left SourceWithoutSandbox)
+        Just (owner, _) -> withSandboxLock mgr owner (pure . Left . StartFailed) $ \held ->
+            held.smStore.sstGet owner >>= \case
+                Nothing -> pure (Left SourceWithoutSandbox)
+                Just r
+                    | r.recSpec.specImage /= spec.specImage ->
+                        pure (Left (SandboxMismatch ("the earlier session's sandbox is made from the image " <> r.recSpec.specImage <> ", this agent's from " <> spec.specImage)))
+                    | otherwise ->
+                        withLocalRecord held r (\b -> Right <$> files held b owner r) >>= \case
+                            Left e -> pure (Left (StartFailed e))
+                            Right (Left e) -> pure (Left e)
+                            Right (Right (row, lost)) -> do
+                                let new =
+                                        (newRecord mgr spec bwrap)
+                                            { recState = SbSnapshotted
+                                            , recSnapshot = Just row.snapId
+                                            , recOrigin = Just (originOf r row lost)
+                                            }
+                                held.smStore.sstPut dst new
+                                pure (Right new)
+  where
+    files :: SandboxManager -> SandboxBackend -> SessionId -> SandboxRecord -> IO (Either StartRefusal (SnapshotRow, Bool))
+    files held b owner r = case r.recInstance of
+        Nothing -> newest b r (r.recState == SbLost)
+        Just _ | r.recState == SbLost -> newest b r True
+        Just inst ->
+            instanceVerdict held.smOwner b inst >>= \case
+                NotThere -> newest b r True
+                -- the container of the database this one is a copy of
+                NotOurs _ -> newest b r True
+                CannotTell why -> pure (Left (StartFailed (SandboxFailed "status" why)))
+                Ours
+                    | r.recState == SbStopped, isJust r.recStoppedAs, r.recStoppedAs == r.recSnapshot ->
+                        newest b r False >>= either (const (copyOf held b owner r inst)) (pure . Right)
+                    | otherwise -> copyOf held b owner r inst
+
+    copyOf :: SandboxManager -> SandboxBackend -> SessionId -> SandboxRecord -> InstanceRef -> IO (Either StartRefusal (SnapshotRow, Bool))
+    copyOf held b owner r inst =
+        overDisk held b spec inst >>= \case
+            Just (SandboxDiskExceeded used most) -> pure (Left (tooBig used most))
+            Just e -> pure (Left (StartFailed e))
+            Nothing -> either (Left . StartFailed) (\row -> Right (row, False)) <$> snapshotInstance held b owner r inst ReasonFork Nothing turnCount
+
+    newest :: SandboxBackend -> SandboxRecord -> Bool -> IO (Either StartRefusal (SnapshotRow, Bool))
+    newest b r lost = case r.recSnapshot of
+        Nothing -> pure (Left (if lost then SourceFilesGone "its container is gone, and no snapshot was taken" else SourceNotStarted))
+        Just wanted ->
+            snapshotRow mgr wanted >>= \case
+                Nothing -> gone wanted
+                Just row -> do
+                    let ref = SnapshotRef row.snapBackend row.snapHost row.snapRef
+                    there <- b.sbSnapshotExists ref
+                    if not there
+                        then gone wanted
+                        else do
+                            adds <- maybe (pure Nothing) (const (b.sbSnapshotAdds ref spec)) limit
+                            pure $ case (adds, limit) of
+                                (Just used, Just most) | used > fromIntegral most * 1024 * 1024 -> Left (tooBig used most)
+                                _ -> Right (row, lost)
+    gone wanted = pure (Left (SourceFilesGone ("its snapshot " <> wanted <> " is gone from this host")))
+
+    limit = diskAllowed mgr.smConfig spec
+
+    tooBig :: Integer -> Int -> StartRefusal
+    tooBig used most = SandboxMismatch ("the earlier session's files take " <> Text.pack (show (used `div` (1024 * 1024))) <> " MB on top of the image, over the " <> Text.pack (show most) <> " MB that this agent's sessions may write")
+
+    originOf :: SandboxRecord -> SnapshotRow -> Bool -> SandboxOrigin
+    originOf r row lost =
+        SandboxOrigin
+            { orSession = src
+            , orSnapshot = row.snapId
+            , orTakenAt = row.snapCreatedAt
+            , orTurnCount = if row.snapTurnCount >= 0 then Just row.snapTurnCount else Nothing
+            , orChangesLost = lost
+            , orNotice =
+                Just $
+                    "[this sandbox was used before: it starts with a copy of the files of an earlier session, as they were on "
+                        <> Text.take 19 (Text.replace "T" " " (Text.pack (iso8601Show row.snapCreatedAt)))
+                        <> " UTC. What was installed or written there is here, in places you may not expect; that session's conversation is not. "
+                        <> (if lost then "What it changed after that is lost. " else "")
+                        <> (if r.recSpec.specWorkdir /= spec.specWorkdir then "It worked in " <> Text.pack r.recSpec.specWorkdir <> ". " else "")
+                        <> "No process was kept: start what you need.]"
+            }
 
 {- | At a continue (compaction, tail call, client continue): the instance is
 carried over, and a snapshot taken at the swap is recorded on the archive
@@ -1358,7 +1567,7 @@ archiveSnapshot mgr sid archive turnCount =
                 let snap = ((.snapId) <$> row) <|> r.recSnapshot
                 mgr.smStore.sstPut
                     archive
-                    r{recState = if isJust snap then SbSnapshotted else SbNone, recInstance = Nothing, recSnapshot = snap, recLastRunEnded = Nothing, recLostSince = Nothing, recDetail = Nothing}
+                    r{recState = if isJust snap then SbSnapshotted else SbNone, recInstance = Nothing, recSnapshot = snap, recLastRunEnded = Nothing, recLostSince = Nothing, recDetail = Nothing, recStoppedAs = Nothing}
   where
     a <|> b = maybe b Just a
 
@@ -1398,6 +1607,62 @@ applyRetentionLocked mgr sid = do
             pure (length (filter id dropped))
   where
     nubById = Map.elems . Map.fromList . map (\s -> (s.snapId, s))
+
+{- | The snapshots of deleted sessions that nothing needs any more. Those a
+fork, an archive or a session started from another's files pointed at outlived
+their session, and no session's own retention looks at them.
+
+One is needed while a record points at it. And a session that goes back to it
+by 'snapParent' keeps it among its @keep@ newest, as one of its own, so that a
+fork of an early turn finds it.
+-}
+orphanSnapshots :: SandboxManager -> UTCTime -> Set.Set SessionId -> [(SessionId, SandboxRecord)] -> [SnapshotRow] -> [SnapshotRow]
+orphanSnapshots mgr now recorded recs rows
+    | null ofDeleted = []
+    | otherwise = filter (\s -> not (Set.member s.snapId needed)) ofDeleted
+  where
+    ofDeleted = [s | s <- rows, not (Set.member s.snapSession recorded), s.snapHost == mgr.smHosts.shLocal]
+    byId = Map.fromList [(s.snapId, s) | s <- rows]
+    needed = Set.fromList (concat [maybeToList r.recSnapshot <> kept sid r | (sid, r) <- recs, isNothing r.recSharedFrom] <> lastGood)
+    -- as in 'applyRetentionLocked': what a recovery was taken after
+    lastGood = [p | s <- rows, s.snapReason == ReasonRecover, Set.member s.snapSession recorded, Just p <- [s.snapParent]]
+    kept sid r =
+        let lim = sandboxLimits mgr.smConfig r.recSpec
+            own = [s | s <- rows, s.snapSession == sid]
+            history = sortOn (Down . (.snapCreatedAt)) (Map.elems (Map.fromList [(s.snapId, s) | s <- own <> lineage byId r]))
+            young :: SnapshotRow -> Bool
+            young s = maybe True (\age -> diffUTCTime now s.snapCreatedAt <= fromIntegral age) lim.slMaxAgeSeconds
+         in map (.snapId) (filter young (take lim.slKeep history))
+
+{- | Drop them ('orphanSnapshots'), and return those that are gone. One that a
+container still uses stays, for the next time.
+
+Nothing new can point at one: a record only takes up what another record points
+at, or what was just taken, and it is written before that other one is free to
+go. The rows are read first, so that a session recorded since is seen.
+-}
+dropOrphanSnapshots :: SandboxManager -> IO [SnapshotRow]
+dropOrphanSnapshots mgr = do
+    rows <- mgr.smStore.sstSnapshots
+    recs <- mgr.smStore.sstList
+    recorded <- mgr.smStore.sstSessions
+    now <- getCurrentTime
+    -- a record that this version cannot read may point at any of them
+    if recorded `Set.isSubsetOf` Set.fromList (map fst recs)
+        then filterM (dropSnapshot mgr) (orphanSnapshots mgr now recorded recs rows)
+        else pure []
+
+{- | Records stopped pointing at these snapshots: apply the retention of the
+sessions that took them, which may never be idle again, and drop those whose
+session is gone.
+-}
+releaseSnapshots :: SandboxManager -> [Text] -> IO ()
+releaseSnapshots mgr ids = do
+    rows <- mgr.smStore.sstSnapshots
+    recorded <- mgr.smStore.sstSessions
+    forM_ (Set.toList (Set.fromList [s.snapSession | s <- rows, s.snapId `elem` ids] `Set.intersection` recorded)) $ \sid ->
+        withLocalLock mgr sid $ withClaim LeaveIt mgr sid (const (pure 0)) (`applyRetentionLocked` sid)
+    void (dropOrphanSnapshots mgr)
 
 {- | A snapshot that is not provably this store's (a row of a copied database)
 is kept, and its row is not: whoever took it still has one.
@@ -1456,8 +1721,10 @@ totalSnapshotBytes mgr = do
 
 {- | Remove the instance and the snapshots of each deleted session (§5,
 delete). A sharing child drops nothing; a snapshot another record still
-points at (a fork elsewhere) is kept. Returns the instances and snapshots
-removed, or that would be ('True': a dry run).
+points at (a fork elsewhere) is kept, until nothing does
+('dropOrphanSnapshots'). Returns the instances and snapshots removed, or that
+would be ('True': a dry run): those of other deleted sessions that only these
+needed included.
 -}
 deleteSandboxes :: SandboxManager -> Bool -> [SessionId] -> IO (Int, Int)
 deleteSandboxes mgr dryRun sessions = do
@@ -1466,20 +1733,38 @@ deleteSandboxes mgr dryRun sessions = do
     recs <- mgr.smStore.sstList
     let mine = [(sid, r) | (sid, r) <- recs, Set.member sid gone]
         owners = [(sid, r) | (sid, r) <- mine, isNothing r.recSharedFrom]
-        instances = [(sid, inst) | (sid, r) <- owners, Just inst <- [r.recInstance]]
-        pointedElsewhere = Set.fromList (mapMaybe ((.recSnapshot) . snd) [x | x@(sid, _) <- recs, not (Set.member sid gone)])
-        snaps = [s | s <- rows, Set.member s.snapSession gone, not (Set.member s.snapId pointedElsewhere)]
+        instances = [inst | (_, r) <- owners, Just inst <- [r.recInstance]]
+        others rs = [x | x@(sid, _) <- rs, not (Set.member sid gone)]
+        unneeded :: [(SessionId, SandboxRecord)] -> [SnapshotRow] -> [SnapshotRow]
+        unneeded rs ss =
+            let pointedElsewhere = Set.fromList (mapMaybe ((.recSnapshot) . snd) (others rs))
+             in [s | s <- ss, Set.member s.snapSession gone, not (Set.member s.snapId pointedElsewhere)]
+    recorded <- mgr.smStore.sstSessions
+    now <- getCurrentTime
+    let orphans known rs = Set.fromList (map (.snapId) (orphanSnapshots mgr now known rs rows))
+        freed =
+            if recorded `Set.isSubsetOf` Set.fromList (map fst recs)
+                then Set.fromList [s.snapId | s <- rows, not (Set.member s.snapSession gone)] `Set.intersection` (orphans (recorded `Set.difference` gone) (others recs) `Set.difference` orphans recorded recs)
+                else Set.empty
     if dryRun
-        then pure (length instances, length snaps)
+        then pure (length instances, length (unneeded recs rows) + Set.size freed)
         else do
-            removed <- forM instances $ \(sid, inst) -> withSandboxLock mgr sid (const (pure False)) $ \held -> case held.smHosts.shBackend inst.irHost of
-                Nothing -> pure False
-                Just b -> do
-                    res <- removeInstance held b inst
-                    case res of
-                        Right () -> emitEv mgr sid "removed" inst.irHost [] >> pure True
-                        -- swept later, once its record is gone
-                        Left _ -> pure False
+            -- Each record goes under its lock: a session that is starting
+            -- from these files has its own written by then, or finds none.
+            removed <- forM owners $ \(sid, _) ->
+                withSandboxLock mgr sid (const (pure False)) $ \held -> do
+                    inst <- (>>= (.recInstance)) <$> held.smStore.sstGet sid
+                    done <- case inst of
+                        Just i | Just b <- held.smHosts.shBackend i.irHost ->
+                            removeInstance held b i >>= \case
+                                Right () -> emitEv mgr sid "removed" i.irHost [] >> pure True
+                                -- swept later, once its record is gone
+                                Left _ -> pure False
+                        _ -> pure False
+                    done <$ mgr.smStore.sstDelete sid
+            -- those that share, and any whose lock was not to be had
+            forM_ (map fst mine) mgr.smStore.sstDelete
+            snaps <- unneeded <$> mgr.smStore.sstList <*> mgr.smStore.sstSnapshots
             dropped <- forM snaps $ \s -> do
                 done <- dropSnapshot mgr s
                 -- a fork's instance may still use the image, which is then
@@ -1487,9 +1772,10 @@ deleteSandboxes mgr dryRun sessions = do
                 if done then pure () else mgr.smStore.sstDeleteSnapshot s.snapId
                 pure done
             stopSessionMcp sessions
-            forM_ (map fst mine) mgr.smStore.sstDelete
             atomically $ modifyTVar' mgr.smLocks (\m -> foldr Map.delete m sessions)
-            pure (length (filter id removed), length (filter id dropped))
+            releaseSnapshots mgr (mapMaybe ((.recSnapshot) . snd) owners)
+            left <- Set.fromList . map (.snapId) <$> mgr.smStore.sstSnapshots
+            pure (length (filter id removed), length (filter id dropped) + Set.size (freed `Set.difference` left))
 
 {- | At server shutdown, each running instance is treated as idle with
 @afterSeconds: 0@, within a bound (§5); what is left is found again at the
@@ -1523,7 +1809,7 @@ shutdownSandboxes mgr inUse bound = do
                         when idle $ do
                             stopServersIn held sid
                             procs <- stopProcessesIn held sid "sandbox stopped"
-                            b.sbStop inst >>= either (const (pure ())) (\() -> held.smStore.sstPut sid r{recState = SbStopped, recStoppedProcesses = r.recStoppedProcesses <> procs})
+                            b.sbStop inst >>= either (const (pure ())) (\() -> held.smStore.sstPut sid r{recState = SbStopped, recStoppedAs = Nothing, recStoppedProcesses = r.recStoppedProcesses <> procs})
                     _ -> pure ()
         pure done
 
@@ -1620,7 +1906,8 @@ data Sweep = Sweep
     }
     deriving (Show, Eq)
 
-{- | Remove what this store made and no longer has a record of: a crash in the
+{- | Remove the snapshots of deleted sessions that nothing needs any more
+('dropOrphanSnapshots'), and what this store made and no longer has a record of: a crash in the
 middle of a step left it, or it could not be removed when its session was.
 Such a thing carries this store's label, and the store noted that it made it
 ('sstMade'), at least 'orphanAge' ago.
@@ -1638,6 +1925,7 @@ sweepOrphans mgr = case localBackend mgr of
 
 sweepLocked :: SandboxManager -> SandboxBackend -> IO Sweep
 sweepLocked mgr b = do
+    unneeded <- map (.snapRef) <$> dropOrphanSnapshots mgr
     -- In this order: what is made or recorded after the lists were read is
     -- not on them.
     listed <- b.sbList
@@ -1675,7 +1963,7 @@ sweepLocked mgr b = do
     pure
         Sweep
             { swRemoved = catMaybes removed
-            , swDropped = catMaybes dropped
+            , swDropped = unneeded <> catMaybes dropped
             , swWanted = [n | (n, ref, _) <- unknown, stillWanted ref]
             , swKept =
                 kept "made by an earlier version of agents-exe, whose servers all used one label, and unknown to this server's database: another server's, or left over" (unnoted legacy)
@@ -1849,10 +2137,7 @@ planFor mgr b owner r = do
     istatus <- traverse b.sbStatus r.recInstance
     rows <- mgr.smStore.sstSnapshots
     let byId = Map.fromList [(s.snapId, s) | s <- rows]
-        chain = go (8192 :: Int) r.recSnapshot
-          where
-            go n (Just i) | n > 0, Just s <- Map.lookup i byId = s : go (n - 1) s.snapParent
-            go _ _ = []
+        chain = lineage byId r
         own = sortOn (Down . (.snapCreatedAt)) [s | s <- rows, s.snapSession == owner]
         candidates = dedupe (.snapId) (chain <> own)
         -- the record names a snapshot whose row is gone

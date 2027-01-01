@@ -293,6 +293,8 @@ data CreateSessionBody = CreateSessionBody
     -}
     , csNarrow :: Maybe NarrowBody
     -- ^ What this session goes without, for an agent whose file says @sessionNarrowing: true@.
+    , csSandboxFrom :: Maybe SessionId
+    -- ^ An earlier session, whose sandbox's files this one's sandbox starts with.
     }
     deriving (Show, Eq, Generic)
 
@@ -323,6 +325,21 @@ instance ToSchema CreateSessionBody where
                     \422 tool_name_clash."
                 )
             , ("narrow", says "Narrow this session: take tools away, add text after the system prompt. Only for an agent whose file says sessionNarrowing: true (403 narrowing_not_allowed otherwise). It cannot be changed afterwards. A server older than this ignores it: look for session_narrowing in GET /v1/server first.")
+            ,
+                ( "sandbox_from"
+                , says
+                    "An earlier session of the same owner: this session's sandbox starts with a copy of \
+                    \its files, as they are when the request is handled (its run may go on meanwhile), \
+                    \instead of the bare image. Nothing else comes from it: not its conversation, its \
+                    \parameters or its secrets; a file it wrote a secret to is copied like any other. \
+                    \This agent's own sessionSandbox decides the network, the resources and the mounts. \
+                    \The answer's `sandbox_from` says what was copied: session_id, snapshot, taken_at, \
+                    \turn_count, changes_lost. 404 unknown_session (also for another owner's), 422 \
+                    \agent_without_sandbox, 409 source_without_sandbox (none, or never started), 409 \
+                    \source_sandbox_gone, 422 sandbox_mismatch (another image, or more files than this \
+                    \agent's sessions may write), 409 sandbox_elsewhere, 503 sandbox_failed. A server \
+                    \older than this ignores it: look for sandbox_from in GET /v1/server first."
+                )
             , ("name", says "A name for the session, shown by the UIs instead of its agent: trimmed, at most 120 characters, no control characters (422 invalid_name). Change it with PUT /v1/sessions/{id}/name.")
             ,
                 ( "template_params"
@@ -631,6 +648,8 @@ data ErrorBody = ErrorBody
     { ebError :: Text
     -- ^ A stable code, such as @unknown_session@.
     , ebMessage :: Text
+    , ebSessionId :: Maybe SessionId
+    -- ^ The session a @POST \/v1\/sessions@ created although its run was refused.
     }
     deriving (Show, Eq, Generic)
 
@@ -641,7 +660,11 @@ instance Aeson.FromJSON ErrorBody where
     parseJSON = Aeson.genericParseJSON (bodyOptions 2)
 
 instance ToSchema ErrorBody where
-    declareNamedSchema = genericDeclareNamedSchema (bodySchemaOptions 2)
+    declareNamedSchema p =
+        withFieldDocs
+            [ ("session_id", says "Only when POST /v1/sessions created the session and its run could not start, as with 503 sandbox_failed: the session is there with its message. Resume it later (POST /v1/sessions/{id}/resume), or delete it. Otherwise nothing was created.")
+            ]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
 -- | The @narrow@ of @POST \/v1\/sessions@, and of a session's metadata.
 data NarrowBody = NarrowBody
@@ -683,7 +706,7 @@ instance ToSchema ServerBody where
         withFieldDocs
             [ ("service", says "Always agents-server.")
             , ("version", says "As in /healthz.")
-            , ("features", says "What this server can do that an older one could not: agent_reload (SIGHUP reads the agent files again), session_narrowing (narrow in POST /v1/sessions), script_client_calls (a Lua script can call the tools the client runs; not on a server that keeps its sessions in Postgres), failure_cause (cause and cause_limit_seconds on a session and its session.failed event), model_timeout (modelTimeoutSeconds in an agent file). Ignore the names you do not know.")
+            , ("features", says "What this server can do that an older one could not: agent_reload (SIGHUP reads the agent files again), session_narrowing (narrow in POST /v1/sessions), script_client_calls (a Lua script can call the tools the client runs; not on a server that keeps its sessions in Postgres), failure_cause (cause and cause_limit_seconds on a session and its session.failed event), model_timeout (modelTimeoutSeconds in an agent file), sandbox_from (sandbox_from in POST /v1/sessions). Ignore the names you do not know.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
@@ -939,6 +962,7 @@ instance ToSchema SessionBody where
                             <> [ ("session", OpenApi.Inline (opaqueObject "The conversation: a turn tree. See documentation/sessions.md."))
                                , ("pending", pendingRef)
                                , ("llm_key", OpenApi.Inline (opaqueObject "Only when the session's agent calls its model with a key the person types (apiKeyParam): {param, endpoint, set}. `set` is false when the server does not have the key (after a restart, an idle time, a fork, or when the endpoint refused it): send it again in `params` under the name `param`. The key itself is never answered."))
+                               , ("sandbox_from", OpenApi.Inline (opaqueObject "Only in the answer of a POST /v1/sessions with `sandbox_from`: {session_id, snapshot, taken_at, turn_count, changes_lost}. The files are a copy of that session's as they were at `taken_at`, when it had `turn_count` turns (null when not known); `changes_lost` is true when its container was gone, with what it changed after that. Later it is `startedFrom` in the record of GET /v1/sessions/{id}/sandbox."))
                                ]
                     }
 

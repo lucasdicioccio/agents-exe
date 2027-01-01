@@ -243,6 +243,7 @@ an older one could not:
 | `agent_reload` | `SIGHUP` [reads the agent files again](#reading-the-agent-files-again). It stops an older server. |
 | `failure_cause` | A failed session and its `session.failed` event have a [`cause`](#why-a-run-failed-cause). |
 | `model_timeout` | An agent file's [`modelTimeoutSeconds`](#how-long-a-model-may-take-modeltimeoutseconds) is followed. An older server ignores it. |
+| `sandbox_from` | `POST /v1/sessions` takes [`sandbox_from`](session-sandboxes.md#starting-from-an-earlier-sessions-sandbox): the new session's sandbox starts with a copy of an earlier one's files. An older server ignores it. |
 
 A server from before this answers `404`: it has none of them, or can't say
 (`script_client_calls` is older than this list). Ignore names you don't know. They
@@ -1565,7 +1566,7 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `GET /v1/agents/:slug/tools` | | `200` tool list, see [The tools now](#the-tools-now) | 404 `unknown_agent` |
 | `PUT /v1/agents/:slug` | agent configuration | `201` (new) or `200` agent | 403 `agent_edits_disabled` / `forbidden`, 400 `agent_uses_files` / `agent_invalid_paths` / `unknown_helper` / `helper_cycle` / `agent_failed_to_load` / `bad_request`, 409 `agent_defined_by_file` |
 | `DELETE /v1/agents/:slug` | | `200 {deleted}` | 403, 404 `unknown_agent`, 409 `agent_defined_by_file` / `agent_in_use` |
-| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?, name?, template_params?, narrow?}` | `201` session (with `session_token` once, when asked), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent), 400 `bad_request`, 422 `invalid_name`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), 403 `narrowing_not_allowed` and 422 `unknown_tools` / `invalid_narrow` (see [Narrowing a session](#narrowing-a-session)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
+| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?, name?, template_params?, narrow?, sandbox_from?}` | `201` session (with `session_token` once, when asked; with `sandbox_from` when given), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent, `sandbox_from`), 503 `sandbox_failed` with the `session_id` of a session that was created and whose run did not start, the refusals of [`sandbox_from`](session-sandboxes.md#starting-from-an-earlier-sessions-sandbox), 400 `bad_request`, 422 `invalid_name`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), 403 `narrowing_not_allowed` and 422 `unknown_tools` / `invalid_narrow` (see [Narrowing a session](#narrowing-a-session)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
 | `DELETE /v1/sessions/:id/token` | none | `200` session | 404; revokes the session's token, also during a run |
 | `PUT /v1/sessions/:id/name` | `{name}` (a string, or `null`) | `200` session metadata | 404, 400 `bad_request`, 422 `invalid_name`, 409 `archived`; see [Naming a session](#naming-a-session) |
 | `GET /v1/sessions?agent=&status=&parent=&limit=&before=` | | `200 {sessions, next_before}` | 400 `bad_request` |
@@ -2240,7 +2241,9 @@ its snapshots. When a run starts on an instance other than the one the
 last run ended on, the model is told: the line leads the message that
 starts the run (`[sandbox restored from a filesystem snapshot taken after
 turn 41. ...]`), or comes as mail from `sandbox` when the run has no new
-message.
+message. A new session can
+[start from the sandbox of an earlier one](session-sandboxes.md#starting-from-an-earlier-sessions-sandbox)
+with `sandbox_from`: a copy of its files, without its conversation.
 
 **Helpers.** A helper reference in `extraAgents` takes `"sandbox"`:
 `share` (the default: the helper's session uses its caller's instance),

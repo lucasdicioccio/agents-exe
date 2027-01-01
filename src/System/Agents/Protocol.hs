@@ -486,6 +486,10 @@ data RunnerError
       does not happen on the host instead.
       -}
       SandboxUnavailable Text Text
+    | {- | The session was created with its first message, but its run did not
+      start, and why: the session is there, and can be resumed or deleted.
+      -}
+      CreatedNotRunning SessionId RunnerError
     | -- | A budget decision for a process without buckette configuration.
       BudgetNotConfigured SessionId
     | -- | No pending (unread) mail with this id in the session's mailbox.
@@ -534,6 +538,7 @@ runnerErrorCode = \case
     SessionArchived _ -> "archived"
     ContinueRefused _ -> "continue_refused"
     SandboxUnavailable code _ -> code
+    CreatedNotRunning _ why -> runnerErrorCode why
     BudgetNotConfigured _ -> "budget_not_configured"
     UnknownMail{} -> "unknown_mail"
     UnexpectedReply -> "unexpected_reply"
@@ -569,12 +574,15 @@ runnerErrorMessage = \case
         "session " <> showId sid <> " is an archive (the turns a tail call or a compaction replaced): it is read-only, fork it to continue from it"
     ContinueRefused why -> why
     SandboxUnavailable _ msg -> msg
+    CreatedNotRunning sid why ->
+        runnerErrorMessage why <> ". The session " <> showUuid sid <> " was created, and its message waits: resume it later (POST /v1/sessions/" <> showUuid sid <> "/resume) rather than create another, or delete it"
     BudgetNotConfigured sid -> "session " <> showId sid <> ": this server has no buckette configuration, so there is no budget to decide about"
     UnknownMail sid (MessageId mid) -> "session " <> showId sid <> " has no pending mail " <> UUID.toText mid <> " to drop (already read or dropped; control mail and finished calls are never dropped)"
     UnexpectedReply -> "the runner answered with a reply of the wrong shape for this command"
     TransportError msg -> msg
   where
     showId = Text.pack . show
+    showUuid (SessionId uuid) = UUID.toText uuid
 
 {- | @{error, message}@, exactly what @errorResponse@ used to build by hand.
 'Aeson.FromJSON' is necessarily lossy: a caller decoding a server's error
@@ -585,7 +593,7 @@ payload of the right shape; compare by 'runnerErrorCode', not '(==)', after
 a round trip.
 -}
 instance Aeson.ToJSON RunnerError where
-    toJSON e = Aeson.object ["error" .= runnerErrorCode e, "message" .= runnerErrorMessage e]
+    toJSON e = Aeson.object $ ["error" .= runnerErrorCode e, "message" .= runnerErrorMessage e] <> ["session_id" .= sid | CreatedNotRunning sid _ <- [e]]
 
 instance Aeson.FromJSON RunnerError where
     parseJSON = Aeson.withObject "RunnerError" $ \o -> do
@@ -631,6 +639,10 @@ runnerErrorFromKnownCode code msg = case code of
     "sandbox_elsewhere" -> Just (SandboxUnavailable code msg)
     "sandbox_recover_refused" -> Just (SandboxUnavailable code msg)
     "no_sandbox" -> Just (SandboxUnavailable code msg)
+    "agent_without_sandbox" -> Just (SandboxUnavailable code msg)
+    "source_without_sandbox" -> Just (SandboxUnavailable code msg)
+    "source_sandbox_gone" -> Just (SandboxUnavailable code msg)
+    "sandbox_mismatch" -> Just (SandboxUnavailable code msg)
     "sandbox_not_running" -> Just (SandboxUnavailable code msg)
     "sandbox_file_not_found" -> Just (SandboxUnavailable code msg)
     "sandbox_file_wrong_kind" -> Just (SandboxUnavailable code msg)

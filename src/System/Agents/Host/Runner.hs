@@ -50,6 +50,8 @@ module System.Agents.Host.Runner (
     createSessionWithTools,
     createSessionWithTemplate,
     createSessionWithNarrow,
+    createSessionOnSandboxOf,
+    sessionSandboxOrigin,
     rereadAgentFiles,
     updateSessionSecurity,
     spawnSession,
@@ -255,7 +257,7 @@ import qualified System.Agents.SessionSandbox.Manager as Sandbox
 import System.Agents.SessionSandbox.Backend (SandboxError (..), SandboxHosts (..), hostIdText, sandboxErrorText)
 import System.Agents.SessionSandbox.Ownership (KeptSandboxes (..), keptCommands)
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SandboxMount (..), SandboxSpec (..), StartPolicy (..))
-import System.Agents.SessionSandbox.Store (SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), sandboxStateText)
+import System.Agents.SessionSandbox.Store (SandboxOrigin (..), SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), sandboxStateText)
 import qualified System.Agents.SessionSandbox.Files as SandboxFiles
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 import System.Agents.TypedKey (KeySlot (..), TypedKeySource (..), agentKeySlot, parseTypedKey)
@@ -1331,6 +1333,7 @@ serverRunSubagent runner rootNode parentSid slug asked prompt = do
                                 , soHelperCall = if detached || narrowed || isJust narrowing.snSandbox || not (isNoNarrow narrowing.snSession) then Just call else Nothing
                                 , soAdjust = if narrowed then Just (applyNarrowing narrowing) else Nothing
                                 , soTemplateParams = Map.empty
+                                , soSandboxFrom = Nothing
                                 }
                     result <-
                         createSessionForNodeAt
@@ -1352,7 +1355,8 @@ serverRunSubagent runner rootNode parentSid slug asked prompt = do
                             awaited False
                             void $ spawnTracked runner $ wakeOnMail runner [UserMessages 0] sid
                     case result of
-                        Left err -> awaited False >> unpinExcept runner sid Nothing >> pure (Left (runnerErrorText err))
+                        -- the model cannot resume a helper whose run did not start: it calls it again
+                        Left err -> awaited False >> unpinExcept runner sid Nothing >> pure (Left (runnerErrorText (case err of CreatedNotRunning _ why -> why; _ -> err)))
                         Right meta -> pure $ Right (meta.smSessionId, (waitForChild runner meta.smSessionId `onException` awaited False) <* answered)
   where
     detached = asked.snMode == CallDetached
@@ -2086,14 +2090,19 @@ sessionLlmKey runner meta
             _ -> pure Nothing
 
 -- | A session that was not created keeps no key.
-forgetKeysOnFailure :: LiveSession -> IO (Either e a) -> IO (Either e a)
+forgetKeysOnFailure :: LiveSession -> IO (Either RunnerError a) -> IO (Either RunnerError a)
 forgetKeysOnFailure live action = do
     result <- action `onException` forget
-    case result of
-        Left _ -> result <$ forget
-        Right _ -> pure result
+    result <$ when (notCreated result) forget
   where
     forget = atomically $ writeTVar live.lsLlmKeys Map.empty
+
+-- | Whether there is no session: one that was created may still have its run refused.
+notCreated :: Either RunnerError a -> Bool
+notCreated = \case
+    Right _ -> False
+    Left CreatedNotRunning{} -> False
+    Left _ -> True
 
 -- | 'missingRequiredParams', and the LLM key ('missingLlmKey').
 missingRequired :: SessionRunner -> SessionMeta -> OSAgentNode -> RunnerAgent -> Params -> IO [ParamName]
@@ -3230,7 +3239,22 @@ no tool of the agent, its helpers or the session is refused
 session created under a parent also goes without what the parent does.
 -}
 createSessionWithNarrow :: SessionRunner -> Maybe SessionId -> Maybe Text -> Text -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> SessionSecurity -> [Base.DeclaredToolSpec] -> Map ParamName Aeson.Value -> Maybe SessionNarrow -> IO (Either RunnerError SessionMeta)
-createSessionWithNarrow runner parent owner slug message mode supplied security tools templateValues requested = do
+createSessionWithNarrow runner parent owner slug message mode supplied security tools templateValues requested =
+    createSessionOnSandboxOf runner Nothing parent owner slug message mode supplied security tools templateValues requested
+
+{- | 'createSessionWithNarrow' for a session whose sandbox starts with a copy
+of the files of the given one's, as they are now (@sandbox_from@ on
+@POST \/v1\/sessions@, 'Sandbox.startRecordFrom'). Nothing else comes from that
+session: not its conversation, its parameters, its keys or its tools. It is no
+parent of the new one, either may be deleted without the other, and any number
+of sessions may start from it.
+
+The caller checks that the one who asks may see that session. One that is
+unknown is 'UnknownSession'. Under a parent, which would share its sandbox, the
+session still gets its own.
+-}
+createSessionOnSandboxOf :: SessionRunner -> Maybe SessionId -> Maybe SessionId -> Maybe Text -> Text -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> SessionSecurity -> [Base.DeclaredToolSpec] -> Map ParamName Aeson.Value -> Maybe SessionNarrow -> IO (Either RunnerError SessionMeta)
+createSessionOnSandboxOf runner sandboxFrom parent owner slug message mode supplied security tools templateValues requested = do
   sid <- newSessionId
   let resolveRoot =
         checkClosedTemplateValues runner slug templateValues >>= \case
@@ -3241,7 +3265,7 @@ createSessionWithNarrow runner parent owner slug message mode supplied security 
                     -- Its version, before anything can take it out of service.
                     Right node -> pinNode runner sid slug node >>= \kept -> if kept then pure (Right node) else resolveRoot
       orUnpin act = (act `onException` unpinExcept runner sid Nothing) >>= \result -> do
-        when (either (const True) (const False) result) $ unpinExcept runner sid Nothing
+        when (notCreated result) $ unpinExcept runner sid Nothing
         pure result
   orUnpin $ resolveRoot >>= \case
         Left err -> pure $ Left err
@@ -3255,7 +3279,7 @@ createSessionWithNarrow runner parent owner slug message mode supplied security 
                     -- of its own next to it (@todos/helper-call-modes.md@
                     -- §7.1): detached, and silent, since nothing asked for
                     -- its answers.
-                    let base = plainOrigin{soTemplateParams = templateValues}
+                    let base = plainOrigin{soTemplateParams = templateValues, soSandboxFrom = sandboxFrom}
                         origin = case parent of
                             Nothing | isNoNarrow narrow -> base
                             Nothing -> base{soHelperCall = Just (helperCallInfo noNarrowing{snSession = narrow})}
@@ -3350,11 +3374,13 @@ data SessionOrigin = SessionOrigin
     -- ^ The call's narrowing, applied to the built agent.
     , soTemplateParams :: Map ParamName Aeson.Value
     -- ^ The values its agent's template was evaluated with ('smTemplateParams').
+    , soSandboxFrom :: Maybe SessionId
+    -- ^ The session whose sandbox's files its own starts with.
     }
 
 -- | A session nothing narrows and with no recorded relation.
 plainOrigin :: SessionOrigin
-plainOrigin = SessionOrigin Nothing Nothing Nothing Map.empty
+plainOrigin = SessionOrigin Nothing Nothing Nothing Map.empty Nothing
 
 {- | Like 'createSessionSecured', given an already-resolved 'OSAgentNode'
 instead of a slug to look up on the host's root registry, a session id
@@ -3398,8 +3424,12 @@ createSessionForNodeAt runner sid parent owner slug node origin security tools m
                             , smHelperCall = origin.soHelperCall
                             , smTemplateParams = origin.soTemplateParams
                             }
-                sandboxOnCreate runner sid parent origin.soRelation (origin.soHelperCall >>= (.hciSandbox)) node
-                sessionAgent runner live meta0 >>= \case
+                withSandbox <- case origin.soSandboxFrom of
+                    Nothing -> Right () <$ sandboxOnCreate runner sid parent origin.soRelation (origin.soHelperCall >>= (.hciSandbox)) node
+                    Just source -> sandboxFromSession runner sid source node
+                case withSandbox of
+                 Left err -> pure (Left err)
+                 Right () -> dropSandboxUnlessStored runner sid $ sessionAgent runner live meta0 >>= \case
                     Left err -> pure (Left err)
                     Right agent -> missingRequired runner meta0 node agent overlay >>= \case
                         missing@(_ : _) -> pure $ Left $ MissingRequiredParams missing
@@ -3425,7 +3455,12 @@ createSessionForNodeAt runner sid parent owner slug node origin security tools m
                                     Left conflict -> pure (Left (Conflict conflict))
                                     Right meta -> do
                                         emit runner sid (SessionCreated meta)
-                                        maybe (pure (Right meta)) (\m -> startRun runner live m overlay sess meta) mode
+                                        case mode of
+                                            Nothing -> pure (Right meta)
+                                            Just m ->
+                                                startRun runner live m overlay sess meta >>= \case
+                                                    Left why@SandboxUnavailable{} -> pure (Left (CreatedNotRunning sid why))
+                                                    other -> pure other
 
 {- | @spawn-session@ (§5): start a new, durable, detached child session
 running a caller's helper agent, recorded with 'parentSid' as parent in
@@ -4847,11 +4882,65 @@ sandboxOnCreate runner sid parent relation helperMode node = for_ runner.srHost.
   where
     ownRecord mgr = \case
         Nothing -> pure ()
-        Just spec -> do
-            needs <- nodeSandboxNeeds node
-            let mounts = [SandboxMount d d False | d <- needs.snToolDirs, d `notElem` map (.mountHost) spec.specMounts]
-            _ <- Sandbox.createRecord mgr sid spec{specMounts = spec.specMounts <> mounts} needs.snBwrap
+        Just spec0 -> do
+            (spec, bwrap) <- specWithTools node spec0
+            _ <- Sandbox.createRecord mgr sid spec bwrap
             when (spec.specStart == StartCreate) $ void (Sandbox.ensureRunning mgr sid)
+
+-- | An agent's spec with its tools' directories mounted, and whether one of its tools needs bwrap.
+specWithTools :: OSAgentNode -> SandboxSpec -> IO (SandboxSpec, Bool)
+specWithTools node spec = do
+    needs <- nodeSandboxNeeds node
+    let mounts = [SandboxMount d d False | d <- needs.snToolDirs, d `notElem` map (.mountHost) spec.specMounts]
+    pure (spec{specMounts = spec.specMounts <> mounts}, needs.snBwrap)
+
+{- | The sandbox of a new session that starts with the files of another one's
+('createSessionOnSandboxOf'), or why it cannot: then nothing is created.
+-}
+sandboxFromSession :: SessionRunner -> SessionId -> SessionId -> OSAgentNode -> IO (Either RunnerError ())
+sandboxFromSession runner sid source node =
+    getSession runner source >>= \case
+        Nothing -> pure (Left (UnknownSession source))
+        Just (sourceSess, _) -> case (runner.srHost.hostSandbox, Base.sessionSandbox node.osNodeConfig) of
+            (Just mgr, Just spec0) -> do
+                (spec, bwrap) <- specWithTools node spec0
+                Sandbox.startRecordFrom mgr source sid spec bwrap (length sourceSess.turns) >>= \case
+                    Right _ -> do
+                        when (spec.specStart == StartCreate) $ guarded runner $ void (Sandbox.ensureRunning mgr sid)
+                        pure (Right ())
+                    Left why -> do
+                        -- deleted meanwhile, it is as unknown as any other
+                        there <- isJust <$> getSession runner source
+                        pure (Left (if there then refusal why else UnknownSession source))
+            _ -> pure (Left (SandboxUnavailable "agent_without_sandbox" ("the agent " <> Base.slug node.osNodeConfig <> " has no sessionSandbox, so its sessions cannot start from another one's sandbox")))
+  where
+    refusal = \case
+        Sandbox.SourceWithoutSandbox -> SandboxUnavailable "source_without_sandbox" "the earlier session has no sandbox"
+        Sandbox.SourceNotStarted -> SandboxUnavailable "source_without_sandbox" "the earlier session's sandbox was never started, so it has no files to start from: create the session without sandbox_from"
+        Sandbox.SourceFilesGone why -> SandboxUnavailable "source_sandbox_gone" ("the files of the earlier session's sandbox are gone: " <> why)
+        Sandbox.SandboxMismatch why -> SandboxUnavailable "sandbox_mismatch" why
+        Sandbox.StartFailed e -> sandboxRunnerError e
+
+{- | Create a session whose sandbox record is written: when it does not come to
+be (a missing parameter, a failed write), its sandbox goes, and with it the hold
+on another session's snapshot.
+-}
+dropSandboxUnlessStored :: SessionRunner -> SessionId -> IO (Either e a) -> IO (Either e a)
+dropSandboxUnlessStored runner sid create = do
+    result <- create `onException` clean
+    result <$ either (const clean) (const (pure ())) result
+  where
+    clean = for_ runner.srHost.hostSandbox $ \mgr ->
+        guarded runner $
+            getSession runner sid >>= \case
+                Nothing -> void (Sandbox.deleteSandboxes mgr False [sid])
+                Just _ -> pure ()
+
+-- | The session whose files this one's sandbox started with, when its creation named one.
+sessionSandboxOrigin :: SessionRunner -> SessionId -> IO (Maybe SandboxOrigin)
+sessionSandboxOrigin runner sid = case runner.srHost.hostSandbox of
+    Nothing -> pure Nothing
+    Just mgr -> (>>= (.recOrigin)) <$> Sandbox.recordOf mgr sid
 
 {- | §5, a tail call or a continue into another agent (decision 6): the
 session keeps its sandbox, and the called agent's @sessionSandbox@ is
@@ -4882,7 +4971,9 @@ sandboxBeforeRun runner sid = case runner.srHost.hostSandbox of
         Sandbox.ownerOf mgr sid >>= \case
             Nothing -> pure (Right Nothing)
             Just (_, r)
-                | r.recSpec.specStart == StartFirstCall -> pure (Right Nothing)
+                -- it starts after the model's first step, which is to know by
+                -- then whose files it gets
+                | r.recSpec.specStart == StartFirstCall -> Right <$> Sandbox.takeOriginNotice mgr sid
                 | otherwise ->
                     Sandbox.ensureRunning mgr sid >>= \case
                         Left e -> pure (Left (sandboxRunnerError e))

@@ -16,7 +16,7 @@ module Main (main) where
 
 import System.Agents.SessionSandbox.Backend (InstanceRef (..), SandboxBackend (..), SandboxHostId (..), singleHost)
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), IdleThen (..), SandboxSpec (..), SnapshotKind (..), defaultSandboxSpec)
-import System.Agents.SessionSandbox.Store (ClaimState (..), Claimed (..), SandboxClaims (..), SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), SandboxUse (..), StoreIdentity (..))
+import System.Agents.SessionSandbox.Store (ClaimState (..), Claimed (..), SandboxClaims (..), SandboxOrigin (..), SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), SandboxUse (..), StoreIdentity (..))
 import System.Agents.SessionSandbox.Fake (FakeBox (..), FakeSandbox (..), fakeFileOf, fakeSandbox, fakeWrite)
 import System.Agents.SessionSandbox.Manager (SandboxManager (smClaimTtl, smStore), armIdle, createRecord, defaultSandboxConfig, ensureRunning, idleTick, newSandboxManager)
 import System.Agents.Protocol (ContinueParams (..), runnerErrorCode)
@@ -539,10 +539,14 @@ sandboxStoreTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url
     sid <- newSessionId
     now <- getCurrentTime
     let st = stores.hsSandboxes
-        rec0 = SandboxRecord "podman" SbRunning Nothing (defaultSandboxSpec "debian:13") (Just (InstanceRef "podman" (SandboxHostId "h") "agents-x")) (SandboxHostId "h") Nothing Nothing True (Just now) Nothing ["web p_1"]
+        rec0 = SandboxRecord "podman" SbRunning Nothing (defaultSandboxSpec "debian:13") (Just (InstanceRef "podman" (SandboxHostId "h") "agents-x")) (SandboxHostId "h") Nothing Nothing True (Just now) Nothing ["web p_1"] Nothing Nothing
+        origin = SandboxOrigin sid "snap_0" now (Just 4) False (Just "told")
         row = SnapshotRow "snap_1" sid "podman" (SandboxHostId "h") "local" "h" SnapshotFilesystem "localhost/agents-exe/x:1" Nothing 4 ReasonIdle (Just "l") now (Just 42)
     st.sstPut sid rec0
     st.sstGet sid >>= (@?= Just rec0)
+    -- a session started from another one's files
+    st.sstPut sid rec0{recOrigin = Just origin, recStoppedAs = Just "snap_0"}
+    st.sstGet sid >>= (@?= Just rec0{recOrigin = Just origin, recStoppedAs = Just "snap_0"})
     st.sstPut sid rec0{recState = SbSnapshotted, recInstance = Nothing, recSnapshot = Just "snap_1"}
     fmap (.recState) <$> st.sstGet sid >>= (@?= Just SbSnapshotted)
     st.sstPutSnapshot row
@@ -664,6 +668,19 @@ sandboxRunnerTest baseUrl = withDatabase baseUrl $ \url -> do
         (plan.dpSandboxInstances, plan.dpSandboxSnapshots) @?= (1, 0)
         Map.member finst <$> readTVarIO fs.fsInstances >>= (@?= False)
         st.sstGet f >>= (@?= Nothing) . fmap (.recState)
+        -- a session that starts from a copy of the first one's files outlives it
+        started <- expectRight =<< createSessionOnSandboxOf runner (Just sid) Nothing Nothing "pg-sandboxed" (Just (NewMessage "go on" [] False)) (Just UntilBlocked) Map.empty noSecurity [] Map.empty Nothing
+        let n = started.smSessionId
+        answered n 1
+        fmap (.orSession) <$> sessionSandboxOrigin runner n >>= (@?= Just sid)
+        _ <- expectRight =<< deleteSession runner archive DeleteForReal
+        whenM (isJust <$> getSession runner sid) $ void (expectRight =<< deleteSession runner sid DeleteForReal)
+        ninst <- instanceOf n
+        fakeFileOf fs ninst "/work/f" >>= (@?= Just "after the swap")
+        _ <- expectRight =<< deleteSession runner n DeleteForReal
+        st.sstSnapshots >>= (@?= [])
+  where
+    whenM c act = c >>= \b -> if b then act else pure ()
 
 sandboxElsewhereTest :: String -> Assertion
 sandboxElsewhereTest baseUrl = withDatabase baseUrl $ \url -> do
@@ -708,7 +725,7 @@ sandboxClaimTest baseUrl = withDatabase baseUrl $ \url -> withTwoProcesses url $
     sid <- newSessionId
     ca <- maybe (assertFailure "claims") pure a.hsSandboxes.sstClaims
     cb <- maybe (assertFailure "claims") pure b.hsSandboxes.sstClaims
-    let rec0 = SandboxRecord "podman" SbRunning Nothing (defaultSandboxSpec "img") Nothing (SandboxHostId "h") Nothing Nothing False Nothing Nothing []
+    let rec0 = SandboxRecord "podman" SbRunning Nothing (defaultSandboxSpec "img") Nothing (SandboxHostId "h") Nothing Nothing False Nothing Nothing [] Nothing Nothing
         stored = fmap (.recState) <$> b.hsSandboxes.sstGet sid
     cb.scLook sid >>= (@?= ClaimFree)
     ca.scTake sid "a1" 60 >>= (@?= Claimed)

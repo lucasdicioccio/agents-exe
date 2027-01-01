@@ -16,6 +16,7 @@ module System.Agents.SessionSandbox.Store (
     SandboxState (..),
     sandboxStateText,
     SandboxRecord (..),
+    SandboxOrigin (..),
     SnapshotRow (..),
     SnapshotReason (..),
     snapshotReasonText,
@@ -127,12 +128,56 @@ data SandboxRecord = SandboxRecord
     with it, final with @stopped: sandbox ...@; named by the next restore
     line (§6.3), then cleared.
     -}
+    , recOrigin :: Maybe SandboxOrigin
+    -- ^ The earlier session whose files this one started from, when its creation named one.
+    , recStoppedAs :: Maybe Text
+    {- ^ For a stopped instance: a snapshot taken since it stopped, which has
+    all of its files. Nothing is gained by taking another one.
+    -}
     }
     deriving (Show, Eq)
 
+{- | Which session's files a new session started from (@sandbox_from@ on
+@POST \/v1\/sessions@). That session may be gone since.
+-}
+data SandboxOrigin = SandboxOrigin
+    { orSession :: SessionId
+    , orSnapshot :: Text
+    , orTakenAt :: UTCTime
+    -- ^ The files are as they were then.
+    , orTurnCount :: Maybe Int
+    -- ^ The turns that session had then, when known.
+    , orChangesLost :: Bool
+    -- ^ Its container was gone, with what it changed after the snapshot.
+    , orNotice :: Maybe Text
+    -- ^ What the model is to be told, until it was.
+    }
+    deriving (Show, Eq)
+
+instance ToJSON SandboxOrigin where
+    toJSON o =
+        Aeson.object $
+            [ "session_id" .= o.orSession
+            , "snapshot" .= o.orSnapshot
+            , "taken_at" .= o.orTakenAt
+            , "turn_count" .= o.orTurnCount
+            , "changes_lost" .= o.orChangesLost
+            ]
+                <> ["notice" .= n | Just n <- [o.orNotice]]
+
+instance FromJSON SandboxOrigin where
+    parseJSON = Aeson.withObject "SandboxOrigin" $ \o ->
+        SandboxOrigin
+            <$> o .: "session_id"
+            <*> o .: "snapshot"
+            <*> o .: "taken_at"
+            <*> o .:? "turn_count"
+            <*> o .: "changes_lost"
+            <*> o .:? "notice"
+
 instance ToJSON SandboxRecord where
     toJSON r =
-        Aeson.object
+        Aeson.object $
             [ "backend" .= r.recBackend
             , "state" .= r.recState
             , "detail" .= r.recDetail
@@ -146,6 +191,9 @@ instance ToJSON SandboxRecord where
             , "notice" .= r.recLostSince
             , "stoppedProcesses" .= r.recStoppedProcesses
             ]
+                -- only when set, as in the records of earlier versions
+                <> ["startedFrom" .= o | Just o <- [r.recOrigin]]
+                <> ["stoppedAs" .= s | Just s <- [r.recStoppedAs]]
 
 instance FromJSON SandboxRecord where
     parseJSON = Aeson.withObject "SandboxRecord" $ \o ->
@@ -162,6 +210,8 @@ instance FromJSON SandboxRecord where
             <*> o .:? "lastRunEnded"
             <*> o .:? "notice"
             <*> (maybe [] id <$> o .:? "stoppedProcesses")
+            <*> o .:? "startedFrom"
+            <*> o .:? "stoppedAs"
 
 {- | The record as a client sees it: without the spec's mounts, which are
 host paths (§7).

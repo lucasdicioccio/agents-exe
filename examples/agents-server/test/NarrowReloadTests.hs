@@ -522,7 +522,7 @@ serverTest = withBench $ \b -> do
         (open, server) <- call "GET" "/v1/server" Nothing
         open @?= 200
         field "version" server @?= field "version" health
-        field "features" server @?= Aeson.toJSON ["agent_reload", "session_narrowing", "failure_cause", "model_timeout", "script_client_calls" :: Text]
+        field "features" server @?= Aeson.toJSON ["agent_reload", "session_narrowing", "failure_cause", "model_timeout", "sandbox_from", "script_client_calls" :: Text]
   where
     toKeys = \case
         Aeson.Object o -> KeyMap.keys o

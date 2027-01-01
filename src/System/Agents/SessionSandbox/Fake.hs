@@ -119,6 +119,7 @@ fakeSandbox host store = do
                     pure $ case Map.lookup r.irName m of
                         Nothing -> Left (SandboxFailed "disk" "no such instance")
                         Just i -> Right (sum (map (fromIntegral . Text.length) (Map.elems i.fbFiles)))
+                , sbSnapshotAdds = \r _ -> fmap (sum . map (fromIntegral . Text.length) . Map.elems) . Map.lookup r.snName <$> readTVarIO snaps
                 , sbImageLayers = \n -> do
                     m <- readTVarIO snaps
                     pure (Just (ImageLayer "image" 100 : [ImageLayer n (fromIntegral (Map.size fs)) | Just fs <- [Map.lookup n m]]))

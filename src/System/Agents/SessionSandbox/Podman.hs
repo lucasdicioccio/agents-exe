@@ -278,6 +278,7 @@ podmanBackend cfg =
                 Right _ -> True
                 Left (_ :: IOException) -> True
         , sbDiskUsed = diskUsed
+        , sbSnapshotAdds = \ref spec -> imageOrigin True (Text.unpack ref.snName) >>= traverse (addedTo spec)
         , sbImageLayers = \name -> either (const Nothing) (parseHistory . LBS8.pack) <$> podman "layers" ["history", "--no-trunc", "--format", "json", Text.unpack name]
         , sbExec = \ref req -> supervisedExec cfg.pcExecutable ref.irName req
         }
@@ -318,32 +319,42 @@ podmanBackend cfg =
     originOf :: InstanceRef -> IO (Maybe Origin)
     originOf ref =
         podman "layers" ["inspect", "--type", "container", "--format", "{{.Image}} {{.ImageName}}", Text.unpack ref.irName] >>= \case
-            Right out | (imageId : name) <- words out -> do
-                r <- podman "layers" ["image", "inspect", "--format", "{{len .RootFS.Layers}} {{.Size}} {{index .Labels \"" <> Text.unpack labelBaseBytes <> "\"}}", imageId]
-                pure $ case words <$> r of
-                    Right (l : s : label)
-                        | Just layers <- readMaybe l
-                        , Just size <- readMaybe s ->
-                            Just . Origin layers size $
-                                -- the label is only this backend's on a snapshot
-                                if any ((snapshotPrefix `Text.isPrefixOf`) . Text.pack) name
-                                    then case label of
-                                        [n] -> readMaybe n
-                                        _ -> Nothing
-                                    else Just size
-                    _ -> Nothing
+            Right out | (imageId : name) <- words out -> imageOrigin (any ((snapshotPrefix `Text.isPrefixOf`) . Text.pack) name) imageId
             _ -> pure Nothing
+
+    -- The same of an image: whether it is a snapshot, and its name or id.
+    imageOrigin :: Bool -> String -> IO (Maybe Origin)
+    imageOrigin isSnapshot image = do
+        r <- podman "layers" ["image", "inspect", "--format", "{{len .RootFS.Layers}} {{.Size}} {{index .Labels \"" <> Text.unpack labelBaseBytes <> "\"}}", image]
+        pure $ case words <$> r of
+            Right (l : s : label)
+                | Just layers <- readMaybe l
+                , Just size <- readMaybe s ->
+                    Just . Origin layers size $
+                        -- the label is only this backend's on a snapshot
+                        if isSnapshot
+                            then case label of
+                                [n] -> readMaybe n
+                                _ -> Nothing
+                            else Just size
+            _ -> Nothing
+
+    -- What an image adds to the one its session started from.
+    addedTo :: SandboxSpec -> Origin -> IO Integer
+    addedTo spec o = do
+        -- a snapshot taken before snapshots said the size of their first image
+        base <- case o.orBaseBytes of
+            Just n -> pure n
+            Nothing -> either (const 0) (fromMaybe 0 . readMaybe . Text.unpack . Text.strip . Text.pack) <$> podman "disk" ["image", "inspect", "--format", "{{.Size}}", Text.unpack spec.specImage]
+        pure (max 0 (o.orBytes - base))
 
     diskUsed :: InstanceRef -> SandboxSpec -> IO (Either SandboxError Integer)
     diskUsed ref spec =
         originOf ref >>= \case
             Nothing -> pure (Left (SandboxFailed "disk" ("the image of " <> ref.irName <> " cannot be read")))
             Just o -> do
-                -- a snapshot taken before snapshots said the size of their first image
-                base <- case o.orBaseBytes of
-                    Just n -> pure n
-                    Nothing -> either (const 0) (fromMaybe 0 . readMaybe . Text.unpack . Text.strip . Text.pack) <$> podman "disk" ["image", "inspect", "--format", "{{.Size}}", Text.unpack spec.specImage]
-                fmap (+ max 0 (o.orBytes - base)) <$> written ref
+                added <- addedTo spec o
+                fmap (+ added) <$> written ref
 
     -- What an instance has written: its overlay directory as du counts it
     -- (blocks, so many small files count for what they take and a sparse file

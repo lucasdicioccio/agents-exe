@@ -183,6 +183,17 @@
 
 ### New Features
 
+#### Session sandboxes: start a session on the machine of an earlier one
+- **New:** `sandbox_from` in `POST /v1/sessions` names an earlier session of the same owner. The new session's sandbox starts with a copy of its files, as they are at that moment: what was installed or written there is there. Its conversation, parameters and secrets don't come along. Any number of sessions can start from the same one, each with its own copy, and either can be deleted without the other. The web UI has it in the panel of the sandbox badge. `sandbox_from` is in the `features` of `GET /v1/server`; an older server ignores the field
+- The answer has `sandbox_from: {session_id, snapshot, taken_at, turn_count, changes_lost}`, and the model is told that the sandbox was used before. Refusals: `404 unknown_session` (also for another owner's), `422 agent_without_sandbox`, `409 source_without_sandbox`, `409 source_sandbox_gone`, `422 sandbox_mismatch` (another image, or more files than the new session may write), `409 sandbox_elsewhere`, `503 sandbox_failed`
+- **What to check:** files are copied whatever is in them, a token that an earlier tool wrote to a file too, and the new session's tools run the programs that the earlier agent left. Start only from sessions you trust with that
+- **Fixed:** a snapshot kept for a fork, when its source was deleted, stayed on the disk for good, also after the fork was deleted. It now goes with the last session that needs it. **What to check:** the first start of this version removes those left behind by earlier ones: snapshots of deleted sessions that no session's sandbox uses or goes back to
+- **Fixed:** sessions started at the same moment could run more sandboxes than `--session-sandbox-max-running` (8 by default)
+- **Fixed:** a `POST /v1/sessions` whose run was refused (`503 sandbox_failed`) created the session without saying so. The answer now has its `session_id`, a `Location` header and the `session_token` when one was asked for, and the session gets the `name` it was given. It can be resumed once there is room
+- **Fixed:** a creation that failed (a missing parameter) left the record of a sandbox, and with `start: create` a container, without a session
+- See documentation/session-sandboxes.md (Starting from an earlier session's sandbox)
+- Library: `Runner.createSessionOnSandboxOf` and `sessionSandboxOrigin`; `Protocol.CreatedNotRunning`; `Manager.startRecordFrom`, `dropOrphanSnapshots`, `takeOriginNotice`; `SandboxBackend` has `sbSnapshotAdds`, `SandboxRecord` has `recOrigin` and `recStoppedAs`
+
 #### A time limit for the model in the agent file, and why a run failed as a code
 - **New setting** in an agent file: `"modelTimeoutSeconds"`, from 1 to 86400, how long the agent's model may leave a request without an answer. Not streamed: the whole answer has to be there. Streamed: the first piece, and then each next one, so a stream that stops halfway is cut and one that is slow but alive is not. Without it nothing changes: 10 minutes for the answer to begin, and no limit after that
 - It is for one request, not for a run. Each helper has its own, from its own file. Requests of tools are not concerned

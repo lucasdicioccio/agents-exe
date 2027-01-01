@@ -156,6 +156,7 @@ tests =
         , testCase "a message posted while the last answer is written is answered, and wait=true covers it" lateMessageTest
         , testCase "DELETE /v1/sessions/:id/mail cancels and purges pending mail, and reports it" mailDropTest
         , testCase "a full mailbox refuses normal mail but not an interrupt; a purge frees it" mailboxFullTest
+        , testCase "POST /v1/sessions with sandbox_from: the answer, the refusals, other owners, the cap" sandboxFromRouteTest
         , testCase "GET and POST /v1/sessions/:id/sandbox/recover: plan, discard, keep, refusals, events" sandboxRecoverRouteTest
         , testCase "GET /v1/sessions/:id/sandbox/files and /sandbox/file: listing, bytes, headers, 409, 413, auth" sandboxFilesRouteTest
         , testCase "declared tools: listed, always deferred, completed by continuation, answered" declaredToolsTest
@@ -1115,6 +1116,63 @@ mailboxFullTest = withServer "{}" mockCompletion $ \srv -> do
     map (textField "tag" . field "body") (arrayField "mail" left) @?= ["control"]
     (accepted, _) <- call srv "POST" mailPath (Just (agentMail "normal" "after the purge"))
     accepted @?= 202
+
+{- | A session that starts from a copy of another one's sandbox: what the
+answer says, that a session of somebody else is as unknown as one that never
+was, and that the answer of a run refused at the cap names the session.
+-}
+sandboxFromRouteTest :: Assertion
+sandboxFromRouteTest = do
+    fs <- fakeSandbox (SandboxHostId "here") "default"
+    let tokens = authTokensFromList [("alice-token", "alice"), ("bob-token", "bob")]
+        setup = SessionSandboxSetup (const fs.fsBackend) (Just "here") defaultSandboxConfig{scMaxRunning = 2}
+        adjust c = c{hcCompletion = Just (const mockCompletion), hcSessionSandbox = Just setup}
+    withServerConfig (Just tokens) "{\"sessionSandbox\": {\"image\": \"img\"}}" adjust id $ \anonymous -> do
+        let alice = anonymous{srvToken = Just "alice-token"}
+            bob = anonymous{srvToken = Just "bob-token"}
+            from :: Text -> [(Text, Text)] -> Aeson.Value
+            from sid more = createBody (("sandbox_from", sid) : more)
+        (_, server) <- call alice "GET" "/v1/server" Nothing
+        assertBool "feature" (Aeson.String "sandbox_from" `elem` arrayField "features" server)
+        (_, view) <- call alice "POST" "/v1/sessions?wait=true&timeout=20" (Just (createBody []))
+        let src = textField "session_id" view
+        field "sandbox_from" view @?= Aeson.Null
+        (created, new) <- call alice "POST" "/v1/sessions" (Just (from src [("run", "none"), ("name", "second")]))
+        created @?= 201
+        let origin = field "sandbox_from" new
+        (field "session_id" origin, field "changes_lost" origin) @?= (Aeson.String src, Aeson.Bool False)
+        assertBool "when" (field "taken_at" origin /= Aeson.Null && field "snapshot" origin /= Aeson.Null)
+        assertBool "turns" (field "turn_count" origin /= Aeson.Null)
+        field "notice" origin @?= Aeson.Null
+        (_, status) <- call alice "GET" ("/v1/sessions/" <> textField "session_id" new <> "/sandbox") Nothing
+        assertBool "kept on the record" (src `Text.isInfixOf` Text.decodeUtf8 (LByteString.toStrict (Aeson.encode status)))
+        -- another owner's, an unknown and a deleted one: the same answer but for the id they sent
+        let nobody = "00000000-0000-4000-8000-000000000000"
+            sameAnswer who sid = do
+                (st, err) <- call who "POST" "/v1/sessions" (Just (from sid []))
+                pure (st, Text.replace sid "ID" (Text.decodeUtf8 (LByteString.toStrict (Aeson.encode err))))
+        unknown <- sameAnswer bob nobody
+        fst unknown @?= 404
+        sameAnswer bob src >>= (@?= unknown)
+        (_, short) <- call alice "POST" "/v1/sessions" (Just (createBody [("run", "none")]))
+        let gone = textField "session_id" short
+        -- it never ran: nothing to start from
+        (never, neverErr) <- call alice "POST" "/v1/sessions" (Just (from gone []))
+        (never, field "error" neverErr) @?= (409, "source_without_sandbox")
+        _ <- call alice "DELETE" ("/v1/sessions/" <> gone) Nothing
+        sameAnswer alice gone >>= (@?= unknown)
+        (bad, _) <- call alice "POST" "/v1/sessions" (Just (from "not-an-id" []))
+        bad @?= 400
+        -- a second one runs, a third is over the cap: it exists, and the answer says which it is
+        (second, _) <- call alice "POST" "/v1/sessions" (Just (from src []))
+        second @?= 201
+        (full, err) <- call alice "POST" "/v1/sessions" (Just (from src [("name", "third")]))
+        (full, field "error" err) @?= (503, "sandbox_failed")
+        (found, third) <- call alice "GET" ("/v1/sessions/" <> textField "session_id" err) Nothing
+        (found, field "name" third) @?= (200, "third")
+        _ <- call alice "POST" ("/v1/sessions/" <> src <> "/sandbox/stop") Nothing
+        (resumed, _) <- call alice "POST" ("/v1/sessions/" <> textField "session_id" err <> "/resume") (Just (Aeson.object []))
+        assertBool (show resumed) (resumed `elem` [200, 202])
 
 {- | Recovering a stuck sandbox through the API (@todos/session-sandbox.md@
 §8), on the in-memory fake: the plan says the state, the last error and
@@ -2218,7 +2276,8 @@ openApiTest = do
         expectFields "ContinueBody" ["agent", "prompt", "params", "compact"]
         expectFields "SetParamsBody" ["params"]
         expectFields "RenameBody" ["name"]
-        expectFields "CreateSessionBody" ["name"]
+        expectFields "CreateSessionBody" ["name", "sandbox_from"]
+        expectFields "ErrorBody" ["error", "message", "session_id"]
         let known = case field "schemas" (field "components" doc) of
                 Aeson.Object o -> [Key.toText k | k <- KeyMap.keys o]
                 _ -> []
@@ -2318,6 +2377,8 @@ uiPageTest = do
               -- what each choice keeps or loses before acting
               "function showRecover()"
             , "'/sandbox/recover'"
+            , -- a new chat with a copy of the sandbox's files
+              "sandbox_from: sandboxFrom || undefined"
             , "JSON.stringify({choice: choice, resume: resume})"
             , ".choice{flex:1 1 260px;"
             , "'sandbox.recovered'"

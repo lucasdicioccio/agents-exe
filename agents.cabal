@@ -746,6 +746,7 @@ test-suite agents-tests
                     , SessionSandboxTests
                     , SessionSandboxLimitsTests
                     , SessionSandboxOwnershipTests
+                    , SessionSandboxStartTests
                     , SessionSandboxRunnerTests
                     , TailCallTests
                     , RunSessionFileTests
