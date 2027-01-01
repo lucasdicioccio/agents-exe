@@ -173,6 +173,8 @@ standardLibrarySource =
         , "  <> $opt($spec, \"activation\", (v) => {Activation: $v})"
         , "  <> $opt($spec, \"envVarFilter\", (v) => {EnvVarFilter: $v})"
         , "  <> $opt($spec, \"commandFilter\", (v) => {CommandFilter: $v})"
+        , "  <> $opt($spec, \"commandTimeoutSeconds\", (v) => {CommandTimeoutSeconds: $v})"
+        , "  <> $opt($spec, \"maxCommandTimeoutSeconds\", (v) => {MaxCommandTimeoutSeconds: $v})"
         , "  <> $opt($spec, \"showFileToModel\", (v) => {ShowFileToModel: $v}))}"
         , "@lua-toolbox=(spec) => {tag: \"LuaToolbox\", contents: ("
         , "  {Name: $spec.name,"

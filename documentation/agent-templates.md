@@ -283,7 +283,7 @@ $a.agent({
 | function | fields |
 |---|---|
 | `developer-toolbox` | `name`, `capabilities`; optional `description`, `sandbox`, `activation`, `buildCommand` |
-| `system-toolbox` | `name`, `capabilities`; optional `description`, `sandbox`, `activation`, `envVarFilter`, `commandFilter`, `showFileToModel` |
+| `system-toolbox` | `name`, `capabilities`; optional `description`, `sandbox`, `activation`, `envVarFilter`, `commandFilter`, `commandTimeoutSeconds`, `maxCommandTimeoutSeconds`, `showFileToModel` |
 | `lua-toolbox` | `name`; optional `description`, `maxMemoryMB`, `maxExecutionTimeSeconds`, `maxClientWaitSeconds`, `allowedTools`, `allowedHosts`, `httpMode`, `deniedHosts`, `sandbox`, `activation` |
 | `sqlite-toolbox` | `name`, `versioning`; optional `description`, `activation` |
 | `tools-dir` | `path`; optional `filter`, `activation`, `bindings` (a `bashToolboxes` entry) |

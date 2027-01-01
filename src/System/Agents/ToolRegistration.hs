@@ -1458,11 +1458,13 @@ buildSystemToolParams box =
                 , propertyType = StringParamType
                 , propertyDescription =
                     "For execute-command: The shell command. It gets no input, and is stopped after "
-                        <> Text.pack (show SystemTools.commandTimeoutSeconds)
-                        <> " seconds; start one that takes longer in the background, with its output in a file ("
+                        <> tshow commands.limitDefault
+                        <> " seconds"
+                        <> (if moreTime then ", or after timeout_seconds when you pass it (at most " <> tshow commands.limitMax <> ")" else "")
+                        <> "; start one that takes longer in the background, with its output in a file ("
                         <> SystemTools.backgroundExample
                         <> "), and wait for it in later calls ("
-                        <> SystemTools.waitExample
+                        <> SystemTools.waitExample commands
                         <> ")"
                 , propertyRequired = False
                 }
@@ -1497,7 +1499,24 @@ buildSystemToolParams box =
             ParamProperty
                 { propertyKey = "timeout_seconds"
                 , propertyType = NumberParamType
-                , propertyDescription = "For get-tool-call-status: Maximum seconds to wait when wait_for_completion is true (default: 5). For wait: maximum seconds to block, capped at 300 (default: 30)"
+                , propertyDescription =
+                    Text.intercalate ". " $
+                        concat
+                            [ [ "For execute-command: how many seconds the command may run, from 1 to "
+                                    <> tshow commands.limitMax
+                                    <> " (default: "
+                                    <> tshow commands.limitDefault
+                                    <> ")"
+                                    <> (if moreTime then "; pass more than the default for one that takes long, such as a build" else "")
+                              | hasCapability SystemToolExecuteCommand
+                              ]
+                            , [ "For get-tool-call-status: Maximum seconds to wait when wait_for_completion is true (default: 5)"
+                              | hasCapability SystemToolGetToolCallStatus
+                              ]
+                            , [ "For wait: maximum seconds to block, capped at 300 (default: 30)"
+                              | hasCapability SystemToolWait
+                              ]
+                            ]
                 , propertyRequired = False
                 }
 
@@ -1644,6 +1663,9 @@ buildSystemToolParams box =
                 }
 
         hasCapability cap = cap `elem` box.toolboxCapabilities
+        commands = SystemTools.toolboxCommandLimits box
+        moreTime = commands.limitMax > commands.limitDefault
+        tshow = Text.pack . show :: Int -> Text
 
         -- list-directory parameters
         -- list-directory parameters
@@ -1713,7 +1735,7 @@ buildSystemToolParams box =
                             ]
                         else []
                    )
-                ++ ( if hasCapability SystemToolGetToolCallStatus || hasCapability SystemToolWait
+                ++ ( if hasCapability SystemToolExecuteCommand || hasCapability SystemToolGetToolCallStatus || hasCapability SystemToolWait
                         then [timeoutSecondsParam]
                         else []
                    )
@@ -2811,7 +2833,7 @@ systemTool box =
                     else if cap == "list-directory"
                         then handleListDirectory tracer v
                         else if cap == "execute-command"
-                            then handleExecuteCommand tracer v
+                            then handleExecuteCommand ctx v
                             else if cap == "get-tool-call-status"
                                 then handleGetToolCallStatus ctx v
                                 else if cap == "list-running-tool-calls"
@@ -3085,11 +3107,11 @@ systemTool box =
                     Right listResult -> pure $ SystemToolResult call (SystemTools.QueryResult "list-directory" listResult 0 Nothing)
 
     -- Handle the execute-command capability
-    handleExecuteCommand :: Tracer IO Trace -> Aeson.Object -> IO (CallResult ())
-    handleExecuteCommand _tracer params = do
+    handleExecuteCommand :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
+    handleExecuteCommand ctx params = do
         case KeyMap.lookup (AesonKey.fromText "command") params of
             Just (Aeson.String command) -> do
-                result <- SystemTools.executeToolboxCommand box command
+                result <- SystemTools.executeToolboxCommand box (Context.ctxDeadline ctx) (parseIntParam "timeout_seconds" params) command
                 case result of
                     Left err -> pure $ SystemToolError call err
                     Right output -> do

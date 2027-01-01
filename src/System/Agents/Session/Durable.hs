@@ -297,7 +297,7 @@ interpretDecorator env dec next ctx call = case dec of
             Nothing ->
                 ToolComplete $
                     TextResponse $
-                        "tool call timed out after " <> Text.pack (show seconds) <> "s"
+                        "tool call timed out after " <> Text.pack (show seconds) <> "s: the limit the agent file sets for this tool (a timeout decorator), whatever the arguments"
     WithRetries count -> retryLoop (max 0 count)
     -- 'Decorator's 'CacheKey' (Session.Types) and 'ToolCache's 'CacheKey'
     -- (Tools.Cache) are distinct, identically-shaped types; convert.

@@ -1036,7 +1036,7 @@ callTimesOut = do
     (_, s1) <- stepOk agent (sessionWithCalls [mkCall "call_slow" "slow"])
     case s1.turns of
         (UserTurn content _ : _) -> case map snd content.userToolResponses of
-            [TextResponse txt] -> assertBool ("timeout reported: " <> show txt) ("timed out after 1s" `Text.isInfixOf` txt)
+            [TextResponse txt] -> assertBool ("timeout reported: " <> show txt) ("timed out after 1s: the limit for every call (asyncCallTimeoutSeconds in the agent file)" `Text.isInfixOf` txt)
             other -> assertFailure $ "unexpected responses: " <> show other
         _ -> assertFailure "expected the call to finish as failed"
     readIORef interrupted >>= (@?= True)

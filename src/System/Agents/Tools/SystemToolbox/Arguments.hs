@@ -59,7 +59,7 @@ capabilityArguments cap = case cap of
         , optional "include_tool_responses" BoolArg
         ]
     SystemToolListDirectory -> optional "path" TextArg : listingArguments
-    SystemToolExecuteCommand -> [required "command" FilledText]
+    SystemToolExecuteCommand -> [required "command" FilledText, optional "timeout_seconds" (wholeFrom 1)]
     SystemToolGetToolCallStatus ->
         [ required "tool_call_id" TextArg
         , optional "include_progress" BoolArg

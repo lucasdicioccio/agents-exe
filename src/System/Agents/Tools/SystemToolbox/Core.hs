@@ -18,6 +18,7 @@ module System.Agents.Tools.SystemToolbox.Core (
 
     -- * Command execution
     executeToolboxCommand,
+    toolboxCommandLimits,
 
     -- * Capability utilities
     capabilityFromName,
@@ -36,7 +37,7 @@ import qualified Data.Aeson as Aeson
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
-import Data.Time (diffUTCTime, getCurrentTime)
+import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
 import Prod.Tracer (Tracer (..), runTracer)
 
 import System.Agents.Tools.Arguments (quoted)
@@ -59,8 +60,12 @@ import System.Agents.Tools.SystemToolbox.SystemInfo (
     getWorkingDirectoryInfo,
  )
 import System.Agents.Tools.SystemToolbox.Execute (
+    CommandLimits (..),
     CommandOutput (..),
+    commandLimits,
+    commandTimeoutSeconds,
     executeCommand,
+    maxCommandTimeoutSeconds,
  )
 import System.Agents.Tools.SystemToolbox.Types (
     QueryError (..),
@@ -114,7 +119,9 @@ initializeToolboxWithSessionIntrospection _tracer desc mSessionConfig = do
     -- Validate that we have at least one capability
     if null desc.systemToolboxCapabilities
         then pure $ Left "System toolbox must have at least one capability enabled"
-        else do
+        else either (pure . Left) (const create) (commandLimits desc)
+  where
+    create = do
             -- Create the file sandbox when attach-file or show-file is
             -- enabled (deny-all unless configured), or when one is
             -- configured: list-directory then stays within it too. Without
@@ -250,10 +257,20 @@ command is @allowed@ or @refused@.
 -}
 executeToolboxCommand ::
     Toolbox ->
+    -- | When the Lua script that makes the call is stopped, if one does
+    Maybe UTCTime ->
+    -- | The seconds the call asks for
+    Maybe Int ->
     Text ->
     IO (Either QueryError CommandOutput)
-executeToolboxCommand toolbox requestedCommand =
-    executeCommand (systemToolboxCommandFilter $ toolboxConfig toolbox) requestedCommand
+executeToolboxCommand toolbox =
+    executeCommand (toolboxCommandLimits toolbox) (systemToolboxCommandFilter $ toolboxConfig toolbox)
+
+-- | How long the toolbox's commands may run. Its settings were checked when it was made.
+toolboxCommandLimits :: Toolbox -> CommandLimits
+toolboxCommandLimits = either (const builtIn) id . commandLimits . toolboxConfig
+  where
+    builtIn = CommandLimits commandTimeoutSeconds maxCommandTimeoutSeconds
 
 -------------------------------------------------------------------------------
 -- Capability Utilities
