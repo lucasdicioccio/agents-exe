@@ -1301,6 +1301,8 @@ Mail for the driver of the loop, which it reads between two steps, is left
 alone, with all that is unread beside it: 'Control' mail (see
 'applyControlMail'), and the result of a deferred call, which may be a call
 of this very round that no turn holds yet.
+
+The server's runner also reads with it the mail that waited for a run.
 -}
 receiveMailAfterCalls :: Agent r -> Session -> IO (Session, [Envelope])
 receiveMailAfterCalls agent sess = case agent.ctxMailbox of

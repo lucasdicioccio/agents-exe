@@ -830,7 +830,7 @@ rather than answering 'usrQuery' (@todos/session-mailbox.md@, Phase 1); see
 agentSetQuery :: UserQuery -> Agent r -> IO (Agent r)
 agentSetQuery query agent = do
     mb <- newInMemoryMailbox
-    _ <- mb.mbSend Outgoing{outId = Nothing, outFrom = FromUser Nothing, outPriority = Normal, outHops = 0, outBody = UserMessage query}
+    _ <- mb.mbSend Outgoing{outId = Nothing, outStartsRun = False, outFrom = FromUser Nothing, outPriority = Normal, outHops = 0, outBody = UserMessage query}
     pure agent{ctxMailbox = Just mb}
 
 extractResponseText :: LlmResponse -> Text

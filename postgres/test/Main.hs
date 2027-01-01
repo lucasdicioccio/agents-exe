@@ -26,7 +26,7 @@ import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, tryPutMVar)
 import Control.Exception (IOException, bracket, bracket_, throwIO, try)
-import Control.Monad (void, when)
+import Control.Monad (forM_, void, when)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Char8 as Char8
@@ -144,6 +144,7 @@ main = do
                         , testCase "a run lease is held by one process, renewed, and free once expired or released" (leaseTest baseUrl)
                         , testCase "two processes append mail to one session without reusing a sequence number" (sharedMailTest baseUrl)
                         , testCase "two servers: the run is on one, the other queues mail for it and follows it" (twoServersTest baseUrl)
+                        , testCase "two servers: messages posted on both around the end of runs are answered once each" (messageRaceTest baseUrl)
                         , testCase "two servers: the other takes the session over once its owner stops renewing" (takeOverTest baseUrl)
                         ]
 
@@ -824,6 +825,7 @@ mailStoreTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ 
     let outgoing =
             Outgoing
                 { outId = Nothing
+                , outStartsRun = False
                 , outFrom = FromUser Nothing
                 , outPriority = Normal
                 , outHops = 0
@@ -892,7 +894,7 @@ sharedMailTest baseUrl = withDatabase baseUrl $ \url -> withTwoProcesses url $ \
     mbA <- newDurableMailbox a.hsMail sid
     mbB <- newDurableMailbox b.hsMail sid
     let send :: Mailbox -> Text -> IO Receipt
-        send mb text = expectRight =<< mb.mbSend (Outgoing Nothing (FromUser Nothing) Normal 0 (UserMessage (UserQuery text [])))
+        send mb text = expectRight =<< mb.mbSend (Outgoing Nothing False (FromUser Nothing) Normal 0 (UserMessage (UserQuery text [])))
     r1 <- send mbA "from a"
     r2 <- send mbB "from b"
     r3 <- send mbA "from a again"
@@ -946,6 +948,8 @@ twoServersTest baseUrl = withDatabase baseUrl $ \url -> do
             (done, stillActive) <- expectRight =<< awaitRun serverB sid 10
             assertBool "the run stopped" (not stillActive)
             assertBool ("the session is not running: " <> show done.smStatus) (done.smStatus /= StatusRunning)
+            -- The message came too late for that run; the owner's next one read it.
+            waitUntil $ either (const False) null <$> listMail serverB sid True
             kinds <- drainKinds next
             assertBool ("session.updated was forwarded: " <> show kinds) ("session.updated" `elem` kinds)
             -- Released: the other server runs the session now.
@@ -964,6 +968,34 @@ twoServersTest baseUrl = withDatabase baseUrl $ \url -> do
         timeoutIO 300_000 next >>= \case
             Nothing -> pure []
             Just ev -> (eventKind ev.evBody :) <$> drainKinds next
+
+{- | What a server accepted is read by exactly one turn, whichever server runs
+the session at that moment. A refused message is posted again, as a client does.
+-}
+messageRaceTest :: String -> Assertion
+messageRaceTest baseUrl = withDatabase baseUrl $ \url -> do
+    let complete c = threadDelay 2_000 >> answer c
+    withServerOn url defaultRunnerConfig id complete $ \serverA ->
+        withServerOn url defaultRunnerConfig id complete $ \serverB -> do
+            meta <- expectRight =<< createSessionAs serverA Nothing "pg-test" (Just (NewMessage "hello" [] False)) (Just UntilBlocked) Map.empty
+            let sid = meta.smSessionId
+                post server text tries =
+                    postMessage server sid (NewMessage text [] False) (Just UntilBlocked) Map.empty >>= \case
+                        Right _ -> pure ()
+                        Left err
+                            | tries > (0 :: Int) -> threadDelay 5_000 >> post server text (tries - 1)
+                            | otherwise -> assertFailure ("refused: " <> show err)
+                texts = ["message<" <> Text.pack (show n) <> ">" | n <- [1 .. 60 :: Int]]
+            forM_ (zip [1 :: Int ..] texts) $ \(n, text) -> do
+                threadDelay ((n * 1_370) `mod` 25_000)
+                post (if even (n `div` 2) then serverA else serverB) text 200
+            waitUntil $ do
+                Just (_, now) <- getSession serverA sid
+                left <- either (const []) id <$> listMail serverB sid True
+                pure (now.smStatus == StatusIdle && null left)
+            Just (sess, _) <- getSession serverA sid
+            let asked = Text.unlines [q | UserTurn content _ <- sess.turns, Just (UserQuery q _) <- [content.userQuery]]
+            [(t, Text.count t asked) | t <- texts, Text.count t asked /= 1] @?= []
 
 takeOverTest :: String -> Assertion
 takeOverTest baseUrl = withDatabase baseUrl $ \url -> do

@@ -581,6 +581,7 @@ processMail :: ServiceHandle -> Aeson.Value -> Outgoing
 processMail h v =
     Outgoing
         { outId = Nothing
+        , outStartsRun = False
         , outFrom = FromSystem ("process:" <> h.svcId)
         , outPriority = Normal
         , outHops = 0

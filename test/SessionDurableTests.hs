@@ -213,6 +213,7 @@ userMessageOutgoing :: Text -> Outgoing
 userMessageOutgoing txt =
     Outgoing
         { outId = Nothing
+        , outStartsRun = False
         , outFrom = FromUser Nothing
         , outPriority = Normal
         , outHops = 0
@@ -229,6 +230,7 @@ continuationResultOutgoing :: ContinuationToken -> UserToolResponse -> Outgoing
 continuationResultOutgoing token result =
     Outgoing
         { outId = Nothing
+        , outStartsRun = False
         , outFrom = FromSystem "test"
         , outPriority = Normal
         , outHops = 0
@@ -539,6 +541,7 @@ priorityOutgoing :: Priority -> Text -> Outgoing
 priorityOutgoing priority txt =
     Outgoing
         { outId = Nothing
+        , outStartsRun = False
         , outFrom = FromUser Nothing
         , outPriority = priority
         , outHops = 0

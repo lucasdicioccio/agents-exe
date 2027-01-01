@@ -233,11 +233,17 @@ postMessageTest = do
         putMVar gate ()
         (idle, _) <- expectRight =<< awaitRun runner sid 5
         idle.smStatus @?= StatusIdle
+        -- Too late for that run's receive points, it got one of its own
+        -- ("MessageAfterAnswerTests").
+        (map (.envBody) <$> (expectRight =<< listMail runner sid True)) >>= (@?= [])
+        answered <- currentSession runner sid
         _ <- expectRight =<< postMessage runner sid (message "and again") (Just UntilBlocked) Map.empty
         (idle2, _) <- expectRight =<< awaitRun runner sid 5
         idle2.smStatus @?= StatusIdle
         sess <- currentSession runner sid
-        length [() | LlmTurn{} <- sess.turns] @?= 2
+        let answers :: Session -> Int
+            answers s = length [() | LlmTurn{} <- s.turns]
+        answers sess @?= answers answered + 1
         stillIdle <- postMessage runner sid (message "fine") Nothing Map.empty
         fmap (.smStatus) stillIdle @?= Right StatusReady
 
@@ -451,7 +457,7 @@ restartAdoptsMailedResultTest = do
     _ <- expectRight =<< host.hostBackend.sbCompareAndStore (freshSessionMeta sid now){smAgent = Just "test-agent", smStatus = StatusRunning} sess
     [callId] <- pure [tc.tcId | PartialUserTurn p _ <- sess.turns, tc <- p.pTrackedToolCalls]
     mb <- newDurableMailbox host.hostMail sid
-    sent <- mb.mbSend (Outgoing Nothing (FromToolCall callId) Normal 0 (ToolCallFinished callId Completed (TextResponse "real result")))
+    sent <- mb.mbSend (Outgoing Nothing False (FromToolCall callId) Normal 0 (ToolCallFinished callId Completed (TextResponse "real result")))
     either (assertFailure . show) (const (pure ())) sent
     withSessionRunner host $ \runner -> do
         _ <- recoverOnStartup runner
@@ -2387,6 +2393,7 @@ sendControl runner sid msg = do
                 mb.mbSend
                     Outgoing
                         { outId = Nothing
+                        , outStartsRun = False
                         , outFrom = FromSystem "test"
                         , outPriority = Interrupt
                         , outHops = 0

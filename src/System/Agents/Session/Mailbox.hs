@@ -52,6 +52,7 @@ import qualified Data.Map.Strict as Map
 import Data.Dynamic (Dynamic)
 import Data.Sequence (Seq)
 import qualified Data.Sequence as Seq
+import qualified Data.Set as Set
 import Data.Text (Text)
 import Data.Time (getCurrentTime)
 
@@ -109,6 +110,12 @@ data Mailbox = Mailbox
     durable mailbox also deletes them from its store, so a later load does
     not bring them back. Mail a run is folding into a turn at that moment
     may still be delivered: the caller passes the stored cursor.
+    -}
+    , mbForgetControls :: [MessageId] -> IO ()
+    {- ^ Remove control mail that was acted on and that the cursor cannot move
+    past, because older mail is still unread beside it: read again by the
+    session's next run, it would stop that one too. Ids of other mail are
+    ignored.
     -}
     }
 
@@ -208,6 +215,7 @@ newInMemoryMailboxFrom cursor = do
             , mbSync = pure ()
             , mbMarkRead = markReadImpl markVar
             , mbDrop = \cur ids -> atomically (dropFromFront envelopesVar cur ids)
+            , mbForgetControls = atomically . modifyTVar' envelopesVar . forgetControls
             }
 
 sendImpl :: TVar (Seq Envelope) -> TVar Int -> TVar Cursor -> Outgoing -> IO (Either SendError Receipt)
@@ -228,6 +236,7 @@ sendImpl envelopesVar nextSeqVar markVar outgoing = do
                                 Envelope
                                     { envId = mid
                                     , envSeq = n
+                                    , envStartsRun = outgoing.outStartsRun
                                     , envFrom = outgoing.outFrom
                                     , envPriority = outgoing.outPriority
                                     , envHops = outgoing.outHops
@@ -297,6 +306,12 @@ newDurableMailbox store sid = do
                 -- merge would bring it back from a store that still has it.
                 when (not (null doomed)) $ store.msDelete sid (map envId doomed)
                 atomically (dropFromFront envelopesVar cur ids)
+            , mbForgetControls = \ids -> withMVar lock $ \() -> do
+                es <- readTVarIO envelopesVar
+                let doomed = [e.envId | e <- Foldable.toList es, isControl e, e.envId `elem` ids]
+                when (not (null doomed)) $ do
+                    store.msDelete sid doomed
+                    atomically $ modifyTVar' envelopesVar (forgetControls doomed)
             }
 
 -- | The in-memory front of a durable mailbox.
@@ -313,6 +328,8 @@ data DurableFront = DurableFront
 
 {- | Add to the front what the store holds and the front does not: mail
 another process accepted for the session (call under the mailbox's lock).
+Control mail that is gone from the store was acted on there
+('mbForgetControls'), and goes from the front too.
 -}
 mergeFromStore :: DurableFront -> IO ()
 mergeFromStore front = do
@@ -323,8 +340,10 @@ mergeFromStore front = do
         let known :: Envelope -> Bool
             known e = Foldable.any ((== e.envId) . envId) es
             fresh = [e | e <- persisted, e.envSeq > trimmed, not (known e)]
-        when (not (null fresh)) $
-            writeTVar front.dfEnvelopes (Seq.sortOn (.envSeq) (es <> Seq.fromList fresh))
+            stored = Set.fromList (map envId persisted)
+            gone = [e.envId | e <- Foldable.toList es, isControl e, e.envId `Set.notMember` stored]
+        when (not (null fresh && null gone)) $
+            writeTVar front.dfEnvelopes (Seq.sortOn (.envSeq) (forgetControls gone es <> Seq.fromList fresh))
         modifyTVar' front.dfNextSeq (max (1 + Foldable.foldl' (\acc e -> max acc e.envSeq) 0 persisted))
 
 durableSendImpl :: MVar () -> DurableFront -> Outgoing -> IO (Either SendError Receipt)
@@ -343,6 +362,7 @@ durableSendImpl lock front outgoing = withMVar lock $ \() -> do
                         Envelope
                             { envId = mid
                             , envSeq = n
+                            , envStartsRun = outgoing.outStartsRun
                             , envFrom = outgoing.outFrom
                             , envPriority = outgoing.outPriority
                             , envHops = outgoing.outHops
@@ -385,6 +405,14 @@ dropFromFront envelopesVar cur ids = do
     let (doomed, kept) = Seq.partition (droppable cur ids) es
     writeTVar envelopesVar kept
     pure (Foldable.toList doomed)
+
+isControl :: Envelope -> Bool
+isControl e = case e.envBody of
+    Control _ -> True
+    _ -> False
+
+forgetControls :: [MessageId] -> Seq Envelope -> Seq Envelope
+forgetControls ids = Seq.filter (\e -> not (isControl e && e.envId `elem` ids))
 
 unreadImpl :: TVar (Seq Envelope) -> Cursor -> STM [Envelope]
 unreadImpl envelopesVar cur = do

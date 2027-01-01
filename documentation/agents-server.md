@@ -586,6 +586,41 @@ How far a run goes is set in the body: `run` on create and messages (`none`,
 `until_blocked`). With `run: "none"`, the session is stored as `ready` and
 nothing runs until `resume`.
 
+With `wait=true`, a run that starts the next one (see below) is not the end of
+the wait: the server answers when no run is going any more.
+
+### A message posted during a run
+
+A message posted while the session is `running` is accepted (`202`) as
+[mail](#mail), and the run reads it before it asks the model again. While the
+model is writing its last answer there is no such moment left. The run then
+ends, and **the message starts the next run**, as if it had been posted a moment
+later:
+
+* `run.stopped` (`idle`) is followed by `run.started`, and the session is
+  `running` again. Several messages are read by one run.
+* Its `params` are used for the run it starts. They are not used when the run
+  that was going read the message. They are kept in memory by the server that
+  took the message: gone after a restart, and when another server on the same
+  database starts the run.
+* That is for `run: "until_blocked"`. With `"none"` or `"step"` the run that is
+  going may still read the message, but if it doesn't, the message starts
+  nothing: it stays unread until the next run, which reads it at its start.
+* Nothing starts when the run ends in another way: `paused` (also by a budget or
+  a limit), `failed`, `waiting_external`, cancelled or stopped, or a run in
+  `step` mode. The message stays unread, and the run that goes on with the
+  session reads it.
+* The run that it starts is an ordinary one, with the session's owner, budget
+  and limits. When it fails, the session is `failed` and the message is part of
+  the conversation: `resume` asks the model again. It is not started a second
+  time.
+* When a required parameter or the LLM key is missing, no run starts: the session
+  stays `idle`, `status_detail` is `params_required: <names>`, and the message
+  stays unread until the next run.
+
+`GET .../mail?unread=true` shows what is not read yet; a message that will start
+a run has `"startsRun": true`. Mail of `POST .../mail` never has it.
+
 ### Deferred results arriving during a run
 
 A result posted while a run is active is checked and queued, and the run
@@ -736,8 +771,10 @@ helper's mail and a helper on its parent's, and an agent can remove `child`
 to be left alone. A burst of mail costs one run: a run folds in everything
 unread. A `paused` recipient also needs `resumeOnAnyMail`; one that is
 `waiting_external` or `failed` is not woken, and the mail stays queued.
-Mail a user posts (`POST .../mail`) keeps its rule: it wakes a paused session
-only.
+Mail a user posts (`POST .../mail`) wakes a paused session only. A user's
+message (`POST .../messages`) starts a run whatever `wakeOn` says, also when it
+came too late for the run that was going (see
+[A message posted during a run](#a-message-posted-during-a-run)).
 
 **Hops.** `message_parent`, `helpers send` and reports are stamped with one
 more than the highest hop count among the agent mail folded into the
@@ -1021,6 +1058,9 @@ folded in yet. `unread` and `lanes` always count the unread mail (see
   "body": {"tag": "agentMessage", "text": "status update", "inReplyTo": null, "expectsReply": false}
 }
 ```
+
+`"startsRun": true` is there on a message of `POST .../messages` that starts the
+next run if the one that is going doesn't read it.
 
 `from` (a `Sender`) is one of `{"tag": "user", "owner"?}` (a client's own
 mail, `owner` set when the server authenticates callers -- this is what
@@ -1409,7 +1449,9 @@ attached tool calls (and, with the agent's `interruptCompletions` on,
 cancels an in-flight LLM completion) and asks the model again with this
 message folded in. A detached call's result, if it still arrives, is
 reported on a later run rather than lost. On an idle session `interrupt` has
-no effect: there is nothing to interrupt.
+no effect: there is nothing to interrupt. A message that comes too late to
+interrupt the run [starts the next one](#a-message-posted-during-a-run), like
+any other.
 
 Mail (a message, or any other envelope R1 folds into a turn) normally
 becomes a separate user message after a round of attached tool results. For
@@ -2213,7 +2255,10 @@ turns imply. Their interrupted step is lost, and background tool calls they
 were running are reported to the LLM as orphaned on the next run, unless the
 call had ended and only its result was not stored yet: the LLM then gets that
 result. A result it already had is not sent again. Nothing is
-resumed automatically: `resume` them.
+resumed automatically: `resume` them. A message that was unread is then read
+with the rest. When the crash came after the last answer was stored, the session
+is `idle`, and an unread message that [starts the next
+run](#a-message-posted-during-a-run) does so at the start of the server.
 
 A session whose running calls belong to tools marked `rerunOnRestart` is the
 exception: the server starts a run on it at startup, which starts those calls

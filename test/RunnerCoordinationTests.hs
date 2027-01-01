@@ -13,13 +13,14 @@ module RunnerCoordinationTests (tests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (poll, wait, withAsync)
-import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, tryPutMVar)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, newMVar, putMVar, readMVar, tryPutMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, stateTVar, writeTVar)
-import Control.Monad (void)
+import Control.Monad (forM_, void)
 import qualified Data.Aeson as Aeson
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, isNothing)
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, getCurrentTime)
 import Database.SQLite.Simple (open)
 import Prod.Tracer (silent)
@@ -61,6 +62,9 @@ tests =
     testGroup
         "Session runners sharing a database"
         [ testCase "a run held by one runner is busy for the other, which queues mail for it" heldElsewhereTest
+        , testCase "a message for the last answer of a run held by the other starts the next run, and a wait covers it" messageElsewhereTest
+        , testCase "messages posted on both around the end of runs are answered once each" messageRaceTest
+        , testCase "a message left unread by a runner that died after its answer is answered by the one that takes over" messageTakenOverTest
         , testCase "an expired lease is taken over; the stalled owner's late write is dropped" takeOverTest
         , testCase "a runner that lost its lease stops its run at the next heartbeat" abandonTest
         , testCase "recovery at startup leaves the sessions another runner holds" recoveryLeavesHeldTest
@@ -110,11 +114,84 @@ heldElsewhereTest = do
         mail <- expectRight =<< listMail runnerA sid False
         [q | UserMessage (UserQuery q _) <- map (.envBody) mail] @?= ["one more thing"]
         openGate gate
+        -- It came too late for that run: the owner's next one reads it.
+        waitUntil $ null <$> (expectRight =<< listMail runnerA sid True)
         waitUntil (stoppedOn runnerA sid)
         -- Released: the other runner may run it now.
         _ <- expectRight =<< resumeOrPost runnerB sid
         (final, _) <- expectRight =<< awaitRun runnerB sid 5
         final.smStatus @?= StatusIdle
+
+-- | No heartbeat: the owner looks at the store by itself when its run is over.
+messageElsewhereTest :: Assertion
+messageElsewhereTest = do
+    cluster <- newCluster
+    gate <- newGate
+    hostA <- clusterHost cluster "a" (gated gate)
+    hostB <- clusterHost cluster "b" mockCompletion
+    withRunner hostA $ \runnerA -> withRunner hostB $ \runnerB -> do
+        sid <- startBlockedRun runnerA gate
+        _ <- expectRight =<< postMessage runnerB sid (message "one more thing") (Just UntilBlocked) Map.empty
+        openGate gate
+        (done, active) <- expectRight =<< awaitRun runnerB sid 5
+        (done.smStatus, active) @?= (StatusIdle, False)
+        timesRead runnerB sid "one more thing" >>= (@?= 1)
+        sess <- currentSession runnerB sid
+        length [() | LlmTurn{} <- sess.turns] @?= 2
+
+timesRead :: SessionRunner -> SessionId -> Text -> IO Int
+timesRead runner sid text = do
+    sess <- currentSession runner sid
+    pure $ sum [Text.count text q | UserTurn content _ <- sess.turns, Just (UserQuery q _) <- [content.userQuery]]
+
+{- | What a runner accepted is read by exactly one turn, whichever runner has
+the session at that moment. A message it refused, as the other runner had just
+changed the session, is posted again, as a client does.
+-}
+messageRaceTest :: Assertion
+messageRaceTest = do
+    cluster <- newCluster
+    let complete c = threadDelay 500 >> mockCompletion c
+    hostA <- clusterHost cluster "a" complete
+    hostB <- clusterHost cluster "b" complete
+    withRunner hostA $ \runnerA -> withRunner hostB $ \runnerB -> do
+        meta <- expectRight =<< createSession runnerA "test-agent" (message "hello") (Just UntilBlocked)
+        let sid = meta.smSessionId
+            post runner text tries =
+                postMessage runner sid (message text) (Just UntilBlocked) Map.empty >>= \case
+                    Right _ -> pure ()
+                    Left err
+                        | tries > (0 :: Int) -> threadDelay 2_000 >> post runner text (tries - 1)
+                        | otherwise -> assertFailure ("refused: " <> show err)
+            texts = ["message<" <> Text.pack (show n) <> ">" | n <- [1 .. 120 :: Int]]
+        forM_ (zip [1 ..] texts) $ \(n, text) -> do
+            threadDelay ((n * 137) `mod` 2_500)
+            post (if even (n `div` 2) then runnerA else runnerB) text 200
+        waitUntil $ do
+            Just (_, now) <- getSession runnerA sid
+            left <- expectRight =<< listMail runnerA sid True
+            pure (now.smStatus == StatusIdle && null left)
+        counts <- mapM (timesRead runnerA sid) texts
+        [(t, c) | (t, c) <- zip texts counts, c /= 1] @?= []
+
+messageTakenOverTest :: Assertion
+messageTakenOverTest = do
+    cluster <- newCluster
+    hostB <- clusterHost cluster "b" mockCompletion
+    sid <- newSessionId
+    sess <- newSessionFromPrompt sid (SystemPrompt "sys") [] (UserQuery "hello" [])
+    now <- getCurrentTime
+    let answer = LlmTurn (LlmTurnContent (LlmResponse (Just "hi") Nothing Aeson.Null Nothing) []) Nothing
+    _ <- expectRight =<< hostB.hostBackend.sbCompareAndStore (freshSessionMeta sid now){smAgent = Just "test-agent", smStatus = StatusRunning} sess{turns = answer : sess.turns}
+    _ <- (clusterCoordination cluster "a").coAcquire sid leaseTtl
+    withRunner hostB $ \runnerB -> do
+        _ <- expectRight =<< postMessage runnerB sid (message "one more thing") (Just UntilBlocked) Map.empty
+        takeOverExpired runnerB >>= (@?= [])
+        timesRead runnerB sid "one more thing" >>= (@?= 0)
+        advance cluster (leaseTtl + 1)
+        takeOverExpired runnerB >>= (@?= [sid])
+        waitUntil $ (== 1) <$> timesRead runnerB sid "one more thing"
+        waitUntil (stoppedOn runnerB sid)
 
 -- | The owner stalls past its lease; the other runner recovers the session and runs it.
 takeOverTest :: Assertion
@@ -651,7 +728,7 @@ newCluster = do
     conn <- open ":memory:"
     backend <- mkSqliteSessionStore conn
     continuations <- mkSqliteContinuationStore conn
-    mail <- mkSqliteMailStore conn
+    mail <- numbering =<< mkSqliteMailStore conn
     watches <- mkSqliteWatchStore conn
     (sandboxes, _) <- withClaims =<< mkMemorySandboxStore
     Cluster (HostStores backend continuations mail watches Nothing noCoordination sandboxes)
@@ -659,6 +736,16 @@ newCluster = do
         <*> newTVarIO 0
         <*> newTVarIO []
         <*> testNode "{}"
+
+{- | The mail store of several processes, as Postgres is: an envelope whose
+sequence number another process used meanwhile gets the next one.
+-}
+numbering :: MailStore -> IO MailStore
+numbering store = do
+    lock <- newMVar ()
+    pure store{msAppend = \sid e -> withMVar lock $ \() -> do
+        held <- store.msLoad sid
+        store.msAppend sid e{envSeq = maximum (e.envSeq : map ((+ 1) . (.envSeq)) held)}}
 
 advance :: Cluster -> NominalDiffTime -> IO ()
 advance cluster by = atomically $ modifyTVar' cluster.clClock (+ by)

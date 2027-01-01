@@ -14,7 +14,7 @@ import Control.Monad (forM, forM_, unless, when)
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.Async (async, wait)
 import qualified Control.Concurrent.Async as Async
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, tryPutMVar)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
@@ -151,6 +151,7 @@ tests =
         , testCase "GET /v1/events is owner-scoped when auth is on" ownerScopedEventsTest
         , testCase "POST /v1/sessions with no prompt creates an idle session with no turn" createNoPromptTest
         , testCase "POST and GET /v1/sessions/:id/mail send and list mail" mailRouteTest
+        , testCase "a message posted while the last answer is written is answered, and wait=true covers it" lateMessageTest
         , testCase "DELETE /v1/sessions/:id/mail cancels and purges pending mail, and reports it" mailDropTest
         , testCase "a full mailbox refuses normal mail but not an interrupt; a purge frees it" mailboxFullTest
         , testCase "GET and POST /v1/sessions/:id/sandbox/recover: plan, discard, keep, refusals, events" sandboxRecoverRouteTest
@@ -991,6 +992,37 @@ mailRouteTest = withServer "{}" mockCompletion $ \srv -> do
 
     (missing, err) <- call srv "GET" "/v1/sessions/00000000-0000-0000-0000-000000000000/mail" Nothing
     (missing, field "error" err) @?= (404, "unknown_session")
+
+{- | The message is accepted as mail and read by a run of its own; one with
+@run: "none"@ stays unread. The mail says which starts a run.
+-}
+lateMessageTest :: Assertion
+lateMessageTest = do
+    entered <- newEmptyMVar
+    gate <- newEmptyMVar
+    withServer "{}" (\c -> tryPutMVar entered () >> readMVar gate >> mockCompletion c) $ \srv -> do
+        (_, view) <- call srv "POST" "/v1/sessions" (Just (createBody []))
+        readMVar entered
+        let sid = textField "session_id" view
+            post query fields = call srv "POST" ("/v1/sessions/" <> sid <> "/messages" <> query) (Just (Aeson.object fields))
+            unread = snd <$> call srv "GET" ("/v1/sessions/" <> sid <> "/mail?unread=true") Nothing
+        (accepted, _) <- post "" ["prompt" .= ("for later" :: Text), "run" .= ("none" :: Text)]
+        accepted @?= 202
+        waiting <- async $ post "?wait=true&timeout=30" ["prompt" .= ("one more thing" :: Text)]
+        let twoUnread = (\page -> if length (arrayField "mail" page) == 2 then pure page else threadDelay 10_000 >> unread >>= twoUnread)
+        page <- twoUnread =<< unread
+        [KeyMap.lookup "startsRun" o | Aeson.Object o <- arrayField "mail" page] @?= [Nothing, Just (Aeson.Bool True)]
+        putMVar gate ()
+        (status, done) <- wait waiting
+        (status, field "status" done) @?= (200, "idle")
+        -- hello, its answer, both messages, their answer
+        length (arrayField "turns" (field "session" done)) @?= 4
+        left <- unread
+        field "unread" left @?= Aeson.Number 0
+        -- Nothing but a message that starts none: the session stays as it is.
+        (_, _) <- call srv "POST" ("/v1/sessions/" <> sid <> "/mail") (Just (agentMail "normal" "by mail"))
+        (_, still) <- call srv "GET" ("/v1/sessions/" <> sid <> "") Nothing
+        (field "status" still, length (arrayField "turns" (field "session" still))) @?= ("idle", 4)
 
 -- | Agent mail to a session, from no session: what a test fills a mailbox with.
 agentMail :: Text -> Text -> Aeson.Value

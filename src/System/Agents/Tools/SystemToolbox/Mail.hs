@@ -153,6 +153,7 @@ sendMessageWith policy ctx params = case ctxMailRouter ctx of
                                 outgoing =
                                     Outgoing
                                         { outId = Nothing
+                                        , outStartsRun = False
                                         , outFrom = FromSession ownSid ownSlug
                                         , outPriority = priority
                                         , outHops = hops

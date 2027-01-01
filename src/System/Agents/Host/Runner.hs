@@ -208,11 +208,13 @@ import System.Agents.Session.ClientCalls (closeLostScripts, closeScripts, keepAn
 import System.Agents.Session.Continue
 import System.Agents.Session.OpenAI (RefusedWithImages (..))
 import System.Agents.Session.Step (
+    amendHeadTurnWithMail,
     calculateUserTurnByteUsage,
     mergeUserQueries,
     applyContinuationMail,
     applyControlMail,
     mailQuery,
+    receiveMailAfterCalls,
     receiveMailForTurn,
     buildContext,
     cancelAttachedCall,
@@ -380,6 +382,16 @@ data LiveSession = LiveSession
     its control mail (@todos/helper-call-modes.md@ §5.2): the call's
     narrowing, which holds a node and possibly secret values, and a client's
     parameter values. Keyed by the request's id; gone after a restart.
+    -}
+    , lsMessageParams :: TVar (Map MessageId (Map ParamName Aeson.Value))
+    {- ^ The parameter values given with a message that a run accepted as
+    mail, for the run the message starts if this one does not read it
+    ('wakeOnMail'). Here and not with the mail, since a value may be secret;
+    gone after a restart or an eviction.
+    -}
+    , lsAwaited :: TVar Bool
+    {- ^ A helper's run whose answer its caller waits for ('waitForChild'):
+    the run that an unread message starts comes after the caller has it.
     -}
     , lsCompactFloor :: TVar Int
     {- ^ After a compaction that failed: the size the session must reach
@@ -724,6 +736,8 @@ getLive runner sid = do
             <*> newTVarIO False
             <*> newTVarIO Nothing
             <*> newTVarIO Map.empty
+            <*> newTVarIO Map.empty
+            <*> newTVarIO False
             <*> newTVarIO 0
             <*> newTVarIO Map.empty
 
@@ -1231,6 +1245,9 @@ serverRunSubagent runner rootNode parentSid slug narrowing prompt = do
                     -- @todos/buckette-integration.md@ §7: the share the call
                     -- took is the child's, before the child runs.
                     Delegation.claimToken narrowing.snBudget (budgetKey sid)
+                    live <- getLive runner sid
+                    let awaited = atomically . writeTVar live.lsAwaited
+                    unless detached $ awaited True
                     let text
                             | detached = Helpers.detachedHelperHeader sid parentSid parentAgent <> prompt
                             | otherwise = prompt
@@ -1255,9 +1272,14 @@ serverRunSubagent runner rootNode parentSid slug narrowing prompt = do
                             (Just (NewMessage text [] False))
                             (Just UntilBlocked)
                             Map.empty
+                    -- A message somebody wrote to the helper while it gave its
+                    -- answer is read once the caller has that answer.
+                    let answered = do
+                            awaited False
+                            void $ spawnTracked runner $ wakeOnMail runner [UserMessages 0] sid
                     case result of
-                        Left err -> pure $ Left (runnerErrorText err)
-                        Right meta -> pure $ Right (meta.smSessionId, waitForChild runner meta.smSessionId)
+                        Left err -> awaited False >> pure (Left (runnerErrorText err))
+                        Right meta -> pure $ Right (meta.smSessionId, (waitForChild runner meta.smSessionId `onException` awaited False) <* answered)
   where
     detached = narrowing.snMode == CallDetached
 
@@ -1388,7 +1410,7 @@ serverMailRouter runner =
                     Right receipt
                         | not receipt.rcptDuplicate
                         , isWakingMail outgoing.outFrom outgoing.outBody ->
-                            wakeOnMail runner sid
+                            wakeOnMail runner [AgentMail] sid
                     _ -> pure ()
                 pure sent
             }
@@ -1535,6 +1557,7 @@ forwardEvent runner watcher target event = do
             mb.mbSend
                 Outgoing
                     { outId = Nothing
+                    , outStartsRun = False
                     , outFrom = FromSystem "watch-session"
                     , outPriority = Normal
                     , outHops = 0
@@ -2116,6 +2139,14 @@ runLoop runner live mode agent0 = do
                     when pauseRequested $ do
                         cancelsCalls <- agentBoolOption runner meta Base.pauseCancelsCalls
                         when cancelsCalls $ mapM_ (cancelAttachedCall agent1) (runningToolCallIds sess)
+                    -- A request to stop or pause beside mail that is still
+                    -- unread is not behind the cursor: it is taken out here,
+                    -- else it would stop every later run before that one
+                    -- reads the mail. Messages from before a request to
+                    -- stop start no run ('lastStopIn').
+                    beside <- maybe (pure []) (\mb -> atomically (mb.mbUnread sess.mailCursor)) agent1.ctxMailbox
+                    for_ agent1.ctxMailbox $ \mb ->
+                        mb.mbForgetControls [e.envId | (stopRequested || pauseRequested), e <- beside, asksToStop e]
                     -- A run a @degrade@ wrap-up ended pauses with the reason (§4.4).
                     wrappedUp <- budgetRunRefusal sid
                     let status
@@ -2130,15 +2161,17 @@ runLoop runner live mode agent0 = do
                             CallsDeferred (pendingDeferredCalls sess)
                     for_ wrappedUp $ emit runner sid . budgetRefusedEvent
                     emit runner sid $ RunStopped status
-                    pure (Left status)
-                else pure (Right (agent1, sess, toSummarise))
+                    pure (Left (status, lastStopIn beside))
+                else do
+                    sess' <- if steps == 0 && isNothing toSummarise then readWaiting agent1 meta sess else pure sess
+                    pure (Right (agent1, sess', toSummarise))
         case next of
             -- The run is over and its lock released: tell the parent of a
-            -- detached helper, and pick up agent mail that arrived too late
-            -- for the run's last receive point.
-            Left status -> do
+            -- detached helper, and pick up mail that arrived too late for
+            -- the run's last receive point.
+            Left (status, lastStop) -> do
                 settleBudget sid (sessionStatusText status)
-                afterRunStopped runner sid False (mode == UntilBlocked && status == StatusIdle)
+                afterRunStopped runner sid False (if mode == UntilBlocked && status == StatusIdle then [AgentMail, UserMessages lastStop] else [])
             Right (agent1, sess, Nothing) -> stepWith handledRef agent1 steps sess
             Right (agent1, sess, Just req) ->
                 compact agent1 sess req >>= \case
@@ -2151,6 +2184,20 @@ runLoop runner live mode agent0 = do
                         atomically $ writeTVar live.lsCompactFloor (nextCompactionFloor (sessionTotalBytes sess))
                         emit runner sid $ CompactionSkipped why
                         stepWith handledRef agent1 steps sess
+
+    -- Mail that waited for a run is read with the user turn this one starts
+    -- on, which the model is asked about next: the step itself reads mail
+    -- only when it builds a turn. Called under the lock.
+    readWaiting :: RunnerAgent -> SessionMeta -> Session -> IO Session
+    readWaiting agent meta sess = case sess.turns of
+        UserTurn{} : _ -> do
+            (past, envelopes) <- receiveMailAfterCalls agent sess
+            if past.mailCursor == sess.mailCursor
+                then pure sess
+                else do
+                    let sess' = amendHeadTurnWithMail envelopes past
+                    sess' <$ storeOrThrow runner live meta sess' StatusRunning
+        _ -> pure sess
 
     stepWith handledRef agent steps sess = do
         (agent', result) <- runStepM convId agent sess
@@ -2247,6 +2294,7 @@ postContinue runner live req pending =
                 mb.mbSend
                     Outgoing
                         { outId = Nothing
+                        , outStartsRun = False
                         , outFrom = FromSystem "continue"
                         , outPriority = Normal
                         , outHops = 0
@@ -2505,8 +2553,9 @@ agentWakesOn runner meta kind = do
 -------------------------------------------------------------------------------
 
 {- | Mail that may start a run on a session that has none (§4.4): a message
-from another session, or a helper's report. Mail from a user, a tool call
-or the system keeps the rules it had.
+from another session, or a helper's report. A user's message starts one
+when it is posted, and only what a run accepted and left unread comes here
+('startingMessages'). Mail from a tool call or the system starts none.
 -}
 isWakingMail :: Sender -> MailBody -> Bool
 isWakingMail from body = case (from, body) of
@@ -2514,20 +2563,51 @@ isWakingMail from body = case (from, body) of
     (_, HelperReport{}) -> True
     _ -> False
 
+{- | The user messages among unread mail that start a run on an idle session:
+those posted for a run ('envStartsRun') that came too late for the last
+receive point of the one that was going. Not those from before a request to
+pause or stop, which was about them too.
+-}
+startingMessages :: [Envelope] -> [Envelope]
+startingMessages unread = [e | e <- unread, e.envStartsRun, UserMessage{} <- [e.envBody], e.envSeq > lastStopIn unread]
+
+-- | The sequence number of the last request to pause or stop in this mail, or 0.
+lastStopIn :: [Envelope] -> Int
+lastStopIn unread = maximum (0 : [e.envSeq | e <- unread, asksToStop e])
+
+-- | Whether this mail asks the run to pause or to stop.
+asksToStop :: Envelope -> Bool
+asksToStop e = case e.envBody of
+    Control msg -> msg `elem` [Pause, StopRun]
+    _ -> False
+
+-- | The mail 'wakeOnMail' is to look at.
+data Waker
+    = -- | 'isWakingMail', under the recipient's @wakeOn@.
+      AgentMail
+    | -- | 'startingMessages' with a higher sequence number than this one: that
+      -- of the request to stop that the last run acted on, or 0.
+      UserMessages Int
+
 {- | Start a run on a session that has none and has unread mail that wakes
-it (§4.4, the scheduling rule of @todos/session-mailbox.md@ §5): the
-sender's kind, with the lineage ('senderWakeKindIn'), must be in the
-recipient agent's @wakeOn@. An idle session gets its unread mail as a new
-user turn, which is what its run then answers; a paused one also needs
-@resumeOnAnyMail@. A session waiting on deferred calls, a failed one, or
-one whose run another process holds, is left alone: the mail is queued.
+it (§4.4, the scheduling rule of @todos/session-mailbox.md@ §5). For
+'AgentMail', the sender's kind, with the lineage ('senderWakeKindIn'), must
+be in the recipient agent's @wakeOn@. An idle session gets its unread mail
+as a new user turn, which is what its run then answers; a paused one also
+needs @resumeOnAnyMail@. A session waiting on deferred calls, a failed one,
+or one whose run another process holds, is left alone: the mail is queued.
+
+'UserMessages' start a run on an idle session only, and whatever @wakeOn@
+says: it is the run that the message would have started had it come a moment
+later ('postMessage'), with the parameter values given with it. When that run
+cannot start, the session's detail says why, as nobody waits for an answer.
 
 One call starts at most one run, and a run folds in everything unread, so
 a burst of mail costs one completion. Failures are traced, never thrown:
 the mail was accepted, which is all its sender is owed.
 -}
-wakeOnMail :: SessionRunner -> SessionId -> IO ()
-wakeOnMail runner sid = guarded runner $ withLive runner sid $ \live -> do
+wakeOnMail :: SessionRunner -> [Waker] -> SessionId -> IO ()
+wakeOnMail runner wakers sid = guarded runner $ withLive runner sid $ \live -> do
     active <- readTVarIO live.lsRun
     elsewhere <- if isJust active then pure False else heldElsewhere runner sid
     unless (isJust active || elsewhere) $
@@ -2539,12 +2619,19 @@ wakeOnMail runner sid = guarded runner $ withLive runner sid $ \live -> do
                         Right agent -> for_ agent.ctxMailbox $ \mb -> do
                             when runner.srHost.hostCoordination.coEnabled mb.mbSync
                             unread <- atomically (mb.mbUnread sess.mailCursor)
-                            wakers <- filterM (wakes meta) [e | e <- unread, isWakingMail e.envFrom e.envBody]
+                            agentMail <- filterM (wakes meta) [e | AgentMail <- wakers, e <- unread, isWakingMail e.envFrom e.envBody]
+                            let messages = [e | UserMessages after <- wakers, meta.smStatus == StatusIdle, e <- startingMessages unread, e.envSeq > after]
+                            -- What was given with mail that was read since is of no use any more.
+                            given <- atomically $ stateTVar live.lsMessageParams $ \given ->
+                                ( Map.unions [ps | e <- reverse messages, Just ps <- [Map.lookup e.envId given]]
+                                , Map.restrictKeys given (Set.fromList (map (.envId) unread))
+                                )
                             resumeOk <-
                                 if meta.smStatus == StatusPaused
                                     then agentBoolOption runner meta Base.resumeOnAnyMail
                                     else pure True
-                            when (not (null wakers) && resumeOk) $ start live agent sess meta
+                            when (not (null messages) || (not (null agentMail) && resumeOk)) $
+                                start live agent sess meta given (not (null messages))
             _ -> pure ()
   where
     wakes :: SessionMeta -> Envelope -> IO Bool
@@ -2554,16 +2641,16 @@ wakeOnMail runner sid = guarded runner $ withLive runner sid $ \live -> do
             _ -> pure Nothing
         agentWakesOn runner meta (senderWakeKindIn (MailLineage meta.smSessionId meta.smParent senderParent) e.envFrom)
 
-    start :: LiveSession -> RunnerAgent -> Session -> SessionMeta -> IO ()
-    start live agent sess meta =
+    start :: LiveSession -> RunnerAgent -> Session -> SessionMeta -> Map ParamName Aeson.Value -> Bool -> IO ()
+    start live agent sess meta given forUser =
         sessionNodeFor runner live meta >>= \case
-            Left _ -> pure ()
+            Left err -> cannot live sess meta (runnerErrorMessage err)
             Right node ->
-                prepareParams runner live node Map.empty >>= \case
-                    Left _ -> pure ()
+                prepared live node given >>= \case
+                    Left err -> cannot live sess meta (runnerErrorMessage err)
                     Right overlay -> missingRequired runner meta node agent overlay >>= \missing -> case () of
                       _
-                        | not (null missing) -> pure ()
+                        | not (null missing) -> cannot live sess meta ("params_required: " <> Text.intercalate ", " missing)
                         | meta.smStatus == StatusIdle || null sess.turns ->
                             -- Nothing is pending: the mail is the next user turn.
                             mailTurn agent sess >>= \case
@@ -2571,10 +2658,28 @@ wakeOnMail runner sid = guarded runner $ withLive runner sid $ \live -> do
                                 Just sess' ->
                                     store runner live meta sess' StatusReady Nothing >>= \case
                                         Left _ -> pure ()
-                                        Right meta' -> void $ startRun runner live UntilBlocked overlay sess' meta'
+                                        Right meta' ->
+                                            startRun runner live UntilBlocked overlay sess' meta' >>= \case
+                                                Left err | refused err -> cannot live sess' meta' (runnerErrorMessage err)
+                                                _ -> pure ()
                         -- A turn is pending already: the run's own receive
                         -- points fold the mail in.
                         | otherwise -> void $ startRun runner live UntilBlocked overlay sess meta
+      where
+        -- Values the session's agent does not take were never looked at while
+        -- the session was busy: the message does without them.
+        prepared l node ps =
+            prepareParams runner l node ps >>= \case
+                Left _ | not (Map.null ps) -> prepareParams runner l node Map.empty
+                result -> pure result
+
+        -- Another process, or another writer, has the session: it is going.
+        refused = \case
+            RunInProgress{} -> False
+            Conflict{} -> False
+            _ -> True
+
+        cannot l s m why = when (forUser && m.smStatusDetail /= Just why) $ void $ store runner l m s m.smStatus (Just why)
 
     mailTurn :: RunnerAgent -> Session -> IO (Maybe Session)
     mailTurn agent sess = do
@@ -2617,6 +2722,7 @@ reportRunStopped runner sid cancelled = guarded runner $
                     outgoing =
                         Outgoing
                             { outId = Nothing
+                            , outStartsRun = False
                             , outFrom = FromSession sid meta.smAgent
                             , outPriority = Normal
                             , outHops = runMailHops sess
@@ -2640,15 +2746,19 @@ lastAnswer sess =
         [] -> Nothing
 
 {- | What follows a run's end, outside the session's lock: the report to the
-parent of a detached helper, and, when asked, a look at the mail that
-arrived after the run's last receive point.
+parent of a detached helper, and a look at the mail of these kinds that
+arrived after the run's last receive point. That is mail from other
+sessions, and a user's messages: they were accepted for the run, which did
+not read them.
 -}
-afterRunStopped :: SessionRunner -> SessionId -> Bool -> Bool -> IO ()
-afterRunStopped runner sid cancelled recheckMail = do
+afterRunStopped :: SessionRunner -> SessionId -> Bool -> [Waker] -> IO ()
+afterRunStopped runner sid cancelled wakers = do
     -- @todos/session-sandbox.md@ §5: the idle timer starts again.
     for_ runner.srHost.hostSandbox $ \mgr -> guarded runner (Sandbox.armIdle mgr sid)
     reportRunStopped runner sid cancelled
-    when recheckMail $ wakeOnMail runner sid
+    unless (null wakers) $ do
+        awaited <- lookupLive runner sid >>= maybe (pure False) (readTVarIO . (.lsAwaited))
+        wakeOnMail runner (if awaited then [w | w@AgentMail <- wakers] else wakers) sid
 
 {- | Every tracked call visible in the head turn, if it is a
 'PartialUserTurn' -- the only turn shape that still carries per-call state
@@ -2781,7 +2891,7 @@ failRun runner live reason = do
                 stopLocally runner live
         pure ours
     -- A detached helper's failure is reported to its parent with its detail.
-    when ours $ afterRunStopped runner live.lsSessionId False False
+    when ours $ afterRunStopped runner live.lsSessionId False []
 
 -------------------------------------------------------------------------------
 -- Budgets (todos/buckette-integration.md)
@@ -2857,7 +2967,7 @@ budgetStopRun runner live refusal = do
             else stopLocally runner live
         pure ours
     settleBudget live.lsSessionId (Budget.refusalCode refusal)
-    when ours $ afterRunStopped runner live.lsSessionId False False
+    when ours $ afterRunStopped runner live.lsSessionId False []
 
 {- | A decision about a run the budget paused under @ask@ (§4.4): retry
 (resume), run unreserved for N turns (recorded, then resume), or stop
@@ -3095,16 +3205,23 @@ accepted: an idle session gets it as a new turn (unchanged from before) and
 starts a run unless the mode is 'Nothing'; a busy session gets it posted as
 'UserMessage' mail on its durable mailbox instead of being refused — the
 run already in progress folds it in at its next R1\/R2 receive point (see
-"System.Agents.Session.Step").
+"System.Agents.Session.Step"). A run that is writing its last answer has no
+such point left: when the mode is 'UntilBlocked', the message then starts the
+next run ('startingMessages'). With another mode it waits for one.
 -}
 postMessage :: SessionRunner -> SessionId -> NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
 postMessage runner sid message mode supplied =
-    unlessArchive runner sid $ withLive runner sid $ \live -> do
-        active <- readTVarIO live.lsRun
-        elsewhere <- if isJust active then pure False else heldElsewhere runner sid
-        if isJust active || elsewhere
-            then acceptAsMail live
-            else
+    unlessArchive runner sid $ do
+        (elsewhere, result) <- withLive runner sid $ \live -> do
+            active <- readTVarIO live.lsRun
+            elsewhere <- if isJust active then pure False else heldElsewhere runner sid
+            (,) elsewhere <$> if isJust active || elsewhere then acceptForRun live else postIdle live
+        -- The other process looks at the mail once its run is over, and may
+        -- have done so before this message was there.
+        when elsewhere $ for_ result $ \_ -> wakeOnMail runner [UserMessages 0] sid
+        pure result
+  where
+    postIdle live =
                 withIdle runner live $ \sess meta ->
                     -- Phase 6 (@todos/session-mailbox.md@ §4): a paused
                     -- session (no active run, so it fell to this branch)
@@ -3188,7 +3305,16 @@ postMessage runner sid message mode supplied =
                                                                     store runner live meta sess' StatusReady Nothing >>= \case
                                                                         Left conflict -> pure (Left (Conflict conflict))
                                                                         Right meta' -> maybe (pure (Right meta')) (\m -> startRun runner live m overlay sess' meta') mode
-  where
+
+    -- A run is going: it may read the message, or end without having read it.
+    acceptForRun live =
+        acceptAsMail live >>= \case
+            Left err -> pure (Left err)
+            Right (meta, receipt) -> do
+                when (mode == Just UntilBlocked && not (Map.null supplied)) $
+                    atomically $ modifyTVar' live.lsMessageParams (Map.insert receipt.rcptId supplied)
+                pure (Right meta)
+
     acceptAsMail live =
         loadLatest runner live >>= \case
             Nothing -> pure $ Left $ UnknownSession sid
@@ -3204,12 +3330,13 @@ postMessage runner sid message mode supplied =
                                 mb.mbSend
                                     Outgoing
                                         { outId = Nothing
+                                        , outStartsRun = mode == Just UntilBlocked
                                         , outFrom = FromUser Nothing
                                         , outPriority = if message.nmInterrupt then Interrupt else Normal
                                         , outHops = 0
                                         , outBody = UserMessage (UserQuery message.nmText message.nmMedia)
                                         }
-                            pure $ either (const (Left (MailboxRejected sid))) (const (Right meta)) sent
+                            pure $ either (const (Left (MailboxRejected sid))) (Right . (,) meta) sent
 
 {- | Refuse an operation on an archive (@todos/helper-call-modes.md@ §5.4):
 it is read-only, and forking it is how to go on from it.
@@ -3300,6 +3427,7 @@ completeCall runner token result autoResume supplied = do
                     mb.mbSend
                         Outgoing
                             { outId = Nothing
+                            , outStartsRun = False
                             , outFrom = FromSystem "completeCall"
                             , outPriority = Normal
                             , outHops = 0
@@ -3366,7 +3494,7 @@ cancelRunWith report runner sid = do
             (tornDown, result) <- withLive runner sid $ \live -> do
                 owned <- readTVarIO live.lsRun
                 if owned /= Just handle then (,) False <$> current live else (,) True <$> tearDown live
-            when (report && tornDown) $ afterRunStopped runner sid True False
+            when (report && tornDown) $ afterRunStopped runner sid True []
             pure result
   where
     -- The cancelled run had already stopped (and maybe another started).
@@ -3411,7 +3539,7 @@ cancelRunWith report runner sid = do
                     else
                         withLive runner sid cancelWaiting >>= \case
                             Just result -> do
-                                when report $ afterRunStopped runner sid True False
+                                when report $ afterRunStopped runner sid True []
                                 pure result
                             Nothing -> pure $ Left $ NoActiveRun sid
 
@@ -3494,6 +3622,7 @@ sendMail runner sid owner priority body =
                     mb.mbSend
                         Outgoing
                             { outId = Nothing
+                            , outStartsRun = False
                             , outFrom = FromUser owner
                             , outPriority = priority
                             , outHops = 0
@@ -3916,13 +4045,13 @@ the session's lock, and never affects the run.
 -}
 awaitRun :: SessionRunner -> SessionId -> NominalDiffTime -> IO (Either RunnerError (SessionMeta, Bool))
 awaitRun runner sid limit = do
-    started <- getCurrentTime
+    deadline <- addUTCTime limit <$> getCurrentTime
     mLive <- lookupLive runner sid
     mRun <- maybe (pure Nothing) (readTVarIO . (.lsRun)) mLive
-    for_ mRun $ \handle -> timeout (micros limit) (waitCatch handle)
+    for_ mLive $ \live -> mapM_ (awaitHere live limit) mRun
     active <- maybe (pure False) (fmap isJust . readTVarIO . (.lsRun)) mLive
     elsewhere <- if active || isJust mRun then pure False else heldElsewhere runner sid
-    when elsewhere $ awaitElsewhere (addUTCTime limit started)
+    when elsewhere $ awaitElsewhere deadline
     stillElsewhere <- if elsewhere then heldElsewhere runner sid else pure False
     getSession runner sid >>= \case
         Nothing -> pure $ Left $ UnknownSession sid
@@ -3930,20 +4059,51 @@ awaitRun runner sid limit = do
   where
     micros t = max 0 (round (realToFrac t * 1_000_000 :: Double))
 
+    -- A run that ended may have started the next one, for mail it did not read.
+    awaitHere :: LiveSession -> NominalDiffTime -> Async () -> IO ()
+    awaitHere live left handle = do
+        started <- getCurrentTime
+        ended <- timeout (micros left) (waitCatch handle)
+        next <- readTVarIO live.lsRun
+        now <- getCurrentTime
+        case next of
+            Just other | isJust ended, other /= handle -> awaitHere live (left - diffUTCTime now started) other
+            _ -> pure ()
+
     -- The run is another process's: wait for a version it stores that is
     -- not running any more ('forwardStored' turns its writes into events
     -- here), looking at the store every second in case a signal was lost.
     awaitElsewhere :: UTCTime -> IO ()
     awaitElsewhere deadline = do
         next <- subscribeSession runner sid
-        let loop = do
+        let loop dueUntil = do
                 now <- getCurrentTime
-                running <- maybe False ((== StatusRunning) . (.smStatus) . snd) <$> getSession runner sid
-                when (running && now < deadline) $ do
-                    let slice = min 1 (diffUTCTime deadline now)
-                    _ <- timeout (micros slice) (waitStopped next)
-                    loop
-        loop
+                seen <- fmap snd <$> getSession runner sid
+                let running = maybe False ((== StatusRunning) . (.smStatus)) seen
+                due <- if running then pure False else maybe (pure False) (nextRunDue (isJust dueUntil)) seen
+                -- It starts at once when it can: two seconds are plenty.
+                let end = if due then Just (fromMaybe (addUTCTime 2 now) dueUntil) else Nothing
+                    left = diffUTCTime deadline now
+                if running || maybe False (now <) end
+                    then when (left > 0) $ do
+                        _ <- timeout (micros (min (if due then 0.05 else 1) left)) (waitStopped next)
+                        loop end
+                    else do
+                        -- What was looked at may be of two moments.
+                        again <- fmap snd <$> getSession runner sid
+                        when (fmap (.smVersion) again /= fmap (.smVersion) seen && left > 0) $ loop dueUntil
+        loop Nothing
+
+    -- Between two runs of the other process: a message its run did not read
+    -- is about to start the next one, or is a turn already ('StatusReady'),
+    -- whose run begins.
+    nextRunDue :: Bool -> SessionMeta -> IO Bool
+    nextRunDue wasDue meta
+        | isJust meta.smStatusDetail = pure False
+        | meta.smStatus == StatusReady = if wasDue then pure True else heldElsewhere runner sid
+        | meta.smStatus == StatusIdle =
+            either (const False) (not . null . startingMessages) <$> listMail runner sid True
+        | otherwise = pure False
 
     waitStopped :: IO Event -> IO ()
     waitStopped next =
@@ -3963,10 +4123,12 @@ detail says the same, so a client resupplies them through @params@ on its
 next message or resume instead of retrying blind
 (@todos/tool-partial-application.md@ §5).
 
-Nothing is resumed, with one exception: a session whose running calls
+Nothing is resumed, with two exceptions: a session whose running calls
 belong to tools marked as safe to run again
 ('System.Agents.Session.Types.WithRerunOnRestart') gets a run, which starts
-those calls again instead of orphaning them ('resumeForReruns').
+those calls again instead of orphaning them ('resumeForReruns'); and one that
+had given its answer gets the run that an unread user message asked for
+('wakeRecovered').
 
 Also re-registers every watch a previous process left active
 ('recoverWatches', G11); unlike the run handle and secret params above, a
@@ -3995,7 +4157,17 @@ recoverOnStartup runner = do
     unless (null sids) $ runTracer runner.srHost.hostTracer $ HostRecoveredSessions sids
     rerun <- filterM (resumeForReruns runner) sids
     unless (null rerun) $ runTracer runner.srHost.hostTracer $ HostResumedForReruns rerun
+    mapM_ (wakeRecovered runner) sids
     pure sids
+
+{- | The process that ran this session died after storing its last answer, and
+before it looked at the mail: start the run that a message it accepted asked
+for, if one is unread. A session that was interrupted earlier is not idle, and
+is not resumed here; its next run reads the message. Not waited for, since
+starting a run may bring up a sandbox.
+-}
+wakeRecovered :: SessionRunner -> SessionId -> IO ()
+wakeRecovered runner sid = void $ spawnTracked runner $ wakeOnMail runner [UserMessages 0] sid
 
 {- | Start a run on a recovered session that holds background calls to run
 again (see 'rerunnableCalls'), so that they carry on without a client asking
@@ -4176,6 +4348,7 @@ takeOverExpired runner = do
     unless (null taken) $ runTracer runner.srHost.hostTracer $ HostTookOverSessions taken
     -- Their runs ended with the server that had them, which did not say so.
     for_ runner.srHost.hostSandbox $ \mgr -> forM_ taken $ guarded runner . Sandbox.armIdle mgr
+    mapM_ (wakeRecovered runner) taken
     pure taken
 
 {- | Stop a run whose lease another process took, without storing anything:
@@ -4461,6 +4634,7 @@ sandboxMail runner sid line =
                 mb.mbSend
                     Outgoing
                         { outId = Nothing
+                        , outStartsRun = False
                         , outFrom = FromSystem "sandbox"
                         , outPriority = Normal
                         , outHops = 0

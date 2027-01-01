@@ -576,7 +576,7 @@ crashRecoveryTest = do
                 }
     written <- expectRight =<< host.hostBackend.sbCompareAndStore archiveMeta (archiveOf archiveId sess)
     mb <- newDurableMailbox host.hostMail sid
-    _ <- expectRight =<< mb.mbSend (Outgoing Nothing (FromSystem "continue") Normal 0 (Control (ContinueAs req)))
+    _ <- expectRight =<< mb.mbSend (Outgoing Nothing False (FromSystem "continue") Normal 0 (Control (ContinueAs req)))
     _ <- expectRight =<< host.hostBackend.sbCompareAndStore meta{smStatus = StatusRunning} sess
     withSessionRunner host $ \runner -> do
         recovered <- recoverOnStartup runner
