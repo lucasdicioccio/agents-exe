@@ -51,6 +51,7 @@ legacySessionReadableTest =
                     , smOwner = Nothing
                     , smStatus = StatusReady
                     , smStatusDetail = Nothing
+                    , smCause = Nothing
                     , smVersion = 0
                     , smCreatedAt = now
                     , smUpdatedAt = now

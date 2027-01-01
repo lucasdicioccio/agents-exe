@@ -58,6 +58,7 @@ import System.Agents.AgentFactory (Completion)
 import System.Agents.AgentTree (OSAgentNode (..))
 import System.Agents.AgentStore (AgentStore (..), StoredAgent (..))
 import qualified System.Agents.Base as Base
+import System.Agents.FailureCause (FailureCause (..), FailureCode (..), LlmCallFailed (..))
 import System.Agents.Host
 import System.Agents.Host.Coordination
 import System.Agents.Host.Runner
@@ -126,6 +127,7 @@ main = do
                         , testCase "queries filter, order, and limit" (queryTest baseUrl)
                         , testCase "a session's name is set by a rename only, kept by writes, and cleared" (renameTest baseUrl)
                         , testCase "a database from before gets the relation columns; old rows read as before" (relationMigrationTest baseUrl)
+                        , testCase "the cause of a failed run: a database from before, an older server beside, another server, a good run" (causeTest baseUrl)
                         , testCase "a detached helper: its report wakes the idle parent, on Postgres" (detachedHelperTest baseUrl)
                         , testCase "session introspection: the sessions around the one that asks, of its owner only" (introspectionTest baseUrl)
                         , testCase "concurrent compare-and-stores: exactly one wins" (concurrentCasTest baseUrl)
@@ -161,7 +163,7 @@ migrationsTest baseUrl = withDatabase baseUrl $ \url -> do
     withPostgresStores url $ \_ -> pure ()
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT component, version FROM schema_migrations ORDER BY component, version" :: IO [(Text, Int)]
-        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_sandboxes", 3), ("session_sandboxes", 4), ("session_watches", 1)]
+        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("sessions", 9), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_sandboxes", 3), ("session_sandboxes", 4), ("session_watches", 1)]
 
 {- | The links and the owners as the Postgres store gives them: a caller, its
 helper, a fork of that, an unrelated session, and a fork of the helper that
@@ -330,12 +332,61 @@ relationMigrationTest baseUrl = withDatabase baseUrl $ \url -> do
         (map (.smSessionId) <$> backend.sbQuery allSessionsQuery{sqRelation = Just RelationCall}) >>= (@?= [childSid])
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT version FROM schema_migrations WHERE component = 'sessions' ORDER BY version" :: IO [Only Int]
-        map fromOnly rows @?= [1, 2, 3, 4, 5, 6, 7, 8]
+        map fromOnly rows @?= [1, 2, 3, 4, 5, 6, 7, 8, 9]
   where
     jsonText :: Aeson.Value -> Text
     jsonText (Aeson.String t) = t
     jsonText other = lazyText (Aeson.encode other)
     lazyText = TextEncoding.decodeUtf8 . LByteString.toStrict
+
+{- | The @cause@ column: added to a database that lacks it, whose failed
+sessions have none; filled by a run that fails; read by another process;
+not believed once a server that does not know it has written the session;
+cleared by a run that works.
+-}
+causeTest :: String -> Assertion
+causeTest baseUrl = withDatabase baseUrl $ \url -> do
+    withPostgresStores url $ \_ -> pure ()
+    sid <- newSessionId
+    bracket (connectPostgreSQL url) close $ \conn -> do
+        void $ execute_ conn "ALTER TABLE sessions DROP COLUMN cause"
+        void $ execute_ conn "DELETE FROM schema_migrations WHERE component = 'sessions' AND version = 9"
+        now <- getCurrentTime
+        sess <- newSessionFromPrompt sid (SystemPrompt "sys") [] (UserQuery "hello" [])
+        void $
+            execute
+                conn
+                "INSERT INTO sessions (session_id, created_at, updated_at, json, agent_slug, status, status_detail, version) VALUES (?, ?, ?, ?, 'pg-test', 'failed', 'why', 1)"
+                (conversationIdToText (sessionIdToConversationId sid), now, now, TextEncoding.decodeUtf8 (LByteString.toStrict (Aeson.encode sess)))
+    withSystemTempDirectory "agents-postgres" $ \dir -> withTwoProcesses url $ \stores other -> do
+        let agentFile = dir </> "agent.json"
+            keysFile = dir </> "keys.json"
+            seen :: HostStores -> IO (SessionStatus, Maybe Text, Maybe FailureCause)
+            seen from = maybe (assertFailure "gone") (\(_, m) -> pure (m.smStatus, m.smStatusDetail, m.smCause)) =<< from.hsSessions.sbLoadMeta sid
+            timedOut = Just (FailureCause LlmTimeout (Just 30))
+        seen stores >>= (@?= (StatusFailed, Just "why", Nothing))
+        LByteString.writeFile agentFile $ Aeson.encode $ Aeson.object ["tag" .= ("OpenAIAgentDescription" :: Text), "contents" .= agentConfig]
+        writeFile keysFile "{\"keys\": [{\"id\": \"none\", \"value\": \"unused\"}]}"
+        answers <- newIORef False
+        let model _ = readIORef answers >>= \ok -> if ok then pure (LlmResponse (Just "fine") Nothing Aeson.Null Nothing, []) else throwIO (LlmCallFailed (FailureCause LlmTimeout (Just 30)) "no answer in time")
+            cfg = (defaultHostConfig [agentFile] (Just keysFile) "unused.db"){hcCompletion = Just (const model)}
+        withHostStores cfg stores silent $ \host -> withSessionRunner host $ \runner -> do
+            let again = expectRight =<< resume runner sid UntilBlocked Map.empty
+            _ <- again
+            _ <- expectRight =<< awaitRun runner sid 5
+            seen other >>= (@?= (StatusFailed, Just "no answer in time", timedOut))
+            [listed] <- other.hsSessions.sbQuery allSessionsQuery
+            listed.smCause @?= timedOut
+            bracket (connectPostgreSQL url) close $ \conn ->
+                void $ execute_ conn "UPDATE sessions SET status_detail = 'an older server failed', version = version + 1"
+            seen other >>= (@?= (StatusFailed, Just "an older server failed", Nothing))
+            _ <- again
+            _ <- expectRight =<< awaitRun runner sid 5
+            seen other >>= (@?= (StatusFailed, Just "no answer in time", timedOut))
+            writeIORef answers True
+            _ <- again
+            _ <- expectRight =<< awaitRun runner sid 5
+            seen other >>= (@?= (StatusIdle, Nothing, Nothing))
 
 {- | A lead agent calls its reviewer helper detached, from agent files, on
 Postgres stores: the call returns at once, the helper's report starts a run

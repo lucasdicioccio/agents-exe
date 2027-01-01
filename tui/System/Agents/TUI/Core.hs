@@ -140,6 +140,7 @@ import qualified Data.Text as Text
 import Prod.Tracer (Tracer)
 
 import System.Agents.Base (ConversationId)
+import System.Agents.FailureCause (describeLimit)
 import System.Agents.Host.Client (RunnerClient)
 import qualified System.Agents.Host.Client as Client
 import System.Agents.Host.Runner (ReplayUnavailable (..))
@@ -330,7 +331,7 @@ bridgeRunnerEvents client chan sub = loop
                 Left _ -> pure ()
         Protocol.RunStarted mode -> withConvId ev $ \cid -> AppEvent_RunStarted cid mode
         Protocol.RunStopped status -> withConvId ev $ \cid -> AppEvent_RunStopped cid status
-        Protocol.SessionFailed msg -> withConvId ev $ \cid -> AppEvent_SessionFailed cid msg
+        Protocol.SessionFailed msg cause -> withConvId ev $ \cid -> AppEvent_SessionFailed cid (msg <> maybe "" describeLimit cause)
         Protocol.CallsDeferred calls -> withConvId ev $ \cid -> AppEvent_CallsDeferred cid calls
         Protocol.SessionCreated meta -> writeBChan chan (AppEvent_SessionCreated meta)
         Protocol.SessionDeleted sid -> writeBChan chan (AppEvent_SessionDeleted (sessionIdToConversationId sid))

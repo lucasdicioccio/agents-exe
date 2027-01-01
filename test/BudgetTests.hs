@@ -47,6 +47,7 @@ import System.Agents.Host.Runner (awaitRun, createSession, decideBudget, withSes
 import System.Agents.Protocol (RunMode (..))
 import System.Agents.Session.Base (SessionStatus (..))
 import System.Agents.SessionStore (SessionMeta (..))
+import System.Agents.FailureCause (FailureCode (..), failureCause)
 import System.Agents.Budget.Http (HttpLedgerConfig (..), classifyError, newHttpLedger, parseConsumeOutcome, parseReserveOutcome)
 import System.Agents.Budget.Probe (ProbeAgent (..), probe, probeFailed, renderFindings)
 import qualified Data.Text.IO as TextIO
@@ -370,11 +371,12 @@ runnerRefusalTest = do
             (paused, _) <- expectRight =<< awaitRun runner sid 5
             paused.smStatus @?= StatusPaused
             assertBool "the reason" (maybe False ("budget_exhausted" `Text.isPrefixOf`) paused.smStatusDetail)
+            paused.smCause @?= Just (failureCause BudgetRefusedCause)
             holdsOf fx >>= (@?= 0)
             credit fx.fxMem bucket "tokens" 1000
             _ <- expectRight =<< decideBudget runner sid Nothing DecideRetry
             (idle, _) <- expectRight =<< awaitRun runner sid 5
-            idle.smStatus @?= StatusIdle
+            (idle.smStatus, idle.smCause) @?= (StatusIdle, Nothing)
             holdsOf fx >>= (@?= 0)
             cs <- calls fx.fxMem
             [a | CallCommit _ _ a _ <- cs] @?= [Map.fromList [("tokens", 1)]]

@@ -14,6 +14,7 @@ import Test.Tasty
 import Test.Tasty.HUnit
 
 import System.Agents.Base (ConversationId (..))
+import System.Agents.FailureCause (FailureCause (..), FailureCode (..))
 import System.Agents.OS.Events (ToolCallActivity (..))
 import qualified System.Agents.OS.Events as OSEvents
 import System.Agents.Protocol
@@ -72,7 +73,8 @@ tests =
         , testCase "Event: SessionUpdated" sessionUpdatedTest
         , testCase "Event: CallsDeferred" callsDeferredTest
         , testCase "Event: RunStopped" (eventRoundTrip (RunStopped StatusIdle))
-        , testCase "Event: SessionFailed" (eventRoundTrip (SessionFailed "boom"))
+        , testCase "Event: SessionFailed" (eventRoundTrip (SessionFailed "boom" Nothing))
+        , testCase "Event: SessionFailed with its cause" (eventRoundTrip (SessionFailed "boom" (Just (FailureCause LlmTimeout (Just 30)))))
         , testCase "Event: TextDelta" (eventRoundTrip (TextDelta "chunk"))
         , testCase "Event: ToolCallStarted" $ do
             callId <- newToolCallId
@@ -289,7 +291,7 @@ eventKindTest = do
     eventKind (RunStarted StepOnce) @?= "run.started"
     eventKind (RunStopped StatusIdle) @?= "run.stopped"
     eventKind (CallsDeferred []) @?= "calls.deferred"
-    eventKind (SessionFailed "x") @?= "session.failed"
+    eventKind (SessionFailed "x" Nothing) @?= "session.failed"
     eventKind (TextDelta "x") @?= "text.delta"
     eventKind (SessionDeleted sid) @?= "session.deleted"
     eventKind (HookFailed "x") @?= "hook.failed"

@@ -14,12 +14,14 @@ so no 'HttpException' may be shown: use 'hidingRequest' around the request, or
 -}
 module System.Agents.HttpClient.Failure (
     HttpFailed (..),
+    HttpFailedAt (..),
     hidingRequest,
     sending,
     describeException,
     describeHttpException,
     failureCause,
     urlWithoutSecrets,
+    hostOf,
 ) where
 
 import Control.Exception (Exception (..), Handler (..), IOException, SomeException, catches, handle, throwIO)
@@ -41,11 +43,23 @@ import Network.TLS (TLSError (..), TLSException (..))
 {- | An HTTP request got no answer. The text is a sentence for the model and
 for people, see 'describeHttpException'.
 -}
-newtype HttpFailed = HttpFailed Text
+data HttpFailed = HttpFailed HttpFailedAt Text
     deriving (Eq)
 
+-- | How far a request that failed had come.
+data HttpFailedAt
+    = -- | The server was not reached within the time limit for it.
+      NotReachedInTime
+    | -- | The server was not reached, for another reason.
+      NotReached
+    | -- | The server was reached, and its answer was not there in time.
+      NoAnswerInTime
+    | -- | Anything else.
+      FailedOtherwise
+    deriving (Show, Eq)
+
 instance Show HttpFailed where
-    show (HttpFailed text) = Text.unpack text
+    show (HttpFailed _ text) = Text.unpack text
 
 instance Exception HttpFailed where
     displayException = show
@@ -54,8 +68,8 @@ instance Exception HttpFailed where
 hidingRequest :: IO a -> IO a
 hidingRequest act =
     act
-        `catches` [ Handler (throwIO . HttpFailed . describeHttpException)
-                  , Handler (throwIO . HttpFailed . describeContent . unHttpExceptionContentWrapper)
+        `catches` [ Handler (\e -> throwIO (HttpFailed (failedAt e) (describeHttpException e)))
+                  , Handler (throwIO . HttpFailed FailedOtherwise . describeContent . unHttpExceptionContentWrapper)
                   ]
 
 {- | http-client throws some failures (a header with a line break) without the
@@ -83,16 +97,22 @@ describeHttpException e = case e of
         ResponseTimeout -> hostOf req <> " did not answer in time"
         InvalidRequestHeader _ -> "the request to " <> hostOf req <> " was not sent: " <> failureCause e
         _
-            | neverReached content -> "could not reach " <> hostOf req <> ": " <> failureCause e
+            | failedAt e `elem` [NotReached, NotReachedInTime] -> "could not reach " <> hostOf req <> ": " <> failureCause e
             | otherwise -> "the request to " <> hostOf req <> " failed: " <> failureCause e
+
+-- | How far the request had come.
+failedAt :: HttpException -> HttpFailedAt
+failedAt = \case
+    InvalidUrlException _ _ -> FailedOtherwise
+    HttpExceptionRequest _ content -> case content of
+        ResponseTimeout -> NoAnswerInTime
+        ConnectionTimeout -> NotReachedInTime
+        ConnectionFailure inner | not (isTls inner) -> NotReached
+        InvalidDestinationHost _ -> NotReached
+        ProxyConnectException{} -> NotReached
+        InternalException inner | isConnect inner -> NotReached
+        _ -> FailedOtherwise
   where
-    neverReached = \case
-        ConnectionTimeout -> True
-        ConnectionFailure inner -> not (isTls inner)
-        InvalidDestinationHost _ -> True
-        ProxyConnectException{} -> True
-        InternalException inner -> isConnect inner
-        _ -> False
     isTls inner = isJust (fromException @TLSException inner)
     isConnect inner = isJust (fromException @HostNotResolved inner) || isJust (fromException @HostCannotConnect inner)
 
@@ -146,7 +166,7 @@ innerCause inner
         if null errors then "no connection" else Text.intercalate ", " (nub (map ioCause errors))
     | Just e <- fromException inner = "TLS: " <> tlsCause e
     | Just e <- fromException inner = failureCause e
-    | Just (HttpFailed text) <- fromException inner = text
+    | Just (HttpFailed _ text) <- fromException inner = text
     | otherwise = "an error in the connection"
 
 -- | The system's words for it ("connection refused"), without the call and the socket.

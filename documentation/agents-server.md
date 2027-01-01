@@ -241,6 +241,8 @@ an older one could not:
 | `session_narrowing` | `POST /v1/sessions` takes [`narrow`](#narrowing-a-session). An older server ignores it. |
 | `script_client_calls` | A Lua script can call the tools the client runs ([Calls of a script](#calls-of-a-script)). Not on a server with a Postgres database, which refuses such a call. |
 | `agent_reload` | `SIGHUP` [reads the agent files again](#reading-the-agent-files-again). It stops an older server. |
+| `failure_cause` | A failed session and its `session.failed` event have a [`cause`](#why-a-run-failed-cause). |
+| `model_timeout` | An agent file's [`modelTimeoutSeconds`](#how-long-a-model-may-take-modeltimeoutseconds) is followed. An older server ignores it. |
 
 A server from before this answers `404`: it has none of them, or can't say
 (`script_client_calls` is older than this list). Ignore names you don't know. They
@@ -623,9 +625,50 @@ Each session has a `status`:
 | `waiting_external` | Only deferred calls remain. | Post their results to `/v1/continuations/:token`. |
 | `idle` | The LLM answered. | Post a new message. |
 | `paused` | Stopped by `pause`. | `resume`, or any mail if the agent's `resumeOnAnyMail` option is set. |
-| `failed` | The last run failed; `status_detail` says why. | `resume` retries from the last stored version. A new message is refused until then, with `409 not_accepting_messages`. |
+| `failed` | The last run failed; `status_detail` says why, and [`cause`](#why-a-run-failed-cause) as a code. | `resume` retries from the last stored version. A new message is refused until then, with `409 not_accepting_messages`. |
 
 Every stored change increments the session's `version`.
+
+### Why a run failed: `cause`
+
+A session whose last run failed has a `cause` beside its `status_detail`, and so
+does the `session.failed` event. `status_detail` is a text for people, and may
+change; `cause` is a code of this list, for programs:
+
+| `cause` | The run failed because |
+|---|---|
+| `llm_connection` | the LLM endpoint could not be reached (connection refused, unresolved, timed out connecting) |
+| `llm_timeout` | the LLM endpoint was reached but its answer, or the next piece of it, did not come [in time](#how-long-a-model-may-take-modeltimeoutseconds) |
+| `llm_context_overflow` | the LLM endpoint answered with an error status saying the request is too long for the model's context (the provider's message names a context size or length, or too many tokens) |
+| `llm_http_status` | the LLM endpoint answered with any other error status |
+| `llm_bad_response` | the LLM endpoint answered something that is not a completion |
+| `llm_error` | any other failed LLM call |
+| `narrowing_lost` | a narrowed helper session lost its narrowing |
+| `conflict` | another writer changed the session under the run |
+| `tool_error` | a tool failed in a way that ended the run (a hook tool's bad answer, a toolbox that could not start) |
+| `budget_refused` | a budget, or a limit of the agent's `runLimits`, refused. This normally doesn't fail the run but pauses the session, which then has this `cause` too |
+| `cancelled` | the run was cancelled (a cancelled run normally stops without failing) |
+| `other` | none of the above |
+
+When a time limit was reached, `cause_limit_seconds` is that limit: always with
+`llm_timeout`, and with `llm_connection` when the connection was not made within
+the limit.
+
+```json
+{ "status": "failed", "status_detail": "llm.example.com did not answer in time",
+  "cause": "llm_timeout", "cause_limit_seconds": 600 }
+```
+
+* Both fields are absent otherwise: on a session in another state, and on one
+  that failed under a server from before this. They hold no text of the
+  provider, no address and no key.
+* A session that a budget or a limit of its agent paused is `paused`, not
+  `failed`: no `session.failed` comes, `status_detail` starts with `budget_` as
+  before, and `cause` is `budget_refused`. A session paused by a person has none.
+* They are stored with the session: a restarted server and another server on the
+  same database show them. The next run clears them as it starts.
+* Codes may be added. Take one you don't know for `other`.
+* `GET /v1/server` has `failure_cause` in its `features`.
 
 ### A refused image or PDF
 
@@ -1044,6 +1087,55 @@ their attachments do not count. The system prompt and plain-text tool results
 are counted at four bytes per character, so with ASCII text they weigh more
 than they do in the request.
 
+### How long a model may take: `modelTimeoutSeconds`
+
+An agent's `modelTimeoutSeconds` is how long its model may leave a request
+without an answer, from 1 to 86400 (a day):
+
+```json
+{ "modelTimeoutSeconds": 1800 }
+```
+
+What is measured depends on whether the answer is streamed. It is on a server with
+`--stream-tokens`, and nowhere else:
+
+| | With the setting | Without it |
+|---|---|---|
+| Not streamed | The whole answer has to be there within the limit | The answer has to begin (its HTTP headers) within 10 minutes. What follows has no limit |
+| Streamed | The first piece has to be there within the limit. After it, the limit is on each silence between two pieces | The same: 10 minutes to begin, then no limit |
+
+- The time counts from before the connection is made, and includes sending the
+  request.
+- A stream that stops halfway is cut after that many seconds of silence. One
+  that is slow but alive is never cut, however long it takes in all. Anything
+  the server sends counts as a sign of life, a comment that keeps the
+  connection open too. To stop such an answer, cancel the run.
+- Many servers send the headers of a stream at once and then think. Without the
+  setting such a server can stay silent for good: set `600` for 10 minutes that
+  hold there too.
+- **The limit is for one request.** A run makes many. After an answer that says
+  the provider is overloaded the request is made again, after a wait that
+  doesn't count, and has the whole limit again. So has the one made again
+  without an image the model refused. A request that reached its limit is not
+  made again.
+- **When it is reached**, the run fails with the
+  [`cause`](#why-a-run-failed-cause) `llm_timeout`, the connection is closed, and
+  what a budget held for the run is given back. What was streamed until then is
+  not kept. `resume` asks again. The provider may still charge for the answer.
+- `cancel` takes effect at once while a request waits, and `pause` at the end of
+  the step, as without the setting.
+- **Each agent has its own.** A helper doesn't inherit its caller's: it may call
+  another model. Without the setting in its own file it has the 10 minutes. The
+  time a helper takes doesn't count for its caller's model. After a tail call,
+  the limit is the next agent's. The summary of a compaction is a request of
+  the agent or of the helper that writes it, and has that one's limit; when it
+  is reached, the compaction is skipped.
+- It holds wherever the agent runs: on the server, in the terminal UI, with
+  `run`, and with a [key a person types](#a-key-each-person-types). Requests of
+  tools (OpenAPI, PostgREST, MCP, Lua) keep their own limits.
+- Another value is refused when the agent is loaded. An older server ignores the
+  setting: look for `model_timeout` in the `features` of `GET /v1/server`.
+
 ### One tool result's size: `toolResultMaxBytes`
 
 Compaction runs before a completion, on the session as a whole; it can't help
@@ -1312,7 +1404,7 @@ sends a `snapshot` of the session's metadata (unless it is a replay -- see
 | `run.started` | `{session_id, mode}` |
 | `calls.deferred` | `{session_id, calls}`: the run stopped on these deferred calls. |
 | `run.stopped` | `{session_id, status}` |
-| `session.failed` | `{session_id, message}`, followed by `run.stopped` with status `failed`. |
+| `session.failed` | `{session_id, message, cause, cause_limit_seconds?}` (see [`cause`](#why-a-run-failed-cause)), followed by `run.stopped` with status `failed`. |
 | `text.delta` | `{session_id, text}`: the next piece of the LLM's answer, with `--stream-tokens` only. |
 | `tool.started` | `{session_id, tool_call_id, tool}`: a tool call still attached to the session (not deferred) started running. |
 | `tool.completed` | `{session_id, tool_call_id, tool, succeeded}`: that call reached a final state. `succeeded` is `false` for a failed or cancelled call. A call that both starts and finishes within one step is not reported (informational only; the stored session remains the source of truth). |
@@ -2634,7 +2726,7 @@ and, when known, `session_id`:
 | `certificate.requested`, `certificate.obtained`, `certificate.loaded`, `certificate.unusable`, `certificate.failed` | `domain`, and `valid_until` (obtained, loaded), `reason` (unusable, failed), `next_attempt` (failed). See [HTTPS with its own certificate](#https-with-its-own-certificate) |
 | `connection.failed` | `reason`: with `--acme-domain`, a TLS handshake that failed or plain HTTP sent to the HTTPS port (common on a public address) |
 | `http.request` | `method`, `path`, `status`, `ms` (when the response starts) |
-| `session.failed` | `session_id`, `reason`, `category` (see below) |
+| `session.failed` | `session_id`, `reason`, `category`, and `limit_seconds` for a time limit (see below) |
 | `run.started`, `session.updated`, `calls.deferred`, `run.stopped`, `tool.started`, `tool.completed`, `tool.progressed`, `subcall.started`, `subcall.completed`, `subcall.failed`, `session.created`, `session.deleted`, `hook.failed` | `session_id` |
 | `llm.request` / `llm.response` | `bytes`, token counts |
 | `llm.http` | `method`, `host`, `path`, `status` |
@@ -2659,22 +2751,9 @@ session's `status_detail` holds. A request without an answer is a sentence
 with the host and the cause, never the request itself. In any other text the
 log blanks credential headers (`Authorization`, `Proxy-Authorization`,
 `X-Api-Key`, `Api-Key`, `Cookie`, `Set-Cookie`) and any `Bearer` token. It keeps at most 4096 characters, then says how
-many more were cut. `category` is a short cause read off that text:
-
-| `category` | The run failed because |
-|---|---|
-| `llm_connection` | the LLM endpoint could not be reached (connection refused, unresolved, timed out connecting) |
-| `llm_timeout` | the LLM endpoint was reached but did not answer in time |
-| `llm_context_overflow` | the LLM endpoint answered with an error status saying the request is too long for the model's context (the provider's message names a context size or length, or too many tokens) |
-| `llm_http_status` | the LLM endpoint answered with any other error status |
-| `llm_bad_response` | the LLM endpoint answered something that is not a completion |
-| `llm_error` | any other failed LLM call |
-| `narrowing_lost` | a narrowed helper session lost its narrowing |
-| `conflict` | another writer changed the session under the run |
-| `tool_error` | a tool failed in a way that ended the run (a hook tool's bad answer, a toolbox that could not start) |
-| `budget_refused` | a budget refusal (one normally pauses the session with `budget.refused` instead) |
-| `cancelled` | the run was cancelled (a cancelled run normally stops without failing) |
-| `other` | none of the above |
+many more were cut. `category` is
+the session's [`cause`](#why-a-run-failed-cause), and `limit_seconds` its
+`cause_limit_seconds`, when there is one.
 
 ```json
 {"ts":"…","kind":"session.failed","session_id":"4ed4…","category":"llm_connection",

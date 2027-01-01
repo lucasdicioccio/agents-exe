@@ -39,6 +39,8 @@ module System.Agents.SessionStore (
     decodeSecurity,
     encodeSessionTools,
     decodeSessionTools,
+    encodeCause,
+    decodeCause,
     freshSessionMeta,
     maxSessionNameLength,
     normalizeSessionName,
@@ -119,7 +121,7 @@ module System.Agents.SessionStore (
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, bracket, catch, evaluate, finally, onException, try)
 import Control.Concurrent.MVar (modifyMVar, newMVar)
-import Control.Monad (filterM, forM, forM_, unless)
+import Control.Monad (filterM, forM, forM_, join, unless)
 import qualified Data.Aeson.Types as AesonTypes
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
@@ -149,6 +151,7 @@ import System.IO.Error (ioeGetErrorString)
 import qualified System.Posix.Files as Posix
 
 import System.Agents.Base (ConversationId (..), DeclaredToolSpec)
+import System.Agents.FailureCause (FailureCause, failureCausePairs, parseFailureCause)
 import System.Agents.Session.Narrow (SessionNarrow, isNoNarrow)
 import System.Agents.SessionSandbox.Spec (HelperSandbox)
 import System.Agents.Session.Types (
@@ -247,6 +250,11 @@ data SessionMeta = SessionMeta
     , smStatus :: SessionStatus
     , smStatusDetail :: Maybe Text
     -- ^ Why the session failed, for 'StatusFailed'.
+    , smCause :: Maybe FailureCause
+    {- ^ The same as a code, for clients: of a failed run, and of one the
+    budget or a limit paused. 'Nothing' for any other status and for what
+    failed before causes were kept.
+    -}
     , smVersion :: Int
     -- ^ Incremented on every write; 0 for a session never stored.
     , smCreatedAt :: UTCTime
@@ -453,6 +461,23 @@ decodeSecurity txt =
 encodeSessionTools :: [DeclaredToolSpec] -> Text
 encodeSessionTools = TextEnc.decodeUtf8 . LByteString.toStrict . Aeson.encode
 
+{- | The JSON kept in the @cause@ column, for the version of the session it is
+written with. A server from before the column leaves it as it is when it
+writes the session, which 'decodeCause' sees by that version.
+-}
+encodeCause :: Int -> FailureCause -> Text
+encodeCause version cause =
+    TextEnc.decodeUtf8 . LByteString.toStrict . Aeson.encode $
+        Aeson.object (("version" Aeson..= version) : failureCausePairs (Just cause))
+
+-- | Read the @cause@ column of a session at that version back.
+decodeCause :: Int -> Text -> Maybe FailureCause
+decodeCause version txt = do
+    v <- Aeson.decodeStrict' (TextEnc.encodeUtf8 txt)
+    join $ flip AesonTypes.parseMaybe v $ Aeson.withObject "cause" $ \o -> do
+        written <- o Aeson..: "version"
+        if written == version then parseFailureCause o else pure Nothing
+
 -- | Read the @tools@ column back; anything unreadable is no tools.
 decodeSessionTools :: Text -> [DeclaredToolSpec]
 decodeSessionTools = fromMaybe [] . Aeson.decodeStrict' . TextEnc.encodeUtf8
@@ -472,6 +497,7 @@ instance Aeson.ToJSON SessionMeta where
             , "params" Aeson..= m.smParams
             , "sealed" Aeson..= m.smSecurity.ssSealed
             ]
+                <> failureCausePairs m.smCause
                 <> ["tools" Aeson..= m.smTools | not (null m.smTools)]
                 <> ["relation" Aeson..= rel | Just rel <- [effectiveRelation m]]
                 <> ["name" Aeson..= n | Just n <- [m.smName]]
@@ -490,6 +516,7 @@ instance Aeson.FromJSON SessionMeta where
             <*> v Aeson..:? "owner"
             <*> v Aeson..: "status"
             <*> v Aeson..:? "status_detail"
+            <*> parseFailureCause v
             <*> v Aeson..: "version"
             <*> v Aeson..: "created_at"
             <*> v Aeson..: "updated_at"
@@ -518,6 +545,7 @@ freshSessionMeta sid now =
         , smOwner = Nothing
         , smStatus = StatusReady
         , smStatusDetail = Nothing
+        , smCause = Nothing
         , smVersion = 0
         , smCreatedAt = now
         , smUpdatedAt = now
@@ -541,6 +569,7 @@ storedMeta now labels sess old =
         , smOwner = labels.slOwner <|> old.smOwner
         , smStatus = if running then StatusRunning else sessionStatusOf sess
         , smStatusDetail = if running then old.smStatusDetail else Nothing
+        , smCause = if running then old.smCause else Nothing
         , smVersion = old.smVersion + 1
         , smUpdatedAt = now
         }
@@ -837,6 +866,9 @@ sessionMigrations =
     , -- The values of an agent template's parameters, pinned per session.
       Migration 9 $ \conn ->
         execute_ conn [sql| ALTER TABLE sessions ADD COLUMN template_params TEXT NOT NULL DEFAULT '{}' |]
+    , -- Why the last run failed, as a code ('encodeCause'); NULL without one.
+      Migration 10 $ \conn ->
+        execute_ conn [sql| ALTER TABLE sessions ADD COLUMN cause TEXT |]
     ]
 
 -- | Create or migrate the SQLite session schema.
@@ -878,12 +910,12 @@ encodeSession = TextEnc.decodeUtf8 . LByteString.toStrict . Aeson.encode
 
 -- | Columns read into a 'SessionMeta', in 'MetaRow' order.
 metaColumns :: Text
-metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call, name, template_params"
+metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call, name, template_params, cause"
 
-type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text) :. (Maybe Text, Text)
+type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text) :. (Maybe Text, Text, Maybe Text)
 
 metaFromRow :: MetaRow -> Maybe SessionMeta
-metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall) :. (name, templateParams)) = do
+metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall) :. (name, templateParams, cause)) = do
     uuid <- UUID.fromText sid
     pure
         SessionMeta
@@ -893,6 +925,7 @@ metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, u
             , smOwner = owner
             , smStatus = fromMaybe StatusReady (parseSessionStatus status)
             , smStatusDetail = detail
+            , smCause = cause >>= decodeCause version
             , smVersion = version
             , smCreatedAt = created
             , smUpdatedAt = updated
@@ -925,6 +958,7 @@ sqliteStoreSession conn labels sid sess = do
                 owner = COALESCE(excluded.owner, sessions.owner),
                 status = CASE WHEN sessions.status = 'running' THEN sessions.status ELSE excluded.status END,
                 status_detail = CASE WHEN sessions.status = 'running' THEN sessions.status_detail ELSE NULL END,
+                cause = NULL,
                 version = sessions.version + 1 |]
         ( (sessionIdText sid, now, now, encodeSession sess, labels.slAgent)
             :. (sessionIdText <$> labels.slParent, labels.slOwner, sessionStatusText (sessionStatusOf sess))
@@ -949,15 +983,15 @@ sqliteCompareAndStore conn meta sess = do
         columns =
             (now, encodeSession sess, meta.smAgent, sessionIdText <$> meta.smParent)
                 :. (meta.smOwner, sessionStatusText meta.smStatus, meta.smStatusDetail, encodeParams meta.smParams, encodeSecurity meta.smSecurity, encodeSessionTools meta.smTools)
-                :. (sessionRelationText <$> meta.smRelation, encodeHelperCall <$> meta.smHelperCall, encodeParams meta.smTemplateParams)
+                :. (sessionRelationText <$> meta.smRelation, encodeHelperCall <$> meta.smHelperCall, encodeParams meta.smTemplateParams, encodeCause (meta.smVersion + 1) <$> meta.smCause)
     rows <-
         if meta.smVersion == 0
             then
                 query
                     conn
                     [sql| INSERT INTO sessions
-                            (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools, relation, helper_call, template_params)
-                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+                            (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools, relation, helper_call, template_params, cause)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
                           ON CONFLICT(session_id) DO UPDATE SET
                             updated_at = excluded.updated_at,
                             json = excluded.json,
@@ -972,7 +1006,8 @@ sqliteCompareAndStore conn meta sess = do
                             tools = excluded.tools,
                             relation = excluded.relation,
                             helper_call = excluded.helper_call,
-                            template_params = excluded.template_params
+                            template_params = excluded.template_params,
+                            cause = excluded.cause
                           WHERE sessions.version = 0
                           RETURNING version, created_at, name |]
                     ((sid, now) :. columns)
@@ -982,7 +1017,7 @@ sqliteCompareAndStore conn meta sess = do
                     [sql| UPDATE sessions SET
                             updated_at = ?, json = ?, agent_slug = ?, parent_session_id = ?,
                             owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?, tools = ?,
-                            relation = ?, helper_call = ?, template_params = ?
+                            relation = ?, helper_call = ?, template_params = ?, cause = ?
                           WHERE session_id = ? AND version = ?
                           RETURNING version, created_at, name |]
                     (columns :. (sid, meta.smVersion))

@@ -141,7 +141,7 @@ invalidUrlTest :: Assertion
 invalidUrlTest = do
     failed <- try (hidingRequest (Http.parseRequest (Text.unpack ("api.example.com things?api_key=" <> queryKey))))
     case failed of
-        Left (HttpFailed text) -> assertNoKey text >> assertHas "its URL is not valid" text
+        Left (HttpFailed _ text) -> assertNoKey text >> assertHas "its URL is not valid" text
         Right _ -> assertFailure "the URL was accepted"
 
 urlTest :: Assertion

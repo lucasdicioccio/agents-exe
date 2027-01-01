@@ -185,6 +185,12 @@ more without them (an image the user has just attached: on `resume`), and so is
 one refused over a PDF, which this setting doesn't concern. See
 [A model that takes no images](tools.md#a-model-that-takes-no-images).
 
+The agent-level `modelTimeoutSeconds` (1 to 86400) is how long the agent's model
+may leave a request without an answer: the whole answer, or with streaming the
+first piece and then each next one. Unset, the answer has 10 minutes to begin.
+Each helper has its own. See
+[How long a model may take](agents-server.md#how-long-a-model-may-take-modeltimeoutseconds).
+
 The agent-level `sessionNarrowing` (default `false`) lets whoever creates a
 session on a server take tools away from it and add instructions. See
 [Narrowing a session](agents-server.md#narrowing-a-session).

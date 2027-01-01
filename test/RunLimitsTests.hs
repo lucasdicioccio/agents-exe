@@ -32,6 +32,7 @@ import System.Agents.Budget.Run (BudgetRefused (..), BudgetSetting (..), Refusal
 import System.Agents.Budget.RunLimits
 import System.Agents.Budget.Types (RefusalAction (..), RunLimits (..))
 import qualified System.Agents.Base as Base
+import System.Agents.FailureCause (FailureCode (..), failureCause)
 import System.Agents.Host.Runner (SessionRunner, awaitRun, completeCall, createSession, getSession, pauseSession, postMessage, resume, withSessionRunner)
 import System.Agents.LLMs.OpenAI (ApiBaseUrl (..), TokenUsage (..))
 import System.Agents.Protocol (RunMode (..))
@@ -286,6 +287,7 @@ runnerTests =
                         (s3, detail, _) <- settled runner sid
                         (s3, detail) @?= (StatusPaused, Just "budget_run_limit: the run reached a limit of its agent file (runLimits.completions: 2)")
                 toTheLimit
+                fmap ((.smCause) . snd) <$> getSession runner sid >>= (@?= Just (Just (failureCause BudgetRefusedCause)))
                 length <$> readIORef seen >>= (@?= 2)
                 _ <- expectRight =<< resume runner sid UntilBlocked Map.empty
                 toTheLimit

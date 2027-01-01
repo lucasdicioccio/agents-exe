@@ -124,7 +124,8 @@ eventsOperation =
                \a replay from `Last-Event-ID`/`after` is available -- see below), then sends \
                \one event per change: `session.updated` (metadata plus `head_turn`, the newest \
                \turn), `run.started`, `calls.deferred` (the run stopped on these deferred \
-               \calls), `run.stopped`, `session.failed`, and, when the server runs with \
+               \calls), `run.stopped`, `session.failed` (`message`, `cause` and, for a time \
+               \limit, `cause_limit_seconds`, as on the session), and, when the server runs with \
                \--stream-tokens, `text.delta` as the answer is written. A `: keepalive` \
                \comment is sent after 15 seconds of silence. A reconnecting client sends \
                \`Last-Event-ID` (set automatically by `EventSource`) or `?after=<seq>`: when \

@@ -36,7 +36,7 @@ import qualified Network.Socket as NS
 import qualified Network.Socket.ByteString as NSB
 import qualified Network.Wai as Wai
 import Network.Wai.Handler.Warp (testWithApplication)
-import Prod.Tracer (Tracer, silent)
+import Prod.Tracer (Tracer (..), silent)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getPermissions, setOwnerExecutable, setPermissions)
 import System.FilePath ((</>))
 import System.Environment (lookupEnv, setEnv)
@@ -54,7 +54,7 @@ import AcmeTests (acmeTests)
 import AgentsServer.Acme (noAcmeFlags)
 import AgentsServer.Api
 import AgentsServer.Auth (authTokensFromList, authenticate, bearerToken, loadAuthTokens, tokenDigest)
-import AgentsServer.Log (failureCategory, failureReason, failureReasonLimit, hostTraceLogger, newHandleLogger, silentLogger)
+import AgentsServer.Log (failureReason, failureReasonLimit, hostTraceLogger, newHandleLogger, silentLogger)
 import AgentsServer.Server (ServerOptions (..), agentsServerOptions, runServer)
 import MarkdownTests (markdownTests)
 import TemplateFormTests (templateFormTests)
@@ -64,6 +64,7 @@ import Control.Exception (IOException, SomeException, finally, try)
 import qualified Options.Applicative as Options
 import qualified System.Agents.Tools.ScriptRuntime as ScriptRuntime
 import System.Agents.AgentFactory (Completion)
+import System.Agents.FailureCause (FailureCause (..), causeOfText, failureCodeText)
 import System.Agents.Host
 import System.Agents.Host.Runner (withSessionRunner)
 import System.Agents.SessionSandbox.Backend (ExecRequest (..), SandboxBackend (..), SandboxHostId (..))
@@ -175,6 +176,7 @@ tests =
         , testCase "an attached PDF the model refuses: the same" (refusedImageTest aPdf False)
         , testCase "a refused PDF with --stream-tokens" (refusedImageTest aPdf True)
         , testCase "an image and a PDF: the failure names both, resume keeps the image" refusedMixTest
+        , testCase "a model that is too slow: the cause in the view, the list, the event and the log, after a restart too; a good run clears it" failureCauseTest
         , acmeTests withSocketServer getFreePort
         , markdownTests
         , templateFormTests
@@ -2513,6 +2515,56 @@ attachedFile mime base64 name = Aeson.object ["mime" .= mime, "base64" .= base64
 leftOutOf :: Aeson.Value -> [Aeson.Value]
 leftOutOf view = [left | t <- arrayField "turns" (field "session" view), let left = field "agents_exe_images_left_out" (field "rawResponse" (field "llmResponse" (field "contents" t))), left /= Aeson.Null]
 
+{- | The causes a client sees: a time limit with its seconds, then an HTTP
+error, then none.
+-}
+failureCauseTest :: Assertion
+failureCauseTest = withSystemTempDirectory "failure-cause" $ \dir -> do
+    mode <- newIORef ("late" :: Text)
+    logged <- newIORef []
+    let model req respond = do
+            _ <- Wai.strictRequestBody req
+            readIORef mode >>= \case
+                "late" -> threadDelay 3_000_000 >> respond answer
+                "error" -> respond (Wai.responseLBS (toEnum 500) [] "{\"error\":{\"message\":\"it did not answer in time\"}}")
+                _ -> respond answer
+        answer = Wai.responseLBS (toEnum 200) [("Content-Type", "application/json")] "{\"id\":\"x\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"fine\"}}]}"
+        causeIn view = (field "cause" view, field "cause_limit_seconds" view)
+        tooSlow = (Aeson.String "llm_timeout", Aeson.toJSON (1 :: Int))
+        post srv path fields = call srv "POST" (path <> "?wait=true") (Just (Aeson.object fields))
+        tracer = Tracer $ \case
+            HostSessionFailed _ _ cause -> modifyIORef' logged (<> [cause])
+            _ -> pure ()
+    testWithApplication (pure model) $ \port -> do
+        let server = withServerConfigTracedIn tracer dir Nothing ("{\"modelTimeoutSeconds\":1,\"modelUrl\":\"http://127.0.0.1:" <> show port <> "\"}") id id
+            runAndFollow srv sid = withEvents srv sid $ \next -> do
+                (_, view) <- post srv ("/v1/sessions/" <> sid <> "/resume") []
+                events <- untilStopped next
+                pure (view, [v | ("session.failed", v) <- events])
+        sid <- server $ \srv -> do
+            (_, view) <- post srv "/v1/sessions" ["agent" .= ("server-test" :: Text), "prompt" .= ("hello" :: Text)]
+            (field "status" view, causeIn view) @?= ("failed", tooSlow)
+            assertBool "the text stays" ("did not answer in time" `Text.isInfixOf` textField "status_detail" view)
+            pure (textField "session_id" view)
+        server $ \srv -> do
+            (_, view) <- call srv "GET" ("/v1/sessions/" <> sid) Nothing
+            (field "status" view, causeIn view) @?= ("failed", tooSlow)
+            (_, listed) <- call srv "GET" "/v1/sessions" Nothing
+            map causeIn (arrayField "sessions" listed) @?= [tooSlow]
+            (again, events) <- runAndFollow srv sid
+            (causeIn again, map causeIn events) @?= (tooSlow, [tooSlow])
+            map (textField "message") events @?= [textField "status_detail" again]
+            writeIORef mode "error"
+            (refused, events') <- runAndFollow srv sid
+            (causeIn refused, map causeIn events') @?= ((Aeson.String "llm_http_status", Aeson.Null), [(Aeson.String "llm_http_status", Aeson.Null)])
+            writeIORef mode "good"
+            (good, none) <- runAndFollow srv sid
+            (field "status" good, causeIn good, length none) @?= ("idle", (Aeson.Null, Aeson.Null), 0)
+            case good of
+                Aeson.Object o -> assertBool "the fields are absent" (not (KeyMap.member "cause" o || KeyMap.member "cause_limit_seconds" o))
+                _ -> assertFailure "no object"
+        map (failureCodeText . (.fcCode)) <$> readIORef logged >>= (@?= ["llm_timeout", "llm_timeout", "llm_http_status"])
+
 -- | A PDF and an image for a model that takes only the image.
 refusedMixTest :: Assertion
 refusedMixTest = withSystemTempDirectory "refused-mix" $ \dir -> do
@@ -2888,7 +2940,7 @@ failureReasonUnitTest = do
     assertBool ("says how much was cut: " <> show (Text.takeEnd 40 cut)) ("10 more characters" `Text.isInfixOf` cut)
     failureReason "short" @?= "short"
     map
-        failureCategory
+        (failureCodeText . (.fcCode) . causeOfText)
         [ shown
         , "could not reach api.example.com: connection refused"
         , "api.example.com did not answer in time"

@@ -19,7 +19,6 @@ module AgentsServer.Log (
     -- * @session.failed@
     failureReason,
     failureReasonLimit,
-    failureCategory,
 ) where
 
 import Control.Concurrent.MVar (newMVar, withMVar)
@@ -42,6 +41,7 @@ import System.IO (Handle, hFlush)
 import qualified System.Agents.AgentFactory as AgentFactory
 import System.Agents.AgentTree (treeWarning)
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
+import System.Agents.FailureCause (FailureCause (..), failureCodeText)
 import System.Agents.Host (HostTrace (..), ReloadReport (..))
 import qualified System.Agents.HttpClient as HttpClient
 import qualified System.Agents.LLMs.OpenAI as OpenAI
@@ -69,8 +69,10 @@ logLine (Logger write) kind pairs = write (("kind" .= kind) : pairs)
 hostTraceLogger :: Logger -> Tracer IO HostTrace
 hostTraceLogger logger = Tracer $ \case
     HostRunnerTrace kind sid -> logLine logger kind ["session_id" .= sid]
-    HostSessionFailed sid reason ->
-        logLine logger "session.failed" ["session_id" .= sid, "reason" .= failureReason reason, "category" .= failureCategory reason]
+    HostSessionFailed sid reason cause ->
+        logLine logger "session.failed" $
+            ["session_id" .= sid, "reason" .= failureReason reason, "category" .= failureCodeText cause.fcCode]
+                <> ["limit_seconds" .= s | Just s <- [cause.fcLimitSeconds]]
     HostRecoveredSessions sids -> logLine logger "sessions.recovered" ["session_ids" .= sids]
     HostResumedForReruns sids -> logLine logger "sessions.resumed_for_reruns" ["session_ids" .= sids]
     HostHelperReportDropped child parent reason -> logLine logger "sessions.helper_report_dropped" ["session_id" .= child, "parent_session_id" .= parent, "reason" .= reason]
@@ -203,48 +205,6 @@ redactBearer t0 = foldr scrub t0 ["Bearer ", "bearer "]
         [] -> t
         first : rest -> Text.intercalate marker (first : map blank rest)
     blank seg = "<REDACTED>" <> Text.dropWhile (\c -> not (c `elem` (" \t\r\n\"',()" :: String))) seg
-
-{- | A short, machine-readable cause for a failure reason, read off its
-text (the reason is all a @session.failed@ event carries):
-
-* @llm_connection@: the LLM endpoint could not be reached (refused,
-  unresolved, timed out connecting);
-* @llm_timeout@: it was reached but did not answer in time;
-* @llm_context_overflow@: it answered with an error status saying the
-  request is too long for the model's context (the provider's message
-  names a context size or length, or too many tokens);
-* @llm_http_status@: it answered with any other error status;
-* @llm_bad_response@: it answered something that is not a completion;
-* @llm_error@: any other failed LLM call;
-* @narrowing_lost@: a narrowed helper lost its narrowing;
-* @conflict@: another writer changed the session under the run;
-* @budget_refused@: a budget refusal (these normally pause rather than fail);
-* @cancelled@: the run was cancelled (these normally stop rather than fail);
-* @tool_error@: a tool failed in a way that ended the run (a hook tool's
-  bad answer, a toolbox that could not start);
-* @other@: none of the above.
--}
-failureCategory :: Text -> Text
-failureCategory reason
-    | reason == "narrowing_lost" = "narrowing_lost"
-    | has "ConnectionFailure" || has "ConnectionTimeout" || has "Connection refused" || has "could not reach " = "llm_connection"
-    | has "ResponseTimeout" || has " did not answer in time" = "llm_timeout"
-    | has "LLM API call failed: HTTP error" && contextOverflow = "llm_context_overflow"
-    | has "LLM API call failed: HTTP error" || has "StatusCodeException" = "llm_http_status"
-    | has "Failed to parse LLM response" || has "json decode body error" = "llm_bad_response"
-    | has "LLM API call failed" || has "LLM stream error" || has "HttpExceptionRequest" || (has "the request to " && has " failed: ") = "llm_error"
-    | has "ConcurrentModification" = "conflict"
-    | "budget_" `Text.isPrefixOf` reason || has "BudgetRefused" = "budget_refused"
-    | has "AsyncCancelled" || has "thread killed" = "cancelled"
-    | has "hook tool" || has "tool-invocation hook" || has "Toolbox:" = "tool_error"
-    | otherwise = "other"
-  where
-    has needle = needle `Text.isInfixOf` reason
-    lower = Text.toLower reason
-    contextOverflow =
-        any
-            (`Text.isInfixOf` lower)
-            ["context size", "context length", "context window", "maximum context", "too many tokens"]
 
 -- | The constructor of a trace, without its (possibly large) arguments.
 constructorName :: (Show a) => a -> Text

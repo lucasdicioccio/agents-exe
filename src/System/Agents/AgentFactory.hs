@@ -73,6 +73,7 @@ import System.Agents.Budget.Types (RunLimits (..))
 import System.Agents.Combinators.ProgressiveDisclosure (agentEvaluateActiveTools, toolRegistrationToSystemTool)
 import qualified System.Agents.Combinators.ProgressiveDisclosure as ProgressiveDisclosure
 import System.Agents.Combinators.StoreSessionProgress (SessionSink (..), agentPersistSession)
+import System.Agents.FailureCause (FailureCause, FailureCode (..), LlmCallFailed (..), causeOfException, failureCause)
 import qualified System.Agents.HttpClient as HttpClient
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 import System.Agents.Session.AgentConfig (DeclaredDispositions, applyAgentDurableConfigWith, withForcedDeferrals, withoutUserAddresses)
@@ -492,7 +493,7 @@ openAICompletion tracer keys onTextDelta agentCfg = case lookupApiKey keys (Base
     Right Nothing -> completionWith HttpClient.NoToken
   where
     completionWith token = do
-        httpRuntime <- HttpClient.newRuntime token
+        httpRuntime <- HttpClient.newRuntimeWithin (Base.modelTimeoutSeconds agentCfg) token
         refused <- newRefusedImages
         pure $ mkOpenAICompletion (completionConfig (contramap OpenAITrace tracer) httpRuntime refused onTextDelta agentCfg)
 
@@ -522,7 +523,7 @@ without the server's words, which may quote a part of the key.
 -}
 typedKeyCompletion :: Tracer IO Trace -> Maybe TypedKeySource -> KeySlot -> Maybe (Text.Text -> IO ()) -> Base.Agent -> IO Completion
 typedKeyCompletion tracer mSource slot onTextDelta agentCfg = do
-    runtimeFor <- HttpClient.newRuntimeForTokens
+    runtimeFor <- HttpClient.newRuntimeForTokens (Base.modelTimeoutSeconds agentCfg)
     refused <- newRefusedImages
     pure $ \completion ->
         maybe (pure Nothing) (.tksLookup) mSource >>= \case
@@ -540,14 +541,18 @@ typedKeyCompletion tracer mSource slot onTextDelta agentCfg = do
                         | Just (RefusedWithImages images files err) <- fromException e -> throwIO $ RefusedWithImages images files (redactCutKey key err)
                         | "HTTP error: 401" `Text.isInfixOf` shown -> do
                             for_ mSource $ \source -> source.tksRefused key
-                            failWith $ typedKeyRefusedMessage slot.ksParam 401
-                        | "HTTP error: 403" `Text.isInfixOf` shown -> failWith $ typedKeyRefusedMessage slot.ksParam 403
-                        | otherwise -> failWith (redactCutKey key shown)
+                            failAs (failureCause LlmHttpStatus) $ typedKeyRefusedMessage slot.ksParam 401
+                        | "HTTP error: 403" `Text.isInfixOf` shown -> failAs (failureCause LlmHttpStatus) $ typedKeyRefusedMessage slot.ksParam 403
+                        | otherwise -> failAs (causeOfException e) (redactCutKey key shown)
                       where
                         shown = Text.pack (displayException e)
   where
     failWith :: Text.Text -> IO a
     failWith = ioError . userError . Text.unpack
+
+    -- Reads as 'failWith' does.
+    failAs :: FailureCause -> Text.Text -> IO a
+    failAs cause text = throwIO $ LlmCallFailed cause ("user error (" <> text <> ")")
 
     cleanResponse key rsp =
         rsp

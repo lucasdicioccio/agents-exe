@@ -51,8 +51,12 @@ server can do it.
   on a server that keeps its sessions in Postgres, which refuses such calls.
 * @agent_reload@: SIGHUP reads the agent files again. It stops a server
   without it.
+* @failure_cause@: @cause@ and @cause_limit_seconds@ on a session and on
+  @session.failed@. A server without it says nothing but the text.
+* @model_timeout@: @modelTimeoutSeconds@ in an agent's file. A server without
+  it ignores the setting.
 -}
 serverFeatures :: Host -> [Text]
 serverFeatures host =
-    ["agent_reload", "session_narrowing"]
+    ["agent_reload", "session_narrowing", "failure_cause", "model_timeout"]
         <> ["script_client_calls" | not host.hostCoordination.coEnabled]

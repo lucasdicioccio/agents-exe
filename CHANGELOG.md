@@ -183,6 +183,18 @@
 
 ### New Features
 
+#### A time limit for the model in the agent file, and why a run failed as a code
+- **New setting** in an agent file: `"modelTimeoutSeconds"`, from 1 to 86400, how long the agent's model may leave a request without an answer. Not streamed: the whole answer has to be there. Streamed: the first piece, and then each next one, so a stream that stops halfway is cut and one that is slow but alive is not. Without it nothing changes: 10 minutes for the answer to begin, and no limit after that
+- It is for one request, not for a run. Each helper has its own, from its own file. Requests of tools are not concerned
+- **A failed run has a cause as a code:** `cause`, and `cause_limit_seconds` when a time limit was reached, in the session's view, in lists and on `session.failed`. The codes are those of the log's `category`. `status_detail` stays as it is. Both are stored, and cleared by the next run
+- A session that a budget or a limit paused has the cause `budget_refused`. It is still `paused`, not `failed`
+- `GET /v1/server`: `features` has `failure_cause` and `model_timeout`. An older server ignores the setting
+- The web UI says what the cause means before the text. The terminal UI adds the time limit that was reached. `agents-exe check` names an agent's own limit
+- **For information:** the log's `category` is now the cause itself and no longer read off the text. Another HTTP error of the provider is `llm_http_status` even when its message speaks of a timeout or a connection, and a request that could not be sent is `llm_error`, not `other`. The line has `limit_seconds` for a time limit
+- The sessions table gets a column, `cause`, when the server starts (SQLite and Postgres). An older server still works on that database; a session that it writes has no cause
+- See documentation/agents-server.md (How long a model may take; Why a run failed)
+- Library: `FailureCause`, new; `Base.modelTimeoutSeconds`; `HttpClient.newRuntimeWithin`, `Runtime.waitSeconds`; `newRuntimeForTokens` takes the limit; `HttpFailed` has how far the request came; a failed completion throws `LlmCallFailed`, with the text of the `userError` or `HttpFailed` it was; `SessionFailed` of `Protocol` and `HostSessionFailed` have the cause; `SessionMeta.smCause`; `AgentsServer.Log.failureCategory` is `FailureCause.causeOfText`
+
 #### `serve`: narrow one session, read agent files again, and ask a server what it can do
 - Nothing that works today changes, with one exception: **what to check:** `SIGHUP` used to stop a server and now makes it read its agent files again. Scripts that stop a server with it must send `SIGTERM`. A terminal that closes still stops the server
 - **Narrowing a session:** `POST /v1/sessions` takes `narrow: {instructions?, without_tools?}` for an agent whose file says `"sessionNarrowing": true`. The session goes without these tools, wherever a call comes from (the model, a script, a helper, the next agent after a tail call), and its agent reads the instructions after its own. It is stored with the session, kept by forks and restarts, shown as `narrow` in the session's view and in the web UI, and can't be changed afterwards. Errors: `403 narrowing_not_allowed`, `422 unknown_tools`, `422 invalid_narrow`

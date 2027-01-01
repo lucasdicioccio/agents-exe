@@ -257,6 +257,7 @@ library agents-lib
                     , System.Agents.SessionStore
                     , System.Agents.Protocol
                     , System.Agents.HttpClient
+                    , System.Agents.FailureCause
                     , System.Agents.HttpClient.Failure
                     , System.Agents.HttpLogger
                     , System.Agents.AgentFactory
@@ -733,6 +734,7 @@ test-suite agents-tests
                     , BuiltinToolArgumentTests
                     , ToolOutputUtf8Tests
                     , HttpFailureTests
+                    , ModelTimeoutTests
                     , ToolResultCapTests
                     , OpenAIStreamTests
                     , ProtocolTests
