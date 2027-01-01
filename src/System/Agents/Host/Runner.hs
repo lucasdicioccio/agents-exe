@@ -1772,8 +1772,20 @@ agentNodeFor runner meta = case meta.smAgent of
     Just slug ->
         pinnedNode runner meta.smSessionId slug >>= \case
             Just node -> pure (Right node)
-            Nothing -> maybe (Left (UnknownAgent slug)) Right <$> resolve (16 :: Int) meta slug
+            Nothing -> resolve (16 :: Int) meta slug >>= maybe (Left <$> whyNot slug) (pure . Right)
   where
+    -- The values the session has kept may break rules the server got since:
+    -- that is worth saying, not that there is no such agent.
+    whyNot :: Text -> IO RunnerError
+    whyNot slug
+        | isNothing runner.srHost.hostSessionValues = pure (UnknownAgent slug)
+        | otherwise = do
+            template <- lookupTemplateAgent runner.srHost slug
+            leftOut <- whyLeftOut runner.srHost slug
+            if isNothing template && isNothing leftOut
+                then pure (UnknownAgent slug)
+                else either id (const (UnknownAgent slug)) <$> rootNodeFor runner slug meta.smTemplateParams
+
     -- A session with a parent runs one of that parent's helpers, which the
     -- host's own registry may not know: look in the parent agent's tree
     -- first (as the call that created the session did), then among the
@@ -1828,7 +1840,9 @@ rootNodeFor runner slug values = lookupTemplateAgent runner.srHost slug >>= \cas
     Just ta -> case checkTemplateValues ta values of
         Left err -> pure (Left err)
         Right () -> either (Left . TemplateFailed) Right <$> instantiateTemplateAgent ta values
-    Nothing
+    Nothing -> whyLeftOut runner.srHost slug >>= \case
+      Just why -> maybe (Left (TemplateFailed why)) Right <$> lookupAgent runner.srHost slug
+      Nothing
         | not (Map.null values) -> pure $ Left $ UnknownTemplateParams (Map.keys values)
         | otherwise -> maybe (Left (UnknownAgent slug)) Right <$> lookupAgent runner.srHost slug
 

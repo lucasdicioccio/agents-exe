@@ -209,6 +209,7 @@ buildAgentForFile store apiKeysFile (agentFile : _) convId action = do
                 , AgentTree.sessionCatalog = SessionStore.fileCatalog store
                 , AgentTree.processParams = mempty
                 , AgentTree.templateLibraries = FileLoader.standardLibraries
+                , AgentTree.sessionValues = Nothing
                 }
     AgentTree.withAgentTree props $ \case
         AgentTree.Errors errs -> do

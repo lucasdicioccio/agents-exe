@@ -57,6 +57,7 @@ import AgentsServer.Auth (authTokensFromList, authenticate, bearerToken, loadAut
 import AgentsServer.Log (failureReason, failureReasonLimit, hostTraceLogger, newHandleLogger, silentLogger)
 import AgentsServer.Server (ServerOptions (..), agentsServerOptions, runServer)
 import MarkdownTests (markdownTests)
+import SessionValuesServerTests (sessionValuesServerTests)
 import TemplateFormTests (templateFormTests)
 import NarrowReloadTests (narrowReloadTests)
 import TypedKeyServerTests (typedKeyServerTests)
@@ -181,6 +182,7 @@ tests =
         , acmeTests withSocketServer getFreePort
         , markdownTests
         , templateFormTests
+        , sessionValuesServerTests
         , typedKeyServerTests
         , narrowReloadTests
         ]
@@ -1867,6 +1869,7 @@ corsWildcardStartupTest = withSystemTempDirectory "agents-server-cors" $ \dir ->
                 , soIsolateTools = Nothing
                 , soSessionSandbox = Nothing
                 , soLegacySessionDirs = []
+                , soSessionValues = Nothing
                 , soProcessParams = mempty
                 , soTemplateLibraries = standardLibraries
                 }
@@ -1993,6 +1996,7 @@ ownerApiKeysStartupTest = withSystemTempDirectory "agents-server-owner-keys" $ \
                 , soIsolateTools = Nothing
                 , soSessionSandbox = Nothing
                 , soLegacySessionDirs = []
+                , soSessionValues = Nothing
                 , soProcessParams = mempty
                 , soTemplateLibraries = standardLibraries
                 }
@@ -3099,6 +3103,7 @@ socketServerOptions dir port =
         , soIsolateTools = Nothing
         , soSessionSandbox = Nothing
         , soLegacySessionDirs = []
+        , soSessionValues = Nothing
         , soProcessParams = mempty
         , soTemplateLibraries = standardLibraries
         }

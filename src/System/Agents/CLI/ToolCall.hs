@@ -128,6 +128,7 @@ handleToolCall tracer opts apiKeysFile templateLibraries agentFiles = do
                     , AgentTree.sessionCatalog = SessionStore.fileCatalog SessionStore.defaultSessionStore
                     , AgentTree.processParams = mempty
                     , AgentTree.templateLibraries = templateLibraries
+                    , AgentTree.sessionValues = Nothing
                     }
                 $ \result -> case result of
                     AgentTree.Errors errs -> do

@@ -95,7 +95,7 @@ fails when the template:
 | a parameter absent from `parameters` | undeclared parameter |
 | a parameter declared with scope `session` or `message` | a template is evaluated once, at load, and those have no value then |
 | a parameter declared `secret` | the value would be written into the configuration; bind it to a tool argument instead |
-| (server only) a session-supplied parameter without `one-of`, in the `modelUrl` of an agent with an `apiKeyParam` | whoever starts the session would choose where typed keys go |
+| (server only) a session-supplied parameter without `one-of`, in the `modelUrl` of an agent with an `apiKeyParam` | whoever starts the session would choose where typed keys go; allowed with [`--session-typed-model-urls`](agents-server.md#what-a-session-may-type) |
 | `$ctx` as a whole (`lookup($ctx, ...)`, `has($ctx, ...)`) | each parameter is read by name, so that the reads can be checked |
 
 Evaluation happens at load and only then. A value that changes per session
@@ -112,7 +112,7 @@ parameters the operator did not supply does not fail to load. Each new
 session supplies them instead, and gets the agent its values evaluate to:
 
 - `GET /v1/agents` lists the agent with `template_parameters`, one
-  `{name, required, description, default, proposed}` per value to supply,
+  `{name, required, description, default, proposed, closed, input, used_for}` per value to supply,
   in the order `parameters` declares them. The description comes from the
   declaration, `default` only from a literal one (`{"tag": "Given", ...}`),
   to pre-fill a form; `proposed` and `closed` come from the template's
@@ -133,10 +133,14 @@ message, and shows a session's values read-only behind its `config` badge.
 To learn the agent's slug and declarations, the server evaluates the
 template with a placeholder for each missing value (its declared literal
 default, else its first proposed value, else an empty string, else `0`,
-`false`, `[]`, `{}`, `null`; a default that does not evaluate is dropped
+`false`, `[]`, `{}`, `null`, else `placeholder`; a default that does not evaluate is dropped
 for the proposed value or placeholder); a template none of them evaluates fails to load, and so does one whose slug depends on its parameters when a
 session gives the values. Continuing a session into such an agent
 (`continue` with `agent`) is refused: start a new session with it.
+
+The server's owner can rule that values which decide an address, an image, a
+directory, the network or a command are only chosen from a `one-of` list:
+[What a session may type](agents-server.md#what-a-session-may-type).
 
 #### Proposed values: `one-of` and `proposed`
 

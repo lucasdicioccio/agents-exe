@@ -13,7 +13,23 @@ all that leaves the server (answers, event streams, log lines, traces,
 requests to the model, what a bash tool sees, every file) and fails when
 the canary is in any of it.
 -}
-module TypedKeyServerTests (typedKeyServerTests) where
+module TypedKeyServerTests (
+    typedKeyServerTests,
+
+    -- * The bench, for others
+    Bench (..),
+    Call,
+    withBench,
+    serveFiles,
+    withSecondLlm,
+    writeDumpTool,
+    localUrl,
+    keyA,
+    shown,
+    field,
+    textField,
+    arrayField,
+) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (mapConcurrently, withAsync)

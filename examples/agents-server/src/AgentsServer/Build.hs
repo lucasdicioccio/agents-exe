@@ -57,8 +57,11 @@ server can do it.
   it ignores the setting.
 * @sandbox_from@: @sandbox_from@ on @POST \/v1\/sessions@. A server without it
   ignores the field: the session starts from its image.
+* @session_value_rules@: @input@ and @used_for@ on a template's parameters in
+  @GET \/v1\/agents@, and @session_values@ on @GET \/v1\/server@ when the
+  owner set rules. A server without it has no such rules.
 -}
 serverFeatures :: Host -> [Text]
 serverFeatures host =
-    ["agent_reload", "session_narrowing", "failure_cause", "model_timeout", "sandbox_from"]
+    ["agent_reload", "session_narrowing", "failure_cause", "model_timeout", "sandbox_from", "session_value_rules"]
         <> ["script_client_calls" | not host.hostCoordination.coEnabled]

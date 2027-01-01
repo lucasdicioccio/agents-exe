@@ -210,6 +210,7 @@ withFixtureNode fixture action =
                     , sessionCatalog = emptyCatalog
                     , processParams = Map.empty
                     , templateLibraries = standardLibraries
+                    , sessionValues = Nothing
                     }
         withAgentTree props $ \case
             Errors errs -> assertFailure ("expected the tree to load, got: " <> show errs)

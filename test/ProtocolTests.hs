@@ -150,7 +150,7 @@ fileAgentDescriptor =
             , adUpdatedAt = Nothing
             , adUpdatedBy = Nothing
             , adConfig = Nothing
-            , adTemplateParams = [TemplateParam "model" (Just "which model") (Just (Aeson.String "qwen")) [Aeson.String "qwen", Aeson.String "gpt-4o"] True]
+            , adTemplateParams = [TemplateParam "model" (Just "which model") (Just (Aeson.String "qwen")) [Aeson.String "qwen", Aeson.String "gpt-4o"] True ["model"]]
             , adLlmKey = Just (LlmKeyRequest "llm_key" "https://llm.example/v1")
             }
 

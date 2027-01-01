@@ -29,7 +29,24 @@ templateFormTests :: TestTree
 templateFormTests =
     testGroup
         "chat page template form"
-        [testCase "the JSON hint shows unless every field is a closed select" hintTest]
+        [ testCase "the JSON hint shows unless every field is a closed select" hintTest
+        , testCase "a field says what its value decides" useTest
+        ]
+
+useTest :: Assertion
+useTest =
+    findExecutable "node" >>= \case
+        Nothing -> hPutStrLn stderr "node is not on the PATH: what a template's field decides not checked"
+        Just node -> withSystemTempDirectory "tform" $ \dir -> do
+            let script = dir </> "use.js"
+            ByteString.writeFile script . Text.encodeUtf8 $
+                Text.unlines
+                    [ templateHintSource
+                    , "process.stdout.write([{used_for: ['model', 'image']}, {used_for: []}, {}].map(templateUse).join('|'));"
+                    ]
+            (code, out, err) <- readProcessWithExitCode node [script] ""
+            assertEqual ("node ran it: " <> err) ExitSuccess code
+            out @?= "Decides the container image.||"
 
 hintTest :: Assertion
 hintTest =

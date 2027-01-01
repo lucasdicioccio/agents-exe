@@ -342,6 +342,7 @@ loadedFrom p file = do
                 , sessionCatalog = emptyCatalog
                 , processParams = Map.empty
                 , templateLibraries = standardLibraries
+                , sessionValues = Nothing
                 }
         toolOf reg =
             let ToolName n = toolDescriptionName (declareTool reg)

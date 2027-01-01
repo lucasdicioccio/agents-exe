@@ -52,6 +52,9 @@ cabal run agents-server -- \
 | `--acme-http-port PORT` | `80` with `http-01`, else none | Port, on `--bind`, of a plain HTTP listener that answers `http-01` challenges and redirects to HTTPS, and does nothing else. |
 | `--acme-public-port PORT` | `443` | Port on which clients reach the HTTPS server, named in the redirects and in `/openapi.json`. |
 | `--owner-api-keys OWNER=FILE` | (none) | This owner's sessions call the LLM with the keys in `FILE` instead of the ones in `--api-keys`. Repeatable. Needs `--auth-tokens`. See [API keys per owner](#api-keys-per-owner). |
+| `--session-values-listed` | off | What a session gives to an agent's template may only be chosen from a list in the agent's file where it decides an address, an image, a directory, the network, a command or a stored key ([details](#what-a-session-may-type)) |
+| `--session-typed-model-urls PATTERN\|any` | none | As `--session-values-listed`, but a session may type a model's address that matches; repeatable |
+| `--session-typed-images` | off | As `--session-values-listed`, but a session may type an image within `--session-sandbox-images` |
 | `--isolate-tools docker:IMAGE\|process:PATH` | (none) | Run bash and MCP tool calls outside the server process. See [Isolating tool calls](#isolating-tool-calls). |
 | `--session-sandbox podman` and `--session-sandbox-*` | (none) | Give each session of an agent that declares `sessionSandbox` its own podman container, and limit these containers. See [Session sandboxes](#session-sandboxes). |
 | `--sandbox bwrap\|landlock\|auto` | (none) | How bash tools declaring `runtime.sandbox` are confined. Without it such a tool fails its agent's load. See [Sandboxing bash tools](#sandboxing-bash-tools). |
@@ -244,6 +247,11 @@ an older one could not:
 | `failure_cause` | A failed session and its `session.failed` event have a [`cause`](#why-a-run-failed-cause). |
 | `model_timeout` | An agent file's [`modelTimeoutSeconds`](#how-long-a-model-may-take-modeltimeoutseconds) is followed. An older server ignores it. |
 | `sandbox_from` | `POST /v1/sessions` takes [`sandbox_from`](session-sandboxes.md#starting-from-an-earlier-sessions-sandbox): the new session's sandbox starts with a copy of an earlier one's files. An older server ignores it. |
+| `session_value_rules` | `input` and `used_for` in `template_parameters`, and the rules for [what a session may type](#what-a-session-may-type). An older server has no such rules: any typed value is accepted. |
+
+With such rules, the answer also has `session_values`: for each of `model_url`,
+`image`, `directory`, `network`, `command` and `key`, `"typed"` when a session
+may type one and `"list"` when it may only choose. Without rules it is not there.
 
 A server from before this answers `404`: it has none of them, or can't say
 (`script_client_calls` is older than this list). Ignore names you don't know. They
@@ -1360,7 +1368,15 @@ that still accepts other values, see
 [Agent templates](agent-templates.md#proposed-values-one-of-and-proposed)).
 Each entry of `template_parameters` lists them as `proposed`, with
 `closed: true` for a `one-of` list, which `POST /v1/sessions` enforces.
-The web UI draws a select for them.
+The web UI draws a select for them. Each entry also has:
+
+- `input`: `"choice"` when only a value of `proposed` is accepted, `"text"` when
+  any may be typed.
+- `used_for`: what the value decides about, a list of `model`, `model_url`,
+  `image`, `directory`, `network`, `command` and `key`. It is empty for anything
+  else, such as a piece of a prompt. The server finds out by evaluating the
+  files, those of helpers included, with other values. It is a help for drawing a
+  form, no promise: a use that only shows for certain values is not in it.
 
 The values are pinned on the session (its `template_params`, read-only):
 a resume, a restart or a fork evaluates the template with them again.
@@ -1369,7 +1385,64 @@ a resume, a restart or a fork evaluates the template with them again.
 |---|---|
 | `422 template_params_required` | A value the template reads is missing from `template_params`. |
 | `422 unknown_template_params` | A name the template does not ask for, or any `template_params` for an agent that is not such a template. |
-| `422 template_failed` | The template did not load with these values (the message says why), or a value of a `closed` parameter is not one of its `proposed` values. |
+| `422 template_failed` | The template did not load with these values (the message says why), or a value of a `closed` parameter is not one of its `proposed` values, or a typed value breaks the rules below. |
+
+### What a session may type
+
+Without an option, a template can use a typed value for anything: whoever starts
+a session of `{"toolDirectory": $ctx.dir}` chooses a directory of the server.
+Three options restrict that. Each of them turns the rules on for all kinds:
+
+| A value that decides | with the rules |
+|---|---|
+| the model's address (`modelUrl`) | list, or typed with `--session-typed-model-urls` |
+| the container image (`sessionSandbox.image`) | list, or typed with `--session-typed-images` |
+| a host directory or file (`toolDirectory`, `fileSandboxes`, a toolbox's sandbox or database, `skillSources`, a helper's `path`, `sessionSandbox.mounts`) | list |
+| the network (`sessionSandbox.net`, the Lua toolbox's hosts, OpenAPI and PostgREST toolboxes) | list |
+| a command or what a tool may do (`bashToolboxes`, `mcpServers` with their `args` and `env`, the other settings of `builtinToolboxes`, `toolCallPolicyConfig`, `capAdd`, whether there is a `sessionSandbox`, a parameter's default that is read from a file, a command or a key) | list |
+| which stored key is used (`apiKeyId`) | list |
+| anything else (the model's name, prompts, limits, the arguments bound to a tool) | typed |
+
+"List" means the values of a [`one-of`](agent-templates.md#proposed-values-one-of-and-proposed)
+annotation in the agent's file. A `proposed` list is open, so its values count as
+typed.
+
+```console
+agents-server --agent-file coder.tramaj \
+    --session-typed-model-urls 'https://*.example.com/v1' \
+    --session-typed-images --session-sandbox-images 'docker.io/library/*'
+```
+
+- **It counts where a value ends up**, not how: used directly, passed through a
+  function, joined with text, or in a helper's file. The server evaluates each file
+  again with other values in place of the typed ones, and compares. A typed value
+  that only chooses between things written in the file counts too, and so does a
+  file that does not evaluate with another value: give it a `one-of` list.
+- **A file that breaks the rules is left out**, with the value and the option in the
+  log (`agents.file_not_loaded`). The server starts with the others, and
+  `GET /v1/agents` doesn't list it. Creating a session with it answers
+  `422 template_failed` with the same sentence. So does a session whose values
+  break the rules in a way that the file alone did not show.
+- **Patterns for addresses** are `https://HOST[:PORT][/PATH]`. They match that
+  path and what is below it. `HOST` may start with `*.` for the names below a
+  domain, and `PORT` may be `*`. Without a port it is that of the scheme.
+  `any` allows every address, those of your own network included. Scheme, host,
+  port and path are compared one by one. An address with user info, a query, an
+  encoded character, `..` or a host that ends in a dot is refused, also with `any`.
+- **A typed address never gets a stored key**: an agent that names one (`apiKeyId`)
+  is refused then, whether it is the operator's or an owner's. It is called with the
+  [key that came with the session](#a-key-each-person-types) (`apiKeyParam`), or
+  without one. Redirects are not followed.
+- **A typed image** has to be a plain reference, `[HOST[:PORT]/]NAME[:TAG][@DIGEST]`,
+  and match `--session-sandbox-images`. The server does not start with
+  `--session-typed-images` and no such pattern; write `'*'` for any image.
+- **Sessions from before** are looked at again when they next run after a restart. One
+  whose values break the rules answers `422 template_failed` and can still be read.
+  A value that is not in the file's list any more counts as typed.
+
+What this does not cover: the arguments of a tool, which the model chooses anyway
+unless they are bound; and agents stored over the API (`--admin-owners`), which are
+no templates.
 
 ### `whenUnbound: "expose"` and live sessions
 
@@ -1558,7 +1631,7 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `GET /` | | `200 text/html` chat page | 404 when the page is off |
 | `GET /openapi.json` | | `200` OpenAPI 3 document | |
 | `GET /healthz` | | `200 {ok, service, version, live_sessions, active_runs}`, see [Who answers, and what it can do](#who-answers-and-what-it-can-do) | |
-| `GET /v1/server` | | `200 {service, version, features}` | |
+| `GET /v1/server` | | `200 {service, version, features, session_values?}` | |
 | `GET /favicon.ico`, `GET /favicon.png` | | `200 image/png` | |
 | `POST /mcp` | JSON-RPC message or batch | `200` JSON-RPC answer, or `202` | see [MCP over HTTP](#mcp-over-http) |
 | `GET /v1/agents` | | `200 [{slug, description, model, system_prompt, tools, parameters, helpers, source, template_parameters?, …}]` | |
@@ -2000,7 +2073,9 @@ never sent to another, and redirects are not followed. An agent stored over
 the API (`PUT /v1/agents/:slug`) cannot have an `apiKeyParam`, since whoever
 stores it would choose where people's keys go. In a
 [template](agent-templates.md) a session fills in, `modelUrl` may depend only
-on parameters closed with `one-of`.
+on parameters closed with `one-of`, unless the operator allows typed addresses
+with [`--session-typed-model-urls`](#what-a-session-may-type): then the person
+who gives the key gives the address too.
 
 **What a key may be.** 8 to 4096 visible ASCII characters, without quotes or
 backslashes; spaces around it are dropped. Anything else answers
@@ -2736,7 +2811,7 @@ and, when known, `session_id`:
 | `sessions.recovered` | `session_ids` |
 | `sessions.params_required` | `session_id`, `params`: a recovered session whose running calls were failed because these required parameters are no longer bound |
 | `agents.reloaded` | `added`, `changed`, `removed`, `unchanged` (slugs), `failed` (how many files): the agent files were [read again](#reading-the-agent-files-again) |
-| `agents.file_not_loaded` | `file`, `reason`, `kept` (the slug whose last good version stays, if any): a file that did not load then |
+| `agents.file_not_loaded` | `file`, `reason`, `kept` (the slug whose last good version stays, if any): a file that did not load then, or that was left out at the start for [what a session may type](#what-a-session-may-type) (without `kept`) |
 | `agents.not_reloaded` | `reason`: nothing was read again |
 | `agents.stored_skipped` | `slug`, `reason`: a stored agent hidden by an agent file |
 | `agent_tree.warning` | `message`: an agent loaded, but not as its file asks, such as skills from a git repository that is out of reach |

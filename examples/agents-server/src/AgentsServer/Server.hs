@@ -58,6 +58,7 @@ import System.Agents.Postgres (isPostgresUrl, withPostgresStores)
 import System.Agents.Session.Types (IsolationSpec (..))
 import System.Agents.SessionSandbox.Limits (parseAllowedMount)
 import System.Agents.SessionSandbox.Spec (normalizeCapability)
+import System.Agents.SessionValues (SessionValueRules (..), listedOnly, parseUrlBound)
 import System.Agents.Tools.Params.Types (ProcessParams, ProcessValue (..))
 import System.Agents.Tools.ScriptRuntime (ToolRuntimeConfig)
 import System.Agents.Tools.ScriptRuntime.Options (parseToolRuntimeOptions)
@@ -124,6 +125,11 @@ data ServerOptions = ServerOptions
     {- ^ @--session-sandbox podman@ and its options (@todos/session-sandbox.md@
     §3): each session of an agent with a @sessionSandbox@ carries a podman
     container ('Host.hcSessionSandbox').
+    -}
+    , soSessionValues :: Maybe SessionValueRules
+    {- ^ @--session-values-listed@, @--session-typed-model-urls@ and
+    @--session-typed-images@: what a session may type itself
+    ('Host.hcSessionValues').
     -}
     , soLegacySessionDirs :: [FilePath]
     {- ^ Read-only fallback locations for old @conv.<uuid>.json@ session
@@ -194,7 +200,26 @@ data ServerFlags = ServerFlags
     , sfOwnerApiKeys :: [(Text, FilePath)]
     , sfIsolateTools :: Maybe IsolationSpec
     , sfSessionSandbox :: Maybe SessionSandboxFlags
+    , sfSessionValues :: Maybe SessionValueRules
     }
+
+{- | The rules for the values a session gives to an agent's template. Each of
+the three turns them on for every kind of value; the last two also let one
+kind be typed.
+-}
+sessionValueFlags :: Parser (Maybe SessionValueRules)
+sessionValueFlags =
+    build
+        <$> switch (long "session-values-listed" <> help "What a session gives to an agent's template (template_params) may only be chosen from a list in the agent's file (one-of) where it decides the model's address, the container image, a host directory, the network, a command or the name of a stored key. An agent file that breaks this is left out, with a log line. Default: a typed value may be used for anything")
+        <*> typedUrls
+        <*> switch (long "session-typed-images" <> help "As --session-values-listed, but a session may type the container image, within --session-sandbox-images (needed)")
+  where
+    build listed urls images
+        | listed || images || isJust urls = Just listedOnly{svrModelUrls = urls, svrImages = images}
+        | otherwise = Nothing
+    -- Each pattern was read already, so together they are fine too.
+    typedUrls = (>>= either (const Nothing) Just . parseUrlBound) <$> optional (some (option urlPattern (long "session-typed-model-urls" <> metavar "PATTERN|any" <> help "As --session-values-listed, but a session may type the address of the model, if it matches: https://HOST[:PORT][/PATH], for that path and below it; HOST may start with *. and PORT may be *. Repeat for several, or write any for every address. A stored key is never sent to a typed address, only one that came with the session")))
+    urlPattern = eitherReader $ \raw -> let t = Text.pack raw in either (Left . Text.unpack) (const (Right t)) (parseUrlBound [t])
 
 sessionSandboxFlags :: Parser (Maybe SessionSandboxFlags)
 sessionSandboxFlags =
@@ -248,6 +273,7 @@ serverFlags defaultDb =
         <*> many (option (eitherReader parseOwnerApiKeys) (long "owner-api-keys" <> metavar "OWNER=FILE" <> help "This owner's sessions call the LLM with the keys in FILE (same format as --api-keys) instead of the shared ones; repeat for several owners (needs --auth-tokens)"))
         <*> optional (option (eitherReader parseIsolateTools) (long "isolate-tools" <> metavar "docker:IMAGE|process:PATH" <> help "Run bash and MCP tool calls outside the server: each call is handed, as a JSON envelope on stdin, to `docker run --rm -i IMAGE` or to the worker executable at PATH. Off by default"))
         <*> sessionSandboxFlags
+        <*> sessionValueFlags
 
 -- | @OWNER=FILE@, split at the first @=@.
 parseOwnerApiKeys :: String -> Either String (Text, FilePath)
@@ -285,6 +311,7 @@ serverOptionsFromFlags agentFiles apiKeysFile flags params =
         , soOwnerApiKeys = flags.sfOwnerApiKeys
         , soIsolateTools = flags.sfIsolateTools
         , soSessionSandbox = flags.sfSessionSandbox
+        , soSessionValues = flags.sfSessionValues
         , soLegacySessionDirs = []
         , soProcessParams = params
         , soTemplateLibraries = standardLibraries
@@ -366,6 +393,7 @@ runServer opts logger = withHangups logger $ \awaitHangup -> do
                 , hcOwnerApiKeysFiles = opts.soOwnerApiKeys
                 , hcToolIsolation = opts.soIsolateTools
                 , hcSessionSandbox = sessionSandboxSetup <$> opts.soSessionSandbox
+                , hcSessionValues = opts.soSessionValues
                 }
         tracer = hostTraceLogger logger
         withStores k

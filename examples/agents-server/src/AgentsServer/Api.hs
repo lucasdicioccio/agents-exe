@@ -68,6 +68,7 @@ import System.Agents.SessionSandbox.Files (FileContent (..))
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
 import System.Agents.SessionSandbox.Store (SandboxOrigin (..))
 import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..), SessionSecurity (..), allSessionsQuery, normalizeSessionName)
+import System.Agents.SessionValues (ruleSummary)
 import System.Agents.Tools.Params.Types (ParamName)
 
 data ServerEnv = ServerEnv
@@ -504,7 +505,7 @@ Behind the key, unlike the version in @\/healthz@, since it says how the
 server is set up.
 -}
 serverH :: ServerEnv -> Response
-serverH env = json status200 $ Aeson.object ["service" .= serviceName, "version" .= serverVersion, "features" .= serverFeatures env.envHost]
+serverH env = json status200 $ Aeson.object (["service" .= serviceName, "version" .= serverVersion, "features" .= serverFeatures env.envHost] <> ["session_values" .= ruleSummary rules | Just rules <- [env.envHost.hostSessionValues]])
 
 -- | The name by which a client knows this server from any other.
 serviceName :: Text

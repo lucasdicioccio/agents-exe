@@ -419,6 +419,8 @@ data TemplateProbe = TemplateProbe
     { tprAgent :: Agent
     , tprParams :: [TemplateParam]
     -- ^ In the order the agent declares them.
+    , tprValues :: Map ParamName Aeson.Value
+    -- ^ The values 'tprAgent' was evaluated with, for the parameters still to supply.
     }
     deriving (Show)
 
@@ -432,7 +434,7 @@ which over-reports a read in a branch that never runs), less those in
 ('templateProposals'). To learn the agent's slug and the parameters'
 declarations, the template is evaluated with a placeholder for each missing
 value: its first proposed value when it has one, else an empty string, else
-@0@, @false@, @[]@, @{}@, @null@. When none of them evaluates to an agent,
+@0@, @false@, @[]@, @{}@, @null@, @"placeholder"@. When none of them evaluates to an agent,
 the first one's error is the answer. The declarations that evaluation finds
 can give a parameter a literal default (@{tag: "Given", ...}@): the template
 is then evaluated again with each such default in place of its proposed
@@ -456,7 +458,8 @@ probeTemplate env src = do
                 then Right Nothing
                 else Just <$> withDefaults proposals missing
   where
-    placeholders = [Aeson.String "", Aeson.Number 0, Aeson.Bool False, Aeson.Array mempty, Aeson.Object mempty, Aeson.Null]
+    -- The last one is for a text that may not be empty, such as an image.
+    placeholders = [Aeson.String "", Aeson.Number 0, Aeson.Bool False, Aeson.Array mempty, Aeson.Object mempty, Aeson.Null, Aeson.String "placeholder"]
     -- The declarations are only known once the template evaluates, so a
     -- first pass (proposed values, then placeholders) finds them; a second
     -- one puts the literal defaults first, and falls back on the first
@@ -481,16 +484,17 @@ probeTemplate env src = do
                 (Just v, _) -> v
                 (_, Just (Proposal (v : _) _)) -> v
                 _ -> p
-            filled = Map.union env.teParams (Map.fromList [(n, ProcessValue (valueFor n) False) | n <- missing])
+            values = Map.fromList [(n, valueFor n) | n <- missing]
+            filled = Map.union env.teParams (Map.map (`ProcessValue` False) values)
          in case evalAgentTemplate env{teParams = filled} src of
-                Right (_, AgentDescription agent) -> Right (TemplateProbe agent (describe proposals agent missing))
+                Right (_, AgentDescription agent) -> Right (TemplateProbe agent (describe proposals agent missing) values)
                 Left err -> withPlaceholders proposals missing defaults ps (maybe (Just err) Just firstError)
     describe :: Map ParamName Proposal -> Agent -> [ParamName] -> [TemplateParam]
     describe proposals agent missing =
         let declared = [d | d <- fromMaybe [] agent.parameters, d.paramName `elem` missing]
             undeclared = [n | n <- missing, n `notElem` map (.paramName) declared]
          in map (withProposal proposals . fromDecl) declared
-                <> [withProposal proposals (TemplateParam n Nothing Nothing [] False) | n <- undeclared]
+                <> [withProposal proposals (TemplateParam n Nothing Nothing [] False []) | n <- undeclared]
     withProposal :: Map ParamName Proposal -> TemplateParam -> TemplateParam
     withProposal proposals tp = case Map.lookup tp.tpName proposals of
         Nothing -> tp
@@ -505,6 +509,7 @@ probeTemplate env src = do
                 _ -> Nothing
             , tpProposed = []
             , tpClosed = False
+            , tpUsedFor = []
             }
 
 -------------------------------------------------------------------------------

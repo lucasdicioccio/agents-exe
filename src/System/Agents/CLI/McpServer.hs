@@ -116,6 +116,7 @@ handleMcpServer tracer sessionStore apiKeysFile templateLibraries agentFiles = d
                     , AgentTree.sessionCatalog = SessionStore.fileCatalog sessionStore
                     , AgentTree.processParams = mempty
                     , AgentTree.templateLibraries = templateLibraries
+                    , AgentTree.sessionValues = Nothing
                     }
     -- Use traverse to sequence the IO actions for creating Props
     agentPropsList <- traverse oneAgent agentFiles
