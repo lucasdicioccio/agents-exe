@@ -450,7 +450,7 @@ deferredTest = withEnv $ \env -> do
     asked <- lastAsked env
     asked @?= [("user", "first"), ("tool", "result"), ("user", "meanwhile")]
   where
-    deferred tcid = TrackedToolCall tcid lookupCall Deferred Nothing Nothing (AppliedPolicy (Defer (Reason "external")) Nothing) Nothing False Nothing Nothing Nothing
+    deferred tcid = TrackedToolCall tcid lookupCall Deferred Nothing Nothing (AppliedPolicy (Defer (Reason "external")) Nothing) Nothing False Nothing Nothing Nothing Nothing
 
 oldFileTest :: Assertion
 oldFileTest = withEnv $ \env -> do

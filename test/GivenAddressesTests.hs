@@ -129,7 +129,7 @@ tracked :: Text -> ToolCallState -> Bool -> Maybe Text -> Turn
 tracked name state late result =
     PartialUserTurn (PartialUserTurnContent (SystemPrompt "") [] Nothing [tc] [] False) Nothing
   where
-    tc = TrackedToolCall (ToolCallId nil) (call "c" name "{}") state (TextResponse <$> result) Nothing (AppliedPolicy RunSync Nothing) Nothing late Nothing Nothing Nothing
+    tc = TrackedToolCall (ToolCallId nil) (call "c" name "{}") state (TextResponse <$> result) Nothing (AppliedPolicy RunSync Nothing) Nothing late Nothing Nothing Nothing Nothing
 
 standingCases :: [TestTree]
 standingCases =

@@ -90,6 +90,7 @@ testLuaToolbox =
         , luaToolboxDescription = "Test toolbox"
         , luaToolboxMaxMemoryMB = 64
         , luaToolboxMaxExecutionTimeSeconds = 10
+        , luaToolboxMaxClientWaitSeconds = Nothing
         , luaToolboxAllowedTools = []
         , luaToolboxAllowedHosts = []
         , luaToolboxHttpMode = Nothing

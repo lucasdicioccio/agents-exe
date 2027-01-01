@@ -227,6 +227,7 @@ mkBox dir tools =
             , luaToolboxDescription = "Test toolbox"
             , luaToolboxMaxMemoryMB = 8
             , luaToolboxMaxExecutionTimeSeconds = 20
+            , luaToolboxMaxClientWaitSeconds = Nothing
             , luaToolboxAllowedTools = tools
             , luaToolboxAllowedHosts = []
             , luaToolboxHttpMode = Nothing

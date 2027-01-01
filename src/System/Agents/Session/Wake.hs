@@ -23,11 +23,12 @@ module System.Agents.Session.Wake (
 
 import Control.Monad (filterM, forM_, unless)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 
 import System.Agents.Base (ConversationId)
 import System.Agents.Session.Async (ContinuationStore (..), ToolContinuationSnapshot (..))
 import System.Agents.Session.Base
+import System.Agents.Session.ClientCalls (answerScriptCall, scriptTokens)
 import System.Agents.Session.Step (
     calculatePartialTurnByteUsage,
     calculateUserTurnByteUsage,
@@ -100,7 +101,7 @@ wakeSessionWith mStore mCache session responses = do
             updated <- mapM (wakeTracked responses) (pTrackedToolCalls partial)
             let newTurn = makeTurn partial updated
             pure $ session{turns = newTurn : drop 1 session.turns}
-    let pendingTokens = [token | Just partial <- [getPartialTurn session], tc <- partial.pTrackedToolCalls, tc.tcState == Deferred, Just token <- [tc.tcContinuation]]
+    let pendingTokens = [token | Just partial <- [getPartialTurn session], tc <- partial.pTrackedToolCalls, Just token <- [pendingToken tc]]
         applied = [token | (token, _) <- responses, token `elem` pendingTokens]
         others = [token | (token, _) <- responses, token `notElem` pendingTokens]
     known <- filterM isKnown others
@@ -124,6 +125,8 @@ wakeSessionWith mStore mCache session responses = do
             Just store -> (== Just session.sessionId) <$> csFindSession store token
 
     wakeTracked :: [(ContinuationToken, UserToolResponse)] -> TrackedToolCall -> IO TrackedToolCall
+    wakeTracked rs tc
+        | Just answered <- listToMaybe [done | (token, result) <- rs, Just done <- [answerScriptCall token result tc]] = pure answered
     wakeTracked _ tc | tc.tcState /= Deferred = pure tc
     wakeTracked rs tc =
         case tc.tcContinuation of
@@ -164,11 +167,17 @@ wakeSessionWith mStore mCache session responses = do
                 byteUsage = calculatePartialTurnByteUsage (pUserPrompt partial) (pUserTools partial) (pUserQuery partial) tracked
              in PartialUserTurn content (Just byteUsage)
 
+-- | The token that a result for this call, or for its script's call, comes with.
+pendingToken :: TrackedToolCall -> Maybe ContinuationToken
+pendingToken tc
+    | tc.tcState == Deferred = tc.tcContinuation
+    | otherwise = (.scToken) <$> pendingScriptCall tc
+
 -- | Whether a call in any partial turn of the session carries the token.
 sessionHasToken :: ContinuationToken -> Session -> Bool
 sessionHasToken token sess =
     or
-        [ tc.tcContinuation == Just token
+        [ tc.tcContinuation == Just token || token `elem` scriptTokens tc
         | PartialUserTurn partial _ <- sess.turns
         , tc <- partial.pTrackedToolCalls
         ]

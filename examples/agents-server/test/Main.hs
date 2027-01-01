@@ -156,6 +156,7 @@ tests =
         , testCase "GET and POST /v1/sessions/:id/sandbox/recover: plan, discard, keep, refusals, events" sandboxRecoverRouteTest
         , testCase "GET /v1/sessions/:id/sandbox/files and /sandbox/file: listing, bytes, headers, 409, 413, auth" sandboxFilesRouteTest
         , testCase "declared tools: listed, always deferred, completed by continuation, answered" declaredToolsTest
+        , testCase "a script's call of a declared tool: pending with its script field, answered, cancelled" scriptCallsTest
         , testCase "session tools: declared on create, deferred, kept across a restart, inherited by fork" sessionToolsTest
         , testCase "POST /v1/sessions/:id/fork forks whole, at a turn, with a new agent, and refuses bad input" forkRouteTest
         , testCase "POST /v1/sessions/:id/continue: a new frame in place, the archive hidden, read-only and forkable" continueRouteTest
@@ -301,6 +302,77 @@ declaredWeather =
                     [ "type" .= ("object" :: Text)
                     , "properties" .= Aeson.object ["city" .= Aeson.object ["type" .= ("string" :: Text), "description" .= ("City name" :: Text)]]
                     , "required" .= ["city" :: Text]
+                    ]
+            ]
+
+{- | A Lua script calls the declared tool: its call is pending like one of the
+model's, with a @script@ field more, and the script goes on with the posted
+result. A cancel stops a script that waits, and closes its call.
+-}
+scriptCallsTest :: Assertion
+scriptCallsTest = withSystemTempDirectory "agents-server" $ \dir ->
+    withServerConfigIn dir Nothing scriptedWeather (\cfg -> cfg{hcCompletion = Just (const complete)}) id $ \srv -> do
+        let start = do
+                (created, view) <- call srv "POST" "/v1/sessions" (Just (createBody []))
+                assertBool ("created, got " <> show created) (created `elem` [201, 202])
+                pure (textField "session_id" view)
+            pendingOne sid = do
+                blocked <- awaitStatus srv sid "waiting_external"
+                case arrayField "pending" blocked of
+                    [c] -> pure c
+                    other -> assertFailure ("expected one pending call, got " <> show other)
+            post c result = call srv "POST" ("/v1/continuations/" <> textField "continuation_token" c) (Just (Aeson.object ["result" .= (result :: Text)]))
+        sid <- start
+        first <- pendingOne sid
+        (textField "tool" first, field "index" (field "script" first), textField "tool" (field "script" first))
+            @?= ("get_weather", Aeson.Number 1, "lua_box_execute")
+        (ok, _) <- post first "{\"sky\": \"clear\"}"
+        assertBool ("answered, got " <> show ok) (ok `elem` [200, 202])
+        final <- awaitStatus srv sid "idle"
+        assertBool "the script read the answer" ("the sky is clear" `ByteString.isInfixOf` LByteString.toStrict (Aeson.encode (field "session" final)))
+        (again, err) <- post first "twice"
+        (again, field "error" err) @?= (409, "token_already_completed")
+
+        other <- start
+        waiting <- pendingOne other
+        (cancelled, stopped) <- call srv "POST" ("/v1/sessions/" <> other <> "/cancel") Nothing
+        (cancelled, field "status" stopped) @?= (200, "ready")
+        (late, lateErr) <- post waiting "late"
+        (late, field "error" lateErr) @?= (409, "token_already_completed")
+  where
+    complete :: Completion
+    complete c =
+        pure $ case c.completeToolResponses of
+            [] -> (LlmResponse Nothing Nothing Aeson.Null Nothing, [scriptCall])
+            _ -> (LlmResponse (Just "done") Nothing Aeson.Null Nothing, [])
+    scriptCall =
+        LlmToolCall $
+            Aeson.object
+                [ "id" .= ("call_lua" :: Text)
+                , "type" .= ("function" :: Text)
+                , "function"
+                    .= Aeson.object
+                        [ "name" .= ("lua_box_execute" :: Text)
+                        , "arguments" .= Text.decodeUtf8 (LByteString.toStrict (Aeson.encode (Aeson.object ["script" .= ("return 'the sky is ' .. tools.call('get_weather', {city = 'Lyon'}).output.sky" :: Text)])))
+                        ]
+                ]
+    scriptedWeather = case Aeson.decode (LByteString.fromStrict (Char8.pack declaredWeather)) of
+        Just (Aeson.Object o)
+            | Just (Aeson.Array boxes) <- KeyMap.lookup "builtinToolboxes" o ->
+                Char8.unpack . LByteString.toStrict . Aeson.encode . Aeson.Object $
+                    KeyMap.insert "builtinToolboxes" (Aeson.toJSON (foldr (:) [luaBox] boxes)) o
+        _ -> declaredWeather
+    luaBox =
+        Aeson.object
+            [ "tag" .= ("LuaToolbox" :: Text)
+            , "contents"
+                .= Aeson.object
+                    [ "Name" .= ("box" :: Text)
+                    , "Description" .= ("Lua" :: Text)
+                    , "MaxMemoryMB" .= (64 :: Int)
+                    , "MaxExecutionTimeSeconds" .= (20 :: Int)
+                    , "AllowedTools" .= ["get_weather" :: Text]
+                    , "AllowedHosts" .= ([] :: [Text])
                     ]
             ]
 

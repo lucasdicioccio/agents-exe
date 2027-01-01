@@ -80,6 +80,7 @@ testLuaToolboxHttp =
         , luaToolboxDescription = "Test toolbox with HTTP"
         , luaToolboxMaxMemoryMB = 64
         , luaToolboxMaxExecutionTimeSeconds = 10
+        , luaToolboxMaxClientWaitSeconds = Nothing
         , luaToolboxAllowedTools = []
         , luaToolboxFileSandbox = Just $ InlineFileSandbox $ FileSandboxConfig { fsbPredicate = fromPathList [], fsbMaxFileSize = Nothing, fsbName = Just "test-sandbox" }
         , luaToolboxAllowedHosts = ["localhost", "127.0.0.1"]
@@ -95,6 +96,7 @@ testLuaToolboxNoHttp =
         , luaToolboxDescription = "Test toolbox without HTTP"
         , luaToolboxMaxMemoryMB = 64
         , luaToolboxMaxExecutionTimeSeconds = 10
+        , luaToolboxMaxClientWaitSeconds = Nothing
         , luaToolboxAllowedTools = []
         , luaToolboxFileSandbox = Just $ InlineFileSandbox $ FileSandboxConfig { fsbPredicate = fromPathList [], fsbMaxFileSize = Nothing, fsbName = Just "test-sandbox" }
         , luaToolboxAllowedHosts = []

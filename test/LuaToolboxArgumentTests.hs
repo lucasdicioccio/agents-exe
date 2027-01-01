@@ -70,6 +70,7 @@ mkDesc dirs tools =
         , luaToolboxDescription = "Test toolbox"
         , luaToolboxMaxMemoryMB = 64
         , luaToolboxMaxExecutionTimeSeconds = 10
+        , luaToolboxMaxClientWaitSeconds = Nothing
         , luaToolboxAllowedTools = tools
         , luaToolboxAllowedHosts = ["127.0.0.1"]
         , luaToolboxHttpMode = Nothing

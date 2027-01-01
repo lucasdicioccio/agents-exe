@@ -65,8 +65,7 @@ import qualified System.Agents.Session.Types as Session
 
 {- | Register the component stores required for tool-call entities.
 
-Creates empty stores for 'ToolCallConfig' and 'ToolCallState' if they
-do not already exist in the world.
+Creates empty stores for 'ToolCallConfig', 'ToolCallState' and 'ScriptWait'.
 
 /Warning:/ This always allocates fresh stores and returns a new 'World'
 value. If stores already exist and contain data, calling this function
@@ -76,21 +75,20 @@ idempotent registration.
 registerToolCallComponents :: World -> STM World
 registerToolCallComponents world = do
     world1 <- World.registerComponentStore world (Proxy @ToolCallConfig)
-    World.registerComponentStore world1 (Proxy @ToolCallState)
+    world2 <- World.registerComponentStore world1 (Proxy @ToolCallState)
+    World.registerComponentStore world2 (Proxy @ScriptWait)
 
 {- | Idempotently register tool-call component stores.
 
-If both the 'ToolCallConfig' and 'ToolCallState' stores already exist,
-the existing world is returned unchanged. Otherwise the missing stores
-are created.
+Only the missing stores are created; those that exist keep what they hold.
 -}
 ensureToolCallComponents :: World -> STM World
 ensureToolCallComponents world = do
-    mConfigStore <- World.getComponentStore world (Proxy @ToolCallConfig)
-    mStateStore <- World.getComponentStore world (Proxy @ToolCallState)
-    case (mConfigStore, mStateStore) of
-        (Just _, Just _) -> pure world
-        _ -> registerToolCallComponents world
+    world1 <- ensure (Proxy @ToolCallConfig) world
+    world2 <- ensure (Proxy @ToolCallState) world1
+    ensure (Proxy @ScriptWait) world2
+  where
+    ensure proxy w = World.getComponentStore w proxy >>= maybe (World.registerComponentStore w proxy) (const (pure w))
 
 {- | 'ensureToolCallComponents' wrapped in 'atomically' for convenience.
 -}

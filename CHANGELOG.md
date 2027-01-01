@@ -126,6 +126,19 @@
 
 ### New Features
 
+#### Lua scripts can call the tools that the client runs
+- On agents-server and in the TUI, `tools.call` in a Lua script now works for declared tools: those of a `DeclaredToolbox`, and the `tools` a session was created with. The script waits, its call shows up in `pending` and in `calls.deferred` like a deferred call of the model, and the script goes on with the posted result. So one script can go through hundreds of items without a completion for each. It was an error before
+- **What to do:** name the tools in the toolbox's `AllowedTools`. Nothing changes for an agent that doesn't
+- Clients need no change. An entry of `pending` has a new field `script` (`tool_call_id`, `tool`, `index`) when a script made the call
+- New optional field `MaxClientWaitSeconds` of a Lua toolbox, default 3600: how long a script waits for one answer. This time does not count towards `MaxExecutionTimeSeconds`. Agent templates: `maxClientWaitSeconds`
+- A script does not survive a restart of the server and is never run again. The client can still answer the call it has, with the same token, and the model gets a report of the calls made and of those whose outcome is unknown. The same report follows a cancelled, stopped or failed script that had asked the client for something
+- `POST /v1/sessions/:id/cancel` works without an active run when a script waits for the client
+- `givenAddresses` and `runLimits` hold for a script's calls as for the model's. At most 1000 calls for one script, one at a time
+- Not on a server with its sessions in Postgres, nor for a Lua call that runs in the background: the script gets an error that says so
+- The message of `token_already_completed` now also covers a call that nobody waits for any more
+- See documentation/tools.md (Calling the client's tools) and documentation/agents-server.md (Calls of a script)
+- Library: `Session.ClientCalls`; `TrackedToolCall.tcScriptCalls`, `DeferredCallView.dcvScript`, `Agent.ctxClientCalls`, `ToolExecutionContext.ctxClientCalls` and `ctxClientPortal`, `LuaToolboxDescription.luaToolboxMaxClientWaitSeconds`; `ToolPortal.clientToolsPortal`
+
 #### System toolbox: the model reads what a capability does before it calls it
 - The description of `system_{name}_system_info` starts with the agent file's `Description` and says, for the enabled capabilities only, what their results don't show: which files `attach-file` takes, the limit of `execute-command`, how `search-sessions` searches. It said "Provides system information, file attachment, and directory listing" for every toolbox. `capability` is declared with the names it takes. The names are the same, so Lua scripts and agent files have nothing to change
 - `date` also has the `weekday` of the local time, and the result of `env-vars` with an `EnvVarFilter` a `note` that variables may be left out: a model took one that was filtered for one that isn't set

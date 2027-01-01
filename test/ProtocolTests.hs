@@ -21,6 +21,7 @@ import System.Agents.Session.Types (
     ContinuationToken,
     ControlMsg (StopRun),
     DeferredCallView (..),
+    ScriptRef (..),
     Envelope (..),
     LlmToolCall (..),
     MailBody (..),
@@ -243,8 +244,8 @@ callsDeferredTest :: Assertion
 callsDeferredTest = do
     callId <- newToolCallId
     token <- newContinuationToken
-    let call = DeferredCallView callId (Just token) "search" (Defer (Reason "external")) (LlmToolCall Aeson.Null)
-    eventRoundTrip (CallsDeferred [call])
+    let call = DeferredCallView callId (Just token) "search" (Defer (Reason "external")) (LlmToolCall Aeson.Null) Nothing
+    eventRoundTrip (CallsDeferred [call, call{dcvScript = Just (ScriptRef callId "lua_box_execute" 3)}])
     eventRoundTrip (CallsDeferred [])
 
 -- | Every 'RunnerError' constructor, re-encoded: the code must survive even

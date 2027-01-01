@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
@@ -50,6 +51,7 @@ module System.Agents.ToolPortal (
 
     -- * Portal creation
     makeToolPortal,
+    clientToolsPortal,
 
     -- * Portal execution
     callToolViaPortal,
@@ -63,6 +65,8 @@ import Control.Exception (SomeException, try)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import Data.Bifunctor (first)
+import Data.Set (Set)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Text.Encoding (decodeUtf8Lenient)
@@ -71,8 +75,8 @@ import Data.Time (diffUTCTime, getCurrentTime)
 import Prod.Tracer (Tracer (..), contramap)
 
 import System.Agents.Base (newConversationId)
-import System.Agents.Media.Types (presentedModelText)
-import System.Agents.Session.Types (newSessionId, newTurnId)
+import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), presentedModelText)
+import System.Agents.Session.Types (UserToolResponse (..), newSessionId, newTurnId)
 import System.Agents.ToolRegistration (Tool, ToolRegistration (..))
 import qualified System.Agents.ToolRegistration as ToolRegistration
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
@@ -310,6 +314,48 @@ executeTool tracer portal mParentCtx tool args =
                 Right callResult ->
                     pure $ Right callResult
 
+{- | Hand the calls of these tools, which a client runs, to the client
+('Ctx.ctxClientPortal') and wait for its answer. Where there is no client to
+ask, the tool itself answers with the reason.
+
+The answer reads like any other tool's: its text, or a JSON value. An image
+can't go to a script, and a line says what was left out.
+-}
+clientToolsPortal :: Set Text -> ToolPortal -> ToolPortal
+clientToolsPortal tools portal mCtx call = case mCtx >>= Ctx.ctxClientPortal of
+    Just client | call.callToolName `Set.member` tools -> do
+        start <- getCurrentTime
+        answer <- client.cpAsk (Ctx.ClientAsk call.callToolName call.callArgs 3600)
+        end <- getCurrentTime
+        pure
+            ToolResult
+                { resultData = case answer of
+                    Right given ->
+                        Aeson.object ["type" .= ("success" :: Text), "data" .= forScript given, "toolType" .= ("declared" :: Text)]
+                    Left refused ->
+                        Aeson.object ["error" .= ("Not run: the client can't be asked for " <> call.callToolName <> ": " <> why refused), "toolName" .= call.callToolName]
+                , resultDuration = diffUTCTime end start
+                , resultTraceId = "client-" <> call.callToolName
+                }
+    _ -> portal mCtx call
+  where
+    why = \case
+        Ctx.ClientRefused reason -> reason
+        Ctx.ClientSilent reason -> reason
+
+    forScript :: UserToolResponse -> Aeson.Value
+    forScript = \case
+        TextResponse t -> Aeson.String t
+        JsonResponse v -> v
+        MediaResponse m -> Aeson.String (leftOut m)
+        MixedResponse parts -> Aeson.String (Text.intercalate "\n" (map part parts))
+    part = \case
+        TextPart t -> t
+        MediaPart m -> leftOut m
+        PresentedPart p -> presentedModelText p
+    leftOut :: MediaAttachment -> Text
+    leftOut m = "[" <> m.mediaMimeType <> " left out: a script gets text only]"
+
 {- | The context a tool called through the portal runs with: a call of the
 caller's session.
 
@@ -344,6 +390,8 @@ portalCallContext portal parentCtx =
         , Ctx.ctxContinueAs = Nothing
         , Ctx.ctxTurnToolCalls = 0
         , Ctx.ctxResourceReporter = Nothing
+        , Ctx.ctxClientPortal = Nothing
+        , Ctx.ctxClientCalls = Left (either id (const "it runs outside the agent, and a script that another tool started cannot ask for it. Call it from the script that the model runs.") (Ctx.ctxClientCalls parentCtx))
         }
 
 -------------------------------------------------------------------------------

@@ -531,7 +531,7 @@ runnerErrorMessage = \case
     UnknownAgent slug -> "no agent named " <> slug
     UnknownSession sid -> "no session " <> showId sid
     UnknownToken _ -> "no pending call has this continuation token"
-    TokenAlreadyCompleted _ -> "this call already has a result"
+    TokenAlreadyCompleted _ -> "this call already has a result, or is not waited for any more"
     RunInProgress sid -> "a run is active on session " <> showId sid
     NoActiveRun sid -> "no run is active on session " <> showId sid
     NotAcceptingMessages _ status -> "the session is " <> sessionStatusText status <> ", not idle" <> if status `elem` [StatusFailed, StatusReady, StatusPaused] then "; resume it first" else ""

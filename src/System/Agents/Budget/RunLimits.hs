@@ -46,7 +46,7 @@ import System.Agents.Budget.Run hiding (endRun, runRefusal)
 import System.Agents.Budget.Types
 import System.Agents.LLMs.OpenAI (TokenUsage (..))
 import System.Agents.Session.Base (LlmCompletion (..))
-import System.Agents.Session.Types (LlmResponse (..), LlmToolCall, LlmTurnContent (..), PartialUserTurnContent (..), TrackedToolCall (..), Turn (..), UserTurnContent (..), llmToolCallName)
+import System.Agents.Session.Types (LlmResponse (..), LlmToolCall, LlmTurnContent (..), PartialUserTurnContent (..), TrackedToolCall (..), Turn (..), UserTurnContent (..), llmToolCallName, scriptCallCounts)
 import System.Agents.Tools.Context (ToolCall (..), ToolPortal, ToolResult (..))
 
 -- | An agent as it runs in one session.
@@ -126,7 +126,7 @@ usageOf turns =
     Usage
         (length answers)
         (sum [maybe 0 (fromIntegral . (.tokenTotalTokens)) a.llmResponse.responseTokenUsage | a <- answers])
-        (countCalls (concatMap callsOf current))
+        (Map.unionsWith (+) (countCalls (concatMap callsOf current) : concatMap scripted current))
   where
     current = takeWhile (not . isFinalAnswer) turns
     answers = [a | LlmTurn a _ <- current]
@@ -137,6 +137,10 @@ usageOf turns =
         UserTurn u _ -> map fst u.userToolResponses
         PartialUserTurn p _ -> map (.tcCall) p.pTrackedToolCalls
         LlmTurn _ _ -> []
+    -- What a running script asked the client for.
+    scripted = \case
+        PartialUserTurn p _ -> [scriptCallCounts s | tc <- p.pTrackedToolCalls, Just s <- [tc.tcScriptCalls]]
+        _ -> []
 
 countCalls :: [LlmToolCall] -> Map Text Int
 countCalls calls = Map.fromListWith (+) [(llmToolCallName c, 1) | c <- calls]

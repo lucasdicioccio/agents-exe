@@ -47,6 +47,7 @@ module System.Agents.OS.Conversation.Types (
     -- * Tool Call Components
     ToolCallConfig (..),
     ToolCallState (..),
+    ScriptWait (..),
     ToolCallStatus (..),
     ToolCallProgress (..),
     ProgressKind (..),
@@ -67,7 +68,7 @@ import Control.Concurrent.STM (TVar)
 import Data.Aeson (FromJSON, ToJSON, Value)
 import Data.Map.Strict (Map)
 import Data.Text (Text)
-import Data.Time (UTCTime)
+import Data.Time (NominalDiffTime, UTCTime)
 import GHC.Generics (Generic)
 
 import qualified System.Agents.Base as Base
@@ -79,7 +80,7 @@ import System.Agents.OS.Core.Types (
     ToolCallId,
     TurnId,
  )
-import System.Agents.Session.Types (SessionId)
+import System.Agents.Session.Types (ScriptCalls, SessionId)
 
 -------------------------------------------------------------------------------
 -- Conversation Components
@@ -326,6 +327,23 @@ instance ToJSON ToolCallState
 
 instance Component ToolCallState where
     componentId _ = ComponentTypeId 36
+
+{- | The calls that the script run by a tool call makes to the client, as the
+script's own thread sees them. See "System.Agents.Session.ClientCalls".
+-}
+data ScriptWait = ScriptWait
+    { swCalls :: ScriptCalls
+    , swMaxWait :: NominalDiffTime
+    -- ^ How long the script waits for the newest call, once a client can see it.
+    , swBackground :: Bool
+    -- ^ The conversation went on without the call: its script can ask no more.
+    , swEnded :: Bool
+    -- ^ The script ended by itself, and its result says what its calls came to.
+    }
+    deriving (Show, Eq)
+
+instance Component ScriptWait where
+    componentId _ = ComponentTypeId 39
 
 -- | Status of a tool call.
 data ToolCallStatus

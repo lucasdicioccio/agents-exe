@@ -137,22 +137,23 @@ module System.Agents.Tools.LuaToolbox (
     module System.Agents.Tools.LuaToolbox.Modules.Tools,
 ) where
 
-import Control.Concurrent (forkIOWithUnmask, newEmptyMVar, putMVar, readMVar)
-import Control.Exception (SomeException, bracket, mask_, onException, try)
-import Control.Monad (replicateM, void, when)
+import Control.Concurrent (forkIOWithUnmask, threadDelay)
+import Control.Concurrent.STM
+import Control.Exception (SomeException, bracket, bracket_, mask_, onException, try)
+import Control.Monad (forever, replicateM, void, when)
 import qualified Data.Aeson as Aeson
-import Data.Maybe (isNothing)
+import Data.Maybe (fromMaybe)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import Data.Time (NominalDiffTime, addUTCTime, diffUTCTime, getCurrentTime)
+import Data.Time (NominalDiffTime, UTCTime, addUTCTime, diffUTCTime, getCurrentTime)
 import Foreign.C.Types (CInt (..), CSize (..))
 import qualified HsLua as Lua
 import System.Timeout (timeout)
 
 import Prod.Tracer (Tracer (..), contramap, runTracer)
 
-import System.Agents.Base (LuaToolboxDescription (..), defaultFileSandboxConfig, effectiveFileSandbox, luaToolboxEffectiveDeniedHosts, luaToolboxEffectiveHttpMode)
-import System.Agents.Tools.Context (ToolExecutionContext (..), ToolPortal)
+import System.Agents.Base (LuaToolboxDescription (..), defaultFileSandboxConfig, defaultMaxClientWaitSeconds, effectiveFileSandbox, luaToolboxEffectiveDeniedHosts, luaToolboxEffectiveHttpMode)
+import System.Agents.Tools.Context (ClientAsk (..), ClientPortal (..), ClientRefusal (..), ToolExecutionContext (..), ToolPortal)
 import System.Agents.Tools.ToolFs (toolFsFor)
 
 -- Import standard library modules
@@ -278,6 +279,8 @@ data ScriptError
       LuaRuntimeError ![Aeson.Value]
     | -- | Script exceeded maximum execution time
       TimeoutError !Int
+    | -- | Script stopped because the client did not answer one of its calls, with the reason
+      ClientWaitError !Text.Text
     | -- | Script exceeded memory limit
       MemoryError !Int
     | -- | Sandbox violation (attempted to access forbidden function)
@@ -733,6 +736,7 @@ scriptErrorMessage (MemoryError maxMB) =
     "Lua script exceeded the memory limit of " <> Text.pack (show maxMB) <> " MB"
 scriptErrorMessage (TimeoutError seconds) =
     "Lua script exceeded the time limit of " <> Text.pack (show seconds) <> " s"
+scriptErrorMessage (ClientWaitError why) = why
 scriptErrorMessage err = Text.pack (show err)
 
 -------------------------------------------------------------------------------
@@ -806,6 +810,7 @@ executeScriptWithin ::
     IO (Either ScriptError ExecutionResult, Maybe Text.Text)
 executeScriptWithin tracer toolbox callLimit script parentCtx portal = do
     startTime <- getCurrentTime
+    clock <- ScriptClock <$> newTVarIO False <*> newTVarIO 0 <*> newTVarIO Nothing
     let desc = toolboxConfig toolbox
     let toolboxLimit = max 0 desc.luaToolboxMaxExecutionTimeSeconds
     let maxTime = maybe toolboxLimit (max 0 . min toolboxLimit) callLimit
@@ -820,29 +825,46 @@ executeScriptWithin tracer toolbox callLimit script parentCtx portal = do
         portalCtx =
             parentCtx
                 { ctxDeadline = Just (maybe scriptDeadline (min scriptDeadline) (ctxDeadline parentCtx))
+                , ctxClientPortal = fmap (waitingFor clock) (ctxClientPortal parentCtx)
+                }
+        -- The same moment, later by what the script waited for the client.
+        shiftedPortal mCtx toolCall = do
+            waited <- readTVarIO clock.clockWaited
+            portal (fmap (\c -> c{ctxDeadline = addUTCTime waited <$> ctxDeadline c}) mCtx) toolCall
+        waitingFor c inner =
+            inner
+                { cpAsk = \question -> do
+                    answer <- pausing c (cpAsk inner question{caMaxWait = fromIntegral (max 1 (fromMaybe defaultMaxClientWaitSeconds desc.luaToolboxMaxClientWaitSeconds))})
+                    case answer of
+                        Left (ClientSilent why) -> do
+                            atomically (writeTVar c.clockGivenUp (Just why))
+                            -- Until this thread is ended with the script.
+                            forever (threadDelay 60000000)
+                        _ -> pure answer
                 }
 
     -- Execute with a fresh Lua state, in a thread this one can give up on
     stop <- newStop
     output <- newOutput
-    done <- newEmptyMVar
+    done <- newEmptyTMVarIO
     let runScript =
             withStopInstalled stop $ \newState ->
                 bracket
-                    (createFreshState tracer desc portalCtx portal stop output newState)
+                    (createFreshState tracer desc portalCtx shiftedPortal stop output newState)
                     (destroyState tracer)
                     (\lstate -> executeScriptInternal lstate script maxMemory)
         stopScript = do
             requestStop stop
-            void $ timeout stopGraceMicros (readMVar done)
+            void $ timeout stopGraceMicros (atomically (readTMVar done))
     outcome <- mask_ $ do
-        _ <- forkIOWithUnmask $ \unmask -> try (unmask runScript) >>= putMVar done
-        inTime <- timeout (maxTime * 1000000) (readMVar done) `onException` stopScript
-        when (isNothing inTime) stopScript
-        pure inTime
+        _ <- forkIOWithUnmask $ \unmask -> try (unmask runScript) >>= atomically . putTMVar done
+        ended <- awaitScript clock startTime (fromIntegral maxTime) (readTMVar done) `onException` stopScript
+        either (const stopScript) (const (pure ())) ended
+        pure ended
     result <- case outcome of
-        Just res -> pure res
-        Nothing -> do
+        Right res -> pure res
+        Left (Just why) -> pure $ Right $ Left $ ClientWaitError why
+        Left Nothing -> do
             runTracer tracer (ScriptTimeoutTrace maxTime)
             pure $ Right $ Left $ TimeoutError maxTime
 
@@ -871,6 +893,47 @@ executeScriptWithin tracer toolbox callLimit script parentCtx portal = do
                                 { resultValues = val
                                 , resultExecutionTime = execTime
                                 }
+
+-- | The time a script has, which stands still while the client has a call of it.
+data ScriptClock = ScriptClock
+    { clockPaused :: TVar Bool
+    , clockWaited :: TVar NominalDiffTime
+    -- ^ How long it stood still so far.
+    , clockGivenUp :: TVar (Maybe Text.Text)
+    -- ^ Why the script is to be stopped, when the client did not answer.
+    }
+
+-- | Run an action with the clock standing still.
+pausing :: ScriptClock -> IO a -> IO a
+pausing clock action = do
+    since <- getCurrentTime
+    bracket_ (atomically (writeTVar clock.clockPaused True)) (resume since) action
+  where
+    resume since = do
+        now <- getCurrentTime
+        atomically $ do
+            modifyTVar' clock.clockWaited (+ diffUTCTime now since)
+            writeTVar clock.clockPaused False
+
+{- | Wait for the script to end, for as long as its time lasts. 'Left' when it
+is to be stopped: its time is up, or for the reason given.
+-}
+awaitScript :: ScriptClock -> UTCTime -> NominalDiffTime -> STM a -> IO (Either (Maybe Text.Text) a)
+awaitScript clock start allowed ended = do
+    waited <- readTVarIO clock.clockWaited
+    now <- getCurrentTime
+    timer <- registerDelay (max 0 (ceiling (min 1e12 (realToFrac (allowed + waited - diffUTCTime now start) * 1000000 :: Double))))
+    next <-
+        atomically $
+            (Just . Right <$> ended)
+                `orElse` (readTVar clock.clockGivenUp >>= maybe retry (pure . Just . Left . Just))
+                `orElse` do
+                    paused <- readTVar clock.clockPaused
+                    up <- readTVar timer
+                    check (up && not paused)
+                    waited' <- readTVar clock.clockWaited
+                    pure (if waited' == waited then Just (Left Nothing) else Nothing)
+    maybe (awaitScript clock start allowed ended) pure next
 
 {- | How long to wait for a script to be gone once it was stopped. It takes a
 moment, but for a tool that is slow to end or a long C call.

@@ -245,6 +245,7 @@ securityDefaultsTests =
                             , luaToolboxDescription = "Test toolbox"
                             , luaToolboxMaxMemoryMB = 64
                             , luaToolboxMaxExecutionTimeSeconds = 5
+                            , luaToolboxMaxClientWaitSeconds = Nothing
                             , luaToolboxAllowedTools = []
                             , luaToolboxFileSandbox = Just $ InlineFileSandbox $ FileSandboxConfig { fsbPredicate = fromPathList [], fsbMaxFileSize = Nothing, fsbName = Just "test-sandbox" }
                             , luaToolboxAllowedHosts = []
@@ -277,6 +278,7 @@ securityDefaultsTests =
                         , luaToolboxDescription = "Test toolbox"
                         , luaToolboxMaxMemoryMB = 64
                         , luaToolboxMaxExecutionTimeSeconds = 5
+                        , luaToolboxMaxClientWaitSeconds = Nothing
                         , luaToolboxAllowedTools = []
                         , luaToolboxFileSandbox = Just $ InlineFileSandbox $ FileSandboxConfig { fsbPredicate = fromPathList [], fsbMaxFileSize = Nothing, fsbName = Just "test-sandbox" }
                         , luaToolboxAllowedHosts = []

@@ -34,6 +34,7 @@ mkCall name =
             _ -> "tool"
         , dcvDisposition = Defer (Reason "approval")
         , dcvCall = LlmToolCall (Aeson.object [])
+        , dcvScript = Nothing
         }
 
 -- | A deferred call carrying a continuation token (or none).

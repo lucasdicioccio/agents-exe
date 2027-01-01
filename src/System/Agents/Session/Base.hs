@@ -26,6 +26,7 @@ module System.Agents.Session.Base (
     rerunsLeft,
     spendRerun,
     DeferredCallView (..),
+    ScriptRef (..),
     pendingDeferredCalls,
     Turn (..),
     UserTurnContent (..),
@@ -53,6 +54,12 @@ module System.Agents.Session.Base (
     GivenAddresses (..),
     AppliedPolicy (..),
     TrackedToolCall (..),
+    ScriptCalls (..),
+    ScriptCall (..),
+    ScriptCallState (..),
+    scriptCallCounts,
+    pendingScriptCall,
+    attachedScript,
 
     -- * Execution mode / continuation types
     ExecutionMode (..),
@@ -592,6 +599,12 @@ data Agent r = Agent
     , ctxAfterFailure :: Bool
     {- ^ Whether this run goes on from one that failed; what the run asks the
     model says so ('completeAfterFailure'). 'False' until a front end sets it.
+    -}
+    , ctxClientCalls :: Either Text ()
+    {- ^ Whether a script may call the tools that a client runs
+    ("System.Agents.Session.ClientCalls"); 'Left' says why not. Only a host
+    that stores the session at each stop and takes the client's answers, such
+    as "System.Agents.Host.Runner", can allow it.
     -}
     }
     deriving (Functor)

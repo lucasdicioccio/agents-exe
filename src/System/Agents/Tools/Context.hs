@@ -31,6 +31,12 @@ module System.Agents.Tools.Context (
     ToolResult (..),
     ToolPortal,
 
+    -- * Calls to the client's tools
+    ClientPortal (..),
+    ClientAsk (..),
+    ClientRefusal (..),
+    noClientHere,
+
     -- * Construction
     mkToolExecutionContext,
     mkMinimalContext,
@@ -71,7 +77,7 @@ import System.Agents.OS.Core.World (World)
 import System.Agents.OS.Events (OSEmission)
 import System.Agents.Session.Mailbox (ContinueAs, MailRouter, RunSubagent, SpawnSession, UnwatchSession, WatchSession)
 import System.Agents.SessionSandbox.Hook (SessionSandboxHook)
-import System.Agents.Session.Types (Envelope, Session, SessionId, ToolCallId, TrackedToolCall, TurnId)
+import System.Agents.Session.Types (Envelope, Session, SessionId, ToolCallId, TrackedToolCall, TurnId, UserToolResponse)
 import System.Agents.Tools.Bindings.Types (DerivedNarrowing (..), ScopedBinding (..))
 import System.Agents.Tools.Params.Types (ParamValue (..), Params)
 import System.Agents.Tools.ResourceReport (ResourceReporter)
@@ -421,8 +427,46 @@ data ToolExecutionContext = ToolExecutionContext
     {"op": "wait"}@) can refuse a wait that would outlast the script instead
     of being killed with it. 'Nothing' everywhere else: no deadline.
     -}
+    , ctxClientCalls :: Either Text (TrackedToolCall -> IO ())
+    {- ^ For the async engine: what records a script's call to a tool that the
+    client runs, before the client can see it; or why this call can make
+    none, for the model to read.
+    -}
+    , ctxClientPortal :: Maybe ClientPortal
+    {- ^ What hands a script's call to the client. Built by the async engine
+    for each call it runs attached to the turn; 'Nothing' everywhere else.
+    -}
     }
     deriving (Generic)
+
+-- | How a running script calls the tools that a client runs.
+data ClientPortal = ClientPortal
+    { cpAsk :: ClientAsk -> IO (Either ClientRefusal UserToolResponse)
+    -- ^ Hand one call over, and wait for its answer.
+    , cpEnded :: IO (Maybe Text)
+    {- ^ The script is over by itself. Gives the report of the calls it
+    made, when it made some, for an error that leaves them unsaid.
+    -}
+    }
+
+-- | A script's call to a tool that the client runs.
+data ClientAsk = ClientAsk
+    { caTool :: Text
+    , caArguments :: Aeson.Value
+    , caMaxWait :: NominalDiffTime
+    -- ^ How long to wait for the client.
+    }
+
+-- | Why a script's call to the client has no answer.
+data ClientRefusal
+    = -- | The call was not made; the script gets an error and goes on.
+      ClientRefused Text
+    | -- | The client gave no answer in time: the script is to be stopped.
+      ClientSilent Text
+
+-- | Why a tool that a client runs can't be called where no client is.
+noClientHere :: Text
+noClientHere = "it runs outside the agent, and this host has no way to hand the call over. Run the agent in agents-server, where the call is deferred."
 
 -- | Custom Eq instance for ToolExecutionContext that handles non-comparable fields
 instance Eq ToolExecutionContext where
@@ -554,6 +598,8 @@ instance FromJSON ToolExecutionContext where
             <*> pure Map.empty
             <*> pure Nothing
             <*> pure Nothing
+            <*> pure (Left noClientHere)
+            <*> pure Nothing
 
 
 {- | Serializable subset of 'ToolExecutionContext' suitable for durable
@@ -641,6 +687,8 @@ hydrateContextSnapshot portal mWorld snap =
         , ctxDerivedNarrowings = Map.empty
         , ctxResourceReporter = Nothing
         , ctxDeadline = Nothing
+        , ctxClientCalls = Left noClientHere
+        , ctxClientPortal = Nothing
         }
 -------------------------------------------------------------------------------
 -- Construction Helpers
@@ -690,6 +738,8 @@ mkToolExecutionContext sessId convId tId mAgentId mSession portal stack maxDepth
         , ctxDerivedNarrowings = Map.empty
         , ctxResourceReporter = Nothing
         , ctxDeadline = Nothing
+        , ctxClientCalls = Left noClientHere
+        , ctxClientPortal = Nothing
         }
 
 {- | Create a minimal 'ToolExecutionContext' with only required identifiers.
@@ -747,6 +797,8 @@ mkMinimalContext sessId convId tId portal =
         , ctxDerivedNarrowings = Map.empty
         , ctxResourceReporter = Nothing
         , ctxDeadline = Nothing
+        , ctxClientCalls = Left noClientHere
+        , ctxClientPortal = Nothing
         }
 
 {- | Create a root-level context for the start of agent execution (depth 0).
@@ -812,6 +864,8 @@ mkRootContext sessId convId tId mAgentId mSession portal maxDepth =
         , ctxDerivedNarrowings = Map.empty
         , ctxResourceReporter = Nothing
         , ctxDeadline = Nothing
+        , ctxClientCalls = Left noClientHere
+        , ctxClientPortal = Nothing
         }
 
 {- | Create a context with tool portal support.
@@ -879,6 +933,8 @@ mkPortalContext sessId convId tId mAgentId mSession stack maxDepth portal allowe
         , ctxDerivedNarrowings = Map.empty
         , ctxResourceReporter = Nothing
         , ctxDeadline = Nothing
+        , ctxClientCalls = Left noClientHere
+        , ctxClientPortal = Nothing
         }
 
 {- | Create a nested context for subcall execution with OS integration.

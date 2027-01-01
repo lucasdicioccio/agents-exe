@@ -388,6 +388,7 @@ mkTrackedCall world toolName = do
             , tcAttachDeadline = Nothing
             , tcDetachedReason = Nothing
             , tcChildSessionId = Nothing
+            , tcScriptCalls = Nothing
             }
 
 callToolName :: LlmToolCall -> Text

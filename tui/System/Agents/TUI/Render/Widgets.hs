@@ -21,7 +21,7 @@ import qualified Data.Text.Encoding as TextEncoding
 
 import System.Agents.Media.Types (MediaAttachment (..))
 import System.Agents.Protocol (AgentDescriptor (..), ToolDescriptor (..))
-import System.Agents.Session.Base (ContinuationToken, DeferredCallView (..), LlmToolCall (..))
+import System.Agents.Session.Base (ContinuationToken, DeferredCallView (..), LlmToolCall (..), ScriptRef (..))
 import System.Agents.SessionStore (SessionMeta (..))
 import System.Agents.Tools.Cache (extractToolInfo)
 import System.Agents.TUI.Buffer (Buffer, bufferContent)
@@ -337,6 +337,7 @@ render_pending_call selectedTok call =
     txt $
         (if isJust call.dcvToken && call.dcvToken == selectedTok then "> " else "- ")
             <> call.dcvToolName
+            <> maybe "" (\r -> ", call " <> Text.pack (show r.srIndex) <> " of a script") call.dcvScript
             <> " (token "
             <> tokenPrefix
             <> "): "

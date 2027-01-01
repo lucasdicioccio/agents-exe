@@ -937,6 +937,7 @@ luaToolbox name allowed seconds = do
                     , Base.luaToolboxDescription = "orchestration"
                     , Base.luaToolboxMaxMemoryMB = 64
                     , Base.luaToolboxMaxExecutionTimeSeconds = seconds
+                    , Base.luaToolboxMaxClientWaitSeconds = Nothing
                     , Base.luaToolboxAllowedTools = allowed
                     , Base.luaToolboxAllowedHosts = []
                     , Base.luaToolboxHttpMode = Nothing
