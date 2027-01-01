@@ -8,6 +8,7 @@ sentence has to change too.
 module SystemToolDescriptionTests (tests) where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (cancel, withAsync)
 import Control.Exception (bracket_)
 import Control.Monad (forM_, unless)
 import qualified Data.Aeson as Aeson
@@ -16,6 +17,7 @@ import Data.Aeson.Types ((.=))
 import Data.Foldable (toList)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import qualified Data.Text.IO as Text
 import qualified Data.Time as Time
 import qualified Data.UUID as UUID
@@ -36,7 +38,7 @@ import System.Agents.ToolRegistration (ToolRegistration (..), registerSystemTool
 import System.Agents.ToolSchema (ParamProperty (..), ParamType (..), ToolDescription (..))
 import qualified System.Agents.Tools.Base as ToolBase
 import System.Agents.Tools.Base (CallResult (..))
-import System.Agents.Tools.Context (ToolResult (..), mkMinimalContext)
+import System.Agents.Tools.Context (ToolExecutionContext (..), ToolResult (..), mkMinimalContext)
 import qualified System.Agents.Tools.SystemToolbox as System
 
 tests :: TestTree
@@ -86,11 +88,112 @@ tests =
                     attach name >>= \r -> case r of
                         SystemToolError _ err -> System.queryErrorText err `says` "files of this type cannot be attached"
                         _ -> assertFailure (name <> " was attached")
-        , testCase "execute-command tells its limit and how to run what takes longer" $ do
+        , testCase "execute-command tells its limits and how to run what takes longer" $ do
+            texts <- Text.unwords <$> (describedAll =<< box [SystemToolExecuteCommand] id)
+            mapM_ (texts `says`) ["is stopped after 30 seconds, or after timeout_seconds when you pass it (at most 300)", "from 1 to 300 (default: 30)", System.backgroundExample, "sleep 25; tail build.log"]
+            -- the numbers of the agent file
+            own <- Text.unwords <$> (describedAll =<< box [SystemToolExecuteCommand] (limits (Just 60) (Just 900)))
+            mapM_ (own `says`) ["is stopped after 60 seconds, or after timeout_seconds when you pass it (at most 900)", "from 1 to 900 (default: 60)", "sleep 50; tail build.log"]
+            -- nothing to ask for
+            fixed <- Text.unwords <$> (describedAll =<< box [SystemToolExecuteCommand] (limits Nothing (Just 30)))
+            fixed `says` "is stopped after 30 seconds; start one"
+            fixed `omits` "pass more"
+        , testCase "timeout_seconds tells what it means for each enabled capability, and for no other" $ do
+            let meanings = [(SystemToolExecuteCommand, "For execute-command: how many seconds"), (SystemToolGetToolCallStatus, "For get-tool-call-status: Maximum seconds"), (SystemToolWait, "For wait: maximum seconds")]
+                timeoutText caps = do
+                    reg <- registered =<< box caps id
+                    pure [p.propertyDescription | p <- props reg, p.propertyKey == "timeout_seconds"]
+            forM_ meanings $ \(cap, meaning) -> do
+                texts <- timeoutText [cap]
+                length texts @?= 1
+                forM_ texts $ \t -> do
+                    t `says` meaning
+                    forM_ [other | (c, other) <- meanings, c /= cap] (t `omits`)
+            everything <- timeoutText (map fst meanings)
+            length everything @?= 1
+            forM_ everything $ \t -> mapM_ ((t `says`) . snd) meanings
+            timeoutText [SystemToolDate] >>= (@?= [])
+        , testCase "the limits an agent file sets, and those it leaves out" $ do
+            let limitsOf d m = fmap (both . System.toolboxCommandLimits) <$> System.initializeToolbox silent (limits d m (description [SystemToolExecuteCommand]))
+                both (System.CommandLimits d m) = (d, m)
+                refused d m part = limitsOf d m >>= either ((`says` part) . Text.pack) (assertFailure . show)
+            limitsOf Nothing Nothing >>= (@?= Right (30, 300))
+            limitsOf (Just 60) Nothing >>= (@?= Right (60, 300))
+            limitsOf (Just 600) Nothing >>= (@?= Right (600, 600))
+            limitsOf Nothing (Just 900) >>= (@?= Right (30, 900))
+            limitsOf Nothing (Just 10) >>= (@?= Right (10, 10))
+            limitsOf (Just 5) (Just 5) >>= (@?= Right (5, 5))
+            refused (Just 60) (Just 30) "CommandTimeoutSeconds of the system toolbox (60) must not be more than its MaxCommandTimeoutSeconds (30)"
+            refused (Just 0) Nothing "CommandTimeoutSeconds of the system toolbox must be from 1"
+            refused Nothing (Just (-1)) "MaxCommandTimeoutSeconds of the system toolbox must be from 1"
+            refused Nothing (Just maxBound) "MaxCommandTimeoutSeconds of the system toolbox must be from 1"
+        , testCase "an agent file without the limits is read and written as before" $ do
+            let old = "{\"Name\":\"s\",\"Description\":\"d\",\"Capabilities\":[\"execute-command\"]}"
+                new = "{\"Name\":\"s\",\"Description\":\"d\",\"Capabilities\":[\"execute-command\"],\"CommandTimeoutSeconds\":60,\"MaxCommandTimeoutSeconds\":900}"
+                set d = (systemToolboxCommandTimeoutSeconds d, systemToolboxMaxCommandTimeoutSeconds d)
+            fmap set (Aeson.eitherDecode old) @?= Right (Nothing, Nothing)
+            fmap set (Aeson.eitherDecode new) @?= Right (Just 60, Just 900)
+            fmap Aeson.toJSON (Aeson.eitherDecode old :: Either String SystemToolboxDescription) @?= (Aeson.eitherDecode old :: Either String Aeson.Value)
+        , testCase "a command runs as long as the call asks for, and the default is the limit without it" $ do
+            b <- box [SystemToolExecuteCommand] (limits (Just 1) (Just 20))
+            let command = "command" .= ("echo begun; sleep 2; echo ended" :: Text)
+            call b "execute-command" [command, "timeout_seconds" .= (15 :: Int)] >>= outputOf >>= (`says` "begun\nended")
+            stopped <- call b "execute-command" [command] >>= errorOf
+            mapM_ (stopped `says`) ["did not end within 1 second and was stopped", "pass timeout_seconds, at most 20", "takes longer than 20 seconds has to run in the background", "begun"]
+            stopped `omits` "ended"
+            -- at the most there is, it does not say to ask for more
+            fixed <- box [SystemToolExecuteCommand] (limits Nothing (Just 1))
+            most <- call fixed "execute-command" [command, "timeout_seconds" .= (1 :: Int)] >>= errorOf
+            most `says` "No call can have more time"
+            most `omits` "pass timeout_seconds"
+        , testCase "a call that asks for too much or too little runs nothing, not even the filter" $
+            withSystemTempDirectory "command" $ \dir -> do
+                b <- box [SystemToolExecuteCommand] (\d -> (limits Nothing (Just 40) d){systemToolboxCommandFilter = Just ("touch " <> Text.pack dir <> "/asked; echo '{\"acceptance\":\"allowed\"}'")})
+                let run :: Aeson.Value -> IO (CallResult ())
+                    run n = call b "execute-command" ["command" .= ("touch " <> Text.pack dir <> "/ran"), "timeout_seconds" .= n]
+                    nothingRan = mapM (\f -> doesFileExist (dir </> f)) ["asked", "ran"] >>= (@?= [False, False])
+                over <- run (Aeson.Number 41) >>= errorOf
+                mapM_ (over `says`) ["argument 'timeout_seconds': a command may run for at most 40 seconds here", "was not run", "Ask for 40 or less", System.backgroundExample]
+                run (Aeson.Number 0) >>= errorOf >>= (`says` "argument 'timeout_seconds': expected a whole number from 1, but got 0")
+                run (Aeson.Number (-5)) >>= errorOf >>= (`says` "expected a whole number from 1, but got a number below 0")
+                run (Aeson.String "40") >>= errorOf >>= (`says` "send the number without quotes")
+                nothingRan
+                -- null is leaving it out
+                _ <- run Aeson.Null >>= outputOf
+                mapM (\f -> doesFileExist (dir </> f)) ["asked", "ran"] >>= (@?= [True, True])
+        , testCase "the filter decides on a call with timeout_seconds too, and its time does not count" $ do
+            refusing <- box [SystemToolExecuteCommand] (\d -> d{systemToolboxCommandFilter = Just "echo '{\"acceptance\":\"refused\",\"note\":\"not today\"}'"})
+            call refusing "execute-command" ["command" .= ("echo x" :: Text), "timeout_seconds" .= (60 :: Int)] >>= errorOf >>= (`says` "the command was refused: not today")
+            slow <- box [SystemToolExecuteCommand] (\d -> (limits (Just 1) Nothing d){systemToolboxCommandFilter = Just "sleep 1.5; echo '{\"acceptance\":\"allowed\"}'"})
+            call slow "execute-command" ["command" .= ("echo x" :: Text)] >>= outputOf >>= (`says` "x\n")
+        , testCase "a cancelled command is stopped with what it started, in its process group or not" $
+            withSystemTempDirectory "command" $ \dir -> do
+                b <- box [SystemToolExecuteCommand] id
+                let command = "cd " <> Text.pack dir <> "; sleep 47 & echo $! > pid1; timeout 46 sh -c 'echo $$ > pid2; sleep 45; true'; touch end"
+                withAsync (call b "execute-command" ["command" .= command, "timeout_seconds" .= (200 :: Int)]) $ \running -> do
+                    pids <- eventuallyPids dir ["pid1", "pid2"]
+                    cancel running
+                    forM_ pids $ \pid -> eventually ("process " <> pid <> " still runs") $ not <$> doesDirectoryExist ("/proc" </> pid)
+                doesFileExist (dir </> "end") >>= (@?= False)
+        , testCase "what a command runs under timeout(1) is stopped at the limit too" $
+            withSystemTempDirectory "command" $ \dir -> do
+                r <- System.executeCommandWithin 1 Nothing ("cd " <> Text.pack dir <> "; timeout 46 sh -c 'echo $$ > pid; sleep 45; true'")
+                either (\e -> System.queryErrorText e `says` "was stopped") (assertFailure . show) r
+                pids <- eventuallyPids dir ["pid"]
+                forM_ pids $ \pid -> eventually ("process " <> pid <> " still runs") $ not <$> doesDirectoryExist ("/proc" </> pid)
+        , testCase "from a Lua script, a command ends before the script does and says that this is why" $ do
             b <- box [SystemToolExecuteCommand] id
-            texts <- Text.unwords <$> describedAll b
-            texts `says` ("is stopped after " <> Text.pack (show System.commandTimeoutSeconds) <> " seconds")
-            mapM_ (texts `says`) [System.backgroundExample, System.waitExample]
+            let within seconds args = do
+                    now <- Time.getCurrentTime
+                    callIn (\c -> c{ctxDeadline = Just (Time.addUTCTime seconds now)}) b "execute-command" args
+                sleeping = "command" .= ("echo begun; sleep 20" :: Text)
+            r <- timeout 2000000 (within 2 [sleeping])
+            stopped <- maybe (assertFailure "it outlasted the script") errorOf r
+            mapM_ (stopped `says`) ["because the Lua script that started it has no time left (its toolbox's MaxExecutionTimeSeconds)", "call it from the model", "begun"]
+            tooLong <- within 10.5 [sleeping, "timeout_seconds" .= (60 :: Int)] >>= errorOf
+            mapM_ (tooLong `says`) ["is stopped in 10 seconds", "was not run", "Ask for at most 9"]
+            within 10.5 ["command" .= ("echo x" :: Text), "timeout_seconds" .= (9 :: Int)] >>= outputOf >>= (`says` "x\n")
+            within 0.9 ["command" .= ("echo x" :: Text)] >>= outputOf >>= (`says` "x\n")
         , testCase "a command over the limit is stopped with what it started, and its output is in the error" $
             withSystemTempDirectory "command" $ \dir -> do
                 let command = "cd " <> Text.pack dir <> "; echo begun; echo oops >&2; (sleep 30; touch late) & echo $! > pid; sleep 30; touch end"
@@ -98,7 +201,7 @@ tests =
                 case r of
                     Just (Left err) -> do
                         let t = System.queryErrorText err
-                        mapM_ (t `says`) ["did not end within 1 seconds and was stopped", "is not undone", System.backgroundExample, System.waitExample, "begun", "oops"]
+                        mapM_ (t `says`) ["did not end within 1 second and was stopped", "is not undone", System.backgroundExample, "; tail build.log", "begun", "oops"]
                     other -> assertFailure (show other)
                 pid <- Text.strip <$> Text.readFile (dir </> "pid")
                 eventually ("process " <> Text.unpack pid <> " still runs") $ not <$> doesDirectoryExist ("/proc" </> Text.unpack pid)
@@ -133,6 +236,19 @@ tests =
         Aeson.String name -> name
         other -> error (show other)
     vars = ["SYSTEM_TOOL_TEST_A", "SYSTEM_TOOL_TEST_B"]
+    limits d m desc = desc{systemToolboxCommandTimeoutSeconds = d, systemToolboxMaxCommandTimeoutSeconds = m}
+    errorOf r = case r of
+        SystemToolError _ err -> pure (System.queryErrorText err)
+        BlobToolSuccess _ out _ -> assertFailure ("not an error: " <> show out)
+        _ -> assertFailure "not an error"
+    outputOf r = case r of
+        BlobToolSuccess _ out _ -> pure (Text.decodeUtf8 out)
+        SystemToolError _ err -> assertFailure (Text.unpack (System.queryErrorText err))
+        _ -> assertFailure "not the output of a command"
+    eventuallyPids dir names = do
+        let readPids = mapM (\n -> doesFileExist (dir </> n) >>= \there -> if there then Text.unpack . Text.strip <$> Text.readFile (dir </> n) else pure "") names
+        eventually "the command did not start" (not . any null <$> readPids)
+        readPids
     hits obj = case KeyMap.lookup "results" obj of
         Just (Aeson.Array rs) -> sequence [(,) <$> text "sessionId" r <*> text "preview" r | Aeson.Object r <- toList rs]
         other -> assertFailure (show other)
@@ -163,6 +279,8 @@ description caps =
         , systemToolboxSessionIntrospectionIncludeToolOutputs = Nothing
         , systemToolboxFileSandbox = Nothing
         , systemToolboxCommandFilter = Nothing
+        , systemToolboxCommandTimeoutSeconds = Nothing
+        , systemToolboxMaxCommandTimeoutSeconds = Nothing
         , systemToolboxShowFileToModel = Nothing
         }
 
@@ -183,9 +301,12 @@ describedAll :: System.Toolbox -> IO [Text]
 describedAll b = (\reg -> reg.declareTool.toolDescriptionText : map propertyDescription (props reg)) <$> registered b
 
 call :: System.Toolbox -> Text -> [(Aeson.Key, Aeson.Value)] -> IO (CallResult ())
-call b name args = do
+call = callIn id
+
+callIn :: (ToolExecutionContext -> ToolExecutionContext) -> System.Toolbox -> Text -> [(Aeson.Key, Aeson.Value)] -> IO (CallResult ())
+callIn inContext b name args = do
     reg <- registered b
-    ToolBase.toolRun reg.innerTool silent context (Aeson.object ("capability" .= name : args))
+    ToolBase.toolRun reg.innerTool silent (inContext context) (Aeson.object ("capability" .= name : args))
   where
     context = mkMinimalContext (SessionId (uuid 9)) (ConversationId (uuid 9)) (TurnId (uuid 0)) (\_ _ -> pure (ToolResult Aeson.Null 0 "test"))
 

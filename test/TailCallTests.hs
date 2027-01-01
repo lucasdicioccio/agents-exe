@@ -654,6 +654,8 @@ compactByModelTest = do
                     , Base.systemToolboxSessionIntrospectionIncludeToolOutputs = Nothing
                     , Base.systemToolboxFileSandbox = Nothing
                     , Base.systemToolboxCommandFilter = Nothing
+                    , Base.systemToolboxCommandTimeoutSeconds = Nothing
+                    , Base.systemToolboxMaxCommandTimeoutSeconds = Nothing
                     , Base.systemToolboxShowFileToModel = Nothing
                     }
     setTools lead =<< either fail pure =<< registerSystemTools box

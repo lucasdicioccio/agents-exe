@@ -5,11 +5,24 @@
 ### Breaking Changes
 
 #### System toolbox: a command that takes too long is stopped
-- **Breaking:** `execute-command` stops a command after 30 seconds, with the processes it started. It used to answer "Command execution timed out" but let the command run to its end, and answered only then, without its output. A model that saw this ran the command again, and its effects came twice
-- **What to change:** commands that need longer. They can run in the background with their output in a file, `./build.sh > build.log 2>&1 &`, and go on after the call. A background command without the redirection is waited for, as before, and now stopped at the limit
+- **Breaking:** `execute-command` stops a command after 30 seconds, or after what the call asks for (next entry), with the processes it started. It used to answer "Command execution timed out" but let the command run to its end, and answered only then, without its output. A model that saw this ran the command again, and its effects came twice
+- **What to change:** commands that need longer than a call can ask for. They can run in the background with their output in a file, `./build.sh > build.log 2>&1 &`, and go on after the call. A background command without the redirection is waited for, as before, and now stopped at the limit
 - The error says that the command was stopped, that what it did is not undone, how to run a longer one, and what it had printed. The model reads about the limit before its first call
 - See documentation/tools.md (Execute-Command Capability)
 - Library: `SystemToolbox.executeCommandWithin`, `commandTimeoutSeconds`; `Bash.stopProcessGroup`, `killGraceMicros`
+
+#### System toolbox: the model can give a command more than 30 seconds
+- `execute-command` takes an optional `timeout_seconds`. Without it the limit is 30 seconds, as before
+- **What to check:** in an agent file that says nothing, a call can now ask for up to 300 seconds, as it can for `wait`. To keep every command to 30 seconds, write `"MaxCommandTimeoutSeconds": 30` in the system toolbox's `contents`
+- **New settings** of the system toolbox: `CommandTimeoutSeconds`, the limit of a call that doesn't say (default 30), and `MaxCommandTimeoutSeconds`, the most a call can ask for (default 300). In templates, `commandTimeoutSeconds` and `maxCommandTimeoutSeconds`. What the model reads has the agent's own numbers
+- **What to check:** `timeout_seconds` was ignored in a call of `execute-command`; it now counts. 0, a negative number, a string and more than the maximum are errors that say what is accepted, and nothing is run
+- The error at the limit says how to ask for more, up to the maximum
+- At the limit, and when the call is cancelled, what the command runs under `timeout` or `setsid` is stopped too. It went on
+- From a Lua script, a command is stopped half a second before the script's `MaxExecutionTimeSeconds` and the script gets an error that says so; it ended with the script. A `timeout_seconds` the script has no time for is refused
+- The messages of `asyncCallTimeoutSeconds` and of a `timeout` decorator name the setting
+- `timeout_seconds` is described only for the capabilities that are enabled
+- See documentation/tools.md (Execute-Command Capability)
+- Library: `SystemToolbox.executeToolboxCommand` takes the script's deadline and the seconds asked for; `waitExample` takes the limits; `CommandLimits`, `toolboxCommandLimits`, `maxCommandTimeoutSeconds`, new; `SystemToolboxDescription` has two more fields
 
 #### Bash tools are looked for beside the agent file
 - **Breaking:** a relative path in `toolDirectory` and `bashToolboxes` (directories, single tools, a capability's backends) starts from the directory of the agent file that has it. It started from the working directory for the bash tools, and from the agent file's directory for the agent files in the same directory. So an agent now has its tools wherever the command is started, and a helper in another directory has the tools beside its own file

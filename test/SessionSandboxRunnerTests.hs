@@ -375,6 +375,8 @@ capabilityTest = do
                     , Base.systemToolboxSessionIntrospectionIncludeToolOutputs = Nothing
                     , Base.systemToolboxFileSandbox = Nothing
                     , Base.systemToolboxCommandFilter = Nothing
+                    , Base.systemToolboxCommandTimeoutSeconds = Nothing
+                    , Base.systemToolboxMaxCommandTimeoutSeconds = Nothing
                     , Base.systemToolboxShowFileToModel = Nothing
                     }
     tools <- either fail pure =<< registerSystemTools box

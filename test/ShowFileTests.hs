@@ -87,6 +87,8 @@ showFileToolbox caps toModel allowDir =
                         (\d -> Base.InlineFileSandbox (Base.FileSandboxConfig (DirectoryRecursive d) Nothing (Just "show")))
                         allowDir
                 , Base.systemToolboxCommandFilter = Nothing
+                , Base.systemToolboxCommandTimeoutSeconds = Nothing
+                , Base.systemToolboxMaxCommandTimeoutSeconds = Nothing
                 , Base.systemToolboxShowFileToModel = toModel
                 }
 

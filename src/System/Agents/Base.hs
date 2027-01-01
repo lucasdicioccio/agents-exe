@@ -1370,6 +1370,10 @@ stdin to this filter command. The filter must print a JSON object on stdout:
   {"acceptance":"refused", "note":"reason for refusal"}
 Any other output (malformed JSON, missing fields, unknown acceptance value, or
 non-zero exit code) rejects the tool call with an invalid filter output error.
+
+'commandTimeoutSeconds' is how long a command of 'execute-command' may run when
+the call asks for nothing (default: 30), 'maxCommandTimeoutSeconds' the most a
+call can ask for with its @timeout_seconds@ (default: 300).
 -}
 data SystemToolboxDescription
     = SystemToolboxDescription
@@ -1395,6 +1399,10 @@ data SystemToolboxDescription
     , systemToolboxCommandFilter :: Maybe Text
     -- ^ Optional hardcoded filter command. When set, the command is run with
     -- the requested command on stdin and must print a JSON acceptance object.
+    , systemToolboxCommandTimeoutSeconds :: Maybe Int
+    -- ^ How long a command may run when the call does not say (default: 30)
+    , systemToolboxMaxCommandTimeoutSeconds :: Maybe Int
+    -- ^ The most seconds a call can ask for with @timeout_seconds@ (default: 300)
     , systemToolboxShowFileToModel :: Maybe Bool
     {- ^ For @show-file@: also send a presented raster image to the model
     (default: no, the model gets one line naming the file). Text, SVG and

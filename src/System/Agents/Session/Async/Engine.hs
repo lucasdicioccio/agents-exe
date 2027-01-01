@@ -641,7 +641,7 @@ data CallFailure
 callFailureText :: CallFailure -> Text
 callFailureText failure = case failure of
     CallThrew err -> err
-    CallTimedOut seconds -> "async tool call timed out after " <> Text.pack (show seconds) <> "s"
+    CallTimedOut seconds -> "async tool call timed out after " <> Text.pack (show seconds) <> "s: the limit for every call (asyncCallTimeoutSeconds in the agent file), whatever its arguments"
 
 {- | Run a call, giving up after 'aeCallTimeout' seconds.
 

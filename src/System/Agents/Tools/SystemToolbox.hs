@@ -102,7 +102,10 @@ module System.Agents.Tools.SystemToolbox (
     executeToolboxCommand,
     executeCommandWithin,
     CommandOutput (..),
+    CommandLimits (..),
+    toolboxCommandLimits,
     commandTimeoutSeconds,
+    maxCommandTimeoutSeconds,
     backgroundExample,
     waitExample,
 

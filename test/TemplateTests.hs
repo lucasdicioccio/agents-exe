@@ -41,6 +41,7 @@ import System.Agents.Base (
     SqliteRetention (..),
     SqliteSharing (..),
     SqliteToolboxDescription (..),
+    SystemToolboxDescription (..),
     SqliteVersioningConfig (..),
     keepAllSnapshots,
  )
@@ -253,6 +254,11 @@ standardLibraryTests =
                 evalWithLibrary
                     "[$a.developer-toolbox({name: \"dev\", capabilities: [\"read-file-range\"], buildCommand: [\"make\"]}), $a.system-toolbox({name: \"sys\", capabilities: [\"date\"], sandbox: $a.sandbox({allow: [$a.deny-all]})}), $a.lua-toolbox({name: \"lua\", allowedTools: [\"bash\"]})]"
             length (boxes :: [BuiltinToolboxDescription]) @?= 3
+        , testCase "system-toolbox carries how long a command may run" $ do
+            box <- evalWithLibrary "$a.system-toolbox({name: \"sys\", capabilities: [\"execute-command\"], commandTimeoutSeconds: 60, maxCommandTimeoutSeconds: 900})"
+            case box of
+                SystemToolbox s -> (s.systemToolboxCommandTimeoutSeconds, s.systemToolboxMaxCommandTimeoutSeconds) @?= (Just 60, Just 900)
+                other -> assertFailure ("unexpected toolbox: " <> show other)
         , testCase "declared-toolbox carries its tools" $ do
             box <- evalWithLibrary "$a.declared-toolbox({name: \"client\", tools: [{name: \"get_weather\", description: \"Weather\", inputSchema: {type: \"object\", properties: {city: {type: \"string\"}}, required: [\"city\"]}}]})"
             case box of

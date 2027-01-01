@@ -146,6 +146,8 @@ defaultSystemToolbox =
             , systemToolboxSessionIntrospectionIncludeToolOutputs = Nothing
             , systemToolboxFileSandbox = Just (NamedFileSandbox workspaceSandboxName)
             , systemToolboxCommandFilter = Nothing
+            , systemToolboxCommandTimeoutSeconds = Nothing
+            , systemToolboxMaxCommandTimeoutSeconds = Nothing
             , systemToolboxShowFileToModel = Nothing
             }
 

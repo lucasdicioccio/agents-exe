@@ -1395,14 +1395,48 @@ Exit code: 0
 The command runs in the working directory with `sh -c`, and has nothing to read
 on its standard input.
 
-**Time limit.** A command may run for 30 seconds. Then it is stopped, together
-with the processes it started, and the call is an error with what it had printed
-by then. What it did until then is not undone. A command that takes longer can
-run in the background with its output in a file, `./build.sh > build.log 2>&1 &`,
-which later calls wait for with
-`sleep 25; tail build.log`; it goes on after the call that started it. Without the
-redirection the call waits for the background command too, up to the limit. The
-argument's description says this to the model.
+**Time limit.** A command may run for 30 seconds, or for as long as the call asks
+for with `timeout_seconds`, up to 300:
+
+```json
+{"capability": "execute-command", "command": "make test", "timeout_seconds": 240}
+```
+
+Two settings of the toolbox change these numbers, and the texts the model reads
+follow them:
+
+```json
+"CommandTimeoutSeconds": 60,
+"MaxCommandTimeoutSeconds": 900
+```
+
+| Set | Without `timeout_seconds` | The most a call can ask for |
+|---|---|---|
+| nothing | 30 | 300 |
+| `CommandTimeoutSeconds` only | that | 300, or that when it is more |
+| `MaxCommandTimeoutSeconds` only | 30, or that when it is less | that |
+| both | `CommandTimeoutSeconds` | `MaxCommandTimeoutSeconds` |
+
+`"MaxCommandTimeoutSeconds": 30` keeps every command to 30 seconds. Both go from 1
+to 86400 (a day), and an agent whose default is more than its maximum does not
+load.
+
+- **Asking for too much** (or for 0, or with a string) is an error that names the
+  most there is. The command and the filter are not run.
+- **At the limit** the command is stopped, together with the processes it started,
+  and the call is an error that names the limit, says how to ask for more, and has
+  what the command had printed by then. What it did until then is not undone. A
+  cancelled call stops them the same way. A process that left the command's process
+  group and whose parent has ended (a daemon) is not found and goes on.
+- **A longer command** can run in the background with its output in a file,
+  `./build.sh > build.log 2>&1 &`, which later calls wait for with
+  `sleep 25; tail build.log`; it goes on after the call that started it. Without the
+  redirection the call waits for the background command too, up to the limit.
+- **From a Lua script** a command never outlasts the script: a `timeout_seconds` for
+  which the script has no time left is refused, and a command without one is
+  stopped just before the script's `MaxExecutionTimeSeconds`. Both answers say so.
+- An agent's `asyncCallTimeoutSeconds` and a `timeout` decorator hold for these calls
+  as for any other, whatever the call asks for. Their message says which one it was.
 
 **Command Filter:**
 When `CommandFilter` is configured, every command is first passed to the filter on stdin. The filter must output a JSON acceptance object:
@@ -1416,6 +1450,9 @@ When `CommandFilter` is configured, every command is first passed to the filter 
 ```
 
 Any non-JSON output, missing fields, or non-zero exit code rejects the command.
+
+The filter gets the command alone, not its `timeout_seconds`. Its own time does not
+count towards the limit.
 
 ### Session Introspection Capabilities
 
@@ -1591,6 +1628,8 @@ Returns aggregate statistics about accessible sessions.
 | `SessionIntrospectionIncludeToolOutputs` | boolean? | Include tool outputs in read operations (default: true) |
 | `FileSandbox` | object? | File sandbox for attach-file/show-file/list-directory capabilities (default: deny all); inline or `{"ref": name}` |
 | `CommandFilter` | string? | Optional command approval filter for execute-command |
+| `CommandTimeoutSeconds` | number? | For execute-command: how long a command may run when the call does not say (default: 30) |
+| `MaxCommandTimeoutSeconds` | number? | For execute-command: the most a call can ask for with `timeout_seconds` (default: 300) |
 | `ShowFileToModel` | boolean? | For show-file: also send a presented raster image to the model (default: false, the model gets one line) |
 
 ### Security Considerations
