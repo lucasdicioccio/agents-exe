@@ -20,7 +20,7 @@ import System.Agents.SessionSandbox.Store (ClaimState (..), Claimed (..), Sandbo
 import System.Agents.SessionSandbox.Fake (FakeBox (..), FakeSandbox (..), fakeFileOf, fakeSandbox, fakeWrite)
 import System.Agents.SessionSandbox.Manager (SandboxManager (smClaimTtl, smStore), armIdle, createRecord, defaultSandboxConfig, ensureRunning, idleTick, newSandboxManager)
 import System.Agents.Protocol (ContinueParams (..), runnerErrorCode)
-import Control.Concurrent.STM (readTVarIO)
+import Control.Concurrent.STM (readTVarIO, writeTVar)
 import qualified Data.Aeson.KeyMap as KeyMapA
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently)
@@ -61,6 +61,7 @@ import qualified System.Agents.Base as Base
 import System.Agents.Host
 import System.Agents.Host.Coordination
 import System.Agents.Host.Runner
+import System.Agents.OS.Core.Types (newEntityId)
 import System.Agents.Postgres
 import System.Agents.Session.Async (ContinuationStore (..))
 import System.Agents.Session.Base (
@@ -101,6 +102,8 @@ import System.Agents.Session.Base (
  )
 import Control.Concurrent.STM (atomically)
 import System.Agents.SessionStore hiding (listSessions)
+import System.Agents.ToolRegistration (registerIOScriptInLLM)
+import qualified System.Agents.Tools.IO as IOTools
 
 main :: IO ()
 main = do
@@ -134,6 +137,7 @@ main = do
                         , testCase "session sandboxes: of servers that find one idle at once, one snapshots it" (sandboxOneActsTest baseUrl)
                         , testCase "session sandboxes: a run started while another server snapshots goes on from the snapshot" (sandboxResumeRaceTest baseUrl)
                         , testCase "session sandboxes: a call lost by a restart holds nothing up" (sandboxLostCallTest baseUrl)
+                        , testCase "session sandboxes: a call that ended after its run holds nothing up on the server that ran it" (sandboxEndedCallTest baseUrl)
                         , testCase "a run lease is held by one process, renewed, and free once expired or released" (leaseTest baseUrl)
                         , testCase "two processes append mail to one session without reusing a sequence number" (sharedMailTest baseUrl)
                         , testCase "two servers: the run is on one, the other queues mail for it and follows it" (twoServersTest baseUrl)
@@ -491,6 +495,8 @@ sandboxAgentFile dir = do
             Aeson.Object o ->
                 Aeson.Object
                     ( KeyMapA.insert "slug" (Aeson.String "pg-sandboxed") $
+                        KeyMapA.insert "asyncYieldStrategy" (Aeson.object ["tag" .= ("yieldOnTimeout" :: Text), "milliseconds" .= (20 :: Int)]) $
+                        KeyMapA.insert "toolCallPolicyConfig" (Aeson.object ["default" .= Aeson.object ["tag" .= ("runAsync" :: Text)], "rules" .= ([] :: [Text])]) $
                         KeyMapA.insert "sessionSandbox" (Aeson.object ["image" .= ("img" :: Text), "idle" .= Aeson.object ["afterSeconds" .= (0 :: Int), "then" .= ("stop" :: Text)]]) o
                     )
             other -> other
@@ -499,12 +505,16 @@ sandboxAgentFile dir = do
 
 -- | A host on these stores whose sandboxes are the in-memory fake's, on this host id.
 withSandboxServer :: HostStores -> FakeSandbox -> Text -> (SessionRunner -> IO a) -> IO a
-withSandboxServer stores fs hostId k = withSystemTempDirectory "agents-pg-sandbox" $ \dir -> do
+withSandboxServer stores fs hostId = withSandboxServerOf stores fs hostId answer (const (pure ()))
+
+-- | The same, with its own LLM, and a change to the host before it runs.
+withSandboxServerOf :: HostStores -> FakeSandbox -> Text -> Completion -> (Host -> IO ()) -> (SessionRunner -> IO a) -> IO a
+withSandboxServerOf stores fs hostId complete change k = withSystemTempDirectory "agents-pg-sandbox" $ \dir -> do
     agentFile <- sandboxAgentFile dir
     writeFile (dir </> "keys.json") "{\"keys\": []}"
     let setup = SessionSandboxSetup (const fs.fsBackend) (Just hostId) defaultSandboxConfig
-        cfg = (defaultHostConfig [agentFile] (Just (dir </> "keys.json")) "unused.db"){hcCompletion = Just (const answer), hcSessionSandbox = Just setup}
-    withHostStores cfg stores silent $ \host -> withSessionRunner host k
+        cfg = (defaultHostConfig [agentFile] (Just (dir </> "keys.json")) "unused.db"){hcCompletion = Just (const complete), hcSessionSandbox = Just setup}
+    withHostStores cfg stores silent $ \host -> change host >> withSessionRunner host k
 
 sandboxRunnerTest :: String -> Assertion
 sandboxRunnerTest baseUrl = withDatabase baseUrl $ \url -> do
@@ -688,6 +698,51 @@ sandboxSharedTest baseUrl = withDatabase baseUrl $ \url -> do
         -- B has shut down
         state >>= (@?= Just SbRunning)
         waitUntil $ (== Just SbStopped) <$> state
+
+{- | A background call of @a@ goes on after its run, and ends. In one session
+another server has started it again meanwhile, and noted nothing.
+-}
+sandboxEndedCallTest :: String -> Assertion
+sandboxEndedCallTest baseUrl = withDatabase baseUrl $ \url -> do
+    fs <- fakeSandbox (SandboxHostId "here") "default"
+    gate <- newEmptyMVar
+    let slow = registerIOScriptInLLM (IOTools.IOScript (IOTools.IOScriptDescription "slow" "waits for the test") (\_ (_ :: Aeson.Value) -> Char8.pack "slow result" <$ readMVar gate)) []
+        call = LlmToolCall $ Aeson.object ["id" .= ("call_slow" :: Text), "type" .= ("function" :: Text), "function" .= Aeson.object ["name" .= ("io_slow" :: Text), "arguments" .= ("{}" :: Text)]]
+        callsSlow completion
+            | null completion.completeToolResponses = pure (LlmResponse Nothing Nothing Aeson.Null Nothing, [call])
+            | otherwise = answer completion
+        withSlow :: Host -> IO ()
+        withSlow host = mapM_ (\node -> atomically (writeTVar node.osNodeTools [slow])) host.hostAgents
+        background :: Session -> [TrackedToolCall]
+        background sess = [tc | PartialUserTurn p _ <- sess.turns, tc <- p.pTrackedToolCalls, tc.tcState == Running]
+    withTwoProcesses url $ \a b -> withSandboxServerOf a fs "here" callsSlow withSlow $ \serverA -> do
+        let state sid = fmap (.recState) <$> a.hsSandboxes.sstGet sid
+            started = do
+                meta <- expectRight =<< createSession serverA "pg-sandboxed" (NewMessage "go" [] False) (Just StepOnce)
+                let sid = meta.smSessionId
+                _ <- expectRight =<< awaitRun serverA sid 5
+                _ <- expectRight =<< resume serverA sid StepOnce Map.empty
+                waitUntil $ (== Right False) . fmap snd <$> awaitRun serverA sid 5
+                Just (sess, _) <- getSession serverA sid
+                length (background sess) @?= 1
+                pure sid
+            stopsNothing server = sandboxIdleTick server >>= (@?= [])
+        own <- started
+        moved <- started
+        Just (sess, meta) <- b.hsSessions.sbLoadMeta moved
+        again <- newEntityId
+        let rerun = \case
+                PartialUserTurn p u -> PartialUserTurn p{pTrackedToolCalls = [tc{tcEntityId = Just again} | tc <- p.pTrackedToolCalls]} u
+                turn -> turn
+        _ <- expectRight =<< b.hsSessions.sbCompareAndStore meta sess{turns = map rerun sess.turns}
+        stopsNothing serverA
+        -- its own idle check, and its shutdown
+        withSandboxServer b fs "here" stopsNothing
+        mapM state [own, moved] >>= (@?= [Just SbRunning, Just SbRunning])
+        putMVar gate ()
+        waitUntil $ heartbeat serverA >> sandboxIdleTick serverA >> (== Just SbStopped) <$> state own
+        stopsNothing serverA
+        state moved >>= (@?= Just SbRunning)
 
 {- | A server that is killed while a background call runs leaves the session
 stored as running, with the call; the next one takes it over at its start.
