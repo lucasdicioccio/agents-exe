@@ -84,7 +84,7 @@ the session completes it:
   posts the results, even after a server restart.
 
 The session can also carry **its own podman container**, where its bash
-tools, file tools and MCP servers run. The container is snapshotted when
+tools, skills' scripts, file tools and MCP servers run. The container is snapshotted when
 the session goes idle, restored when it resumes, and branched when the
 session is forked. [**serve: a container and a config per
 session**](/article-serve.html) shows how these combine, and why that is

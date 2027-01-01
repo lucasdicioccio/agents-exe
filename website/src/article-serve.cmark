@@ -179,8 +179,9 @@ An agent file can ask for every session to have its own container:
 
 With `--session-sandbox podman`, the server starts the container when the
 session's first run starts (or at creation, or at the first tool call: the
-agent file says which). The agent's bash tools, its file tools and its MCP
-servers run inside it, never on the host: a run that cannot get its
+agent file says which). The agent's bash tools, its skills' scripts, its
+file tools and its MCP servers run inside it, never on the host (an entry for
+bash tools or an MCP server can ask for the host, with `"runs": "host"`): a run that cannot get its
 container fails rather than falling back to the host. When the session goes
 quiet, the container is snapshotted and removed. When the session resumes,
 the container is restored from the snapshot, and the model is told. A fork

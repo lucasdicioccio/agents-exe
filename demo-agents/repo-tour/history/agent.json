@@ -12,7 +12,7 @@
       "Always call your tool before answering, and answer in at most five lines using only what the tool printed."
     ],
     "bashToolboxes": [
-      { "tag": "FileSystemDirectory", "contents": { "Path": "demo-agents/repo-tour/history/tools" } }
+      { "tag": "FileSystemDirectory", "contents": { "Path": "tools" } }
     ]
   }
 }

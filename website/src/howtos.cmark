@@ -49,7 +49,9 @@ sections are part of a longer guide, which explains the why.
 - [Add the operations of an OpenAPI document](/docs-tools.html#openapi-tools)
 - [Fill a tool argument the model never sees (bindings)](/docs-parameters-and-bindings.html#bindings)
 - [Keep a value secret](/docs-parameters-and-bindings.html#secrets)
-- [Hand a helper a narrowed set of tools](/docs-parameters-and-bindings.html#narrowing-sub-agents-at-call-time)
+- [Let an agent fix some arguments of a helper's tools](/docs-parameters-and-bindings.html#narrowing-sub-agents-at-call-time), once its file [switches narrowing on](/docs-parameters-and-bindings.html#switching-narrowing-on)
+- [Load skills from a directory or a git repository](/docs-tools.html#skill-sources)
+- [Let an agent undo its writes to a SQLite database](/docs-tools.html#undoing-all-writes)
 - [Run slow tools in the background](/docs-async-tool-calls.html#enabling-it), with [retries, timeouts and approval hooks](/docs-async-tool-calls.html#wrappers)
 - [Let a tool open only the addresses its session was given](/docs-async-tool-calls.html#only-addresses-the-session-was-given)
 
@@ -75,6 +77,7 @@ sections are part of a longer guide, which explains the why.
 - [Write a first sandboxed agent](/docs-session-sandboxes.html#a-first-sandboxed-agent)
 - [Run it under the server, the TUI or `agents-exe run`](/docs-session-sandboxes.html#running-it)
 - [Choose how a helper uses its caller's sandbox](/docs-session-sandboxes.html#helpers-share-fork-fresh-none)
+- [Run several servers on one machine](/docs-session-sandboxes.html#several-servers-on-one-machine)
 - [Recover a stuck sandbox](/docs-session-sandboxes.html#recovering-a-stuck-sandbox)
 - [Limit the host directories, network and disk a container gets](/docs-session-sandboxes.html#operator-limits-host-directories-host-network-disk)
 

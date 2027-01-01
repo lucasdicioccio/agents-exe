@@ -142,7 +142,7 @@ model (`ollama pull gemma4:e4b`). Another model that your Ollama serves and
 that supports tool calls may work if you change `modelName` in the four JSON
 files; only `gemma4:e4b` was tried for this page. Run from the root of the
 repository: the tools describe the repository in the current directory, and
-the helpers' tool directories are given relative to it.
+the paths below are relative to it.
 
 ```sh
 # one shot: the answer on stdout
