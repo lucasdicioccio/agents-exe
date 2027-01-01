@@ -1,0 +1,58 @@
+{-# LANGUAGE CPP #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+
+{- | What a client can know about this server's program: which build it is,
+and what it can do.
+-}
+module AgentsServer.Build (serverVersion, serverFeatures) where
+
+import Control.Exception (IOException, evaluate, try)
+import Crypto.Hash (Digest, SHA256, hashlazy)
+import qualified Data.ByteString.Lazy as LByteString
+import Data.Text (Text)
+import qualified Data.Text as Text
+import System.Environment (getExecutablePath)
+import System.IO.Unsafe (unsafePerformIO)
+
+import System.Agents.Host (Host (..))
+import System.Agents.Host.Coordination (Coordination (..))
+
+{- | The package's version and a digest of the program that runs:
+@0.1.0.0+1f0c9a7be2d4@. The package's version alone has been the same for
+long, and the program may be built where there is no git checkout to name, so
+the program names itself. Two builds of one source may differ; a program that
+is copied keeps its version. Just the package's version where the program
+cannot be read.
+
+Worked out once, when it is first asked for: that reads the whole program.
+-}
+serverVersion :: Text
+serverVersion = unsafePerformIO $ do
+    -- The program that runs, also when its file was replaced since.
+    running <- digestOf "/proc/self/exe"
+    digest <- maybe (getExecutablePath >>= digestOf) (pure . Just) running
+    pure $ CURRENT_PACKAGE_VERSION <> maybe "" ("+" <>) digest
+  where
+    digestOf :: FilePath -> IO (Maybe Text)
+    digestOf path =
+        try (LByteString.readFile path >>= evaluate . Text.take 12 . Text.pack . show . (hashlazy :: LByteString.ByteString -> Digest SHA256)) >>= \r -> pure $ case r of
+            Right digest -> Just digest
+            Left (_ :: IOException) -> Nothing
+{-# NOINLINE serverVersion #-}
+
+{- | What this server can do that one before it could not, as far as a client
+has to know before it asks: a name is added when a request would otherwise be
+answered as if it had been understood. Never renamed or taken away while the
+server can do it.
+
+* @session_narrowing@: @narrow@ on @POST \/v1\/sessions@. A server without it
+  ignores the field.
+* @script_client_calls@: a Lua script can call the tools a client runs. Not
+  on a server that keeps its sessions in Postgres, which refuses such calls.
+* @agent_reload@: SIGHUP reads the agent files again. It stops a server
+  without it.
+-}
+serverFeatures :: Host -> [Text]
+serverFeatures host =
+    ["agent_reload", "session_narrowing"]
+        <> ["script_client_calls" | not host.hostCoordination.coEnabled]

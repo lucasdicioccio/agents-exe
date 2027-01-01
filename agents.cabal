@@ -234,6 +234,7 @@ library agents-lib
                     , System.Agents.Session.Base
                     , System.Agents.Session.Durable
                     , System.Agents.Session.Mailbox
+                    , System.Agents.Session.Narrow
                     , System.Agents.Session.MailStore
                     , System.Agents.Session.WatchStore
                     , System.Agents.Session.Isolation
@@ -263,7 +264,9 @@ library agents-lib
                     , System.Agents.Host
                     , System.Agents.Host.Coordination
                     , System.Agents.Host.Runner
+                    , System.Agents.Host.Fingerprint
                     , System.Agents.Host.ToolList
+                    , System.Agents.Host.ToolSource
                     , System.Agents.Host.Client
                     , System.Agents.Host.Client.Http
                     , System.Agents.OneShot
@@ -557,6 +560,7 @@ library agents-server-internal
     exposed-modules:  AgentsServer.Acme
                     , AgentsServer.Api
                     , AgentsServer.Auth
+                    , AgentsServer.Build
                     , AgentsServer.Log
                     , AgentsServer.Mcp
                     , AgentsServer.OpenApi
@@ -624,6 +628,7 @@ test-suite agents-server-tests
     main-is:          Main.hs
     other-modules:    AcmeTests
                       MarkdownTests
+                      NarrowReloadTests
                       TemplateFormTests
                       TypedKeyServerTests
     ghc-options:      -threaded
@@ -742,6 +747,8 @@ test-suite agents-tests
                     , SessionSandboxRunnerTests
                     , TailCallTests
                     , RunSessionFileTests
+                    , ReloadSignalTests
+                    , SessionNarrowTests
                     , ShowFileTests
                     , McpImageTests
                     , RunnerCoordinationTests

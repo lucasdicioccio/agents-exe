@@ -24,6 +24,7 @@ module System.Agents.CLI.ConfigLoader (
     AgentsExeConfig (..),
     locateAgentsExeConfig,
     projectAgentFiles,
+    currentAgentFiles,
 
     -- * Resolving the whole configuration
     ResolvedConfig (..),
@@ -221,6 +222,17 @@ default agents directory nor writes anything.
 projectAgentFiles :: IO [FilePath]
 projectAgentFiles =
     locateAgentsExeConfig >>= maybe (pure []) (\path -> readAgentsExeConfig path >>= configAgentFiles)
+
+{- | The agent files the configuration names now: what 'loadAgentsExeConfig'
+puts in 'rcAgentFiles', read again. Throws when the configuration does not
+read.
+-}
+currentAgentFiles :: FilePath -> IO [FilePath]
+currentAgentFiles defaultConfigDir =
+    locateAgentsExeConfig
+        >>= maybe
+            (FileLoader.listAgentDirectory (defaultConfigDir </> "default"))
+            (\path -> readAgentsExeConfig path >>= configAgentFiles)
 
 -------------------------------------------------------------------------------
 -- Resolving the whole configuration

@@ -2587,6 +2587,12 @@ data Agent
     calls of a tool, tokens of one answer. Counted by this process, without
     buckette ("System.Agents.Budget.RunLimits"). Unset: no limit.
     -}
+    , sessionNarrowing :: Maybe Bool
+    {- ^ Whether who creates a session of this agent on @agents-server@ may
+    take tools from it and add text after its system prompt, for that session
+    only (@narrow@ on @POST \/v1\/sessions@, "System.Agents.Session.Narrow").
+    Unset or @false@: such a request is refused.
+    -}
     }
     deriving (Show, Eq, Generic)
 

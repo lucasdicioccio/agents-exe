@@ -111,11 +111,11 @@ tests =
         , testCase "eventKind matches every kind string" eventKindTest
         , testCase "RunnerStats" (roundTrip (RunnerStats 3 1 Nothing)), testCase "RunnerStats with sandboxes" (roundTrip (RunnerStats 3 1 (Just (SandboxTotals "h" 2 8 5 1024 (Just 9) (Just 12) (Just 7) 3 (Just 60) 300))))
         , testCase "AgentParameter" $ do
-            roundTrip (AgentParameter "tenant" (Just "which tenant") True ScopeSession True False True)
-            roundTrip (AgentParameter "tenant" Nothing False ScopeProcess False True True)
-        , testCase "ToolDescriptor: default activation" (roundTrip (ToolDescriptor "search" "search the web" Nothing))
-        , testCase "ToolDescriptor: always activated" (roundTrip (ToolDescriptor "search" "search the web" (Just AlwaysActivated)))
-        , testCase "ToolDescriptor: on-demand" (roundTrip (ToolDescriptor "search" "search the web" (Just (OnDemandActivated "web"))))
+            roundTrip (AgentParameter "tenant" (Just "which tenant") True ScopeSession True False True (Just "string") Nothing)
+            roundTrip (AgentParameter "tenant" Nothing False ScopeProcess False True True (Just "string") (Just "acme"))
+        , testCase "ToolDescriptor: default activation" (roundTrip (ToolDescriptor "search" "search the web" Nothing Nothing))
+        , testCase "ToolDescriptor: always activated" (roundTrip (ToolDescriptor "search" "search the web" (Just AlwaysActivated) (Just (ToolSourceInfo "bash" (Just "search")))))
+        , testCase "ToolDescriptor: on-demand" (roundTrip (ToolDescriptor "search" "search the web" (Just (OnDemandActivated "web")) Nothing))
         , testCase "AgentDescriptor: file agent" (roundTrip =<< fileAgentDescriptor)
         , testCase "AgentDescriptor: database agent" (roundTrip =<< databaseAgentDescriptor)
         , testCase "Command: every constructor" commandRoundTripTest
@@ -142,8 +142,8 @@ fileAgentDescriptor =
             , adModel = "gpt-4"
             , adSystemPrompt = ["You are a helper"]
             , adSource = "file"
-            , adTools = [ToolDescriptor "search" "search the web" (Just AlwaysActivated)]
-            , adParameters = [AgentParameter "tenant" (Just "which tenant") True ScopeSession True False True]
+            , adTools = [ToolDescriptor "search" "search the web" (Just AlwaysActivated) (Just (ToolSourceInfo "mcp" Nothing))]
+            , adParameters = [AgentParameter "tenant" (Just "which tenant") True ScopeSession True False True (Just "string") Nothing]
             , adHelpers = ["sub-helper"]
             , adUpdatedAt = Nothing
             , adUpdatedBy = Nothing

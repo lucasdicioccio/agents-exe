@@ -145,7 +145,7 @@ defaultOpenAIAgent =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing, toolResultMaxBytes = Nothing, sendImages = Nothing, apiKeyParam = Nothing, runLimits = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing, toolResultMaxBytes = Nothing, sendImages = Nothing, apiKeyParam = Nothing, runLimits = Nothing, sessionNarrowing = Nothing
         }
 
 -- | Mistral AI agent configuration
@@ -186,7 +186,7 @@ mistralAgent =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing, toolResultMaxBytes = Nothing, sendImages = Nothing, apiKeyParam = Nothing, runLimits = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing, toolResultMaxBytes = Nothing, sendImages = Nothing, apiKeyParam = Nothing, runLimits = Nothing, sessionNarrowing = Nothing
         }
 
 -- | Ollama local LLM agent configuration
@@ -227,7 +227,7 @@ ollamaAgent =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing, toolResultMaxBytes = Nothing, sendImages = Nothing, apiKeyParam = Nothing, runLimits = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing, toolResultMaxBytes = Nothing, sendImages = Nothing, apiKeyParam = Nothing, runLimits = Nothing, sessionNarrowing = Nothing
         }
 
 -- | Orchestrator agent that can delegate to other agents
@@ -277,7 +277,7 @@ orchestratorAgent =
                 , interruptCompletions = Nothing
                 , mailInToolResult = Nothing
                 , mailScope = Nothing
-                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing, toolResultMaxBytes = Nothing, sendImages = Nothing, apiKeyParam = Nothing, runLimits = Nothing
+                , interruptScope = Nothing, wakeOn = Nothing, streamResultEvents = Nothing, helperCallModes = Nothing, maxDetachedHelpers = Nothing, compaction = Nothing, sessionSandbox = Nothing, budget = Nothing, toolResultMaxBytes = Nothing, sendImages = Nothing, apiKeyParam = Nothing, runLimits = Nothing, sessionNarrowing = Nothing
         }
 
 -- | Ensure the config directory structure exists with default files
@@ -359,9 +359,8 @@ addDefaultAgentFiles _ xs = xs
 -- | Initialize the argument parser with configuration
 initArgParserArgs :: IO ArgParserArgs
 initArgParserArgs = do
-    homedir <- getHomeDirectory
+    defaultConfigDir <- defaultConfigDirectory
 
-    let defaultConfigDir = homedir </> ".config/agents-exe"
     let secretKeysPath = defaultConfigDir </> "secret-keys"
 
     -- Phase 5 leftover from Phase 4 (@todos/os-as-standalone-server.md@):
@@ -1714,10 +1713,17 @@ handleServe :: Prog -> SessionStore.SessionStore -> [FilePath] -> ServeOptions -
 handleServe pargs sessionStore files opts = do
     logger <- SrvLog.newHandleLogger stderr
     keysFile <- serveApiKeysFile logger pargs
+    named <- agentFilesAreNamed
     let serverOpts =
             (Srv.serverOptionsFromFlags files keysFile opts.serveFlags pargs.progParams)
                 { Srv.soLegacySessionDirs = sessionStore.sessionReadPrefixes
                 , Srv.soTemplateLibraries = pargs.progTemplateLibraries
+                , -- The files of the configuration are looked for again: one
+                  -- may have been added. Those of the command line are these.
+                  Srv.soCurrentAgentFiles =
+                    if named || isJust pargs.selectedAgentSlug
+                        then pure files
+                        else ConfigLoader.currentAgentFiles =<< defaultConfigDirectory
                 }
     result <- try (Srv.runServer serverOpts logger)
     case result of
@@ -1725,6 +1731,18 @@ handleServe pargs sessionStore files opts = do
         Left (e :: SomeException) -> do
             SrvLog.logLine logger "server.failed" ["message" .= displayException e]
             exitFailure
+
+-- | Whether the command line names the agent files (@--agent-file@), rather than the configuration.
+agentFilesAreNamed :: IO Bool
+agentFilesAreNamed = do
+    args <- getArgs
+    pure $ case execParserPure defaultPrefs (info (parseProgOptions bareArgParserArgs <**> helper) fullDesc) args of
+        Success Prog{agentFiles = []} -> False
+        _ -> True
+
+-- | Where agents-exe keeps its configuration when nothing says otherwise.
+defaultConfigDirectory :: IO FilePath
+defaultConfigDirectory = (</> ".config/agents-exe") <$> getHomeDirectory
 
 {- | The API keys file @serve@ hands the server. The default one
 (@<config-dir>/secret-keys@) is optional: when it does not exist, the server

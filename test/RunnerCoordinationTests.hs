@@ -803,9 +803,10 @@ clusterHost cluster me complete = do
     let stores = cluster.clStores
         deps = (defaultAgentDeps NoApiKeysFile){adContinuationStore = Just stores.hsContinuations, adCompletion = Just (const complete)}
     stored <- noStoredAgents
+    files <- fixedFileAgents [cluster.clNode]
     pure
         Host
-            { hostAgents = Map.fromList [(Base.slug cluster.clNode.osNodeConfig, cluster.clNode)]
+            { hostFiles = files
             , hostStoredAgents = stored
             , hostDeps = deps
             , hostSubAgentDeps = deps{adSessionSink = SinkBackend stores.hsSessions}
@@ -819,6 +820,5 @@ clusterHost cluster me complete = do
             , hostStreamTokens = False
             , hostProcessParams = mempty
             , hostSandbox = Nothing
-            , hostTemplateAgents = mempty
             , hostLiveSessionTtl = 15 * 60
             }

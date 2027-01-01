@@ -17,6 +17,9 @@ ExecStart=/usr/local/bin/agents-server \
     --port 8080 \
     --auth-tokens /etc/agents-server/tokens.json \
     --shutdown-grace 10
+# systemctl reload: read the agent files again (needs a server that lists
+# agent_reload in GET /v1/server; an older one stops on this signal).
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2
 # Keep this above --shutdown-grace, or systemd may SIGKILL the server during its graceful stop.

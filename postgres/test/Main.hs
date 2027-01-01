@@ -101,6 +101,8 @@ import System.Agents.Session.Base (
     pendingDeferredCalls,
  )
 import Control.Concurrent.STM (atomically)
+import System.Agents.Base (DeclaredToolSpec (..))
+import System.Agents.Session.Narrow (SessionNarrow (..))
 import System.Agents.SessionStore hiding (listSessions)
 import System.Agents.ToolRegistration (registerIOScriptInLLM)
 import qualified System.Agents.Tools.IO as IOTools
@@ -145,6 +147,7 @@ main = do
                         , testCase "two processes append mail to one session without reusing a sequence number" (sharedMailTest baseUrl)
                         , testCase "two servers: the run is on one, the other queues mail for it and follows it" (twoServersTest baseUrl)
                         , testCase "two servers: messages posted on both around the end of runs are answered once each" (messageRaceTest baseUrl)
+                        , testCase "two servers: a narrowed session stays so on the other one; one that cannot be read does not run" (narrowedTest baseUrl)
                         , testCase "two servers: the other takes the session over once its owner stops renewing" (takeOverTest baseUrl)
                         ]
 
@@ -284,7 +287,7 @@ queryTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \sto
     ids allSessionsQuery{sqHideArchives = True, sqRelation = Just RelationArchive} >>= (@?= [archive.smSessionId])
     ids allSessionsQuery{sqHideArchives = True, sqAgent = Just "a"} >>= (@?= map (.smSessionId) [other, parent])
   where
-    helperCall = HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) True ReportNone (Just HelperFork)
+    helperCall = HelperCallInfo [] [] (Map.fromList [("tenant", Aeson.String "acme")]) True ReportNone (Just HelperFork) NoNarrow
 
     store :: SessionBackend -> (SessionMeta -> SessionMeta) -> IO SessionMeta
     store backend f = do
@@ -427,6 +430,7 @@ agentConfig =
         , "systemPrompt" .= ["You are a test" :: Text]
         , "builtinToolboxes" .= ([] :: [Text])
         , "mcpServers" .= ([] :: [Text])
+        , "sessionNarrowing" .= True
         , "executionMode" .= ("asynchronous" :: Text)
         , "toolCallPolicyConfig" .= Aeson.object ["default" .= Aeson.object ["tag" .= ("defer" :: Text), "reason" .= ("external" :: Text)], "rules" .= ([] :: [Text])]
         ]
@@ -754,7 +758,7 @@ sandboxEndedCallTest baseUrl = withDatabase baseUrl $ \url -> do
             | null completion.completeToolResponses = pure (LlmResponse Nothing Nothing Aeson.Null Nothing, [call])
             | otherwise = answer completion
         withSlow :: Host -> IO ()
-        withSlow host = mapM_ (\node -> atomically (writeTVar node.osNodeTools [slow])) host.hostAgents
+        withSlow host = hostFileAgents host >>= mapM_ (\node -> atomically (writeTVar node.osNodeTools [slow]))
         background :: Session -> [TrackedToolCall]
         background sess = [tc | PartialUserTurn p _ <- sess.turns, tc <- p.pTrackedToolCalls, tc.tcState == Running]
     withTwoProcesses url $ \a b -> withSandboxServerOf a fs "here" callsSlow withSlow $ \serverA -> do
@@ -996,6 +1000,34 @@ messageRaceTest baseUrl = withDatabase baseUrl $ \url -> do
             Just (sess, _) <- getSession serverA sid
             let asked = Text.unlines [q | UserTurn content _ <- sess.turns, Just (UserQuery q _) <- [content.userQuery]]
             [(t, Text.count t asked) | t <- texts, Text.count t asked /= 1] @?= []
+
+narrowedTest :: String -> Assertion
+narrowedTest baseUrl = withDatabase baseUrl $ \url -> do
+    seen <- newIORef []
+    let recording c = modifyIORef' seen ((c.completePrompt, length c.completeTools) :) >> answer c
+        narrow = SessionNarrow (Just "only review") ["look_up"] Nothing
+        tool n = DeclaredToolSpec n "looks" (Aeson.object ["type" .= ("object" :: Text)])
+    withServerOn url defaultRunnerConfig id recording $ \serverA -> withServerOn url defaultRunnerConfig id recording $ \serverB -> do
+        meta <- expectRight =<< createSessionWithNarrow serverA Nothing Nothing "pg-test" (Just (NewMessage "hello" [] False)) (Just UntilBlocked) Map.empty noSecurity [tool "look_up", tool "look_down"] Map.empty (Just narrow)
+        let sid = meta.smSessionId
+            go server = do
+                _ <- expectRight =<< postMessage server sid (NewMessage "again" [] False) (Just UntilBlocked) Map.empty
+                expectRight =<< awaitRun server sid 10
+        _ <- expectRight =<< awaitRun serverA sid 10
+        (there, _) <- go serverB
+        smNarrow there @?= Narrowed narrow{narrowAgent = Just "pg-test"}
+        requests <- readIORef seen
+        length requests @?= 2
+        forM_ requests $ \(SystemPrompt said, tools) -> do
+            tools @?= 1
+            assertBool (show said) ("only review" `Text.isInfixOf` said)
+        bracket (connectPostgreSQL url) close $ \conn -> void $ execute_ conn "UPDATE sessions SET helper_call = '{\"narrow\": 1}'"
+        withServerOn url defaultRunnerConfig id recording $ \serverC -> do
+            outcome <- postMessage serverC sid (NewMessage "again" [] False) (Just UntilBlocked) Map.empty
+            _ <- awaitRun serverC sid 10
+            Just (_, lost) <- getSession serverC sid
+            assertBool (show (void outcome, lost)) (either (const True) (const False) outcome || lost.smStatus == StatusFailed)
+        length <$> readIORef seen >>= (@?= 2)
 
 takeOverTest :: String -> Assertion
 takeOverTest baseUrl = withDatabase baseUrl $ \url -> do

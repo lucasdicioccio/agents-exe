@@ -81,6 +81,9 @@ exit code. So does an agent that looks written for
 [narrowing its helpers](parameters-and-bindings.md#switching-narrowing-on) and
 does not switch it on.
 
+The line of an agent whose sessions [may be narrowed](agents-server.md#narrowing-a-session)
+(`sessionNarrowing`) says so: `my-agent: A helpful file assistant (12 tools, a session may be narrowed)`.
+
 An agent with an `apiKeyParam` asks the person for the key instead, on `serve`
 only ([agents-server.md](agents-server.md#a-key-each-person-types)). It does not
 load when the parameter is not a required `secret` one of scope `session`

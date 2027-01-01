@@ -20,12 +20,13 @@ module AgentsServer.Server (
     sessionSandboxFlags,
 ) where
 
-import Control.Concurrent.Async (concurrently_)
+import Control.Concurrent.Async (concurrently_, withAsync)
 import Control.Concurrent.MVar (newEmptyMVar, readMVar, tryPutMVar)
-import Control.Exception (IOException, catch, finally, throwIO, try)
-import Control.Monad (forM_, join, void, when)
+import Control.Concurrent.STM (atomically, check, newTVarIO, readTVar, writeTVar)
+import Control.Exception (IOException, SomeAsyncException, SomeException, bracket, catch, displayException, evaluate, finally, fromException, throwIO, try)
+import Control.Monad (forM_, forever, join, void, when)
 import Data.Aeson ((.=))
-import Data.IORef (IORef, atomicModifyIORef', newIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Aeson as Aeson
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
@@ -40,17 +41,19 @@ import qualified Network.Socket as Socket
 import Options.Applicative
 import System.Directory (doesFileExist, removeFile)
 import System.Posix.Files (ownerReadMode, ownerWriteMode, setFileMode, unionFileModes)
-import System.Posix.Signals (Handler (CatchOnce), installHandler, sigINT, sigTERM)
+import System.Posix.IO (OpenFileFlags (..), OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
+import System.Posix.Signals (Handler (Catch, CatchOnce, Default, Ignore), installHandler, raiseSignal, sigHUP, sigINT, sigTERM)
 
 import AgentsServer.Acme
 import AgentsServer.Api
 import AgentsServer.Auth (loadAuthTokens)
+import AgentsServer.Build (serverVersion)
 import AgentsServer.Log
 import AgentsServer.OpenApi (apiDocument)
 import AgentsServer.UI (uiEnabled)
 import qualified Data.ByteString.Char8 as Char8
 import System.Agents.Host
-import System.Agents.Host.Runner (recoverOnStartup, withSessionRunner)
+import System.Agents.Host.Runner (SessionRunner, recoverOnStartup, rereadAgentFiles, withSessionRunner)
 import System.Agents.Postgres (isPostgresUrl, withPostgresStores)
 import System.Agents.Session.Types (IsolationSpec (..))
 import System.Agents.SessionSandbox.Limits (parseAllowedMount)
@@ -61,6 +64,11 @@ import System.Agents.Tools.ScriptRuntime.Options (parseToolRuntimeOptions)
 
 data ServerOptions = ServerOptions
     { soAgentFiles :: [FilePath]
+    , soCurrentAgentFiles :: IO [FilePath]
+    {- ^ The agent files to read on SIGHUP: 'soAgentFiles', unless a
+    configuration names them, where one may have been added since. An
+    exception leaves every agent as it is.
+    -}
     , soApiKeysFile :: Maybe FilePath
     {- ^ @--api-keys@. 'Nothing': no keys, the agents call their models
     without authentication (an unauthenticated endpoint such as a LAN
@@ -259,6 +267,7 @@ serverOptionsFromFlags :: [FilePath] -> Maybe FilePath -> ServerFlags -> Process
 serverOptionsFromFlags agentFiles apiKeysFile flags params =
     ServerOptions
         { soAgentFiles = agentFiles
+        , soCurrentAgentFiles = pure agentFiles
         , soApiKeysFile = apiKeysFile
         , soDatabase = flags.sfDatabase
         , soBind = flags.sfBind
@@ -329,7 +338,7 @@ are put back as they were when it returns, however it returns: a process
 that goes on after 'runServer' (a test suite) still stops on a signal.
 -}
 runServer :: ServerOptions -> Logger -> IO ()
-runServer opts logger = do
+runServer opts logger = withHangups logger $ \awaitHangup -> do
     when (opts.soNoTcp && null opts.soSocket) $
         throwIO $
             userError "--no-tcp needs --socket: without a TCP port and a Unix socket, there is nothing to listen on"
@@ -364,8 +373,7 @@ runServer opts logger = do
                 withPostgresStores (Char8.pack opts.soDatabase) $ \stores -> withHostStores cfg stores tracer k
             | otherwise = withHost cfg tracer k
     withStores $ \host ->
-        withSessionRunner host $ \runner -> do
-            _ <- recoverOnStartup runner
+        withSessionRunner host $ \runner -> (recoverOnStartup runner *>) . beside (awaitHangup >> rereadAgents runner) $ do
             env0 <- newServerEnv host runner auth
             -- The socket alone is as local as a loopback bind, whatever --bind says.
             -- With certificates of its own the server is meant to be reached from
@@ -384,12 +392,14 @@ runServer opts logger = do
             listening <- newEmptyMVar
             let started = do
                     void $ tryPutMVar listening ()
+                    agentSlugs <- Map.keys <$> hostFileAgents host
+                    templateSlugs <- Map.keys <$> hostFileTemplates host
                     logLine logger "server.started" $
                         [ "bind" .= unlessNoTcp opts.soBind
                         , "port" .= unlessNoTcp opts.soPort
                         , "socket" .= opts.soSocket
-                        , "agents" .= Map.keys host.hostAgents
-                        , "template_agents" .= Map.keys host.hostTemplateAgents
+                        , "agents" .= agentSlugs
+                        , "template_agents" .= templateSlugs
                         , "admin_owners" .= opts.soAdminOwners
                         , "database" .= redactDatabase opts.soDatabase
                         , "authentication" .= (maybe "none" (const "bearer") auth :: String)
@@ -425,6 +435,24 @@ runServer opts logger = do
             logLine logger "server.stopping" []
     logLine logger "server.stopped" []
   where
+    -- Serve, and do this again and again meanwhile.
+    beside :: IO () -> IO b -> IO b
+    beside onHangup serve =
+        withAsync (forever onHangup) $ \_ ->
+            -- The first answer of /healthz need not wait for it.
+            withAsync (void (evaluate serverVersion)) $ const serve
+
+    -- SIGHUP: read the agent files again, one reload at a time.
+    rereadAgents :: SessionRunner -> IO ()
+    rereadAgents runner = do
+        files <- try opts.soCurrentAgentFiles
+        done <- try $ rereadAgentFiles runner (either (\(e :: SomeException) -> Left (Text.pack (displayException e))) Right files)
+        case done of
+            Right _ -> pure ()
+            Left (e :: SomeException)
+                | Just (async :: SomeAsyncException) <- fromException e -> throwIO async
+                | otherwise -> logLine logger "agents.not_reloaded" ["reason" .= displayException e]
+
     unlessNoTcp :: a -> Maybe a
     unlessNoTcp a = if opts.soNoTcp then Nothing else Just a
 
@@ -444,6 +472,51 @@ runServer opts logger = do
         previousInt <- installHandler sigINT (CatchOnce stop) Nothing
         atomicModifyIORef' restoreSignals $ \earlier ->
             (earlier >> installHandler sigTERM previousTerm Nothing >> installHandler sigINT previousInt Nothing >> pure (), ())
+
+{- | Run a server that takes SIGHUP as the request to read its agent files
+again. The action it is given waits for the next one; signals that come
+while a reload runs make one more after it, and one that comes before the
+server is up is kept for then. The handler goes as 'runServer' returns.
+
+A terminal that closes sends SIGHUP too. The server then stops, as it always
+did (or goes on, under @nohup@).
+-}
+withHangups :: Logger -> (IO () -> IO a) -> IO a
+withHangups logger serve = do
+    hungUp <- newTVarIO False
+    hadTerminal <- terminalIsThere
+    ignored <- hangupIsIgnored
+    previous <- newIORef Default
+    let onHangup = do
+            closed <- if hadTerminal then not <$> terminalIsThere else pure False
+            if closed
+                then do
+                    -- What it would have done without this handler. Nothing
+                    -- is logged: that may go to the terminal that is gone.
+                    _ <- readIORef previous >>= \before -> installHandler sigHUP before Nothing
+                    raiseSignal sigHUP
+                else do
+                    atomically $ writeTVar hungUp True
+                    logLine logger "server.hangup" ["message" .= ("the agent files are read again" :: String)]
+        awaitHangup = atomically $ readTVar hungUp >>= check >> writeTVar hungUp False
+    bracket
+        (installHandler sigHUP (Catch onHangup) Nothing >>= \replaced -> let old = if ignored then Ignore else replaced in old <$ writeIORef previous old)
+        (\old -> installHandler sigHUP old Nothing)
+        (\_ -> serve awaitHangup)
+  where
+    -- 'installHandler' answers Default for a signal nohup had set to be
+    -- ignored, so ask the system. Signal 1 is the lowest bit of a hex mask.
+    hangupIsIgnored :: IO Bool
+    hangupIsIgnored =
+        try (Char8.readFile "/proc/self/status") >>= \case
+            Right status -> pure $ or [Char8.last mask `elem` ("13579bdf" :: String) | ["SigIgn:", mask] <- map Char8.words (Char8.lines status)]
+            Left (_ :: IOException) -> pure False
+
+    terminalIsThere :: IO Bool
+    terminalIsThere =
+        try (bracket (openFd "/dev/tty" ReadOnly defaultFileFlags{noctty = True}) closeFd (const (pure ()))) >>= \case
+            Right () -> pure True
+            Left (_ :: IOException) -> pure False
 
 {- | Bind, listen, and secure the Unix domain socket for @--socket@: remove a
 stale file at the path (from a previous, uncleanly stopped run), then

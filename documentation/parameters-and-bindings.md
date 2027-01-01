@@ -113,6 +113,14 @@ Resolution order for one parameter, first hit wins: a pinned process value
 a session-scope value; then a process value (`--set`/`--set-json`/
 `--params-file`); then `default`; otherwise it is unbound.
 
+For each parameter, `GET /v1/agents` has its `type`: `string` for a secret and
+for a parameter with a `default` (both are always strings), `any` for the others,
+since an agent file doesn't declare a type. It has the `default` only when that
+is a literal (`Given`) and the parameter isn't secret: never one from an
+environment variable, a file, a command or the keys file, and never `--set` or
+`--pin` values. So don't write a secret as a literal default of a parameter that
+isn't marked `secret`.
+
 ## Supplying values
 
 ### `agents-exe` (process scope)
@@ -323,6 +331,11 @@ a glob, no such open argument, a `narrowable: false` target — are reported
 before the helper runs, naming what is still open, so one retry usually
 suffices. What is actually bound never appears in the response either way,
 by the same rule as any other binding.
+
+A client can narrow a whole session too, when it creates it: see
+[Narrowing a session](agents-server.md#narrowing-a-session). That takes tools away
+from the session and all its helpers; what is described here fixes arguments of
+one helper.
 
 ## Switching narrowing on
 

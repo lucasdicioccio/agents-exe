@@ -37,6 +37,7 @@ module System.Agents.AgentTree (
     -- * Loading and initialization
     loadAgentTreeConfig,
     loadAgentTree,
+    loadAgentTreeOf,
     loadAgentTreeFromConfig,
     loadAgentTreeFromConfigs,
     releaseAgentNode,
@@ -525,10 +526,18 @@ Returns a graph of all discovered agents, or errors if loading fails.
 discoverAgentConfigs ::
     Props ->
     IO (Either (NonEmpty.NonEmpty LoadingError) AgentConfigGraph)
-discoverAgentConfigs props = do
+discoverAgentConfigs props = discoverAgentConfigsOf props Nothing
+
+-- | 'discoverAgentConfigs', with the root's description when it is at hand.
+discoverAgentConfigsOf ::
+    Props ->
+    Maybe AgentDescription ->
+    IO (Either (NonEmpty.NonEmpty LoadingError) AgentConfigGraph)
+discoverAgentConfigsOf props root = do
     let normalizedRoot = FilePath.normalise props.rootAgentFile
+        given = (,) normalizedRoot <$> root
     -- Use BFS to discover all agents starting from root
-    result <- bfsDiscovery props [(normalizedRoot, Named)] (FilesRead Map.empty Set.empty) Map.empty
+    result <- bfsDiscovery props given [(normalizedRoot, Named)] (FilesRead Map.empty Set.empty) Map.empty
     case result of
         Left errs -> pure $ Left errs
         Right nodes -> do
@@ -573,12 +582,14 @@ We track loaded slugs to detect duplicates.
 -}
 bfsDiscovery ::
     Props ->
+    -- | The description of one file, when it is not to be read.
+    Maybe (FilePath, AgentDescription) ->
     DiscoveryQueue ->
     FilesRead ->
     Map.Map AgentSlug AgentConfigNode ->
     IO (Either (NonEmpty.NonEmpty LoadingError) (Map.Map AgentSlug AgentConfigNode))
-bfsDiscovery _ [] _ visited = pure $ Right visited
-bfsDiscovery props ((filePath, foundBy) : queue) files visited = do
+bfsDiscovery _ _ [] _ visited = pure $ Right visited
+bfsDiscovery props given ((filePath, foundBy) : queue) files visited = do
     identity <- fileIdentity filePath
     -- Check if we've already loaded this file
     case identity >>= (`Map.lookup` files.frAgents) of
@@ -586,10 +597,12 @@ bfsDiscovery props ((filePath, foundBy) : queue) files visited = do
             unless (Set.member filePath files.frPaths) $
                 forM_ (Map.lookup foundSlug visited) (warnOtherDirectory foundSlug . nodeFile)
             -- File already loaded: another agent may have found it now
-            bfsDiscovery props queue files{frPaths = Set.insert filePath files.frPaths} (addFound foundSlug visited)
+            bfsDiscovery props given queue files{frPaths = Set.insert filePath files.frPaths} (addFound foundSlug visited)
         Nothing -> do
             -- Load the agent config
-            loadResult <- FileLoader.loadAgentFile (contramap DataLoadingTrace tracer) (templateEnv props) filePath
+            loadResult <- case given of
+                Just (path, description) | path == filePath -> pure (Right description)
+                _ -> FileLoader.loadAgentFile (contramap DataLoadingTrace tracer) (templateEnv props) filePath
             case loadResult of
                 Left err -> pure $ Left (NonEmpty.singleton $ AgentLoadingError err)
                 Right (AgentDescription agent) -> do
@@ -645,7 +658,7 @@ bfsDiscovery props ((filePath, foundBy) : queue) files visited = do
                                         , frPaths = Set.insert filePath files.frPaths
                                         }
 
-                            bfsDiscovery props (queue ++ childQueue ++ extraQueue) files' visited'
+                            bfsDiscovery props given (queue ++ childQueue ++ extraQueue) files' visited'
   where
     tracer = props.interactiveTracer
 
@@ -1133,7 +1146,7 @@ describeAgentTool configNodes osNodes directHelpers =
                 | not narrowable ->
                     pure $ render $ notNarrowableJSON targetSlug
                 | otherwise -> do
-                    json <- describeNode Set.empty 0 targetSlug mWith (Bindings.reRootBindings targetSlug (ctxInheritedBindings ctx))
+                    json <- describeNode (ctxRemovedTools ctx) Set.empty 0 targetSlug mWith (Bindings.reRootBindings targetSlug (ctxInheritedBindings ctx))
                     pure $ render json
 
     render :: Aeson.Value -> CByteString.ByteString
@@ -1150,8 +1163,8 @@ describeAgentTool configNodes osNodes directHelpers =
             , "narrowable" .= False
             ]
 
-    describeNode :: Set.Set AgentSlug -> Int -> AgentSlug -> Maybe (Map ParamName BindingValue) -> [ScopedBinding] -> IO Aeson.Value
-    describeNode visited depth nodeSlug mWith inherited
+    describeNode :: Set.Set Text -> Set.Set AgentSlug -> Int -> AgentSlug -> Maybe (Map ParamName BindingValue) -> [ScopedBinding] -> IO Aeson.Value
+    describeNode removed visited depth nodeSlug mWith inherited
         | depth > maxDescribeDepth || Set.member nodeSlug visited =
             pure $ Aeson.object ["slug" .= nodeSlug, "cut" .= True]
         | otherwise = case (Map.lookup nodeSlug configNodes, Map.lookup nodeSlug osNodes) of
@@ -1188,8 +1201,9 @@ describeAgentTool configNodes osNodes directHelpers =
                                 || toolNameText == "io_describe_agent"
                                 || toolNameText == "io_derive_agent"
                             )
+                        , toolNameText `Set.notMember` removed
                         ]
-                    childSlugs = filter (/= nodeSlug) (nodeHelpers cfgNode)
+                    childSlugs = filter (\s -> s /= nodeSlug && ("io_prompt_agent_" <> s) `Set.notMember` removed) (nodeHelpers cfgNode)
                 helpersJSON <-
                     mapM
                         ( \childSlug ->
@@ -1199,6 +1213,7 @@ describeAgentTool configNodes osNodes directHelpers =
                                     then pure $ notNarrowableJSON childSlug
                                     else
                                         describeNode
+                                            removed
                                             (Set.insert nodeSlug visited)
                                             (depth + 1)
                                             childSlug
@@ -1476,12 +1491,18 @@ Phase 3: Wire tool references (includes loading toolboxes + helper agents)
 Phase 4: Build final tree
 -}
 loadAgentTree :: Props -> IO LoadAgentResult
-loadAgentTree props = do
+loadAgentTree props = loadAgentTreeOf props Nothing
+
+{- | 'loadAgentTree' with the root's description given: 'rootAgentFile' then
+only says where it is from, and is not read.
+-}
+loadAgentTreeOf :: Props -> Maybe AgentDescription -> IO LoadAgentResult
+loadAgentTreeOf props given = do
     -- Create the agent registry
     registry <- newAgentRegistry
 
     -- Phase 0: Discover all configs
-    graphResult <- discoverAgentConfigs props
+    graphResult <- discoverAgentConfigsOf props given
     case graphResult of
         Left errs -> pure $ Errors errs
         Right graph -> do
@@ -1509,11 +1530,13 @@ loadAgentTree props = do
                             -- Phase 3: Wire tool references (now includes loading toolboxes)
                             toolErrors <- wireToolReferences props graph nodeMap
                             case NonEmpty.nonEmpty toolErrors of
-                                Just errs -> pure $ Errors errs
+                                -- What did load is stopped again: a server that
+                                -- rereads its agent files goes on after this.
+                                Just errs -> mapM_ releaseAgentNode nodeMap >> pure (Errors errs)
                                 Nothing -> do
                                     -- Phase 4: Build final tree
                                     case buildAgentTree graph nodeMap of
-                                        Left errs -> pure $ Errors errs
+                                        Left errs -> mapM_ releaseAgentNode nodeMap >> pure (Errors errs)
                                         Right tree -> do
                                             -- Store registry in tree
                                             let finalTree = tree{osTreeRegistry = registry}

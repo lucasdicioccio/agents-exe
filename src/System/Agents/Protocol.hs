@@ -50,6 +50,7 @@ module System.Agents.Protocol (
     -- * Agent descriptors (G6, Phase 3a)
     AgentDescriptor (..),
     ToolDescriptor (..),
+    ToolSourceInfo (..),
     AgentParameter (..),
     LlmKeyRequest (..),
 
@@ -457,11 +458,17 @@ data RunnerError
       (newest first), which this carries instead.
       -}
       UnknownTurn SessionId Int
-    | {- | The session is a narrowed helper whose secret narrowing was lost
-      with the process that held it (@todos/helper-call-modes.md@ §4.6): it
-      does not run again, rather than run wider than it was called.
+    | {- | The session's narrowing is lost: a helper's secret part went with
+      the process that held it (@todos/helper-call-modes.md@ §4.6), or what
+      is stored cannot be read. It does not run again, rather than run wider.
       -}
       NarrowingLost SessionId
+    | -- | @narrow@ for an agent whose file does not set @sessionNarrowing@.
+      NarrowingNotAllowed Text
+    | -- | Names in @narrow.without_tools@ that are no tool of the agent, its helpers or the session.
+      UnknownTools [Text]
+    | -- | A @narrow@ over its size limits, with the reason.
+      InvalidNarrow Text
     | {- | The session is an archive (@todos/helper-call-modes.md@ §5.4): the
       turns a tail call or a compaction replaced. It is read-only; fork it
       to get a session that runs.
@@ -517,6 +524,9 @@ runnerErrorCode = \case
     ToolNameClash _ -> "tool_name_clash"
     UnknownTurn{} -> "unknown_turn"
     NarrowingLost _ -> "narrowing_lost"
+    NarrowingNotAllowed _ -> "narrowing_not_allowed"
+    UnknownTools _ -> "unknown_tools"
+    InvalidNarrow _ -> "invalid_narrow"
     SessionArchived _ -> "archived"
     ContinueRefused _ -> "continue_refused"
     SandboxUnavailable code _ -> code
@@ -547,7 +557,10 @@ runnerErrorMessage = \case
     ToolNameClash names -> "session tool name(s) already taken by the agent's tools, or declared twice: " <> Text.intercalate ", " names
     UnknownTurn sid idx -> "session " <> showId sid <> " has no turn at index " <> Text.pack (show idx)
     NarrowingLost sid ->
-        "session " <> showId sid <> " is a narrowed helper whose secret bindings were lost in a restart; it cannot run again (call the helper again)"
+        "session " <> showId sid <> " has lost its narrowing (a helper's secret bindings are lost in a restart; a stored narrowing may be unreadable), so it does not run again: call the helper again, or start a new session"
+    NarrowingNotAllowed slug -> "the agent " <> slug <> " does not allow \"narrow\": its file has to set \"sessionNarrowing\": true"
+    UnknownTools names -> "narrow.without_tools names no tool of the agent, its helpers or this session: " <> Text.intercalate ", " names
+    InvalidNarrow why -> why
     SessionArchived sid ->
         "session " <> showId sid <> " is an archive (the turns a tail call or a compaction replaced): it is read-only, fork it to continue from it"
     ContinueRefused why -> why
@@ -605,6 +618,9 @@ runnerErrorFromKnownCode code msg = case code of
     "tool_name_clash" -> Just (ToolNameClash [])
     "unknown_turn" -> Just (UnknownTurn placeholderSessionId 0)
     "narrowing_lost" -> Just (NarrowingLost placeholderSessionId)
+    "narrowing_not_allowed" -> Just (NarrowingNotAllowed "")
+    "unknown_tools" -> Just (UnknownTools [])
+    "invalid_narrow" -> Just (InvalidNarrow "")
     "archived" -> Just (SessionArchived placeholderSessionId)
     "continue_refused" -> Just (ContinueRefused msg)
     "sandbox_failed" -> Just (SandboxUnavailable code msg)
@@ -803,6 +819,10 @@ data AgentParameter = AgentParameter
     , apRequired :: Bool
     , apBound :: Bool
     , apPinned :: Bool
+    , apType :: Maybe Text
+    -- ^ What its value may be: @string@ or @any@ (JSON). 'Nothing' from an older server.
+    , apDefault :: Maybe Text
+    -- ^ The default written in the agent's file, never that of a secret or one read from elsewhere.
     }
     deriving (Show, Eq)
 
@@ -817,6 +837,8 @@ instance Aeson.ToJSON AgentParameter where
             , "pinned" .= p.apPinned
             ]
                 <> ["description" .= d | Just d <- [p.apDescription]]
+                <> ["type" .= t | Just t <- [p.apType]]
+                <> ["default" .= d | Just d <- [p.apDefault]]
 
 instance Aeson.FromJSON AgentParameter where
     parseJSON = Aeson.withObject "AgentParameter" $ \o ->
@@ -828,6 +850,8 @@ instance Aeson.FromJSON AgentParameter where
             <*> o .: "required"
             <*> o .: "bound"
             <*> o .: "pinned"
+            <*> o .:? "type"
+            <*> o .:? "default"
 
 {- | One tool an agent's node currently registers, with the activation the
 Agents tab renders as @[A]@\/@[D:group]@\/@[a]@ (Widgets.hs):
@@ -841,16 +865,35 @@ data ToolDescriptor = ToolDescriptor
     { tdName :: Text
     , tdDescription :: Text
     , tdActivation :: Maybe Activation
+    , tdSource :: Maybe ToolSourceInfo
+    -- ^ 'Nothing' from an older server.
     }
     deriving (Show, Eq)
 
+{- | Where a tool comes from, as the tool lists say it: a kind (@bash@,
+@mcp@, @helper@, ...) and, when there is one, the toolbox, server, script or
+helper.
+-}
+data ToolSourceInfo = ToolSourceInfo
+    { tsKind :: Text
+    , tsName :: Maybe Text
+    }
+    deriving (Show, Eq)
+
+instance Aeson.ToJSON ToolSourceInfo where
+    toJSON s = Aeson.object ["kind" .= s.tsKind, "name" .= s.tsName]
+
+instance Aeson.FromJSON ToolSourceInfo where
+    parseJSON = Aeson.withObject "ToolSource" $ \o -> ToolSourceInfo <$> o .: "kind" <*> o .:? "name"
+
 instance Aeson.ToJSON ToolDescriptor where
     toJSON t =
-        Aeson.object
+        Aeson.object $
             [ "name" .= t.tdName
             , "description" .= t.tdDescription
             , "activation" .= t.tdActivation
             ]
+                <> ["source" .= s | Just s <- [t.tdSource]]
 
 instance Aeson.FromJSON ToolDescriptor where
     parseJSON = Aeson.withObject "ToolDescriptor" $ \o ->
@@ -858,6 +901,7 @@ instance Aeson.FromJSON ToolDescriptor where
             <$> o .: "name"
             <*> o .: "description"
             <*> o .:? "activation"
+            <*> o .:? "source"
 
 {- | A root agent, as the Agents tab (G6, the "agent details" gap row) and
 @GET \/v1\/agents@\/@GET \/v1\/agents\/:slug@ need it: everything

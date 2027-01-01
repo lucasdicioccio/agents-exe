@@ -39,6 +39,13 @@ module System.Agents.Host (
     TemplateAgent (..),
     lookupTemplateAgent,
     instantiateTemplateAgent,
+    FileAgents,
+    fixedFileAgents,
+    hostFileAgents,
+    hostFileTemplates,
+    hostFileRoots,
+    reloadAgentFiles,
+    ReloadReport (..),
     StoredAgents,
     noStoredAgents,
     AgentSource (..),
@@ -54,8 +61,9 @@ module System.Agents.Host (
 
 import System.Agents.Budget.Agents (checkBudgetNeeds)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
-import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVarIO, writeTVar)
-import Control.Exception (Exception (displayException), IOException, throwIO, try)
+import Control.Concurrent.STM (STM, TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
+import Control.Concurrent.Async (mapConcurrently)
+import Control.Exception (Exception (displayException), IOException, SomeAsyncException, SomeException, fromException, throwIO, try)
 import Control.Monad (forM, forM_, zipWithM)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (partition)
@@ -66,9 +74,10 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, getCurrentTime)
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import Database.SQLite.Simple (Only (..), query_, withConnection)
 import Prod.Tracer (Tracer, contramap, runTracer)
-import System.Directory (removePathForcibly)
+import System.Directory (doesFileExist, removePathForcibly)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 
@@ -76,7 +85,7 @@ import System.Agents.AgentFactory (AgentDeps (..), Completion, SessionSink (..),
 import qualified System.Agents.AgentFactory as AgentFactory
 import System.Agents.AgentStore (AgentStore (..), HelperError (..), StoredAgent (..), ToolFiles, fileBasedFields, materializeToolFiles, mkSqliteAgentStore, referencedSlugs, resolveHelpers, storedPathErrors)
 import qualified System.Agents.AgentTree.ToolPaths as ToolPaths
-import System.Agents.AgentTree (LoadAgentResult (..), OSAgentNode (..), OSAgentTree (..), Props (..), formatLoadingErrors, loadAgentTree, loadAgentTreeFromConfigs, releaseAgentNode, withAgentTree)
+import System.Agents.AgentTree (LoadAgentResult (..), OSAgentNode (..), OSAgentTree (..), Props (..), formatLoadingErrors, loadAgentTree, loadAgentTreeFromConfigs, loadAgentTreeOf, releaseAgentNode)
 import System.Agents.ApiKeys (LoadedApiKeys (..), addApiKeys, readOpenApiKeysFileStrict)
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import System.Agents.FileLoader (TemplateLibraries, standardLibraries)
@@ -87,6 +96,7 @@ import qualified Data.Text.Encoding as TextEnc
 import qualified Data.Text.IO as Text.IO
 import System.Agents.AgentTree.Trace (TreeTrace)
 import qualified System.Agents.Base as Base
+import System.Agents.Host.Fingerprint (treeFingerprint, treeMark)
 import System.Agents.Host.Coordination (Coordination, noCoordination)
 import System.Agents.Session.Async (ContinuationStore, mkSqliteContinuationStore)
 import System.Agents.Session.Mailbox (MailStore)
@@ -115,8 +125,11 @@ import System.Agents.Tools.Params.Types (ParamName, ProcessParams, ProcessValue 
 
 -- | Loaded agents and the stores sessions live in.
 data Host = Host
-    { hostAgents :: Map Text OSAgentNode
-    -- ^ Root agents from files, by slug. See 'hostAllAgents' for all of them.
+    { hostFiles :: FileAgents
+    {- ^ Root agents from files, by slug, which 'reloadAgentFiles' replaces.
+    See 'hostAllAgents' for all agents, 'hostFileAgents' and
+    'hostFileTemplates' for these.
+    -}
     , hostStoredAgents :: StoredAgents
     -- ^ Root agents from the database, which can change while the host runs.
     , hostDeps :: AgentDeps
@@ -157,11 +170,6 @@ data Host = Host
     {- ^ Session sandboxes (@todos/session-sandbox.md@), when the operator
     enabled a backend ('hcSessionSandbox').
     -}
-    , hostTemplateAgents :: Map Text TemplateAgent
-    {- ^ Root agent files that are @.tramaj@ templates reading parameters the
-    operator did not supply, by slug: each session supplies them, and gets
-    an agent of its own ('instantiateTemplateAgent'). Not in 'hostAgents'.
-    -}
     }
 
 {- | A root agent file that is a @.tramaj@ template reading parameters the
@@ -172,6 +180,8 @@ the way @agents-exe --set NAME=VALUE@ would.
 data TemplateAgent = TemplateAgent
     { taSlug :: Text
     , taFile :: FilePath
+    , taSource :: Text
+    -- ^ The template, as it was read.
     , taAgent :: Base.Agent
     {- ^ The agent the template describes with placeholder values: for
     listing its slug, announce, model and other parameters only.
@@ -180,17 +190,18 @@ data TemplateAgent = TemplateAgent
     -- ^ What a session has to supply, in the order the agent declares them.
     , taLoad :: Map ParamName Aeson.Value -> IO (Either Text OSAgentNode)
     -- ^ Load the agent tree for these values (no cache, no check).
-    , taInstances :: TVar (Map Text OSAgentNode)
-    {- ^ The trees loaded so far, by their values (as JSON): sessions with
-    the same values share one. They stay loaded until the host stops.
+    , taInstances :: TVar (Map Text (OSAgentNode, Maybe Text))
+    {- ^ The trees loaded so far, by their values (as JSON), each with its
+    'treeFingerprint': sessions with the same values share one. They stay
+    loaded until the host stops, or a reload replaces the template.
     -}
     , taLock :: MVar ()
     -- ^ Serialises loads, so that one set of values loads once.
     }
 
 -- | The template agent with this slug, if there is one.
-lookupTemplateAgent :: Host -> Text -> Maybe TemplateAgent
-lookupTemplateAgent host slug = Map.lookup slug host.hostTemplateAgents
+lookupTemplateAgent :: Host -> Text -> IO (Maybe TemplateAgent)
+lookupTemplateAgent host slug = Map.lookup slug <$> hostFileTemplates host
 
 {- | The agent tree of a template agent for a session's values: loaded
 once per distinct set of values, then shared. The values must name exactly
@@ -200,13 +211,14 @@ the template was listed under.
 instantiateTemplateAgent :: TemplateAgent -> Map ParamName Aeson.Value -> IO (Either Text OSAgentNode)
 instantiateTemplateAgent ta values = do
     let key = TextEnc.decodeUtf8 (LByteString.toStrict (Aeson.encode values))
-    cached <- Map.lookup key <$> readTVarIO ta.taInstances
+    cached <- fmap fst . Map.lookup key <$> readTVarIO ta.taInstances
     case cached of
         Just node -> pure (Right node)
         Nothing -> withMVar ta.taLock $ \_ ->
-            Map.lookup key <$> readTVarIO ta.taInstances >>= \case
+            fmap fst . Map.lookup key <$> readTVarIO ta.taInstances >>= \case
                 Just node -> pure (Right node)
-                Nothing ->
+                Nothing -> do
+                    started <- getPOSIXTime
                     ta.taLoad values >>= \case
                         Left err -> pure (Left err)
                         Right node
@@ -214,7 +226,8 @@ instantiateTemplateAgent ta values = do
                                 releaseAgentNode node
                                 pure $ Left $ "the template evaluates to the agent " <> Base.slug node.osNodeConfig <> " with these values, not " <> ta.taSlug <> ": an agent template's slug must not depend on its parameters"
                             | otherwise -> do
-                                atomically $ modifyTVar' ta.taInstances (Map.insert key node)
+                                mark <- treeMark started node
+                                atomically $ modifyTVar' ta.taInstances (Map.insert key (node, mark))
                                 pure (Right node)
 
 data HostConfig = HostConfig
@@ -347,6 +360,10 @@ data HostTrace
       id or @image@), or why it failed.
       -}
       HostSandboxRecovered !SessionId !Text !(Either Text Text)
+    | -- | The agent files were read again ('reloadAgentFiles').
+      HostAgentsReloaded !ReloadReport
+    | -- | The list of agent files could not be made, so nothing was read again: why.
+      HostAgentsNotReloaded !Text
     deriving (Show)
 
 data HostError
@@ -466,38 +483,42 @@ withHostStores cfg stores tracer action = do
                 , processParams = cfg.hcProcessParams
                 , templateLibraries = cfg.hcTemplateLibraries
                 }
-        loadAll [] k = k ([], [])
-        loadAll (file : rest) k =
+        -- One agent file, at the start and when the files are read again:
+        -- the same checks, against the same limits.
+        loadFile :: FilePath -> IO (Either Text FileAgent)
+        loadFile file =
             templateOf file >>= \case
-                Just ta -> loadAll rest $ \(roots, templates) -> k (roots, ta : templates)
-                Nothing ->
-                    withAgentTree (props file) $ \case
-                        Errors errs -> throwIO $ AgentLoadFailed file (Text.unpack (formatLoadingErrors errs))
-                        Initialized tree -> do
-                            refusals <- sandboxRefusals tree.osTreeRoot
-                            case refusals of
-                                [] -> loadAll rest $ \(roots, templates) -> k (tree.osTreeRoot : roots, templates)
-                                errs -> throwIO $ AgentLoadFailed file (Text.unpack (Text.intercalate "; " errs))
+                Left err -> pure (Left err)
+                Right (Just ta) -> pure $ Right $ FileAgent file (Left ta) Nothing
+                Right Nothing -> do
+                    started <- getPOSIXTime
+                    loadAgentTree (props file) >>= \case
+                        Errors errs -> pure $ Left $ formatLoadingErrors errs
+                        Initialized tree ->
+                            sandboxRefusals tree.osTreeRoot >>= \case
+                                [] -> Right . FileAgent file (Right tree.osTreeRoot) <$> treeMark started tree.osTreeRoot
+                                errs -> releaseAgentNode tree.osTreeRoot >> pure (Left (Text.intercalate "; " errs))
         -- A template that reads parameters the operator did not supply
         -- waits for a session to supply them; anything else loads now.
         templateOf file
-            | not (Template.isTemplateFile file) = pure Nothing
+            | not (Template.isTemplateFile file) = pure (Right Nothing)
             | otherwise = do
                 src <- try (Text.IO.readFile file)
                 case src of
                     -- Loading it reports the error, as for any file.
-                    Left (_ :: IOException) -> pure Nothing
+                    Left (_ :: IOException) -> pure (Right Nothing)
                     Right txt -> case Template.probeTemplate (Template.TemplateEnv cfg.hcTemplateLibraries cfg.hcProcessParams) txt of
-                        Left err -> throwIO $ AgentLoadFailed file (Template.renderTemplateError err)
-                        Right Nothing -> pure Nothing
+                        Left err -> pure $ Left $ Text.pack $ Template.renderTemplateError err
+                        Right Nothing -> pure (Right Nothing)
                         Right (Just probe) -> do
                             instances <- newTVarIO Map.empty
                             lock <- newMVar ()
                             pure $
-                                Just
+                                Right . Just $
                                     TemplateAgent
                                         { taSlug = Base.slug probe.tprAgent
                                         , taFile = file
+                                        , taSource = txt
                                         , taAgent = probe.tprAgent
                                         , taParams = probe.tprParams
                                         , taLoad = loadTemplate file txt [p.tpName | p <- probe.tprParams, p.tpClosed]
@@ -508,7 +529,12 @@ withHostStores cfg stores tracer action = do
         -- parameters (what --set-json would do), under the operator's.
         loadTemplate file txt closed values = do
             let params = Map.union cfg.hcProcessParams (Map.map (\v -> ProcessValue v False) values)
-            loadAgentTree (props file){processParams = params} >>= \case
+                -- The template as it was read: an edit counts from the next
+                -- reload on, and one that does not evaluate never does.
+                evaluated = Template.evalAgentTemplate (Template.TemplateEnv cfg.hcTemplateLibraries params) txt
+            case evaluated of
+              Left err -> pure $ Left $ Text.pack $ Template.renderTemplateError err
+              Right (_, description) -> loadAgentTreeOf (props file){processParams = params} (Just description) >>= \case
                 Errors errs -> pure $ Left $ formatLoadingErrors errs
                 Initialized tree -> do
                     sandboxErrs <- sandboxRefusals tree.osTreeRoot
@@ -561,10 +587,11 @@ withHostStores cfg stores tracer action = do
                     case refusals of
                         [] -> pure $ Right tree.osTreeRoot
                         errs -> releaseAgentNode tree.osTreeRoot >> pure (Left (Text.intercalate "; " errs))
-    loadAll cfg.hcAgentFiles $ \(roots, templates) -> withSystemTempDirectory "agents-stored" $ \filesRoot -> do
+    fileAgents <- forM cfg.hcAgentFiles $ \file -> loadFile file >>= either (throwIO . AgentLoadFailed file . Text.unpack) pure
+    withSystemTempDirectory "agents-stored" $ \filesRoot -> do
         forM_ sandboxManager $ \mgr -> atomically $ writeTVar mgr.smOwnDirs [filesRoot]
-        agents <- indexBySlug roots
-        templateAgents <- indexTemplates agents templates
+        agents <- indexBySlug fileAgents
+        files <- FileAgents <$> newTVarIO agents <*> pure loadFile <*> newMVar ()
         loaded <- newTVarIO Map.empty
         lock <- newMVar ()
         retire <- newTVarIO releaseAgentNode
@@ -572,7 +599,7 @@ withHostStores cfg stores tracer action = do
         let storedAgents = StoredAgents stores.hsAgents loaded (loadStored filesRoot counter) lock retire
         forM_ stores.hsAgents $ \agentStore -> do
             saved <- agentStore.asList
-            let (hidden, usable) = partition (\sa -> Map.member (Base.slug sa.saConfig) agents || Map.member (Base.slug sa.saConfig) templateAgents) saved
+            let (hidden, usable) = partition (\sa -> Map.member (Base.slug sa.saConfig) agents) saved
                 available = Map.fromList [(Base.slug sa.saConfig, sa) | sa <- usable]
                 skip sa = runTracer tracer . HostStoredAgentSkipped (storedSlug sa)
             forM_ hidden $ \sa -> skip sa "an agent file has the same slug"
@@ -585,7 +612,7 @@ withHostStores cfg stores tracer action = do
                             Right node -> atomically $ modifyTVar' loaded (Map.insert (Base.slug sa.saConfig) (sa, node))
         action
             Host
-                { hostAgents = agents
+                { hostFiles = files
                 , hostStoredAgents = storedAgents
                 , hostDeps = rootDeps
                 , hostOwnerApiKeys = ownerKeys
@@ -600,18 +627,8 @@ withHostStores cfg stores tracer action = do
                 , hostLiveSessionTtl = cfg.hcLiveSessionTtl
                 , hostProcessParams = cfg.hcProcessParams
                 , hostSandbox = sandboxManager
-                , hostTemplateAgents = templateAgents
                 }
   where
-    indexTemplates :: Map Text OSAgentNode -> [TemplateAgent] -> IO (Map Text TemplateAgent)
-    indexTemplates agents = go Map.empty
-      where
-        go :: Map Text TemplateAgent -> [TemplateAgent] -> IO (Map Text TemplateAgent)
-        go acc [] = pure acc
-        go acc (ta : rest)
-            | Map.member ta.taSlug acc || Map.member ta.taSlug agents = throwIO $ DuplicateAgentSlug ta.taSlug
-            | otherwise = go (Map.insert ta.taSlug ta acc) rest
-
     loadOwnerApiKeys :: [(Text, FilePath)] -> IO (Map Text LoadedApiKeys)
     loadOwnerApiKeys = go Map.empty
       where
@@ -625,16 +642,176 @@ withHostStores cfg stores tracer action = do
                     Right (Left err) -> throwIO $ OwnerApiKeysFailed owner file err
                     Right (Right loaded) -> go (Map.insert owner loaded acc) rest
 
-    indexBySlug :: [OSAgentNode] -> IO (Map Text OSAgentNode)
+    indexBySlug :: [FileAgent] -> IO (Map Text FileAgent)
     indexBySlug = go Map.empty
       where
-        go :: Map Text OSAgentNode -> [OSAgentNode] -> IO (Map Text OSAgentNode)
+        go :: Map Text FileAgent -> [FileAgent] -> IO (Map Text FileAgent)
         go acc [] = pure acc
-        go acc (node : rest) =
-            let slug = Base.slug node.osNodeConfig
-             in if Map.member slug acc
-                    then throwIO $ DuplicateAgentSlug slug
-                    else go (Map.insert slug node acc) rest
+        go acc (agent : rest)
+            | Map.member (fileAgentSlug agent) acc = throwIO $ DuplicateAgentSlug (fileAgentSlug agent)
+            | otherwise = go (Map.insert (fileAgentSlug agent) agent acc) rest
+
+-------------------------------------------------------------------------------
+-- Agents from files
+-------------------------------------------------------------------------------
+
+-- | The root agents from files, which can be read again while the host runs.
+data FileAgents = FileAgents
+    { faLoaded :: TVar (Map Text FileAgent)
+    , faLoad :: FilePath -> IO (Either Text FileAgent)
+    , faLock :: MVar ()
+    -- ^ Serialises reloads.
+    }
+
+-- | A root agent file as it was loaded.
+data FileAgent = FileAgent
+    { fgFile :: FilePath
+    , fgAgent :: Either TemplateAgent OSAgentNode
+    , fgMark :: Maybe Text
+    -- ^ Its 'treeFingerprint', for an agent that is no template.
+    }
+
+fileAgentSlug :: FileAgent -> Text
+fileAgentSlug a = either (.taSlug) (Base.slug . (.osNodeConfig)) a.fgAgent
+
+-- | The trees loaded for a file: several for a template, one for each set of values.
+fileAgentRoots :: FileAgent -> STM [OSAgentNode]
+fileAgentRoots a = case a.fgAgent of
+    Left ta -> map fst . Map.elems <$> readTVar ta.taInstances
+    Right node -> pure [node]
+
+-- | These agents as if from files, which nothing reads again (for tests).
+fixedFileAgents :: [OSAgentNode] -> IO FileAgents
+fixedFileAgents nodes = do
+    loaded <- newTVarIO (Map.fromList [(Base.slug n.osNodeConfig, FileAgent n.osNodeFile (Right n) Nothing) | n <- nodes])
+    FileAgents loaded (\_ -> pure (Left "this host loads no agent files")) <$> newMVar ()
+
+-- | The root agents from files, without the templates a session has to fill in.
+hostFileAgents :: Host -> IO (Map Text OSAgentNode)
+hostFileAgents host = Map.mapMaybe (either (const Nothing) Just . (.fgAgent)) <$> readTVarIO host.hostFiles.faLoaded
+
+{- | The root agent files that are @.tramaj@ templates reading parameters the
+operator did not supply, by slug: each session supplies them, and gets an
+agent of its own ('instantiateTemplateAgent'). Not in 'hostFileAgents'.
+-}
+hostFileTemplates :: Host -> IO (Map Text TemplateAgent)
+hostFileTemplates host = Map.mapMaybe (either Just (const Nothing) . (.fgAgent)) <$> readTVarIO host.hostFiles.faLoaded
+
+-- | Every tree loaded from the agent files that are in service.
+hostFileRoots :: Host -> STM [OSAgentNode]
+hostFileRoots host = fmap concat . mapM fileAgentRoots . Map.elems =<< readTVar host.hostFiles.faLoaded
+
+-- | Whether a file defines an agent with this slug.
+definedByFile :: Host -> Text -> IO Bool
+definedByFile host slug = Map.member slug <$> readTVarIO host.hostFiles.faLoaded
+
+-- | What 'reloadAgentFiles' did: slugs, and the files that did not load with the reason.
+data ReloadReport = ReloadReport
+    { rrAdded :: [Text]
+    , rrChanged :: [Text]
+    , rrRemoved :: [Text]
+    , rrUnchanged :: [Text]
+    , rrFailed :: [(FilePath, Text, Maybe Text)]
+    -- ^ The file, why, and the slug of the agent it had and keeps, if it had one.
+    , rrReplaced :: [OSAgentNode]
+    -- ^ The trees taken out of service: to be released once no session uses them.
+    }
+
+instance Show ReloadReport where
+    showsPrec d r = showsPrec d (r.rrAdded, r.rrChanged, r.rrRemoved, r.rrUnchanged, r.rrFailed)
+
+{- | Read the agent files again, for new sessions: the given files are all
+there are from now on.
+
+* A file that does not load leaves the agent it had as it was, and the other
+  files are not concerned.
+* An agent whose file is gone, or not in the list any more, is no longer
+  there for a new session.
+* An agent for which nothing has changed on disk ('treeFingerprint') is kept,
+  so its MCP servers are not started again.
+* Two files with one slug: the one that has it keeps it.
+
+The caller is given the trees taken out of service, in the transaction that
+does it, and releases them once no session uses them. One reload at a time.
+-}
+reloadAgentFiles :: Host -> ([OSAgentNode] -> STM ()) -> [FilePath] -> IO ReloadReport
+reloadAgentFiles host onReplaced listed = withMVar files.faLock $ \_ -> do
+    before <- readTVarIO files.faLoaded
+    let had = Map.fromList [(a.fgFile, a) | a <- Map.elems before]
+    outcomes <- concat <$> mapM (mapConcurrently (\file -> (,) file <$> outcomeOf (Map.lookup file had) file)) (chunks (nub listed))
+    let held = [(file, a, fresh) | (file, outcome) <- outcomes, Just (a, fresh) <- [inService (Map.lookup file had) outcome]]
+        -- Who has a slug already goes first.
+        (holders, others) = partition (\(file, a, _) -> fmap fileAgentSlug (Map.lookup file had) == Just (fileAgentSlug a)) held
+        (claimed, losers) = foldl claim (Map.empty, []) (holders <> others)
+        -- A file that lost to another keeps what it had, if that is free.
+        after = foldl (\acc (_, _, _, old) -> maybe acc (\a -> Map.insertWith (\_ kept -> kept) (fileAgentSlug a) (a, False) acc) old) claimed losers
+        claim (acc, lost) (file, a, fresh) = case Map.lookup (fileAgentSlug a) acc of
+            Nothing -> (Map.insert (fileAgentSlug a) (a, fresh) acc, lost)
+            Just (winner, _) -> (acc, lost <> [(file, a, winner.fgFile, if fresh then Map.lookup file had else Nothing)])
+        keptFiles = Set.fromList [a.fgFile | (a, False) <- Map.elems after]
+    replaced <- atomically $ do
+        writeTVar files.faLoaded (Map.map fst after)
+        gone <- concat <$> mapM fileAgentRoots [a | a <- Map.elems before, a.fgFile `Set.notMember` keptFiles]
+        gone <$ onReplaced gone
+    forM_ [a | (_, a, fresh) <- held, fresh, (file', a', _, _) <- losers, file' == a.fgFile, file' == a'.fgFile] $ \a ->
+        atomically (fileAgentRoots a) >>= mapM_ releaseAgentNode
+    let keptSlug file = fileAgentSlug <$> (Map.lookup file had >>= \a -> if file `Set.member` keptFiles then Just a else Nothing)
+        freshSlugs = [slug | (slug, (_, True)) <- Map.toList after]
+    pure
+        ReloadReport
+            { rrAdded = filter (`Map.notMember` before) freshSlugs
+            , rrChanged = filter (`Map.member` before) freshSlugs
+            , rrRemoved = [slug | slug <- Map.keys before, Map.notMember slug after]
+            , rrUnchanged = [slug | (slug, (a, False)) <- Map.toList after, a.fgFile `notElem` ([file | (file, Failed _) <- outcomes] <> [file | (file, _, _, _) <- losers])]
+            , rrFailed =
+                [(file, why, keptSlug file) | (file, Failed why) <- outcomes]
+                    <> [(file, "the slug " <> fileAgentSlug a <> " is also that of " <> Text.pack other, keptSlug file) | (file, a, other, _) <- losers]
+            , rrReplaced = replaced
+            }
+  where
+    files = host.hostFiles
+
+    -- A few at a time: a slow MCP server should not hold up every other file.
+    chunks [] = []
+    chunks xs = take 4 xs : chunks (drop 4 xs)
+
+    inService old = \case
+        Loaded a -> Just (a, True)
+        Same a -> Just (a, False)
+        Failed _ -> (\a -> (a, False)) <$> old
+        Gone -> Nothing
+
+    outcomeOf :: Maybe FileAgent -> FilePath -> IO Outcome
+    outcomeOf old file = do
+        there <- doesFileExist file
+        same <- maybe (pure False) isSame old
+        case old of
+            Just _ | not there -> pure Gone
+            Nothing | not there -> pure (Failed "there is no such file")
+            Just a | same -> pure (Same a)
+            _ ->
+                try (files.faLoad file) >>= \case
+                    Right (Right a) -> pure (Loaded a)
+                    Right (Left why) -> pure (Failed why)
+                    Left e
+                        | Just (async :: SomeAsyncException) <- fromException e -> throwIO async
+                        | otherwise -> pure (Failed (Text.pack (displayException (e :: SomeException))))
+
+    isSame :: FileAgent -> IO Bool
+    isSame a = case a.fgAgent of
+        Right node -> isMarked (node, a.fgMark)
+        Left ta ->
+            try (Text.IO.readFile a.fgFile) >>= \case
+                Right now | now == ta.taSource -> readTVarIO ta.taInstances >>= fmap and . mapM isMarked . Map.elems
+                Right _ -> pure False
+                Left (_ :: IOException) -> pure False
+
+    isMarked :: (OSAgentNode, Maybe Text) -> IO Bool
+    isMarked (_, Nothing) = pure False
+    isMarked (node, mark) = (== mark) <$> treeFingerprint node
+
+-- | What became of one file in a reload.
+data Outcome = Loaded FileAgent | Same FileAgent | Failed Text | Gone
 
 -------------------------------------------------------------------------------
 -- Stored agents
@@ -668,10 +845,11 @@ data AgentSource = FromFile | FromDatabase StoredAgent
 -- | Every root agent, by slug. A file agent hides a stored one with its slug.
 hostAllAgents :: Host -> IO (Map Text (AgentSource, OSAgentNode))
 hostAllAgents host = do
+    fromFiles <- hostFileAgents host
     stored <- readTVarIO host.hostStoredAgents.stLoaded
     pure $
         Map.union
-            (Map.map (\node -> (FromFile, node)) host.hostAgents)
+            (Map.map (\node -> (FromFile, node)) fromFiles)
             (Map.map (\(sa, node) -> (FromDatabase sa, node)) stored)
 
 lookupAgent :: Host -> Text -> IO (Maybe OSAgentNode)
@@ -732,11 +910,12 @@ putStoredAgentWithFiles host by agent files = case st.stStore of
     Just agentStore -> withMVar st.stLock $ \_ -> do
         now <- getCurrentTime
         loaded <- readTVarIO st.stLoaded
+        inFile <- definedByFile host (Base.slug agent)
         let slug = Base.slug agent
             candidate = StoredAgent agent files now by
             available = Map.insert slug candidate (Map.map fst loaded)
             checked
-                | Map.member slug host.hostAgents || Map.member slug host.hostTemplateAgents = Left $ AgentDefinedByFile slug
+                | inFile = Left $ AgentDefinedByFile slug
                 | fields@(_ : _) <- fileBasedFields agent = Left $ AgentUsesFiles fields
                 | errs@(_ : _) <- storedPathErrors agent files = Left $ AgentInvalidPaths errs
                 | otherwise = either (Left . AgentHelperError) Right (resolveHelpers available agent)
@@ -776,8 +955,9 @@ deleteStoredAgent host slug = case st.stStore of
     Nothing -> pure $ Left EditsUnsupported
     Just agentStore -> withMVar st.stLock $ \_ -> do
         loaded <- readTVarIO st.stLoaded
+        inFile <- definedByFile host slug
         let referrers = [other | (other, (sa, _)) <- Map.toList loaded, other /= slug, slug `elem` referencedSlugs sa.saConfig]
-        if Map.member slug host.hostAgents || Map.member slug host.hostTemplateAgents
+        if inFile
             then pure $ Left $ AgentDefinedByFile slug
             else
                 if not (null referrers)

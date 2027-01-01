@@ -32,6 +32,7 @@ module System.Agents.Tools.SystemToolbox.Mail (
 import Control.Concurrent.STM (atomically)
 import Data.Maybe (fromMaybe)
 import Data.List (find)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.UUID as UUID
 
@@ -44,6 +45,7 @@ import System.Agents.OS.Conversation.Types (
  )
 import System.Agents.OS.Core.World (getComponent)
 import qualified System.Agents.Budget.Delegation as Delegation
+import System.Agents.Session.Narrow (SessionNarrow (..), noSessionNarrow)
 import System.Agents.Session.Mailbox (MailRouter (..), Mailbox (..), MailboxInfo (..), SubagentNarrowing (..), WatchRequest (..), noNarrowing)
 import System.Agents.Tools.Bindings.Types (AgentAddress (..), ScopedBinding (..), reRootBindings)
 import System.Agents.Session.Types (
@@ -242,6 +244,7 @@ spawnSession ctx params = case ctxSpawnSession ctx of
                     { snHere = [sb | sb <- inherited, sbAddress sb == AgentHere]
                     , snRest = [sb | sb <- inherited, sbAddress sb /= AgentHere]
                     , snMode = CallDetached
+                    , snSession = noSessionNarrow{narrowWithoutTools = Set.toList (ctxRemovedTools ctx)}
                     }
         -- @todos/buckette-integration.md@ §7, D7: a detached helper takes a
         -- share of this session's budget, as a prompt_agent_* call does.

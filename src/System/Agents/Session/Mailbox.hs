@@ -59,6 +59,7 @@ import Data.Time (getCurrentTime)
 import System.Agents.Tools.Bindings.Types (ScopedBinding)
 import System.Agents.Tools.Params.Types (ParamName, ParamValue)
 import System.Agents.SessionSandbox.Spec (HelperSandbox)
+import System.Agents.Session.Narrow (SessionNarrow, noSessionNarrow)
 
 import System.Agents.Session.Types (
     CallMode (..),
@@ -583,6 +584,11 @@ data SubagentNarrowing = SubagentNarrowing
     taken for the helper, by its token. The front-end that starts the
     helper's session claims it for that session before the session runs.
     -}
+    , snSession :: SessionNarrow
+    {- ^ What the creator of the calling session removed from it, for the
+    helper to go without too. For a session's own agent: that, and the text
+    after its system prompt.
+    -}
     }
 
 {- | A request, made by a tool call of the session itself, to continue the
@@ -609,7 +615,7 @@ type ContinueAs = ContinueCall -> IO (Either Text Text)
 
 -- | No narrowing at all: a plain declared helper, called for its answer.
 noNarrowing :: SubagentNarrowing
-noNarrowing = SubagentNarrowing Nothing [] [] Map.empty CallReturn ReportFinal Nothing Nothing
+noNarrowing = SubagentNarrowing Nothing [] [] Map.empty CallReturn ReportFinal Nothing Nothing noSessionNarrow
 
 {- | A @watch-session@ request (@todos/session-mailbox.md@, Phase 6, §7): the
 target session, an optional filter on 'SessionEvent' kinds (as their

@@ -27,7 +27,7 @@ import System.Agents.ApiKeys
 import System.Agents.CLI.Check (CheckOptions (..), ToolsOutputMode (..), handleCheck)
 import qualified System.Agents.CLI.Check as Check
 import System.Agents.FileLoader (standardLibraries)
-import System.Agents.Host (Host (..), HostConfig (..), HostError (..), defaultHostConfig, withHost)
+import System.Agents.Host (HostConfig (..), HostError (..), defaultHostConfig, hostFileAgents, withHost)
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 
 tests :: TestTree
@@ -155,7 +155,7 @@ check tracer keys files =
 -- | The slugs of a host started with this agent, or why it did not start.
 start :: FilePath -> Maybe FilePath -> (HostConfig -> HostConfig) -> FilePath -> IO (Either HostError [Text.Text])
 start dir keys adjust file =
-    try (withHost (adjust (defaultHostConfig [file] keys (dir </> "host.db"))) silent (pure . Map.keys . (.hostAgents)))
+    try (withHost (adjust (defaultHostConfig [file] keys (dir </> "host.db"))) silent (fmap Map.keys . hostFileAgents))
 
 started :: [Text.Text] -> Either HostError [Text.Text] -> Assertion
 started slugs = either (assertFailure . displayException) (@?= slugs)

@@ -80,6 +80,7 @@ import System.Agents.Session.Async (ContinuationStore)
 import System.Agents.Session.Base
 import qualified System.Agents.Session.Compat as SessionCompat
 import System.Agents.Session.GivenAddresses (guardPortal)
+import System.Agents.Session.Narrow (removedToolMessage)
 import System.Agents.Session.OpenAI (OpenAICompletionConfig (..), RefusedImages, RefusedWithImages (..), mkOpenAICompletion, newRefusedImages)
 import System.Agents.Session.Step (naiveTilNoToolCallStep)
 import System.Agents.SessionStore (SessionLabels (..), SessionStore, conversationIdToSessionId)
@@ -87,7 +88,7 @@ import qualified System.Agents.ToolPortal as ToolPortal
 import qualified System.Agents.ToolRegistration as ToolRegistration
 import System.Agents.ToolSchema (ToolDescription (..), getToolName)
 import System.Agents.Tools.Cache (ToolCache)
-import System.Agents.Tools.Context (CallStackEntry (..), noClientHere)
+import System.Agents.Tools.Context (CallStackEntry (..), ToolCall (..), ToolPortal, ToolResult (..), noClientHere)
 import System.Agents.Tools.ExecuteToolCall (executeLlmToolCall)
 import System.Agents.Tools.Isolated (ToolIsolation, isolatePortal, isolateToolCalls)
 import System.Agents.Tools.Params.Types (ParamValue (..), Params)
@@ -174,6 +175,13 @@ data AgentDeps = AgentDeps
     it. For a detached helper of @agents-exe run@, which is no 'SubAgent';
     the server records it itself.
     -}
+    , adRemovedTools :: Set.Set Text.Text
+    {- ^ The tools the session's creator took from it, by name
+    ("System.Agents.Session.Narrow"): these agents, whatever gives them the
+    tool, neither offer nor run it, and nor do the helpers they call.
+    -}
+    , adInstructions :: Maybe Text.Text
+    -- ^ Text after the system prompt, from the session's creator.
     }
 
 -- | Dependencies that store nothing.
@@ -193,6 +201,8 @@ defaultAgentDeps keys =
         , adTypedKey = Nothing
         , adHelperSession = False
         , adParentSession = Nothing
+        , adRemovedTools = Set.empty
+        , adInstructions = Nothing
         }
 
 -- | Dependencies that store sessions as files, as the CLI and TUI do.
@@ -229,13 +239,18 @@ buildAgent ::
     IO (Agent (LlmTurnContent, Session))
 buildAgent tracer deps role convId node = do
     let agentCfg = node.osNodeConfig
-    let sPrompt = SystemPrompt $ Text.unlines $ Base.systemPrompt agentCfg
-    nodeRegistrations <- readTVarIO node.osNodeTools
+    let sPrompt = SystemPrompt $ Text.unlines (Base.systemPrompt agentCfg) <> maybe "" ("\n" <>) deps.adInstructions
+        removed = deps.adRemovedTools
+        isKept toolName = not (toolName `Set.member` removed)
+        -- The one place the removed tools are left out of: everything below
+        -- that lists, offers or looks up a tool goes through it.
+        keptTools = if Set.null removed then id else filter (isKept . registrationName)
+    nodeRegistrations <- keptTools <$> readTVarIO node.osNodeTools
     let nodeNames = Set.fromList (map registrationName nodeRegistrations)
-        sessionTools = filter (\r -> not (registrationName r `Set.member` nodeNames)) deps.adSessionTools
+        sessionTools = filter (\r -> not (registrationName r `Set.member` nodeNames)) (keptTools deps.adSessionTools)
         -- The node's tools, read fresh (a toolbox may still be loading),
         -- then this agent's own.
-        readTools = (++ sessionTools) <$> readTVarIO node.osNodeTools
+        readTools = (++ sessionTools) . keptTools <$> readTVarIO node.osNodeTools
         registrations = nodeRegistrations <> sessionTools
     let sTools = fmap toolRegistrationToSystemTool registrations
     resolvedParams <- readTVarIO node.osNodeParams
@@ -274,6 +289,7 @@ buildAgent tracer deps role convId node = do
                   -- the model's own calls see: the node's and this agent's
                   -- session tools (@io_message_parent@ of a detached helper).
                   toolPortal =
+                    withoutRemoved removed $
                     RunLimits.limitPortal limits $
                      ToolPortal.clientToolsPortal (forcedDeferrals registrations) $
                       isolatePortal deps.adToolIsolation readTools $
@@ -298,6 +314,7 @@ buildAgent tracer deps role convId node = do
                 , ctxAsyncTracer = contramap AsyncToolCallTrace tracer
                 , ctxParams = resolvedParams
                 , ctxInheritedBindings = []
+                , ctxRemovedTools = removed
                 , ctxMailbox = Nothing
                 , ctxMailRouter = Nothing
                 , ctxSpawnSession = Nothing
@@ -310,7 +327,10 @@ buildAgent tracer deps role convId node = do
                 , ctxMailInToolResult = False
                 , ctxAfterFailure = False
                 , ctxClientCalls = Left noClientHere
-                , ctxRefuseCall = Just (RunLimits.refuseCall limits)
+                , -- A removed tool first: such a call counts for no limit.
+                  ctxRefuseCall = Just $ \history call ->
+                    let called = llmToolCallName call
+                     in if isKept called then RunLimits.refuseCall limits history call else pure (Just (removedToolMessage called))
                 , ctxToolBudget = (\(env, ab) -> BudgetTools.toolBudgetMiddleware env ab (budgetSessionKey convId)) <$> toolBudget
                 }
     let configured = applyAgentDurableConfigWith (declaredDispositions registrations) agentCfg base
@@ -332,7 +352,9 @@ buildAgent tracer deps role convId node = do
     -- in-process.
     let isolated =
             disclosed
-                { toolCall = isolateToolCalls deps.adToolIsolation readTools disclosed.toolCall
+                { -- The tools to turn toolgroups on and off are made there, not registered.
+                  sysTools = filter (isKept . systemToolName) <$> disclosed.sysTools
+                , toolCall = isolateToolCalls deps.adToolIsolation readTools disclosed.toolCall
                 , toolPortal = guardPortal disclosed.ctxToolCallPolicy disclosed.toolPortal
                 }
     pure $ agentPersistSession deps.adSessionSink labels convId isolated
@@ -347,6 +369,22 @@ buildAgent tracer deps role convId node = do
 
     registrationName :: ToolRegistration.ToolRegistration -> Text.Text
     registrationName r = getToolName r.declareTool.toolDescriptionName
+
+    systemToolName :: SystemTool -> Text.Text
+    systemToolName (SystemTool (V1 def)) = def.name
+    systemToolName (SystemTool (V0 _)) = ""
+
+-- | A script's calls to the removed tools are refused like the model's own.
+withoutRemoved :: Set.Set Text.Text -> ToolPortal -> ToolPortal
+withoutRemoved removed portal ctx call
+    | call.callToolName `Set.member` removed =
+        pure
+            ToolResult
+                { resultData = Aeson.object ["error" Aeson..= removedToolMessage call.callToolName, "toolName" Aeson..= call.callToolName]
+                , resultDuration = 0
+                , resultTraceId = "removed-tool-refused"
+                }
+    | otherwise = portal ctx call
 
 {- | The key of a conversation's runs in the budget's table of open runs
 ("System.Agents.Budget.Run"): its session id, as text.
