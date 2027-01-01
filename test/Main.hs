@@ -171,6 +171,7 @@ import qualified SpectateTests
 import qualified TuiPendingTests
 import qualified SqliteVersionsTests
 import qualified SqliteVersionedBehaviourTests
+import qualified ModelAddressTests
 import qualified TypedKeyTests
 import qualified SessionValuesTests
 import qualified System.Agents.Tools.Landlock as Landlock
@@ -307,6 +308,7 @@ tests =
         , InitCommandTests.tests
         , ApiKeysTests.tests
         , TypedKeyTests.tests
+        , ModelAddressTests.tests
         , SessionValuesTests.tests
         , HostLegacySessionTests.tests
         , MailboxTests.tests

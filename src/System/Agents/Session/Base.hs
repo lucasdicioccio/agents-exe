@@ -257,6 +257,7 @@ import Data.Text (Text)
 import Prod.Tracer (Tracer)
 
 import System.Agents.Base (ConversationId)
+import System.Agents.ExpectedAddress (HeldKey)
 import qualified System.Agents.OS.Conversation.ToolCalls as TCT
 import System.Agents.OS.Core.World (World)
 import System.Agents.OS.Events (OSEmission)
@@ -526,6 +527,11 @@ data Agent r = Agent
     ("System.Agents.Session.Narrow"). The agent is built without them; this
     says so to what its tool calls start. Copied into every tool call's
     'ToolExecutionContext' by 'buildContext'.
+    -}
+    , ctxHeldKeys :: [HeldKey]
+    {- ^ The addresses the helpers this agent calls are held to, by the key
+    they use ("System.Agents.ExpectedAddress"): set for each run from what
+    its session expects, and copied into every tool call's context too.
     -}
     , ctxMailbox :: Maybe Mailbox
     {- ^ Optional mailbox (@todos/session-mailbox.md@, Phase 1). When

@@ -40,6 +40,8 @@ module System.Agents.Host (
     lookupTemplateAgent,
     whyLeftOut,
     instantiateTemplateAgent,
+    templateAgentAddresses,
+    nodeAddresses,
     FileAgents,
     fixedFileAgents,
     hostFileAgents,
@@ -85,9 +87,10 @@ import System.IO.Temp (withSystemTempDirectory)
 
 import System.Agents.AgentFactory (AgentDeps (..), Completion, SessionSink (..), defaultAgentDeps)
 import qualified System.Agents.AgentFactory as AgentFactory
+import System.Agents.AgentAddresses (AgentAddresses, addressesOf, openAddressesOf, unknownAddresses)
 import System.Agents.AgentStore (AgentStore (..), HelperError (..), StoredAgent (..), ToolFiles, fileBasedFields, materializeToolFiles, mkSqliteAgentStore, referencedSlugs, resolveHelpers, storedPathErrors)
 import qualified System.Agents.AgentTree.ToolPaths as ToolPaths
-import System.Agents.AgentTree (AgentConfigGraph (..), AgentConfigNode (..), LoadAgentResult (..), LoadingError (..), OSAgentNode (..), OSAgentTree (..), Props (..), discoverAgentConfigsOf, formatLoadingError, formatLoadingErrors, loadAgentTree, loadAgentTreeFromConfigs, loadAgentTreeOf, releaseAgentNode, templateEvaluate)
+import System.Agents.AgentTree (AgentConfigGraph (..), AgentConfigNode (..), LoadAgentResult (..), LoadingError (..), OSAgentNode (..), OSAgentTree (..), Props (..), discoverAgentConfigsOf, formatLoadingError, formatLoadingErrors, loadAgentTree, loadAgentTreeFromConfigs, loadAgentTreeOf, releaseAgentNode, templateEvaluate, validateGraph)
 import System.Agents.ApiKeys (LoadedApiKeys (..), addApiKeys, readOpenApiKeysFileStrict)
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import System.Agents.FailureCause (FailureCause)
@@ -98,6 +101,7 @@ import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.Text.Encoding as TextEnc
 import qualified Data.Text.IO as Text.IO
 import System.Agents.AgentTree.Trace (TreeTrace)
+import System.Agents.FileLoader.TemplateDepends (Unsure (..), templateParts)
 import qualified System.Agents.Base as Base
 import System.Agents.Host.Fingerprint (treeFingerprint, treeMark)
 import System.Agents.Host.Coordination (Coordination, noCoordination)
@@ -196,6 +200,12 @@ data TemplateAgent = TemplateAgent
     -- ^ What a session has to supply, in the order the agent declares them.
     , taLoad :: Map ParamName Aeson.Value -> IO (Either Text OSAgentNode)
     -- ^ Load the agent tree for these values (no cache, no check).
+    , taLook :: Map ParamName Aeson.Value -> IO (Either Text (Base.Agent, [Base.Agent]))
+    {- ^ The agent and those below it that 'taLoad' would load for these
+    values, without starting any of their tools.
+    -}
+    , taAddresses :: IO AgentAddresses
+    -- ^ What is known of their models' addresses before a session gives values.
     , taInstances :: TVar (Map Text (OSAgentNode, Maybe Text))
     {- ^ The trees loaded so far, by their values (as JSON), each with its
     'treeFingerprint': sessions with the same values share one. They stay
@@ -228,13 +238,36 @@ instantiateTemplateAgent ta values = do
                     ta.taLoad values >>= \case
                         Left err -> pure (Left err)
                         Right node
-                            | Base.slug node.osNodeConfig /= ta.taSlug -> do
+                            | Just why <- otherSlug ta node.osNodeConfig -> do
                                 releaseAgentNode node
-                                pure $ Left $ "the template evaluates to the agent " <> Base.slug node.osNodeConfig <> " with these values, not " <> ta.taSlug <> ": an agent template's slug must not depend on its parameters"
+                                pure $ Left why
                             | otherwise -> do
                                 mark <- treeMark started node
                                 atomically $ modifyTVar' ta.taInstances (Map.insert key (node, mark))
                                 pure (Right node)
+
+otherSlug :: TemplateAgent -> Base.Agent -> Maybe Text
+otherSlug ta agent
+    | Base.slug agent == ta.taSlug = Nothing
+    | otherwise = Just $ "the template evaluates to the agent " <> Base.slug agent <> " with these values, not " <> ta.taSlug <> ": an agent template's slug must not depend on its parameters"
+
+{- | The addresses of the agent 'instantiateTemplateAgent' gives for these
+values: of the tree that is loaded already, when there is one, as the next
+session gets that one. None is loaded for the question.
+-}
+templateAgentAddresses :: TemplateAgent -> Map ParamName Aeson.Value -> IO (Either Text AgentAddresses)
+templateAgentAddresses ta values = do
+    cached <- fmap fst . Map.lookup (TextEnc.decodeUtf8 (LByteString.toStrict (Aeson.encode values))) <$> readTVarIO ta.taInstances
+    case cached of
+        Just node -> pure (Right (nodeAddresses node))
+        Nothing ->
+            ta.taLook values >>= \case
+                Left err -> pure (Left err)
+                Right (root, below) -> pure $ maybe (Right (addressesOf root below)) Left (otherSlug ta root)
+
+-- | The addresses of a loaded agent and those below it.
+nodeAddresses :: OSAgentNode -> AgentAddresses
+nodeAddresses node = addressesOf node.osNodeConfig (map (.osNodeConfig) (concatMap allNodes node.osNodeChildren))
 
 data HostConfig = HostConfig
     { hcAgentFiles :: [FilePath]
@@ -546,31 +579,84 @@ withHostStores cfg stores tracer action = do
                                         , taAgent = probe.tprAgent
                                         , taParams = params
                                         , taLoad = loadTemplate file txt params
+                                        , taLook = lookAtTemplate file txt params
+                                        , taAddresses = templateAddresses file txt probe
                                         , taInstances = instances
                                         , taLock = lock
                                         }
         -- The template's tree with a session's values, passed as process
         -- parameters (what --set-json would do), under the operator's.
-        loadTemplate file txt params' values = do
-            let params = Map.union cfg.hcProcessParams (Map.map (\v -> ProcessValue v False) values)
+        loadTemplate file txt params' values = case readTemplate file txt params' values of
+            Left err -> pure (Left err)
+            Right (templateProps, description) ->
+                loadAgentTreeOf templateProps (Just description) >>= \case
+                    Errors errs -> pure $ Left $ formatLoadingErrors errs
+                    Initialized tree -> do
+                        sandboxErrs <- sandboxRefusals tree.osTreeRoot
+                        case sandboxErrs <> keyErrors txt params' values (map (.osNodeConfig) (allNodes tree.osTreeRoot)) of
+                            [] -> pure (Right tree.osTreeRoot)
+                            errs -> releaseAgentNode tree.osTreeRoot >> pure (Left (Text.intercalate "; " errs))
+        -- The same up to where tools are started.
+        lookAtTemplate file txt params' values = case readTemplate file txt params' values of
+            Left err -> pure (Left err)
+            Right (templateProps, description) ->
+                discoverAgentConfigsOf templateProps{interactiveTracer = Tracer (const (pure ()))} (Just description) >>= \case
+                    Left errs -> pure $ Left $ formatLoadingErrors errs
+                    Right graph
+                        | Left errs <- validateGraph templateProps graph -> pure $ Left $ formatLoadingErrors errs
+                        | otherwise -> pure $ case keyErrors txt params' values (map (.nodeConfig) (Map.elems graph.graphNodes)) of
+                            [] -> maybe (Left "the template describes no agent") Right (rootAndBelow graph)
+                            errs -> Left (Text.intercalate "; " errs)
+        readTemplate file txt params' values =
+            either (Left . Text.pack . Template.renderTemplateError) (\(_, description) -> Right ((props file){processParams = params, sessionValues = underRules False txt params' values}, description)) $
                 -- The template as it was read: an edit counts from the next
                 -- reload on, and one that does not evaluate never does.
-                evaluated = Template.evalAgentTemplate (Template.TemplateEnv cfg.hcTemplateLibraries params) txt
-            case evaluated of
-              Left err -> pure $ Left $ Text.pack $ Template.renderTemplateError err
-              Right (_, description) -> loadAgentTreeOf (props file){processParams = params, sessionValues = underRules False txt params' values} (Just description) >>= \case
-                Errors errs -> pure $ Left $ formatLoadingErrors errs
-                Initialized tree -> do
-                    sandboxErrs <- sandboxRefusals tree.osTreeRoot
-                    let refusals = sandboxErrs <> keyErrors tree.osTreeRoot
-                        closed = Set.fromList [p.tpName | p <- params', p.tpClosed]
-                        -- The rules look at every address themselves.
-                        keyErrors
-                            | isJust cfg.hcSessionValues = const []
-                            | otherwise = keyEndpointErrors txt (Map.restrictKeys values closed)
-                    case refusals of
-                        [] -> pure (Right tree.osTreeRoot)
-                        errs -> releaseAgentNode tree.osTreeRoot >> pure (Left (Text.intercalate "; " errs))
+                Template.evalAgentTemplate (Template.TemplateEnv cfg.hcTemplateLibraries params) txt
+          where
+            params = Map.union cfg.hcProcessParams (Map.map (\v -> ProcessValue v False) values)
+        keyErrors :: Text -> [TemplateParam] -> Map ParamName Aeson.Value -> [Base.Agent] -> [Text]
+        keyErrors txt params' values agents
+            -- The rules look at every address themselves.
+            | isJust cfg.hcSessionValues = []
+            | otherwise = keyEndpointErrors txt (Map.restrictKeys values (Set.fromList [p.tpName | p <- params', p.tpClosed])) agents
+        rootAndBelow :: AgentConfigGraph -> Maybe (Base.Agent, [Base.Agent])
+        rootAndBelow graph = do
+            root <- Map.lookup graph.graphRootSlug graph.graphNodes
+            pure (root.nodeConfig, [n.nodeConfig | (slug, n) <- Map.toList graph.graphNodes, slug /= graph.graphRootSlug])
+        -- The agents are those a session gets with the values the template was
+        -- listed with, and what other values may change is found by following
+        -- each file with unknown ones.
+        templateAddresses :: FilePath -> Text -> Template.TemplateProbe -> IO AgentAddresses
+        templateAddresses file txt probe = do
+            found <- try $ do
+                graph <- discoverWith file txt probe probe.tprValues >>= either (const (discoverWith file txt probe (notEmpty probe.tprValues))) (pure . Right)
+                case graph of
+                    Left _ -> pure Nothing
+                    Right g -> do
+                        sources <- forM (Map.toList g.graphNodes) $ \(slug, n) ->
+                            (,) (n.nodeConfig, slug == g.graphRootSlug) <$> if slug == g.graphRootSlug then pure (Just txt) else if Template.isTemplateFile n.nodeFile then Just <$> Text.IO.readFile n.nodeFile else pure Nothing
+                        pure $ either (const Nothing) Just $ do
+                            parts <- forM sources $ \((agent, isRoot), source) -> (\part -> (isRoot, (agent, part))) <$> traverse follow source
+                            case partition fst parts of
+                                ([(_, root)], below) -> openAddressesOf root (map snd below)
+                                _ -> Left (Unsure "there is no one root")
+            case found of
+                Right (Just addresses) -> pure addresses
+                Right Nothing -> pure unknown
+                Left (e :: SomeException)
+                    | Just (async :: SomeAsyncException) <- fromException e -> throwIO async
+                    | otherwise -> pure unknown
+          where
+            unknown = unknownAddresses [p.tpName | p <- probe.tprParams]
+            follow source = do
+                program <- either (Left . Unsure . Text.pack) Right (Template.parseLibrary source)
+                templateParts cfg.hcTemplateLibraries (Map.map (.pvRawValue) cfg.hcProcessParams) program
+        notEmpty = Map.map (\v -> if v == Aeson.String "" then Aeson.String "placeholder" else v)
+        discoverWith :: FilePath -> Text -> Template.TemplateProbe -> Map ParamName Aeson.Value -> IO (Either (NonEmpty.NonEmpty LoadingError) AgentConfigGraph)
+        discoverWith file txt probe with =
+            discoverAgentConfigsOf
+                (props file){processParams = Map.union cfg.hcProcessParams (Map.map (`ProcessValue` False) with), interactiveTracer = Tracer (const (pure ())), sessionValues = underRules True txt probe.tprParams with}
+                (Just (Base.AgentDescription probe.tprAgent))
         underRules placeholders txt params values =
             (\rules -> SessionValues rules allowed chosen typed txt placeholders) <$> cfg.hcSessionValues
           where
@@ -584,7 +670,7 @@ withHostStores cfg stores tracer action = do
         lookAtValues file txt probe = do
             found <- discovered values >>= \case
                 -- A helper's file may want a text that is not empty, which the root did not mind.
-                Right (Left errs) | null [() | SessionValueRefused{} <- NonEmpty.toList errs] -> discovered (Map.map (\v -> if v == Aeson.String "" then Aeson.String "placeholder" else v) values)
+                Right (Left errs) | null [() | SessionValueRefused{} <- NonEmpty.toList errs] -> discovered (notEmpty values)
                 result -> pure result
             case found of
                 Right (Left errs) | refused@(_ : _) <- [e | e@SessionValueRefused{} <- NonEmpty.toList errs] -> pure $ Left $ Text.intercalate "; " [formatLoadingError e Map.empty | e <- refused]
@@ -611,10 +697,7 @@ withHostStores cfg stores tracer action = do
                  in if more == seen then seen else referenced graph more
             values = probe.tprValues
             discovered :: Map ParamName Aeson.Value -> IO (Either SomeException (Either (NonEmpty.NonEmpty LoadingError) AgentConfigGraph))
-            discovered with =
-                let given = Map.union cfg.hcProcessParams (Map.map (`ProcessValue` False) with)
-                    known = Base.AgentDescription probe.tprAgent
-                 in try $ discoverAgentConfigsOf (props file){processParams = given, interactiveTracer = Tracer (const (pure ())), sessionValues = underRules True txt probe.tprParams with} (Just known)
+            discovered = try . discoverWith file txt probe
             evaluateOf = templateEvaluate (Template.TemplateEnv cfg.hcTemplateLibraries cfg.hcProcessParams)
             atThese evaluate = [(evaluate, value) | Right value <- [evaluate values]]
             root = atThese (evaluateOf txt)
@@ -627,11 +710,11 @@ withHostStores cfg stores tracer action = do
         -- session: only from the operator's values and from a closed list
         -- (@one-of@). So the endpoint has to be the one the template gives
         -- without the open values, for the root and every such helper.
-        keyEndpointErrors txt closedValues root =
-            [ "agent '" <> Base.slug n.osNodeConfig <> "' asks for an LLM key (apiKeyParam), so its modelUrl may only depend on the operator's values or on a parameter with a one-of list"
-            | n <- allNodes root
-            , isJust (Base.apiKeyParam n.osNodeConfig)
-            , Just (Base.modelUrl n.osNodeConfig) /= operatorEndpoint
+        keyEndpointErrors txt closedValues agents =
+            [ "agent '" <> Base.slug agent <> "' asks for an LLM key (apiKeyParam), so its modelUrl may only depend on the operator's values or on a parameter with a one-of list"
+            | agent <- agents
+            , isJust (Base.apiKeyParam agent)
+            , Just (Base.modelUrl agent) /= operatorEndpoint
             ]
           where
             env = Template.TemplateEnv cfg.hcTemplateLibraries (Map.union cfg.hcProcessParams (Map.map (\v -> ProcessValue v False) closedValues))

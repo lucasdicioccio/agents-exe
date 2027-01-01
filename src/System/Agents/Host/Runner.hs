@@ -51,6 +51,7 @@ module System.Agents.Host.Runner (
     createSessionWithTemplate,
     createSessionWithNarrow,
     createSessionOnSandboxOf,
+    createSessionExpecting,
     sessionSandboxOrigin,
     rereadAgentFiles,
     updateSessionSecurity,
@@ -71,6 +72,7 @@ module System.Agents.Host.Runner (
     setSessionParams,
     sessionLlmKey,
     resume,
+    resumeExpecting,
     completeCall,
     cancelRun,
     serverMailRouter,
@@ -84,6 +86,7 @@ module System.Agents.Host.Runner (
     renameSession,
     listSessions,
     listAgents,
+    modelAddressesFor,
     getAgent,
     awaitRun,
     recoverOnStartup,
@@ -177,8 +180,11 @@ import qualified System.Agents.Tools.Helpers as Helpers
 import System.Agents.Tools.Bindings.Types (Binding (..), BindingValue (..), ScopedBinding (..), WhenUnbound (..))
 import qualified System.Agents.Base as Base
 import System.Agents.AgentStore (StoredAgent (..))
+import System.Agents.ExpectedAddress (AddressRefusal (..), Expected (..), addressRefusal, expectAddress, handedDown, noExpected)
 import System.Agents.FailureCause (FailureCause, FailureCode (..), causeOfException, causeOfText, failureCause, failureCausePairs)
+import System.Agents.AgentAddresses (AgentAddresses)
 import System.Agents.Host
+import System.Agents.ModelAddress (ModelAddress)
 import System.Agents.Host.Coordination (Coordination (..), LeaseResult (..), SessionSignal (..))
 import System.Agents.OS.Events (OSEmission (..))
 import System.Agents.Protocol (
@@ -201,6 +207,7 @@ import System.Agents.Protocol (
     ToolSourceInfo (..),
     eventKind,
     nextEventSeq,
+    runnerErrorCode,
     runnerErrorMessage,
  )
 import qualified System.Agents.OS.Conversation.Types as OSConv
@@ -601,7 +608,7 @@ scriptTick runner = do
                     Right meta' | waiting && status == StatusReady -> do
                         mNode <- sessionNodeFor runner live meta'
                         for_ mNode $ \node ->
-                            prepareParams runner live node Map.empty >>= mapM_ (\overlay -> void $ startRun runner live UntilBlocked overlay refreshed meta')
+                            prepareParams runner live node Map.empty >>= mapM_ (\overlay -> startRunUnasked runner live overlay refreshed meta')
                     _ -> pure ()
 
 -- | The entities of the head turn's scripts that wait for the client, as stored.
@@ -1039,7 +1046,7 @@ sessionAgent runner live meta =
                         owner <- rootOwner runner meta.smOwner meta.smParent
                         let narrowing = maybe noNarrowing persistedNarrowing mCall
                         node <- narrowedNode declared narrowing.snHere
-                        built <- newAgent runner live owner meta.smTools meta.smRelation narrowing.snSession node
+                        built <- newAgent runner live owner meta.smTools meta.smRelation narrowing.snSession meta.smExpected node
                         let agent = if isNarrowed narrowing then applyNarrowing narrowing built else built
                         atomically $ writeTVar live.lsAgent (Just agent)
                         pure $ Right agent
@@ -1185,10 +1192,11 @@ ownerApiKeys host owner deps =
 resume. Its tool list re-reads 'LiveSession.lsParams' fresh on every turn
 (via 'adLiveParams'), so an @whenUnbound: "expose"@ argument (§7) hides or
 reappears as the session's own parameters are set, without ever rebuilding
-the agent.
+the agent. So is the address the session expects ('adExpected'), which a
+resume may change: what is given here is for a session not stored yet.
 -}
-newAgent :: SessionRunner -> LiveSession -> Maybe Text -> [Base.DeclaredToolSpec] -> Maybe SessionRelation -> SessionNarrow -> OSAgentNode -> IO RunnerAgent
-newAgent runner live owner sessionTools relation narrow node = do
+newAgent :: SessionRunner -> LiveSession -> Maybe Text -> [Base.DeclaredToolSpec] -> Maybe SessionRelation -> SessionNarrow -> Expected -> OSAgentNode -> IO RunnerAgent
+newAgent runner live owner sessionTools relation narrow expected node = do
     atomically $ writeTVar live.lsNode (Just node)
     let host = runner.srHost
         sid = live.lsSessionId
@@ -1206,6 +1214,7 @@ newAgent runner live owner sessionTools relation narrow node = do
                     , adHelperSession = isJust relation || isJust parent
                     , adRemovedTools = removedTools narrow
                     , adInstructions = instructionsFor (Base.slug node.osNodeConfig) (Base.sessionNarrowing node.osNodeConfig == Just True) narrow
+                    , adExpected = maybe expected ((.smExpected) . snd) <$> readTVarIO live.lsLatest
                     , adTypedKey = sessionKeySource runner live <$> agentKeySlot node.osNodeConfig
                     , adSessionTools =
                         map (registerDeclaredTool sessionToolboxName) sessionTools
@@ -1239,7 +1248,7 @@ newAgent runner live owner sessionTools relation narrow node = do
                       withContinueAs (serverContinueAs runner live) $
                         withMailRouter (serverMailRouter runner) $
                             withMailbox mailbox $
-                                withExecutionMode Asynchronous agent
+                                withExecutionMode Asynchronous agent{ctxHeldKeys = handedDown node.osNodeConfig expected}
 
 {- | Turn a Phase 2c 'OSEmission' (subcall lifecycle, tool-call activity)
 into the matching 'EventBody', for 'newAgent''s 'ctxEmit' hook. See
@@ -1308,8 +1317,10 @@ serverRunSubagent runner rootNode parentSid slug asked prompt = do
                 parentAgent = mParent >>= (.smAgent) . snd
                 narrowed = isNarrowed narrowing
                 call = helperCallInfo narrowing
+                -- The same for the addresses its caller's keys may go to.
+                expected = Expected Nothing (nub (asked.snHeld <> maybe [] (handedDown rootNode.osNodeConfig . (.smExpected) . snd) mParent))
             refused <- if isNothing inherited then pure (Just (runnerErrorText (NarrowingLost parentSid))) else if ("io_prompt_agent_" <> slug) `elem` narrowing.snSession.narrowWithoutTools then pure (Just ("no such helper: " <> slug)) else if detached then detachedLimitReached runner parentSid (snd <$> mParent) else pure Nothing
-            case refused of
+            case refused <|> either (Just . runnerErrorMessage) (const Nothing) (atExpected expected declared) of
                 Just err -> pure (Left err)
                 Nothing -> do
                     -- Bindings addressed at the helper wrap its tools for this
@@ -1334,6 +1345,7 @@ serverRunSubagent runner rootNode parentSid slug asked prompt = do
                                 , soAdjust = if narrowed then Just (applyNarrowing narrowing) else Nothing
                                 , soTemplateParams = Map.empty
                                 , soSandboxFrom = Nothing
+                                , soExpected = expected
                                 }
                     result <-
                         createSessionForNodeAt
@@ -1836,15 +1848,31 @@ Values for any other agent are refused, as are values a template does not
 ask for, and a template without all of its values.
 -}
 rootNodeFor :: SessionRunner -> Text -> Map ParamName Aeson.Value -> IO (Either RunnerError OSAgentNode)
-rootNodeFor runner slug values = lookupTemplateAgent runner.srHost slug >>= \case
+rootNodeFor = rootAgentWith instantiateTemplateAgent id
+
+{- | What 'rootNodeFor' does, where a template agent and its values come to
+something else than its node.
+-}
+rootAgentWith :: (TemplateAgent -> Map ParamName Aeson.Value -> IO (Either Text a)) -> (OSAgentNode -> a) -> SessionRunner -> Text -> Map ParamName Aeson.Value -> IO (Either RunnerError a)
+rootAgentWith fromTemplate fromNode runner slug values = lookupTemplateAgent runner.srHost slug >>= \case
     Just ta -> case checkTemplateValues ta values of
         Left err -> pure (Left err)
-        Right () -> either (Left . TemplateFailed) Right <$> instantiateTemplateAgent ta values
+        Right () -> either (Left . TemplateFailed) Right <$> fromTemplate ta values
     Nothing -> whyLeftOut runner.srHost slug >>= \case
-      Just why -> maybe (Left (TemplateFailed why)) Right <$> lookupAgent runner.srHost slug
+      Just why -> maybe (Left (TemplateFailed why)) (Right . fromNode) <$> lookupAgent runner.srHost slug
       Nothing
         | not (Map.null values) -> pure $ Left $ UnknownTemplateParams (Map.keys values)
-        | otherwise -> maybe (Left (UnknownAgent slug)) Right <$> lookupAgent runner.srHost slug
+        | otherwise -> maybe (Left (UnknownAgent slug)) (Right . fromNode) <$> lookupAgent runner.srHost slug
+
+{- | Where a session of this agent with these values would call its model, and
+its helpers theirs, without one: the answer to what 'createSession' would
+run, under the same checks of the values.
+-}
+modelAddressesFor :: SessionRunner -> Text -> Map ParamName Aeson.Value -> IO (Either RunnerError AgentAddresses)
+modelAddressesFor runner slug values =
+    checkClosedTemplateValues runner slug values >>= \case
+        Left err -> pure (Left err)
+        Right () -> rootAgentWith templateAgentAddresses nodeAddresses runner slug values
 
 -- | Whether the values are exactly what a template agent asks for.
 checkTemplateValues :: TemplateAgent -> Map ParamName Aeson.Value -> Either RunnerError ()
@@ -2157,12 +2185,38 @@ lostRequiredParams runner live meta =
 -- Runs
 -------------------------------------------------------------------------------
 
+{- | Refuse a session whose agent would call its model at another address than
+it expects ("System.Agents.ExpectedAddress"). Asked where a client waits for
+the answer, before anything is kept or stored; 'startRun' asks for every run,
+and the agent itself before each call to its model ('adExpected').
+-}
+atExpected :: Expected -> OSAgentNode -> Either RunnerError ()
+atExpected expected node =
+    maybe (Right ()) (\r -> Left (ModelAddressMismatch r.arExpected r.arActual)) (addressRefusal node.osNodeConfig expected)
+
+{- | 'startRun' for a run nobody waits for: when the agent would call another
+address than the session expects, the session's detail says so.
+-}
+startRunUnasked :: SessionRunner -> LiveSession -> Params -> Session -> SessionMeta -> IO ()
+startRunUnasked runner live overlay sess meta =
+    startRun runner live UntilBlocked overlay sess meta >>= either (noteMismatch runner live sess meta) (const (pure ()))
+
+noteMismatch :: SessionRunner -> LiveSession -> Session -> SessionMeta -> RunnerError -> IO ()
+noteMismatch runner live sess meta = \case
+    err@ModelAddressMismatch{}
+        | meta.smStatusDetail /= Just (why err) -> void $ store runner live meta sess meta.smStatus (Just (why err))
+    _ -> pure ()
+  where
+    why err = runnerErrorCode err <> ": " <> runnerErrorMessage err
+
 -- | Start a run from the given version (call under the session's lock).
 startRun :: SessionRunner -> LiveSession -> RunMode -> Params -> Session -> SessionMeta -> IO (Either RunnerError SessionMeta)
 startRun runner live mode overlay sess0 meta =
     sessionAgent runner live meta >>= \case
         Left err -> pure (Left err)
-        Right agent0 ->
+        Right agent0 -> sessionNodeFor runner live meta >>= \found -> case found >>= \node -> node <$ atExpected meta.smExpected node of
+         Left err -> pure (Left err)
+         Right node0 ->
           -- The lease first: it keeps the other servers from stopping the
           -- sandbox from here on.
           acquireRun runner live.lsSessionId >>= \case
@@ -2174,7 +2228,7 @@ startRun runner live mode overlay sess0 meta =
                 False -> pure (Left (RunInProgress live.lsSessionId))
                 True -> do
                     sess <- withNotice notice
-                    let agent = (withParams overlay agent0){ctxAfterFailure = meta.smStatus == StatusFailed}
+                    let agent = (withParams overlay agent0){ctxAfterFailure = meta.smStatus == StatusFailed, ctxHeldKeys = handedDown node0.osNodeConfig meta.smExpected}
                     -- A run that ended does not count towards the next one's
                     -- @runLimits@; one that waited, or was paused, goes on.
                     when (lastRunEnded meta) $ RunLimits.beginRun (budgetKey live.lsSessionId)
@@ -2514,6 +2568,7 @@ serverContinueAs runner live call =
                     clashes <- if same then pure [] else sessionToolClashes node meta.smTools
                     noKey <- if same then pure [] else missingLlmKey runner meta node
                     case clashes of
+                        _ | Left err <- atExpected meta.smExpected node -> pure $ Left (runnerErrorMessage err)
                         (_ : _) -> pure $ Left (toolClashText slug clashes)
                         [] | (p : _) <- noKey -> pure $ Left $ "agent '" <> slug <> "' needs an LLM key ('" <> p <> "') that only the person can type for this session"
                         [] -> do
@@ -2564,6 +2619,7 @@ continueLocked runner live agent sess meta req strict prompt = do
         Right (slug, declared, same) -> do
             clashes <- if same then pure [] else sessionToolClashes declared meta.smTools
             case clashes of
+                _ | Left err <- atExpected meta.smExpected declared -> pure $ Left (runnerErrorMessage err)
                 (_ : _) -> pure $ Left (toolClashText slug clashes)
                 [] | isNothing (sessionNarrowOf meta) -> pure $ Left (runnerErrorMessage (NarrowingLost sid))
                 [] -> do
@@ -2619,6 +2675,7 @@ continueLocked runner live agent sess meta req strict prompt = do
                         , smSecurity = meta.smSecurity
                         , -- A fork of the archive goes without the same tools.
                           smHelperCall = narrowingOnly meta
+                        , smExpected = meta.smExpected
                         }
             void $ backend.sbCompareAndStore archiveMeta (archiveOf archiveId sess)
             -- @todos/session-sandbox.md@ §5, §7: the instance is carried
@@ -2639,7 +2696,7 @@ continueLocked runner live agent sess meta req strict prompt = do
                 >> modifyTVar' live.lsLlmKeys (Map.filterWithKey (\slot _ -> Just slot == agentKeySlot declared.osNodeConfig))
         -- What the session goes without, it goes without in every frame.
         let sessionNarrow = fromMaybe noSessionNarrow (sessionNarrowOf meta) <> narrowing.snSession
-        built <- newAgent runner live owner meta.smTools meta.smRelation sessionNarrow node
+        built <- newAgent runner live owner meta.smTools meta.smRelation sessionNarrow meta.smExpected node
         forM_ agent.ctxAsyncEngine shutdownAsyncEngine
         let narrowed = isNarrowed narrowing
             report = maybe ReportFinal (.hciReport) meta.smHelperCall
@@ -2695,6 +2752,7 @@ continueSession runner sid params =
                             pure $ Left $ case asked of
                                 Just slug | isNothing template -> UnknownAgent slug
                                 _ -> ContinueRefused err
+                        Right (_, node, _) | Left err <- atExpected meta.smExpected node -> pure (Left err)
                         Right (slug, node, same) ->
                             (if same then pure [] else sessionToolClashes node meta.smTools) >>= \case
                                 clashes@(_ : _) -> pure $ Left $ ToolNameClash clashes
@@ -2846,6 +2904,7 @@ wakeOnMail runner wakers sid = guarded runner $ withLive runner sid $ \live -> d
     start live agent sess meta given forUser =
         sessionNodeFor runner live meta >>= \case
             Left err -> cannot live sess meta (runnerErrorMessage err)
+            Right node | Left err <- atExpected meta.smExpected node -> noteMismatch runner live sess meta err
             Right node ->
                 prepared live node given >>= \case
                     Left err -> cannot live sess meta (runnerErrorMessage err)
@@ -3283,7 +3342,14 @@ unknown is 'UnknownSession'. Under a parent, which would share its sandbox, the
 session still gets its own.
 -}
 createSessionOnSandboxOf :: SessionRunner -> Maybe SessionId -> Maybe SessionId -> Maybe Text -> Text -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> SessionSecurity -> [Base.DeclaredToolSpec] -> Map ParamName Aeson.Value -> Maybe SessionNarrow -> IO (Either RunnerError SessionMeta)
-createSessionOnSandboxOf runner sandboxFrom parent owner slug message mode supplied security tools templateValues requested = do
+createSessionOnSandboxOf runner = createSessionExpecting runner Nothing
+
+{- | 'createSessionOnSandboxOf', for a session that is to call its model at
+this address and no other ("System.Agents.ExpectedAddress"): with an agent
+that would call another one, nothing is created.
+-}
+createSessionExpecting :: SessionRunner -> Maybe ModelAddress -> Maybe SessionId -> Maybe SessionId -> Maybe Text -> Text -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> SessionSecurity -> [Base.DeclaredToolSpec] -> Map ParamName Aeson.Value -> Maybe SessionNarrow -> IO (Either RunnerError SessionMeta)
+createSessionExpecting runner address sandboxFrom parent owner slug message mode supplied security tools templateValues requested = do
   sid <- newSessionId
   let resolveRoot =
         checkClosedTemplateValues runner slug templateValues >>= \case
@@ -3296,8 +3362,10 @@ createSessionOnSandboxOf runner sandboxFrom parent owner slug message mode suppl
       orUnpin act = (act `onException` unpinExcept runner sid Nothing) >>= \result -> do
         when (notCreated result) $ unpinExcept runner sid Nothing
         pure result
+      expected = maybe id expectAddress address noExpected
   orUnpin $ resolveRoot >>= \case
         Left err -> pure $ Left err
+        Right node | Left err <- atExpected expected node -> pure (Left err)
         Right node ->
             sessionToolClashes node tools >>= \case
                 clashes@(_ : _) -> pure $ Left $ ToolNameClash clashes
@@ -3308,7 +3376,7 @@ createSessionOnSandboxOf runner sandboxFrom parent owner slug message mode suppl
                     -- of its own next to it (@todos/helper-call-modes.md@
                     -- §7.1): detached, and silent, since nothing asked for
                     -- its answers.
-                    let base = plainOrigin{soTemplateParams = templateValues, soSandboxFrom = sandboxFrom}
+                    let base = plainOrigin{soTemplateParams = templateValues, soSandboxFrom = sandboxFrom, soExpected = expected}
                         origin = case parent of
                             Nothing | isNoNarrow narrow -> base
                             Nothing -> base{soHelperCall = Just (helperCallInfo noNarrowing{snSession = narrow})}
@@ -3405,11 +3473,13 @@ data SessionOrigin = SessionOrigin
     -- ^ The values its agent's template was evaluated with ('smTemplateParams').
     , soSandboxFrom :: Maybe SessionId
     -- ^ The session whose sandbox's files its own starts with.
+    , soExpected :: Expected
+    -- ^ The address it is to call its model at ('smExpected').
     }
 
 -- | A session nothing narrows and with no recorded relation.
 plainOrigin :: SessionOrigin
-plainOrigin = SessionOrigin Nothing Nothing Nothing Map.empty Nothing
+plainOrigin = SessionOrigin Nothing Nothing Nothing Map.empty Nothing noExpected
 
 {- | Like 'createSessionSecured', given an already-resolved 'OSAgentNode'
 instead of a slug to look up on the host's root registry, a session id
@@ -3434,7 +3504,7 @@ createSessionForNodeAt runner sid parent owner slug node origin security tools m
       -- neither the session's owner nor its keys).
       agentOwner <- rootOwner runner owner parent
       let narrow = maybe noSessionNarrow ((.snSession) . persistedNarrowing) origin.soHelperCall
-      built <- newAgent runner live agentOwner tools origin.soRelation narrow node
+      built <- newAgent runner live agentOwner tools origin.soRelation narrow origin.soExpected node
       atomically $ do
           writeTVar live.lsAgent (Just (maybe built ($ built) adjust))
           when (isJust adjust && maybe True (.hciSecretPart) origin.soHelperCall) $ writeTVar live.lsNarrowed True
@@ -3452,6 +3522,7 @@ createSessionForNodeAt runner sid parent owner slug node origin security tools m
                             , smRelation = origin.soRelation
                             , smHelperCall = origin.soHelperCall
                             , smTemplateParams = origin.soTemplateParams
+                            , smExpected = origin.soExpected
                             }
                 withSandbox <- case origin.soSandboxFrom of
                     Nothing -> Right () <$ sandboxOnCreate runner sid parent origin.soRelation (origin.soHelperCall >>= (.hciSandbox)) node
@@ -3528,7 +3599,7 @@ postMessage runner sid message mode supplied =
         pure result
   where
     postIdle live =
-                withIdle runner live $ \sess meta ->
+                withIdle runner live $ \sess meta -> expectedSoFar live meta $
                     -- Phase 6 (@todos/session-mailbox.md@ §4): a paused
                     -- session (no active run, so it fell to this branch)
                     -- has a persisted status -- not derivable from turns,
@@ -3612,6 +3683,12 @@ postMessage runner sid message mode supplied =
                                                                         Left conflict -> pure (Left (Conflict conflict))
                                                                         Right meta' -> maybe (pure (Right meta')) (\m -> startRun runner live m overlay sess' meta') mode
 
+    -- Before the message, or a key that came with it, is kept.
+    expectedSoFar live meta act =
+        sessionNodeFor runner live meta >>= \case
+            Right node | Left err <- atExpected meta.smExpected node -> pure (Left err)
+            _ -> act
+
     -- A run is going: it may read the message, or end without having read it.
     acceptForRun live =
         acceptAsMail live >>= \case
@@ -3662,17 +3739,28 @@ it. One that comes after this call still pauses: it waits for the session's
 lock here, and on another server it is not among those read here.
 -}
 resume :: SessionRunner -> SessionId -> RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
-resume = resumeDropping [Pause]
+resume runner = resumeExpecting runner Nothing
+
+{- | 'resume', for a client that says which address it expects the session to
+call its model at. It is what the session expects from then on, and it has to
+be where its agent calls now: an expectation that is refused changes nothing,
+nor does one given with a resume that is refused for another reason.
+-}
+resumeExpecting :: SessionRunner -> Maybe ModelAddress -> SessionId -> RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
+resumeExpecting = resumeDropping [Pause]
 
 {- | 'resume', which takes out the control mail of these kinds from before it:
 none for a run that nobody asked for.
 -}
-resumeDropping :: [ControlMsg] -> SessionRunner -> SessionId -> RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
-resumeDropping over runner sid mode supplied =
+resumeDropping :: [ControlMsg] -> SessionRunner -> Maybe ModelAddress -> SessionId -> RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
+resumeDropping over runner address sid mode supplied =
     unlessArchive runner sid $ withLive runner sid $ \live ->
-        withIdle runner live $ \sess meta ->
+        withIdle runner live $ \sess stored -> let meta = maybe id (\a m -> m{smExpected = expectAddress a m.smExpected}) address stored in
             sessionNodeFor runner live meta >>= \case
                 Left err -> pure (Left err)
+                Right node | Left err <- atExpected meta.smExpected node -> do
+                    when (null over) $ noteMismatch runner live sess stored err
+                    pure (Left err)
                 Right node ->
                     prepareParams runner live node supplied >>= \case
                         Left err -> pure (Left err)
@@ -3977,7 +4065,7 @@ sendMail runner sid owner priority body =
                                         Right overlay -> do
                                             -- Without its key the session stays paused, asking for it.
                                             noKey <- missingLlmKey runner meta node
-                                            when (null noKey) $ void $ startRun runner live UntilBlocked overlay sess meta
+                                            when (null noKey) $ startRunUnasked runner live overlay sess meta
 
 {- | A session's mail, oldest first: every envelope ever accepted, or only
 those unread past the session's stored 'mailCursor' (G6). Uses 'getSession'
@@ -4129,6 +4217,7 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
                     , smTools = sourceMeta.smTools
                     , smHelperCall = narrowingOnly sourceMeta
                     , smTemplateParams = keptTemplateParams sourceMeta slug
+                    , smExpected = sourceMeta.smExpected
                     }
         withLive runner newSid $ \live -> forgetKeysOnFailure live $ do
             atomically $ writeTVar live.lsParams (Map.map (\v -> ParamValue v False) sourceMeta.smParams)
@@ -4167,6 +4256,8 @@ setSessionParams runner sid supplied =
         withIdle runner live $ \sess meta ->
             sessionNodeFor runner live meta >>= \case
                 Left err -> pure (Left err)
+                -- No key is kept for an address the session may not call.
+                Right node | Left err <- atExpected meta.smExpected node -> pure (Left err)
                 Right node -> do
                     let messageScoped =
                             [ d.paramName
@@ -4258,7 +4349,7 @@ listAgents :: SessionRunner -> IO [AgentDescriptor]
 listAgents runner = do
     agents <- hostAllAgents runner.srHost
     loaded <- mapM (uncurry (agentDescriptor runner)) (Map.toList agents)
-    templates <- map (templateDescriptor runner) . Map.elems <$> hostFileTemplates runner.srHost
+    templates <- mapM (templateDescriptor runner) . Map.elems =<< hostFileTemplates runner.srHost
     pure $ sortOn (.adSlug) (loaded <> templates)
 
 -- | One root agent's descriptor, by slug; 'Nothing' if there is none.
@@ -4267,16 +4358,17 @@ getAgent runner slug = do
     agents <- hostAllAgents runner.srHost
     case Map.lookup slug agents of
         Just found -> Just <$> agentDescriptor runner slug found
-        Nothing -> fmap (templateDescriptor runner) <$> lookupTemplateAgent runner.srHost slug
+        Nothing -> mapM (templateDescriptor runner) =<< lookupTemplateAgent runner.srHost slug
 
 {- | A template agent's descriptor ('TemplateAgent'): what its template
 describes with placeholder values, the parameters a session supplies under
 @template_parameters@, and its other parameters. No tools or helpers: they
 are loaded per session.
 -}
-templateDescriptor :: SessionRunner -> TemplateAgent -> AgentDescriptor
-templateDescriptor runner ta =
-    AgentDescriptor
+templateDescriptor :: SessionRunner -> TemplateAgent -> IO AgentDescriptor
+templateDescriptor runner ta = do
+  addresses <- ta.taAddresses
+  pure AgentDescriptor
         { adSlug = ta.taSlug
         , adDescription = Base.announce cfg
         , adModel = Base.modelName cfg
@@ -4290,6 +4382,7 @@ templateDescriptor runner ta =
         , adConfig = Nothing
         , adTemplateParams = ta.taParams
         , adLlmKey = llmKeyRequest cfg
+        , adModelAddress = Just addresses
         }
   where
     cfg = ta.taAgent
@@ -4387,6 +4480,7 @@ agentDescriptor runner slug (source, node) = do
             , adConfig = config
             , adTemplateParams = []
             , adLlmKey = llmKeyRequest cfg
+            , adModelAddress = Just (nodeAddresses node)
             }
 
 {- | Wait until the session's active run stops, or the timeout expires.
@@ -4534,7 +4628,7 @@ resumeForReruns runner sid =
         Just (sess, _)
             | not (null (rerunnableCalls sess)) ->
                 -- A request to pause from before the restart is still to be acted on.
-                either (const False) (const True) <$> resumeDropping [] runner sid UntilBlocked Map.empty
+                either (const False) (const True) <$> resumeDropping [] runner Nothing sid UntilBlocked Map.empty
         _ -> pure False
 
 {- | Store a session left running by a process that is gone with the status

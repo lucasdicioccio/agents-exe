@@ -17,6 +17,7 @@ import System.Agents.Base (ConversationId (..))
 import System.Agents.FailureCause (FailureCause (..), FailureCode (..))
 import System.Agents.OS.Events (ToolCallActivity (..))
 import qualified System.Agents.OS.Events as OSEvents
+import System.Agents.AgentAddresses (AgentAddresses (..), HelperAddress (..))
 import System.Agents.Protocol
 import System.Agents.Session.Types (
     ContinuationToken,
@@ -152,6 +153,7 @@ fileAgentDescriptor =
             , adConfig = Nothing
             , adTemplateParams = [TemplateParam "model" (Just "which model") (Just (Aeson.String "qwen")) [Aeson.String "qwen", Aeson.String "gpt-4o"] True ["model"]]
             , adLlmKey = Just (LlmKeyRequest "llm_key" "https://llm.example/v1")
+            , adModelAddress = Just (AgentAddresses Nothing ["model"] True [HelperAddress "sub-helper" (Just "https://api.example.com/v1") [] True] False)
             }
 
 -- | Like 'fileAgentDescriptor', for a database-stored agent (with the

@@ -61,6 +61,7 @@ module System.Agents.Protocol (
     Reply (..),
 ) where
 
+import System.Agents.AgentAddresses (AgentAddresses)
 import System.Agents.Budget.Types (Decision (..))
 import Data.Aeson ((.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
@@ -75,6 +76,7 @@ import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, UTCTime)
 import qualified Data.UUID as UUID
 
+import System.Agents.ExpectedAddress (AddressRefusal (..), addressRefusalMessage)
 import System.Agents.FailureCause (FailureCause, failureCausePairs, parseFailureCause)
 import System.Agents.Media.Types (MediaAttachment (..))
 import System.Agents.OS.Events (ToolCallActivity)
@@ -490,6 +492,11 @@ data RunnerError
       start, and why: the session is there, and can be resumed or deleted.
       -}
       CreatedNotRunning SessionId RunnerError
+    | {- | The agent would call its model at another address (second) than
+      the session expects (first, "System.Agents.ExpectedAddress"): nothing
+      was sent to either. Neither holds credentials.
+      -}
+      ModelAddressMismatch Text Text
     | -- | A budget decision for a process without buckette configuration.
       BudgetNotConfigured SessionId
     | -- | No pending (unread) mail with this id in the session's mailbox.
@@ -539,6 +546,7 @@ runnerErrorCode = \case
     ContinueRefused _ -> "continue_refused"
     SandboxUnavailable code _ -> code
     CreatedNotRunning _ why -> runnerErrorCode why
+    ModelAddressMismatch{} -> "model_address_mismatch"
     BudgetNotConfigured _ -> "budget_not_configured"
     UnknownMail{} -> "unknown_mail"
     UnexpectedReply -> "unexpected_reply"
@@ -576,6 +584,7 @@ runnerErrorMessage = \case
     SandboxUnavailable _ msg -> msg
     CreatedNotRunning sid why ->
         runnerErrorMessage why <> ". The session " <> showUuid sid <> " was created, and its message waits: resume it later (POST /v1/sessions/" <> showUuid sid <> "/resume) rather than create another, or delete it"
+    ModelAddressMismatch expected actual -> addressRefusalMessage (AddressRefusal expected actual)
     BudgetNotConfigured sid -> "session " <> showId sid <> ": this server has no buckette configuration, so there is no budget to decide about"
     UnknownMail sid (MessageId mid) -> "session " <> showId sid <> " has no pending mail " <> UUID.toText mid <> " to drop (already read or dropped; control mail and finished calls are never dropped)"
     UnexpectedReply -> "the runner answered with a reply of the wrong shape for this command"
@@ -593,13 +602,20 @@ payload of the right shape; compare by 'runnerErrorCode', not '(==)', after
 a round trip.
 -}
 instance Aeson.ToJSON RunnerError where
-    toJSON e = Aeson.object $ ["error" .= runnerErrorCode e, "message" .= runnerErrorMessage e] <> ["session_id" .= sid | CreatedNotRunning sid _ <- [e]]
+    toJSON e = Aeson.object $ ["error" .= runnerErrorCode e, "message" .= runnerErrorMessage e] <> ["session_id" .= sid | CreatedNotRunning sid _ <- [e]] <> mismatch e
+      where
+        mismatch = \case
+            ModelAddressMismatch expected actual -> ["expected" .= expected, "actual" .= actual]
+            CreatedNotRunning _ why -> mismatch why
+            _ -> []
 
 instance Aeson.FromJSON RunnerError where
     parseJSON = Aeson.withObject "RunnerError" $ \o -> do
         code <- o .: "error"
         msg <- o .: "message"
-        pure $ runnerErrorFromCode code msg
+        case code of
+            "model_address_mismatch" -> ModelAddressMismatch <$> o .: "expected" <*> o .: "actual"
+            _ -> pure $ runnerErrorFromCode code msg
 
 -- | Reconstruct a placeholder 'RunnerError' from an @{error, message}@ pair.
 runnerErrorFromCode :: Text -> Text -> RunnerError
@@ -648,6 +664,7 @@ runnerErrorFromKnownCode code msg = case code of
     "sandbox_file_wrong_kind" -> Just (SandboxUnavailable code msg)
     "sandbox_file_denied" -> Just (SandboxUnavailable code msg)
     "sandbox_file_too_large" -> Just (SandboxUnavailable code msg)
+    "model_address_mismatch" -> Just (ModelAddressMismatch "" "")
     "budget_not_configured" -> Just (BudgetNotConfigured placeholderSessionId)
     "unknown_mail" -> Just (UnknownMail placeholderSessionId (MessageId UUID.nil))
     "unexpected_reply" -> Just UnexpectedReply
@@ -956,6 +973,8 @@ data AgentDescriptor = AgentDescriptor
     -}
     , adLlmKey :: Maybe LlmKeyRequest
     -- ^ The LLM key a person has to type for a session, when the agent asks for one.
+    , adModelAddress :: Maybe AgentAddresses
+    -- ^ Where it calls its model, and its helpers theirs. 'Nothing' from an older server.
     }
     deriving (Show, Eq)
 
@@ -976,6 +995,7 @@ instance Aeson.ToJSON AgentDescriptor where
                 <> ["config" .= c | Just c <- [a.adConfig]]
                 <> ["template_parameters" .= a.adTemplateParams | not (null a.adTemplateParams)]
                 <> ["llm_key" .= k | Just k <- [a.adLlmKey]]
+                <> ["model_address" .= m | Just m <- [a.adModelAddress]]
 
 instance Aeson.FromJSON AgentDescriptor where
     parseJSON = Aeson.withObject "AgentDescriptor" $ \o ->
@@ -993,6 +1013,7 @@ instance Aeson.FromJSON AgentDescriptor where
             <*> o .:? "config"
             <*> (fromMaybe [] <$> o .:? "template_parameters")
             <*> o .:? "llm_key"
+            <*> o .:? "model_address"
 
 {- | What an agent with an @apiKeyParam@ asks for: the parameter to send the
 key as, in @params@, and the endpoint it is used with. Never the key.

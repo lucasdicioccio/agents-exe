@@ -54,6 +54,7 @@ import System.Agents.AgentStore (HelperError (..))
 import System.Agents.Host (AgentEditError (..), Host (..), deleteStoredAgent, formatHelperError, hostAllAgents, putStoredAgentWithFiles)
 import System.Agents.Host.Runner hiding (getAgent, listAgents)
 import qualified System.Agents.Host.Runner as Runner
+import System.Agents.ModelAddress (ModelAddress, parseExpectedAddress)
 import System.Agents.Host.ToolList (agentToolList, sessionToolList)
 import System.Agents.Protocol (
     ContinueParams (..),
@@ -120,15 +121,21 @@ requestShutdown env = atomically $ writeTVar env.envShutdown True
 -------------------------------------------------------------------------------
 
 -- | An error answer: status, code, and message.
-data ApiError = ApiError Status Text Text
+data ApiError
+    = ApiError Status Text Text
+    | -- | One whose answer has more than that.
+      ApiErrorWith Status Aeson.Value
     deriving (Show)
 
 instance Exception ApiError
 
 errorResponse :: ApiError -> Response
-errorResponse (ApiError status code msg) =
-    responseLBS status headers (Aeson.encode (Aeson.object ["error" .= code, "message" .= msg]))
+errorResponse err =
+    responseLBS status headers (Aeson.encode body)
   where
+    (status, body) = case err of
+        ApiError s code msg -> (s, Aeson.object ["error" .= code, "message" .= msg])
+        ApiErrorWith s b -> (s, b)
     headers =
         (hContentType, jsonType)
             : [("WWW-Authenticate", "Bearer") | status == status401]
@@ -138,7 +145,12 @@ errorResponse (ApiError status code msg) =
 "System.Agents.Protocol", so the two cannot drift).
 -}
 fromRunnerError :: RunnerError -> ApiError
-fromRunnerError e = ApiError (statusFor (runnerErrorCode e)) (runnerErrorCode e) (runnerErrorMessage e)
+fromRunnerError e = case e of
+    ModelAddressMismatch{} -> ApiErrorWith (runnerErrorStatus e) (Aeson.toJSON e)
+    _ -> ApiError (runnerErrorStatus e) (runnerErrorCode e) (runnerErrorMessage e)
+
+runnerErrorStatus :: RunnerError -> Status
+runnerErrorStatus = statusFor . runnerErrorCode
   where
     statusFor = \case
         "unknown_agent" -> status404
@@ -179,6 +191,7 @@ fromRunnerError e = ApiError (statusFor (runnerErrorCode e)) (runnerErrorCode e)
         "sandbox_file_denied" -> status403
         "sandbox_file_too_large" -> status413
         "budget_not_configured" -> status409
+        "model_address_mismatch" -> status409
         "unknown_mail" -> status404
         _ -> status500
 
@@ -190,7 +203,7 @@ orThrowLapsed :: IO (Either RunnerError a) -> IO a
 orThrowLapsed action =
     action >>= \case
         Left e@(MissingRequiredParams _) ->
-            let ApiError _ code msg = fromRunnerError e in throwIO (ApiError status409 code msg)
+            throwIO (ApiError status409 (runnerErrorCode e) (runnerErrorMessage e))
         Left e -> throwIO (fromRunnerError e)
         Right a -> pure a
 
@@ -278,6 +291,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
     ("GET", ["v1", "agents"]) -> listAgents env
     ("GET", ["v1", "agents", slug]) -> getAgentH env slug
     ("GET", ["v1", "agents", slug, "tools"]) -> agentToolsH env slug
+    ("POST", ["v1", "agents", slug, "model-address"]) -> modelAddressH env req slug
     ("PUT", ["v1", "agents", slug]) -> requireAdmin env caller >>= \by -> putAgentH env req by slug
     ("DELETE", ["v1", "agents", slug]) -> requireAdmin env caller >> deleteAgentH env slug
     ("POST", ["v1", "sessions"]) -> createH env req caller
@@ -329,6 +343,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
         ["v1", "agents"] -> True
         ["v1", "agents", _] -> True
         ["v1", "agents", _, "tools"] -> True
+        ["v1", "agents", _, "model-address"] -> True
         ["v1", "sessions"] -> True
         ["v1", "sessions", _, "name"] -> True
         ["v1", "sessions", _] -> True
@@ -527,6 +542,15 @@ getAgentH env slug =
         Nothing -> throwIO $ fromRunnerError (UnknownAgent slug)
         Just descriptor -> pure $ json status200 descriptor
 
+{- | @POST \/v1\/agents\/:slug\/model-address@: where a session of the agent
+with these @template_params@ would call its model, without creating one.
+-}
+modelAddressH :: ServerEnv -> Request -> Text -> IO Response
+modelAddressH env req slug = do
+    body <- jsonBodyOrEmpty req
+    values <- parseBody body (objectField "template_params")
+    json status200 <$> orThrow (modelAddressesFor env.envRunner slug values)
+
 {- | @GET \/v1\/agents\/:slug\/tools@: the agent's tools as a new session
 of it would get them, read now ("System.Agents.Host.ToolList").
 -}
@@ -592,7 +616,7 @@ createH :: ServerEnv -> Request -> Caller -> IO Response
 createH env req (Caller owner) = do
     w <- waitParams req
     body <- jsonBody req
-    (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow, sandboxFrom) <- parseBody body $ \o -> do
+    (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow, sandboxFrom, rawExpected) <- parseBody body $ \o -> do
         agent <- o .: "agent"
         msg <- optionalMessageFields o
         mode <- runField o
@@ -611,8 +635,10 @@ createH env req (Caller owner) = do
         narrow <- o .:? "narrow" >>= traverse parseNarrowRequest
         -- The session whose sandbox's files this one's starts with.
         sandboxFrom <- o .:? "sandbox_from"
-        pure (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow, sandboxFrom)
+        rawExpected <- o .:? "expected_model_address"
+        pure (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow, sandboxFrom, rawExpected)
     name <- maybe (pure Nothing) sessionName rawName
+    expected <- traverse expectedModelAddress rawExpected
     when (wantToken && isNothing env.envAuth) $
         badRequest "session_token needs authentication (--auth-tokens): without it every caller already has full access"
     -- The token is shown once, here; only its digest is stored.
@@ -623,7 +649,7 @@ createH env req (Caller owner) = do
     mapM_ (authorize env (Caller owner)) parent
     -- The same of the session whose files are copied: another owner's is unknown.
     mapM_ (authorize env (Caller owner)) sandboxFrom
-    created <- createSessionOnSandboxOf env.envRunner sandboxFrom parent owner agent msg mode params (SessionSecurity seal (tokenDigest . Text.encodeUtf8 <$> minted)) tools templateParams narrow
+    created <- createSessionExpecting env.envRunner expected sandboxFrom parent owner agent msg mode params (SessionSecurity seal (tokenDigest . Text.encodeUtf8 <$> minted)) tools templateParams narrow
     -- One whose run was refused is there all the same: it is named, and its
     -- id and token are in the error's answer.
     sid <- case created of
@@ -639,7 +665,7 @@ createH env req (Caller owner) = do
                 [(hContentType, jsonType), ("Location", "/v1/sessions/" <> Text.encodeUtf8 (showId sid))]
                 (Aeson.encode (withToken minted (withFields answered ["sandbox_from" .= o{orNotice = Nothing} | Just o <- [origin]])))
     case created of
-        Left err -> let ApiError status _ _ = fromRunnerError err in pure (answer status (Aeson.toJSON err))
+        Left err -> pure (answer (runnerErrorStatus err) (Aeson.toJSON err))
         Right _ -> answer status201 <$> afterRun env w sid
   where
     withToken (Just token) (Aeson.Object o) = Aeson.Object (KeyMap.insert "session_token" (Aeson.String token) o)
@@ -657,6 +683,10 @@ renameH env req sid = do
     rawName <- parseBody body (.:? "name")
     name <- maybe (pure Nothing) sessionName rawName
     json status200 <$> orThrow (renameSession env.envRunner sid name)
+
+-- | An address a client expects, read: 422 @invalid_expected_model_address@ when it is none.
+expectedModelAddress :: Text -> IO ModelAddress
+expectedModelAddress = either (throwIO . ApiError status422 "invalid_expected_model_address") pure . parseExpectedAddress
 
 -- | A session name as given, normalized: 422 @invalid_name@ when refused.
 sessionName :: Text -> IO (Maybe Text)
@@ -749,14 +779,15 @@ resumeH :: ServerEnv -> Request -> SessionId -> IO Response
 resumeH env req sid = do
     w <- waitParams req
     body <- jsonBodyOrEmpty req
-    (mode, params) <- parseBody body $ \o -> do
+    (mode, params, rawExpected) <- parseBody body $ \o -> do
         mode <-
             o .:? "mode" >>= \case
                 Nothing -> pure UntilBlocked
                 Just m -> maybe (fail "mode must be \"step\" or \"until_blocked\"") pure (runModeFromText m)
         params <- paramsField o
-        pure (mode, params)
-    _ <- orThrowLapsed $ resume env.envRunner sid mode params
+        (,,) mode params <$> o .:? "expected_model_address"
+    expected <- traverse expectedModelAddress rawExpected
+    _ <- orThrowLapsed $ resumeExpecting env.envRunner expected sid mode params
     runResponse <$> afterRun env w sid
 
 cancelH :: ServerEnv -> SessionId -> IO Response

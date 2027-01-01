@@ -51,6 +51,8 @@ module System.Agents.AgentTree (
     discoverAgentConfigs,
     discoverAgentConfigsOf,
     templateEvaluate,
+    validateGraph,
+    agentHasSpawnSession,
     validateReferences,
     validateApiKeys,
     createAgents,
@@ -796,6 +798,10 @@ validateReferences graph =
      in case NonEmpty.nonEmpty missingErrors of
             Just errs -> Left errs
             Nothing -> Right ()
+
+-- | What is wrong with the agents found, before any of them is started.
+validateGraph :: Props -> AgentConfigGraph -> Either (NonEmpty.NonEmpty LoadingError) ()
+validateGraph props graph = validateReferences graph >> validateApiKeys props.apiKeys graph >> validateKeyParams props.processParams graph
 
 {- | Every agent of the graph, helpers included, has its API key: none is
 named, or the keys file has it ('lookupApiKey').
@@ -1562,7 +1568,7 @@ loadAgentTreeOf props given = do
                     ValidationStarted (Map.keysSet graph.graphNodes)
 
             -- Phase 1: Validate references
-            case validateReferences graph >> validateApiKeys props.apiKeys graph >> validateKeyParams props.processParams graph of
+            case validateGraph props graph of
                 Left errs -> pure $ Errors errs
                 Right () -> do
                     runTracer props.interactiveTracer (ReferenceValidationTrace ValidationComplete)

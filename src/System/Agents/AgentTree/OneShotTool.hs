@@ -45,6 +45,7 @@ import System.Agents.Base (HelperRef (..))
 import qualified System.Agents.Budget.Delegation as Delegation
 import qualified System.Agents.Budget.Run as Budget
 import qualified System.Agents.Budget.RunLimits as RunLimits
+import System.Agents.ExpectedAddress (Expected (..))
 import System.Agents.OS.Events (OSEmission (..))
 import System.Agents.Session.Async.Engine (exceptionText)
 import System.Agents.Session.Base (
@@ -406,6 +407,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                     , SessionBase.snSandbox = helperRef.hrSandbox
                     , SessionBase.snBudget = Nothing
                     , SessionBase.snSession = noSessionNarrow{narrowWithoutTools = Set.toList ctx.ctxRemovedTools}
+                    , SessionBase.snHeld = ctx.ctxHeldKeys
                     }
         -- @todos/buckette-integration.md@ §7: the helper's share of this
         -- session's budget, taken before it starts (a refused share is a
@@ -500,6 +502,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                     , SessionBase.snSandbox = Nothing
                     , SessionBase.snBudget = Nothing
                     , SessionBase.snSession = noSessionNarrow{narrowWithoutTools = Set.toList ctx.ctxRemovedTools}
+                    , SessionBase.snHeld = ctx.ctxHeldKeys
                     }
             request =
                 SessionBase.ContinueCall
@@ -578,7 +581,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
         sessionAgent0 <-
             buildAgent
                 (contramap OneShotTrace tracer)
-                deps{AgentFactory.adRemovedTools = ctx.ctxRemovedTools}
+                deps{AgentFactory.adRemovedTools = ctx.ctxRemovedTools, AgentFactory.adExpected = pure (Expected Nothing ctx.ctxHeldKeys)}
                 (SubAgent parentBaseConvId subcallCallStack)
                 subcallBaseConvId
                 nodeForCall
@@ -593,6 +596,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
                     , SessionBase.ctxEmit = mEmit
                     , SessionBase.ctxParams = Map.union withOverlay sessionAgent0.ctxParams
                     , SessionBase.ctxInheritedBindings = restBindings
+                    , SessionBase.ctxHeldKeys = ctx.ctxHeldKeys
                     , -- Phase 4 (@todos/session-mailbox.md@ §5, D12): handed
                       -- down the same way as ctxWorld/ctxEmit, so a
                       -- deeply-nested helper can still send-message /

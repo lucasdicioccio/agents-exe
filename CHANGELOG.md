@@ -190,6 +190,16 @@
 
 ### New Features
 
+#### `serve`: a client can know, and insist on, the address an agent calls its model at
+- **New:** each agent of `GET /v1/agents` has `model_address`: the address when it is certain, the template values it depends on (`depends_on`), whether that could be worked out (`determined`), and the same for its helpers, with whether they use the same key. A free text that plays no part is not named
+- **New:** `POST /v1/agents/:slug/model-address` with `template_params` gives the address for these values, without creating a session. It reads the agent's files the way a session does and has the same errors. No address has credentials in it
+- **New:** `expected_model_address` in `POST /v1/sessions` and `POST /v1/sessions/:id/resume`. When the agent would call another address the run is refused with `409 model_address_mismatch`, which has `expected` and `actual`, and nothing is sent. It is kept with the session and holds for every later run, also after a restart, with a changed agent file, and on another server with the same Postgres. Helpers with the same key are held to it, and redirects are not followed in such a session
+- `GET /v1/server` has `model_address` and `expected_model_address` in `features`; an older server ignores the field. `cause` can be `model_address_mismatch`
+- **Without the field nothing changes**
+- **What to check:** the database gets a new column. Servers that share a Postgres must all be of this version before a client relies on it: an older one keeps the expectation and doesn't follow it
+- See documentation/agents-server.md (Which address an agent calls; Only at the address you expect)
+- Library: `System.Agents.ModelAddress`, `AgentAddresses`, `ExpectedAddress` and `FileLoader.TemplateDepends`, new; `Runner.modelAddressesFor`, `createSessionExpecting`, `resumeExpecting`; `SessionMeta.smExpected`; `AgentDeps.adExpected`; `Agent.ctxHeldKeys`, `ToolExecutionContext.ctxHeldKeys`; `SubagentNarrowing.snHeld`; `AgentDescriptor.adModelAddress`; `RunnerError.ModelAddressMismatch`
+
 #### `serve`: the owner says what a session may type and what it may only choose
 - An agent's template can use a value that a session gives (`template_params`) for anything, such as a directory of the server. Three new options of `serve` and `agents-server` restrict that. **Without them nothing changes**
 - `--session-values-listed`: a value that decides the model's address, the container image, a host directory, the network, a command or which stored key is used has to come from a `one-of` list in the agent's file

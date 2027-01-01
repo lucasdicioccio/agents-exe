@@ -124,6 +124,14 @@ A request that is cut closes its connection.
 newRuntimeWithin :: Maybe Int -> Token -> IO Runtime
 newRuntimeWithin limit token = httpsClientApiWithin limit token <$> TlsHttpClient.newTlsManagerWith defaultWaitSettings
 
+{- | 'newRuntimeWithin' that follows no redirect while this says so, asked
+before each request.
+-}
+newRuntimeStaying :: IO Bool -> Maybe Int -> Token -> IO Runtime
+newRuntimeStaying stays limit token =
+    httpsClientApiWithin limit token
+        <$> TlsHttpClient.newTlsManagerWith defaultWaitSettings{HttpClient.managerModifyRequest = \req -> (\stay -> if stay then req{HttpClient.redirectCount = 0} else req) <$> stays}
+
 defaultWaitSettings :: HttpClient.ManagerSettings
 defaultWaitSettings =
     TlsHttpClient.tlsManagerSettings

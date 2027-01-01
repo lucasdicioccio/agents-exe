@@ -63,5 +63,5 @@ server can do it.
 -}
 serverFeatures :: Host -> [Text]
 serverFeatures host =
-    ["agent_reload", "session_narrowing", "failure_cause", "model_timeout", "sandbox_from", "session_value_rules"]
+    ["agent_reload", "session_narrowing", "failure_cause", "model_timeout", "sandbox_from", "session_value_rules", "model_address", "expected_model_address"]
         <> ["script_client_calls" | not host.hostCoordination.coEnabled]

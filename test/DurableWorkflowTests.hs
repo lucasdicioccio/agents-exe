@@ -289,6 +289,7 @@ mkAsyncAgent policy mCache mStore mBackend mRunner =
         , ctxParams = mempty
         , ctxInheritedBindings = []
         , ctxRemovedTools = mempty
+        , ctxHeldKeys = mempty
         , ctxMailbox = Nothing
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
@@ -334,6 +335,7 @@ mkSimpleAgent =
         , ctxParams = mempty
         , ctxInheritedBindings = []
         , ctxRemovedTools = mempty
+        , ctxHeldKeys = mempty
         , ctxMailbox = Nothing
         , ctxMailRouter = Nothing
         , ctxSpawnSession = Nothing
@@ -381,7 +383,7 @@ testContextSnapshot =
         , tecsAllowedTools = []
         , tecsParentConversation = Nothing
         , tecsParams = mempty
-        , tecsInheritedBindings = [], tecsRemovedTools = Nothing
+        , tecsInheritedBindings = [], tecsRemovedTools = Nothing, tecsHeldKeys = Nothing
         }
 
 -------------------------------------------------------------------------------
@@ -543,7 +545,7 @@ snapshotSerializationTest =
                     , tecsAllowedTools = []
                     , tecsParentConversation = Nothing
                     , tecsParams = mempty
-                    , tecsInheritedBindings = [], tecsRemovedTools = Nothing
+                    , tecsInheritedBindings = [], tecsRemovedTools = Nothing, tecsHeldKeys = Nothing
                     }
         let snapshot =
                 ToolContinuationSnapshot

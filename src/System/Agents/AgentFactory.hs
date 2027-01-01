@@ -73,6 +73,7 @@ import System.Agents.Budget.Types (RunLimits (..))
 import System.Agents.Combinators.ProgressiveDisclosure (agentEvaluateActiveTools, toolRegistrationToSystemTool)
 import qualified System.Agents.Combinators.ProgressiveDisclosure as ProgressiveDisclosure
 import System.Agents.Combinators.StoreSessionProgress (SessionSink (..), agentPersistSession)
+import System.Agents.ExpectedAddress (Expected, addressRefusal, addressRefusalMessage, isExpecting, noExpected)
 import System.Agents.FailureCause (FailureCause, FailureCode (..), LlmCallFailed (..), causeOfException, failureCause)
 import qualified System.Agents.HttpClient as HttpClient
 import qualified System.Agents.LLMs.OpenAI as OpenAI
@@ -183,6 +184,11 @@ data AgentDeps = AgentDeps
     -}
     , adInstructions :: Maybe Text.Text
     -- ^ Text after the system prompt, from the session's creator.
+    , adExpected :: IO Expected
+    {- ^ The address the session expects its model at
+    ("System.Agents.ExpectedAddress"), read before each call to the model:
+    one that would go elsewhere is not made.
+    -}
     }
 
 -- | Dependencies that store nothing.
@@ -204,6 +210,7 @@ defaultAgentDeps keys =
         , adParentSession = Nothing
         , adRemovedTools = Set.empty
         , adInstructions = Nothing
+        , adExpected = pure noExpected
         }
 
 -- | Dependencies that store sessions as files, as the CLI and TUI do.
@@ -260,13 +267,17 @@ buildAgent tracer deps role convId node = do
         Just mkCompletion -> pure (mkCompletion node)
         Nothing -> case agentKeySlot agentCfg of
             Just slot -> typedKeyCompletion tracer deps.adTypedKey slot deps.adOnTextDelta agentCfg
-            Nothing -> openAICompletion tracer deps.adApiKeys node.osNodeTypedUrl deps.adOnTextDelta agentCfg
+            Nothing -> openAICompletion tracer (isExpecting <$> deps.adExpected) deps.adApiKeys node.osNodeTypedUrl deps.adOnTextDelta agentCfg
     budgetedF <- withAgentBudget deps.adBudgetOwner agentCfg resolvedParams convId completeF
     -- The agent's own limits (@runLimits@) are looked at first, so a run
     -- they stop asks buckette for nothing.
     let limits = RunLimits.LimitedAgent (budgetSessionKey convId) (Base.slug agentCfg) (Base.runLimits agentCfg)
     toolBudget <- agentToolBudget deps.adBudgetOwner agentCfg resolvedParams
-    let (callStack, parent) = case role of
+    let atExpectedAddress call completion =
+            addressRefusal agentCfg <$> deps.adExpected >>= \case
+                Just refusal -> throwIO $ LlmCallFailed (failureCause ModelAddressCause) ("model_address_mismatch: " <> addressRefusalMessage refusal)
+                Nothing -> call completion
+        (callStack, parent) = case role of
             RootAgent -> ([CallStackEntry "root" convId 0], Nothing)
             SubAgent parentConv stack -> (stack, Just parentConv)
     let labels =
@@ -295,7 +306,7 @@ buildAgent tracer deps role convId node = do
                      ToolPortal.clientToolsPortal (forcedDeferrals registrations) $
                       isolatePortal deps.adToolIsolation readTools $
                           ToolPortal.makeToolPortal (contramap ToolPortalTrace tracer) readTools
-                , complete = RunLimits.limitComplete limits budgetedF
+                , complete = atExpectedAddress (RunLimits.limitComplete limits budgetedF)
                 , contextConfig = defaultContextConfig
                 , ctxWorld = Nothing
                 , ctxEmit = Nothing
@@ -316,6 +327,7 @@ buildAgent tracer deps role convId node = do
                 , ctxParams = resolvedParams
                 , ctxInheritedBindings = []
                 , ctxRemovedTools = removed
+                , ctxHeldKeys = []
                 , ctxMailbox = Nothing
                 , ctxMailRouter = Nothing
                 , ctxSpawnSession = Nothing
@@ -488,23 +500,24 @@ whose own keys file lacks it.
 
 At an address a session typed (the 'Bool', 'osNodeTypedUrl') there is never a
 stored key, whatever the agent names, and no redirect is followed: one could
-lead out of the addresses the server's owner allows.
+lead out of the addresses the server's owner allows. Nor is one followed
+while the first action says so, for a session that expects an address.
 -}
-openAICompletion :: Tracer IO Trace -> LoadedApiKeys -> Bool -> Maybe (Text.Text -> IO ()) -> Base.Agent -> IO Completion
-openAICompletion tracer _ True onTextDelta agentCfg
+openAICompletion :: Tracer IO Trace -> IO Bool -> LoadedApiKeys -> Bool -> Maybe (Text.Text -> IO ()) -> Base.Agent -> IO Completion
+openAICompletion tracer _ _ True onTextDelta agentCfg
     | not (Text.null (Base.apiKeyId agentCfg)) =
         pure $ \_ -> ioError $ userError $ Text.unpack $ "agent '" <> Base.slug agentCfg <> "' names a stored key (apiKeyId), and the address of its model was typed for this session: a stored key is never sent there"
     | otherwise = do
         runtimeFor <- HttpClient.newRuntimeForTokens (Base.modelTimeoutSeconds agentCfg)
         refused <- newRefusedImages
         pure $ mkOpenAICompletion (completionConfig (contramap OpenAITrace tracer) (runtimeFor HttpClient.NoToken) refused onTextDelta agentCfg)
-openAICompletion tracer keys False onTextDelta agentCfg = case lookupApiKey keys (Base.apiKeyId agentCfg) of
+openAICompletion tracer expecting keys False onTextDelta agentCfg = case lookupApiKey keys (Base.apiKeyId agentCfg) of
     Left keyId -> pure $ \_ -> ioError $ userError $ Text.unpack $ missingApiKeyMessage (Base.slug agentCfg) keyId
     Right (Just apiKey) -> completionWith (HttpClient.BearerToken $ Text.decodeUtf8 $ OpenAI.revealApiKey apiKey)
     Right Nothing -> completionWith HttpClient.NoToken
   where
     completionWith token = do
-        httpRuntime <- HttpClient.newRuntimeWithin (Base.modelTimeoutSeconds agentCfg) token
+        httpRuntime <- HttpClient.newRuntimeStaying expecting (Base.modelTimeoutSeconds agentCfg) token
         refused <- newRefusedImages
         pure $ mkOpenAICompletion (completionConfig (contramap OpenAITrace tracer) httpRuntime refused onTextDelta agentCfg)
 

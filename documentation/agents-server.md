@@ -248,6 +248,8 @@ an older one could not:
 | `model_timeout` | An agent file's [`modelTimeoutSeconds`](#how-long-a-model-may-take-modeltimeoutseconds) is followed. An older server ignores it. |
 | `sandbox_from` | `POST /v1/sessions` takes [`sandbox_from`](session-sandboxes.md#starting-from-an-earlier-sessions-sandbox): the new session's sandbox starts with a copy of an earlier one's files. An older server ignores it. |
 | `session_value_rules` | `input` and `used_for` in `template_parameters`, and the rules for [what a session may type](#what-a-session-may-type). An older server has no such rules: any typed value is accepted. |
+| `model_address` | `GET /v1/agents` has [`model_address`](#which-address-an-agent-calls), and `POST /v1/agents/:slug/model-address` gives it for given values. |
+| `expected_model_address` | `POST /v1/sessions` and `/resume` take [`expected_model_address`](#only-at-the-address-you-expect). An older server ignores it. |
 
 With such rules, the answer also has `session_values`: for each of `model_url`,
 `image`, `directory`, `network`, `command` and `key`, `"typed"` when a session
@@ -653,6 +655,7 @@ change; `cause` is a code of this list, for programs:
 | `llm_bad_response` | the LLM endpoint answered something that is not a completion |
 | `llm_error` | any other failed LLM call |
 | `narrowing_lost` | a narrowed helper session lost its narrowing |
+| `model_address_mismatch` | the agent would call its model at [another address than the session expects](#only-at-the-address-you-expect) |
 | `conflict` | another writer changed the session under the run |
 | `tool_error` | a tool failed in a way that ended the run (a hook tool's bad answer, a toolbox that could not start) |
 | `budget_refused` | a budget, or a limit of the agent's `runLimits`, refused. This normally doesn't fail the run but pauses the session, which then has this `cause` too |
@@ -1637,15 +1640,16 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `GET /v1/agents` | | `200 [{slug, description, model, system_prompt, tools, parameters, helpers, source, template_parameters?, …}]` | |
 | `GET /v1/agents/:slug` | | `200` agent (same shape) | 404 `unknown_agent` |
 | `GET /v1/agents/:slug/tools` | | `200` tool list, see [The tools now](#the-tools-now) | 404 `unknown_agent` |
+| `POST /v1/agents/:slug/model-address` | `{template_params?}` | `200` where the agent calls its model with these values, see [Which address an agent calls](#which-address-an-agent-calls) | 404 `unknown_agent`, 422 `template_params_required` / `unknown_template_params` / `template_failed` |
 | `PUT /v1/agents/:slug` | agent configuration | `201` (new) or `200` agent | 403 `agent_edits_disabled` / `forbidden`, 400 `agent_uses_files` / `agent_invalid_paths` / `unknown_helper` / `helper_cycle` / `agent_failed_to_load` / `bad_request`, 409 `agent_defined_by_file` |
 | `DELETE /v1/agents/:slug` | | `200 {deleted}` | 403, 404 `unknown_agent`, 409 `agent_defined_by_file` / `agent_in_use` |
-| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?, name?, template_params?, narrow?, sandbox_from?}` | `201` session (with `session_token` once, when asked; with `sandbox_from` when given), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent, `sandbox_from`), 503 `sandbox_failed` with the `session_id` of a session that was created and whose run did not start, the refusals of [`sandbox_from`](session-sandboxes.md#starting-from-an-earlier-sessions-sandbox), 400 `bad_request`, 422 `invalid_name`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), 403 `narrowing_not_allowed` and 422 `unknown_tools` / `invalid_narrow` (see [Narrowing a session](#narrowing-a-session)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
+| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?, name?, template_params?, narrow?, sandbox_from?, expected_model_address?}` | `201` session (with `session_token` once, when asked; with `sandbox_from` when given), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent, `sandbox_from`), 503 `sandbox_failed` with the `session_id` of a session that was created and whose run did not start, the refusals of [`sandbox_from`](session-sandboxes.md#starting-from-an-earlier-sessions-sandbox), 400 `bad_request`, 422 `invalid_name`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), 403 `narrowing_not_allowed` and 422 `unknown_tools` / `invalid_narrow` (see [Narrowing a session](#narrowing-a-session)), 409 `model_address_mismatch` and 422 `invalid_expected_model_address` (see [Only at the address you expect](#only-at-the-address-you-expect)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
 | `DELETE /v1/sessions/:id/token` | none | `200` session | 404; revokes the session's token, also during a run |
 | `PUT /v1/sessions/:id/name` | `{name}` (a string, or `null`) | `200` session metadata | 404, 400 `bad_request`, 422 `invalid_name`, 409 `archived`; see [Naming a session](#naming-a-session) |
 | `GET /v1/sessions?agent=&status=&parent=&limit=&before=` | | `200 {sessions, next_before}` | 400 `bad_request` |
 | `GET /v1/sessions/:id?wait=&timeout=` | | `200` session, or `202` when `wait` expired with a run still active | 404 `unknown_session` |
-| `POST /v1/sessions/:id/messages?wait=&timeout=` | `{prompt, media?, run?, params?, interrupt?}` | `202` or `200` session | 404, 409 `run_in_progress`, 409 `not_accepting_messages`, 422 `tools_fixed`, see [Parameters](#parameters) |
-| `POST /v1/sessions/:id/resume?wait=&timeout=` | `{mode?, params?}` or no body | `202` or `200` session | 404, 409 `run_in_progress`, see [Parameters](#parameters) |
+| `POST /v1/sessions/:id/messages?wait=&timeout=` | `{prompt, media?, run?, params?, interrupt?}` | `202` or `200` session | 404, 409 `run_in_progress`, 409 `not_accepting_messages`, 409 [`model_address_mismatch`](#only-at-the-address-you-expect), 422 `tools_fixed`, see [Parameters](#parameters) |
+| `POST /v1/sessions/:id/resume?wait=&timeout=` | `{mode?, params?, expected_model_address?}` or no body | `202` or `200` session | 404, 409 `run_in_progress`, 409 `model_address_mismatch` and 422 `invalid_expected_model_address` (see [Only at the address you expect](#only-at-the-address-you-expect)), see [Parameters](#parameters) |
 | `POST /v1/sessions/:id/cancel` | | `200` session metadata | 404, 409 `no_active_run` (no run, and [no script](#calls-of-a-script) that waits) |
 | `POST /v1/sessions/:id/cancel-attached` | | `200` session metadata | 404 |
 | `POST /v1/sessions/:id/pause` | | `200` session metadata | 404 |
@@ -2064,6 +2068,9 @@ the web UI shows the box, a request that would start a run answers
 without a key. Give it with `PUT /v1/sessions/:id/params`, or in the `params`
 of the next message or `resume`.
 
+To be sure of the address, see [which address an agent calls](#which-address-an-agent-calls)
+and [`expected_model_address`](#only-at-the-address-you-expect).
+
 `GET /v1/agents/:slug` has `"llm_key": {"param": "llm_key", "endpoint": "https://api.example.com/v1"}`,
 and `GET /v1/sessions/:id` the same with `"set"`: whether the server has a
 key now.
@@ -2100,6 +2107,79 @@ What this does not cover:
   runs paid by the session's key, without seeing it.
 * `run`, `tui`, `mcp-server` and the other commands have no way to type a
   key: such an agent loads, and its calls to the model fail, saying so.
+
+### Which address an agent calls
+
+Before it gives a key to a session, a client may want to know where the key goes.
+Each agent of `GET /v1/agents` has a `model_address`:
+
+```json
+{"depends_on": ["model"], "determined": true,
+ "helpers": [{"agent": "reviewer", "address": "https://api.example.com/v1", "depends_on": [], "same_key": true}],
+ "helpers_complete": true}
+```
+
+- `address` is there only when it is the same whatever values a session gives.
+- `depends_on` names the template's values that can change the address, which key the
+  agents use, or the address of a helper with the same key. A value that is not named
+  has no influence: a free text that only goes into the prompt is not there. One that
+  picks the model is, also when the address does not contain it.
+- `determined` is `false` when the server can't tell, such as when a value decides which
+  file a helper is read from. `depends_on` then names every value, and is no promise.
+- `helpers` are the agents below it, at any depth. `same_key` says that one uses the
+  key that the agent uses, or may do so; its own `depends_on` is about its address.
+  `helpers_complete` is `false` when it may call others: they are not known, or it may
+  start sessions of any agent (`spawn-session`).
+
+`POST /v1/agents/:slug/model-address` gives the same for given values, and creates no session:
+
+```console
+curl -sS localhost:8080/v1/agents/writer/model-address \
+    -d '{"template_params": {"model": "small", "topic": "anything"}}'
+# {"address": "https://api.example.com/v1", "depends_on": [], "determined": true, "helpers": [], "helpers_complete": true}
+```
+
+The values are checked as for a new session, with the same errors (`404 unknown_agent`,
+`422 template_params_required`, `unknown_template_params`, `template_failed`), and the agent
+files are read the way a session reads them. No tool is started, so what only shows then
+(an MCP server that does not start) is not reported. An address never has the user name,
+password, query or fragment of the `modelUrl`. Two keys of the keys file with the same
+value count as two keys.
+
+### Only at the address you expect
+
+The address can change after a client has looked at it: an edited agent file, another
+server. With `expected_model_address`, no request leaves for another one:
+
+```console
+curl -sS localhost:8080/v1/sessions \
+    -d '{"agent": "writer", "prompt": "hello", "expected_model_address": "https://api.example.com/v1"}'
+# 409 {"error": "model_address_mismatch", "message": "...",
+#      "expected": "https://api.example.com/v1", "actual": "https://other.example.com/v1"}
+```
+
+- **When it is refused**, nothing was sent, and no session is created. `422
+  invalid_expected_model_address`: not an `http` or `https` address, or one with user info,
+  a query or a fragment.
+- **It is kept with the session** (`expected_model_address` in `GET /v1/sessions/:id`) and
+  holds for every run: of a message, a `resume`, a `continue`, a deferred result, mail,
+  after a restart, and on another server with the same Postgres. A refused message is not
+  stored, and a key that came with it is not kept. A deferred result is stored, and its run
+  refused. A run that nobody waits for does not start, and `status_detail` says why.
+- **The same address** is the same scheme, host, port and path. Letter case of the scheme
+  and the host, the scheme's own port and one `/` at the end don't count. Everything else
+  does: `localhost` is not `127.0.0.1`.
+- **`resume` may change it**, to the address the agent calls now. Any other is refused, and
+  the session keeps what it had. Without the field it keeps it too. It can't be removed.
+- **Redirects** from the model's server are not followed in such a session.
+- **Helpers** that use the agent's key (the same `apiKeyParam`, or the same `apiKeyId`) are
+  held to the same address, at any depth, also when they run in sessions of their own. One
+  with another key, or none, is not. A call that is refused is an error for the agent.
+- **Forks and archives** keep it. A tail call or a `continue` to an agent at another address is
+  refused. A session that a client creates with `parent` only expects what its own request says.
+
+Every server on a shared database has to know this: an older one keeps the expectation and
+does not follow it. Without the field nothing changes.
 
 ### Session tokens and sealed sessions
 

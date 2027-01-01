@@ -76,6 +76,7 @@ import qualified Data.Set as Set
 import Data.Maybe (fromMaybe)
 
 import System.Agents.Base (AgentId, ConversationId)
+import System.Agents.ExpectedAddress (HeldKey)
 import System.Agents.OS.Core.World (World)
 import System.Agents.OS.Events (OSEmission)
 import System.Agents.Session.Mailbox (ContinueAs, MailRouter, RunSubagent, SpawnSession, UnwatchSession, WatchSession)
@@ -422,6 +423,11 @@ data ToolExecutionContext = ToolExecutionContext
     ("System.Agents.Session.Narrow"), by name: a helper this agent calls
     goes without them too. Copied from 'Agent.ctxRemovedTools'.
     -}
+    , ctxHeldKeys :: [HeldKey]
+    {- ^ The addresses the helpers this agent calls are held to, by the key
+    they use ("System.Agents.ExpectedAddress"). Copied from
+    'Agent.ctxHeldKeys'.
+    -}
     , ctxResourceReporter :: Maybe ResourceReporter
     {- ^ @todos/buckette-integration.md@ §6.1, §6.2: set by a budgeted call
     ("System.Agents.Budget.Tools") for the call it runs, so the tool runtime
@@ -492,6 +498,7 @@ instance Eq ToolExecutionContext where
             && ctxInheritedBindings a == ctxInheritedBindings b
             && ctxDerivedNarrowings a == ctxDerivedNarrowings b
             && ctxRemovedTools a == ctxRemovedTools b
+            && ctxHeldKeys a == ctxHeldKeys b
 
 -- Note: ctxToolPortal, ctxWorld, ctxEmit, and ctxProgressCallback are not compared
 -- (functions and TVars can't be compared)
@@ -568,6 +575,7 @@ instance ToJSON ToolExecutionContext where
             , "inheritedBindings" .= filter (not . sbSecret) (ctxInheritedBindings ctx)
             , "derivedNarrowings" .= Map.toList (ctxDerivedNarrowings ctx)
             , "removedTools" .= ctxRemovedTools ctx
+            , "heldKeys" .= ctxHeldKeys ctx
             -- Note: ctxToolPortal, ctxWorld, ctxEmit, and
             -- ctxProgressCallback are intentionally omitted (not serializable).
             -- ctxParams serializes through ParamValue's redacting ToJSON, and
@@ -609,6 +617,7 @@ instance FromJSON ToolExecutionContext where
             <*> pure []
             <*> pure Map.empty
             <*> (fromMaybe Set.empty <$> v .:? "removedTools")
+            <*> (fromMaybe [] <$> v .:? "heldKeys")
             <*> pure Nothing
             <*> pure Nothing
             <*> pure (Left noClientHere)
@@ -638,6 +647,8 @@ data ToolExecutionContextSnapshot = ToolExecutionContextSnapshot
     -- ^ Non-secret inherited bindings only, for the same reason as 'tecsParams'.
     , tecsRemovedTools :: Maybe (Set Text)
     -- ^ 'ctxRemovedTools', absent when empty or written before it existed.
+    , tecsHeldKeys :: Maybe [HeldKey]
+    -- ^ 'ctxHeldKeys', likewise.
     }
     deriving (Show, Eq, Generic)
 
@@ -657,6 +668,7 @@ contextSnapshot ctx =
         , tecsParams = Map.filter (not . pvSecret) (ctxParams ctx)
         , tecsInheritedBindings = filter (not . sbSecret) (ctxInheritedBindings ctx)
         , tecsRemovedTools = if Set.null (ctxRemovedTools ctx) then Nothing else Just (ctxRemovedTools ctx)
+        , tecsHeldKeys = if null (ctxHeldKeys ctx) then Nothing else Just (ctxHeldKeys ctx)
         }
 
 {- | Re-hydrate a full execution context from a snapshot.
@@ -702,6 +714,7 @@ hydrateContextSnapshot portal mWorld snap =
         , ctxInheritedBindings = tecsInheritedBindings snap
         , ctxDerivedNarrowings = Map.empty
         , ctxRemovedTools = fromMaybe Set.empty (tecsRemovedTools snap)
+        , ctxHeldKeys = fromMaybe [] (tecsHeldKeys snap)
         , ctxResourceReporter = Nothing
         , ctxDeadline = Nothing
         , ctxClientCalls = Left noClientHere
@@ -754,6 +767,7 @@ mkToolExecutionContext sessId convId tId mAgentId mSession portal stack maxDepth
         , ctxInheritedBindings = []
         , ctxDerivedNarrowings = Map.empty
         , ctxRemovedTools = Set.empty
+        , ctxHeldKeys = []
         , ctxResourceReporter = Nothing
         , ctxDeadline = Nothing
         , ctxClientCalls = Left noClientHere
@@ -814,6 +828,7 @@ mkMinimalContext sessId convId tId portal =
         , ctxInheritedBindings = []
         , ctxDerivedNarrowings = Map.empty
         , ctxRemovedTools = Set.empty
+        , ctxHeldKeys = []
         , ctxResourceReporter = Nothing
         , ctxDeadline = Nothing
         , ctxClientCalls = Left noClientHere
@@ -882,6 +897,7 @@ mkRootContext sessId convId tId mAgentId mSession portal maxDepth =
         , ctxInheritedBindings = []
         , ctxDerivedNarrowings = Map.empty
         , ctxRemovedTools = Set.empty
+        , ctxHeldKeys = []
         , ctxResourceReporter = Nothing
         , ctxDeadline = Nothing
         , ctxClientCalls = Left noClientHere
@@ -952,6 +968,7 @@ mkPortalContext sessId convId tId mAgentId mSession stack maxDepth portal allowe
         , ctxInheritedBindings = []
         , ctxDerivedNarrowings = Map.empty
         , ctxRemovedTools = Set.empty
+        , ctxHeldKeys = []
         , ctxResourceReporter = Nothing
         , ctxDeadline = Nothing
         , ctxClientCalls = Left noClientHere

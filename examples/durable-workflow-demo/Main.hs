@@ -167,6 +167,7 @@ mkDemoAgent convId = do
             , ctxParams = mempty
             , ctxInheritedBindings = []
             , ctxRemovedTools = mempty
+            , ctxHeldKeys = mempty
             , ctxMailbox = Nothing
             , ctxMailRouter = Nothing
             , ctxSpawnSession = Nothing
