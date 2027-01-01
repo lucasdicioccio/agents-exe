@@ -209,8 +209,9 @@ back to build mode.
 
 *agents-exe:* has no plan mode. What it has to cut an agent's reach is
 per-agent and per-call: a helper is given only the tools in its own file,
-a caller can **narrow** a helper for one call by binding some of its
-arguments ([parameters, bindings and narrowing](/docs-parameters-and-bindings.html)),
+a caller whose file sets `narrowableHelpers` can **narrow** a helper for one
+call by binding some of the arguments of its tools
+([parameters, bindings and narrowing](/docs-parameters-and-bindings.html)),
 and tools can sit in on-demand toolgroups that a session activates when it
 needs them. A read-only planner helper next to a writing one is the
 agents-exe way to get the same effect; it is not a toggle.
@@ -279,9 +280,10 @@ and the agent loads a skill's body when it needs it.
 
 *agents-exe:* the same progressive disclosure, following the
 [agentskills.io](https://agentskills.io) format: a skill directory with a
-`SKILL.md` and scripts; at first the agent sees only the skills' names, and
-turning one on gives it a tool that returns the instructions and one tool per
-script ([skills](/docs-tools.html#skills-system)).
+`SKILL.md` and scripts, on disk or in a git repository; at first the agent sees
+only the skills' names, and turning one on gives it a tool that returns the
+instructions and one tool per script. The agent file can name skills that are
+on from the start ([skills](/docs-tools.html#skills-system)).
 
 ### Learning skills
 

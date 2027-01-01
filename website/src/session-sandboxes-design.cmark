@@ -228,6 +228,8 @@ host.**
   toolbox) on the host when it has to talk to a host service.
 - System, SQLite and OpenAPI tools, and helper calls, are the runtime
   itself, and stay outside.
+- Skills' scripts were missing from this list, and ran on the host. Since
+  2026-12-28 they run inside, like bash tools.
 
 **bwrap inside the container.** A bash tool can already ask for its own
 confinement (paths, network, a private `/tmp`), which agents-exe provides
@@ -266,6 +268,13 @@ the containers labelled with its host id and compares them with its
 records: a running one is adopted, a stopped one marked `stopped`, a missing
 one `lost` (the next run restores from the newest snapshot, and tells the
 model what was lost), and one that no record knows is removed.
+
+> **Changed since (2026-12-28):** two servers with a database each on one
+> machine had the same host id, so the second one removed the first one's
+> containers. Each database now has an id of its own, written on every
+> container and snapshot it makes, and a server removes only what its own
+> database made
+> ([several servers on one machine](/docs-session-sandboxes.html#several-servers-on-one-machine)).
 
 ## What was left open, on purpose
 

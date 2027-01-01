@@ -89,7 +89,7 @@ shape, a *tool registration*, whatever it comes from:
 | mcp | the tools of an MCP server, over stdio |
 | openapi, postgrest | the operations of an OpenAPI document, or a PostgREST schema |
 | helper | another agent: calling it starts a conversation with that agent, and its final answer is the tool result |
-| lua, builtin, skill | a Lua script, the system and developer toolboxes, skills |
+| lua, builtin, skill | a Lua script, the builtin toolboxes (system, developer, SQLite), skills |
 | declared, session | tools known only by their schema: the model can call them, and something outside agents-exe answers |
 
 The last row matters most for the server. A *declared* tool is never run by
@@ -111,8 +111,9 @@ Two mechanisms work on every tool, whatever its source:
   See [parameters, bindings and narrowing](/docs-parameters-and-bindings.html).
 
 Helpers are tools too, so the same narrowing applies to them: an agent can
-hand a helper a restricted version of its own tools, with some arguments
-already filled in.
+call a helper with some arguments of the helper's tools already filled in.
+The agent's file has to ask for this (`"narrowableHelpers": true`); without
+it, the model is not offered the option.
 
 ## A session is data too
 
