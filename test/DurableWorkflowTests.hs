@@ -297,6 +297,7 @@ mkAsyncAgent policy mCache mStore mBackend mRunner =
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
         , ctxRefuseCall = Nothing
+        , ctxClientCalls = Left "no client"
         , ctxAfterFailure = False
         , ctxToolBudget = Nothing
         }
@@ -340,6 +341,7 @@ mkSimpleAgent =
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
         , ctxRefuseCall = Nothing
+        , ctxClientCalls = Left "no client"
         , ctxAfterFailure = False
         , ctxToolBudget = Nothing
         }

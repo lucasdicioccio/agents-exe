@@ -194,10 +194,12 @@ import System.Agents.Protocol (
     nextEventSeq,
     runnerErrorMessage,
  )
+import System.Agents.OS.Core.Types (EntityId)
 import System.Agents.Session.Async (ContinuationStore (..))
 import System.Agents.Session.Async.Engine (exceptionText, runsInThisProcess, shutdownAsyncEngine)
 import System.Agents.Session.AgentConfig (matchGlob)
 import System.Agents.Session.Base hiding (SessionProgress (..))
+import System.Agents.Session.ClientCalls (closeLostScripts, closeScripts, keepAnswered, scriptOver)
 import System.Agents.Session.Continue
 import System.Agents.Session.OpenAI (RefusedWithImages (..))
 import System.Agents.Session.Step (
@@ -457,6 +459,11 @@ newSessionRunnerWith config host = do
                     swept <- Sandbox.sweepOrphans mgr
                     unless (null swept.swRemoved && null swept.swDropped) $
                         runTracer host.hostTracer (HostSandboxReconciled (Text.pack (show swept)))
+    scriptLoop <- async $ do
+        runner <- atomically $ readTMVar self
+        forever $ do
+            threadDelay 1_000_000
+            guarded runner (scriptTick runner)
     diskLoop <- case host.hostSandbox of
         Just mgr | isJust mgr.smConfig.scDiskMb -> pure <$> async (Sandbox.watchDisk mgr (forever (threadDelay maxBound)))
         _ -> pure []
@@ -465,7 +472,7 @@ newSessionRunnerWith config host = do
     unsink <- Budget.registerBudgetSink $ \t -> do
         mRunner <- atomically (tryReadTMVar self)
         for_ mRunner (`budgetEventOf` t)
-    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (background <> sandboxLoop <> sweepLoop <> diskLoop) tasks (stopListening >> unsink) lostCalls
+    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (scriptLoop : background <> sandboxLoop <> sweepLoop <> diskLoop) tasks (stopListening >> unsink) lostCalls
     atomically $ putTMVar self runner
     for_ host.hostSandbox $ \mgr -> do
         Sandbox.setKeptReporter mgr (runTracer host.hostTracer . keptTrace)
@@ -509,6 +516,57 @@ retireWhenUnused runner node = void $ async $ do
         used <- traverse (readTVar . (.lsNode)) (Map.elems lives)
         when (any (maybe False (\n -> osNodeTools n == osNodeTools node)) used) retry
     releaseAgentNode node
+
+{- | A script that waits for the client may end while no run of its session is
+active: the client took too long (@MaxClientWaitSeconds@), or the call's own
+time limit passed. Its pending call is then closed, and the session goes on
+with the script's error, unless it is paused.
+-}
+scriptTick :: SessionRunner -> IO ()
+scriptTick runner = do
+    lives <- Map.elems <$> readTVarIO runner.srLive
+    forM_ lives $ \live -> do
+        over <- scriptsOver live
+        when over $ guarded runner $ withLive runner live.lsSessionId $ \locked -> do
+            still <- scriptsOver locked
+            when still $ closeOver locked
+  where
+    scriptsOver :: LiveSession -> IO Bool
+    scriptsOver live = do
+        active <- readTVarIO live.lsRun
+        mAgent <- readTVarIO live.lsAgent
+        latest <- readTVarIO live.lsLatest
+        case (active, mAgent >>= (.ctxWorld), latest) of
+            (Nothing, Just world, Just (sess, _)) -> or <$> mapM (atomically . scriptOver world) (waitingScripts sess)
+            _ -> pure False
+
+    closeOver live = do
+        mAgent <- readTVarIO live.lsAgent
+        loaded <- loadLatest runner live
+        for_ ((,) <$> mAgent <*> loaded) $ \(agent, (sess, meta)) -> do
+            refreshed <- refreshHeadPartialTurn (buildContext agent sess (sessionIdToConversationId live.lsSessionId)) sess
+            let waiting = meta.smStatus == StatusWaitingExternal
+                status = if waiting then sessionStatusOf refreshed else meta.smStatus
+            when (refreshed /= sess) $
+                store runner live meta refreshed status meta.smStatusDetail >>= \case
+                    Right meta' | waiting && status == StatusReady -> do
+                        mNode <- sessionNodeFor runner live meta'
+                        for_ mNode $ \node ->
+                            prepareParams runner live node Map.empty >>= mapM_ (\overlay -> void $ startRun runner live UntilBlocked overlay refreshed meta')
+                    _ -> pure ()
+
+-- | The entities of the head turn's scripts that wait for the client, as stored.
+waitingScripts :: Session -> [EntityId]
+waitingScripts sess =
+    [eid | PartialUserTurn partial _ <- take 1 sess.turns, tc <- partial.pTrackedToolCalls, isJust (pendingScriptCall tc), Just eid <- [tc.tcEntityId]]
+
+{- | Answers stored with the session stop the clocks of the scripts that wait
+for them ('keepAnswered').
+-}
+keepScripts :: LiveSession -> Session -> IO ()
+keepScripts live sess = do
+    mAgent <- readTVarIO live.lsAgent
+    for_ (mAgent >>= (.ctxWorld)) $ \world -> atomically (keepAnswered world sess)
 
 -- | How often idle sessions are looked for: half the idle time, within bounds.
 reaperInterval :: NominalDiffTime -> Int
@@ -1066,8 +1124,17 @@ newAgent runner live owner sessionTools relation node = do
     readTVarIO live.lsLatest >>= mapM_ (\(sess, _) -> mailbox.mbMarkRead sess.mailCursor)
     let turnCount = maybe 0 (length . (.turns) . fst) <$> getSession runner sid
         sandboxed a = a{ctxSessionSandbox = (\mgr -> Sandbox.hookFor mgr turnCount sid) <$> host.hostSandbox}
+        -- A script that waits for the client lives in this process; with other
+        -- servers on the database, the answer may come to one of them.
+        clientCalls a =
+            a
+                { ctxClientCalls =
+                    if host.hostCoordination.coEnabled
+                        then Left "it runs outside the agent, and a script cannot wait for it while the server keeps its sessions in Postgres. Call the tool yourself instead of from a script."
+                        else Right ()
+                }
     pure $
-        sandboxed $
+        (sandboxed . clientCalls) $
         withEmit (emit runner sid . toEventBody) $
             withWatchSession (serverWatchSession runner sid) (serverUnwatchSession runner) $
                 withSpawnSession (serverSpawnSession runner node sid) $
@@ -2634,9 +2701,13 @@ applyInbox runner agent live = do
                 then pure (sess, meta)
                 else do
                     woken <- applyContinuationMail agent results sess
-                    let allResults = length results == length envelopes
+                    -- A result whose script ended meanwhile is no call's any more: the
+                    -- cursor stays before it, so that the model reads it as mail.
+                    let wanted = [token | v <- pendingDeferredCalls sess, Just token <- [v.dcvToken]]
+                        allResults = length results == length envelopes && and [token `elem` wanted | e <- results, ContinuationResult token _ <- [e.envBody]]
                         woken' = if allResults then woken{mailCursor = maximum (map (.envSeq) results)} else woken
                     meta' <- storeOrThrow runner live meta woken' StatusRunning
+                    keepScripts live woken'
                     pure (woken', meta')
 
 latestOrThrow :: LiveSession -> IO (Session, SessionMeta)
@@ -3229,20 +3300,24 @@ completeCall runner token result autoResume supplied = do
                         status = sessionStatusOf woken
                     store runner live meta woken status Nothing >>= \case
                         Left conflict -> pure (Left (Conflict conflict))
-                        Right meta'
-                            | autoResume && status == StatusReady ->
-                                sessionAgent runner live meta' >>= \case
-                                    Left err -> pure (Left err)
-                                    Right agent -> missingRequired runner meta' node agent overlay >>= \case
-                                        missing@(_ : _) -> pure $ Left $ MissingRequiredParams missing
-                                        [] -> startRun runner live UntilBlocked overlay woken meta'
-                            | otherwise -> pure (Right meta')
+                        Right meta' -> do
+                            keepScripts live woken
+                            if autoResume && status == StatusReady
+                                then
+                                    sessionAgent runner live meta' >>= \case
+                                        Left err -> pure (Left err)
+                                        Right agent -> missingRequired runner meta' node agent overlay >>= \case
+                                            missing@(_ : _) -> pure $ Left $ MissingRequiredParams missing
+                                            [] -> startRun runner live UntilBlocked overlay woken meta'
+                                else pure (Right meta')
 
     classify :: WakeOutcome -> Bool -> IO (Either RunnerError SessionMeta) -> IO (Either RunnerError SessionMeta)
     classify outcome alreadyQueued accept
         | alreadyQueued || token `elem` outcome.woAlreadyCompleted = pure $ Left $ TokenAlreadyCompleted token
         | token `elem` outcome.woApplied = accept
-        | otherwise = pure $ Left $ UnknownToken token
+        -- This session issued it (that is how it was found), and nothing waits
+        -- for it any more.
+        | otherwise = pure $ Left $ TokenAlreadyCompleted token
 
 {- | Stop a session's active run.
 
@@ -3294,7 +3369,8 @@ cancelRunWith report runner sid = do
                     Nothing -> pure sess1
                 -- The run's calls were cancelled on purpose: none of them is
                 -- to start again once this process is gone.
-                let sess2 = withoutReruns refreshed
+                -- A script that still counts as waiting was lost with an earlier process.
+                let sess2 = withoutReruns (closeLostScripts "the script was cancelled. It had been lost when the server restarted" refreshed)
                 atomically $ writeTVar live.lsRun Nothing
                 let status = sessionStatusOf sess2
                 result <- store runner live meta1 sess2 status Nothing
@@ -3310,7 +3386,21 @@ cancelRunWith report runner sid = do
                 if elsewhere
                     then -- The run is another process's: ask it to stop.
                         sendControlMail runner sid StopRun
-                    else pure $ Left $ NoActiveRun sid
+                    else
+                        withLive runner sid cancelWaiting >>= \case
+                            Just result -> do
+                                when report $ afterRunStopped runner sid True False
+                                pure result
+                            Nothing -> pure $ Left $ NoActiveRun sid
+
+    -- No run, but a script that waits for the client: that is stopped, and
+    -- its call closed.
+    cancelWaiting live = do
+        active <- readTVarIO live.lsRun
+        loaded <- loadLatest runner live
+        case loaded of
+            Just (sess, _) | isNothing active && any (isJust . (.dcvScript)) (pendingDeferredCalls sess) -> Just <$> tearDown live
+            _ -> pure Nothing
 
 {- | Hard-cancel every tool call currently attached to a session: posts
 'CancelAllAttached' 'Control' mail, which the runner loop reacts to on its
@@ -3538,7 +3628,9 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
         forkParent <- case (sourceMeta.smRelation, sourceMeta.smParent) of
             (Just RelationArchive, Just liveSid) -> (>>= (.smParent) . snd) <$> runner.srHost.hostBackend.sbLoadMeta liveSid
             (_, parent) -> pure parent
-        let keptTurns = maybe sourceSess.turns (`drop` sourceSess.turns) atTurn
+        -- A script goes on in the source only: the fork gets none of its answers.
+        let keptTurns = (closeLostScripts "the script goes on in the session this one was forked from, not here" source).turns
+            source = sourceSess{turns = maybe sourceSess.turns (`drop` sourceSess.turns) atTurn}
             forked =
                 Session
                     { turns = keptTurns
@@ -3931,7 +4023,7 @@ recoverSession runner sid = withLive runner sid $ \live -> do
                     (stored, detail)
                         | narrowingLost = (sess, Just narrowingLostDetail)
                         | null lost || null failedIds = (sess, Nothing)
-                        | otherwise = (failedSess, Just ("params_required: " <> Text.intercalate ", " lost))
+                        | otherwise = (closeScripts failedSess, Just ("params_required: " <> Text.intercalate ", " lost))
                     status
                         | narrowingLost = StatusFailed
                         | otherwise = sessionStatusOf stored

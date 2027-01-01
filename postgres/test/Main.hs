@@ -701,7 +701,7 @@ sandboxLostCallTest baseUrl = withDatabase baseUrl $ \url -> do
         callId <- newToolCallId
         now <- getCurrentTime
         let slow = remoteCall "call_slow"
-            lost = TrackedToolCall callId slow Running Nothing Nothing (AppliedPolicy (RunAsync Nothing) Nothing) Nothing False Nothing Nothing Nothing
+            lost = TrackedToolCall callId slow Running Nothing Nothing (AppliedPolicy (RunAsync Nothing) Nothing) Nothing False Nothing Nothing Nothing Nothing
             llm = LlmTurn (LlmTurnContent (LlmResponse Nothing Nothing Aeson.Null Nothing) [slow]) Nothing
             partial = PartialUserTurn (PartialUserTurnContent (SystemPrompt "sys") [] Nothing [lost] [] False) Nothing
         _ <- expectRight =<< killed.hsSessions.sbCompareAndStore (freshSessionMeta sid now){smAgent = Just "pg-sandboxed", smStatus = StatusRunning} sess{turns = partial : llm : sess.turns}

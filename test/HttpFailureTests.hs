@@ -333,6 +333,7 @@ luaTest = refused $ \port -> do
             , luaToolboxDescription = "http"
             , luaToolboxMaxMemoryMB = 64
             , luaToolboxMaxExecutionTimeSeconds = 10
+            , luaToolboxMaxClientWaitSeconds = Nothing
             , luaToolboxAllowedTools = []
             , luaToolboxFileSandbox = Nothing
             , luaToolboxAllowedHosts = ["127.0.0.1"]

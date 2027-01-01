@@ -212,6 +212,7 @@ mkDesc mode allowed denied =
         , luaToolboxDescription = "HTTP mode test toolbox"
         , luaToolboxMaxMemoryMB = 64
         , luaToolboxMaxExecutionTimeSeconds = 10
+        , luaToolboxMaxClientWaitSeconds = Nothing
         , luaToolboxAllowedTools = []
         , luaToolboxAllowedHosts = allowed
         , luaToolboxHttpMode = mode

@@ -303,6 +303,7 @@ orphanedCallResolves = do
                 , tcPolicy = AppliedPolicy (RunAsync Nothing) Nothing
                 , tcEntityId = Just (EntityId UUID.nil)
                 , tcDeliveredLate = False
+                , tcScriptCalls = Nothing
                 }
     let partial = PartialUserTurnContent (SystemPrompt "test") [] Nothing [tracked] [] False
     let s0 = (sessionWithCalls [tracked.tcCall]){turns = [PartialUserTurn partial Nothing, llmTurnWith [tracked.tcCall]]}
@@ -1804,6 +1805,7 @@ trackedCall st =
         , tcAttachDeadline = Nothing
         , tcDetachedReason = Nothing
         , tcChildSessionId = Nothing
+        , tcScriptCalls = Nothing
         }
 
 partialTurns :: Session -> [PartialUserTurnContent]
@@ -1958,6 +1960,7 @@ mkAgent world strategy tool =
         , ctxInterruptCompletions = False
         , ctxMailInToolResult = False
         , ctxRefuseCall = Nothing
+        , ctxClientCalls = Left "no client"
         , ctxAfterFailure = False
         , ctxToolBudget = Nothing
         }

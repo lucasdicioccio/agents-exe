@@ -36,6 +36,7 @@ module System.Agents.Session.Types (
     rerunsLeft,
     spendRerun,
     DeferredCallView (..),
+    ScriptRef (..),
     pendingDeferredCalls,
     Turn (..),
     UserTurnContent (..),
@@ -64,6 +65,12 @@ module System.Agents.Session.Types (
     GivenAddresses (..),
     AppliedPolicy (..),
     TrackedToolCall (..),
+    ScriptCalls (..),
+    ScriptCall (..),
+    ScriptCallState (..),
+    scriptCallCounts,
+    pendingScriptCall,
+    attachedScript,
 
     -- * Execution mode / continuation types
     ExecutionMode (..),
@@ -169,7 +176,8 @@ import qualified Data.ByteString.Lazy as LByteString
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Time (UTCTime)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
@@ -261,18 +269,38 @@ data DeferredCallView = DeferredCallView
     , dcvDisposition :: ToolCallDisposition
     , dcvCall :: LlmToolCall
     -- ^ The call as the LLM made it, with its arguments.
+    , dcvScript :: Maybe ScriptRef
+    -- ^ The script that made the call; 'Nothing' for a call of the LLM's own.
     }
     deriving (Show, Eq)
 
+-- | Which call of which script a pending call is.
+data ScriptRef = ScriptRef
+    { srToolCallId :: ToolCallId
+    -- ^ The LLM's call that runs the script: the same for all of its calls.
+    , srTool :: Text
+    -- ^ The tool that runs the script.
+    , srIndex :: Int
+    -- ^ The script's how-manieth call to the client, from 1.
+    }
+    deriving (Show, Eq)
+
+instance ToJSON ScriptRef where
+    toJSON r = Aeson.object ["tool_call_id" .= r.srToolCallId, "tool" .= r.srTool, "index" .= r.srIndex]
+
+instance FromJSON ScriptRef where
+    parseJSON = Aeson.withObject "ScriptRef" $ \o -> ScriptRef <$> o .: "tool_call_id" <*> o .: "tool" <*> o .: "index"
+
 instance ToJSON DeferredCallView where
     toJSON v =
-        Aeson.object
+        Aeson.object $
             [ "tool_call_id" .= v.dcvToolCallId
             , "continuation_token" .= v.dcvToken
             , "tool" .= v.dcvToolName
             , "disposition" .= v.dcvDisposition
             , "call" .= v.dcvCall
             ]
+                ++ ["script" .= r | Just r <- [v.dcvScript]]
 
 instance FromJSON DeferredCallView where
     parseJSON = Aeson.withObject "DeferredCallView" $ \o ->
@@ -282,25 +310,34 @@ instance FromJSON DeferredCallView where
             <*> o .: "tool"
             <*> o .: "disposition"
             <*> o .: "call"
+            <*> o .:? "script"
 
--- | The deferred calls of the head partial turn.
+{- | The calls of the head partial turn that wait for a result from outside:
+the deferred calls of the LLM, and those its running scripts make.
+-}
 pendingDeferredCalls :: Session -> [DeferredCallView]
 pendingDeferredCalls sess =
-    [ DeferredCallView tc.tcId tc.tcContinuation (llmToolCallName tc.tcCall) tc.tcPolicy.apDisposition tc.tcCall
-    | PartialUserTurn partial _ <- take 1 sess.turns
-    , tc <- partial.pTrackedToolCalls
-    , tc.tcState == Deferred
-    ]
+    mapMaybe view [tc | PartialUserTurn partial _ <- take 1 sess.turns, tc <- partial.pTrackedToolCalls]
+  where
+    view tc
+        | tc.tcState == Deferred = Just $ DeferredCallView tc.tcId tc.tcContinuation (llmToolCallName tc.tcCall) tc.tcPolicy.apDisposition tc.tcCall Nothing
+        | otherwise = (\sc -> DeferredCallView sc.scId (Just sc.scToken) (llmToolCallName sc.scCall) sc.scDisposition sc.scCall (Just (ScriptRef tc.tcId (llmToolCallName tc.tcCall) sc.scIndex))) <$> pendingScriptCall tc
 
-{- | Whether the head partial turn has deferred calls and nothing else to
-run or wait for (no ready or running calls).
+{- | Whether the head partial turn waits for results from outside (deferred
+calls, or calls made by its running scripts: 'pendingScriptCall') and for
+nothing else: no ready call, and no running one the turn is still attached to.
 -}
 isBlockedOnDeferredCalls :: Session -> Bool
 isBlockedOnDeferredCalls session =
     case session.turns of
         (PartialUserTurn partial _ : _) ->
-            let states = map (.tcState) partial.pTrackedToolCalls
-             in Deferred `elem` states && Ready `notElem` states && Running `notElem` states
+            let calls = partial.pTrackedToolCalls
+                running = filter ((== Running) . (.tcState)) calls
+                asks = isJust . pendingScriptCall
+             in all ((/= Ready) . (.tcState)) calls
+                    && if any asks running
+                        then all (\tc -> asks tc || isJust tc.tcDetachedReason) running
+                        else null running && any ((== Deferred) . (.tcState)) calls
         _ -> False
 
 {- | Whether calls started in earlier turns still run in the background.
@@ -334,6 +371,8 @@ rerunnableCalls sess =
     , tc.tcState == Running
     , not tc.tcDeliveredLate
     , rerunsLeft tc.tcPolicy.apDisposition > 0
+    , -- What a script asked of the client must not be asked again.
+    isNothing tc.tcScriptCalls
     ]
 
 {- | Take every re-run left out of the session's 'Running' calls, so that
@@ -954,8 +993,120 @@ data TrackedToolCall = TrackedToolCall
     placeholder (see 'partialToolMessages') so the parent can
     @send-message@ a helper that is still working.
     -}
+    , tcScriptCalls :: Maybe ScriptCalls
+    {- ^ For a running script: the calls it made to tools that the client
+    runs ("System.Agents.Session.ClientCalls"). 'Nothing' for a script that
+    made none, for every other tool, and once the call is over.
+    -}
     }
     deriving (Show, Eq, Ord, Generic)
+
+{- | The calls a script made to tools that the client runs, one after the
+other. Bounded: a call past the newest few is only counted, since the whole
+turn is stored and sent as an event at each call.
+-}
+data ScriptCalls = ScriptCalls
+    { scsEarlier :: Map.Map Text Int
+    -- ^ The answered calls that are not in 'scsCalls' any more, by tool.
+    , scsCalls :: [ScriptCall]
+    -- ^ The newest calls, oldest first. Only the last one can be open.
+    }
+    deriving (Show, Eq, Ord, Generic)
+
+instance ToJSON ScriptCalls where
+    toJSON s = Aeson.object $ ["calls" .= s.scsCalls] ++ ["earlier" .= s.scsEarlier | not (Map.null s.scsEarlier)]
+
+instance FromJSON ScriptCalls where
+    parseJSON = Aeson.withObject "ScriptCalls" $ \o -> ScriptCalls <$> o .:? "earlier" .!= Map.empty <*> o .: "calls"
+
+-- | How many calls a script made, by tool.
+scriptCallCounts :: ScriptCalls -> Map.Map Text Int
+scriptCallCounts s = Map.unionWith (+) s.scsEarlier (Map.fromListWith (+) [(llmToolCallName sc.scCall, 1) | sc <- s.scsCalls])
+
+-- | One call of a script to a tool that the client runs.
+data ScriptCall = ScriptCall
+    { scId :: ToolCallId
+    -- ^ Made once, when the script asks: the client's idempotency key.
+    , scToken :: ContinuationToken
+    , scCall :: LlmToolCall
+    -- ^ In the shape of a call of the LLM. Its arguments are shortened once it is answered.
+    , scDisposition :: ToolCallDisposition
+    , scIndex :: Int
+    -- ^ From 1.
+    , scState :: ScriptCallState
+    , scExpiresAt :: UTCTime
+    -- ^ When the script stops waiting for the answer.
+    , scResult :: Maybe UserToolResponse
+    -- ^ The answer, until the script has it.
+    }
+    deriving (Show, Eq, Ord, Generic)
+
+data ScriptCallState
+    = -- | The script waits, and the call is not in the stored session yet: no client can know it.
+      ScriptAsked
+    | -- | Stored with the session, for the client to answer.
+      ScriptPending
+    | ScriptAnswered
+    | -- | Given up on. The client may have done it all the same.
+      ScriptUnanswered
+    | -- | Given up on before any client could see it.
+      ScriptNotSent
+    deriving (Show, Eq, Ord, Generic)
+
+instance ToJSON ScriptCallState where
+    toJSON = Aeson.String . \case
+        ScriptAsked -> "asked"
+        ScriptPending -> "pending"
+        ScriptAnswered -> "answered"
+        ScriptUnanswered -> "unanswered"
+        ScriptNotSent -> "not_sent"
+
+instance FromJSON ScriptCallState where
+    parseJSON = Aeson.withText "ScriptCallState" $ \case
+        "asked" -> pure ScriptAsked
+        "pending" -> pure ScriptPending
+        "answered" -> pure ScriptAnswered
+        "unanswered" -> pure ScriptUnanswered
+        "not_sent" -> pure ScriptNotSent
+        other -> fail ("unknown script call state: " <> Text.unpack other)
+
+instance ToJSON ScriptCall where
+    toJSON sc =
+        Aeson.object $
+            [ "id" .= sc.scId
+            , "token" .= sc.scToken
+            , "call" .= sc.scCall
+            , "disposition" .= sc.scDisposition
+            , "index" .= sc.scIndex
+            , "state" .= sc.scState
+            , "expiresAt" .= sc.scExpiresAt
+            ]
+                ++ ["result" .= r | Just r <- [sc.scResult]]
+
+instance FromJSON ScriptCall where
+    parseJSON = Aeson.withObject "ScriptCall" $ \o ->
+        ScriptCall
+            <$> o .: "id"
+            <*> o .: "token"
+            <*> o .: "call"
+            <*> o .: "disposition"
+            <*> o .: "index"
+            <*> o .: "state"
+            <*> o .: "expiresAt"
+            <*> o .:? "result"
+
+-- | The call of a running script that waits for the client, as stored.
+pendingScriptCall :: TrackedToolCall -> Maybe ScriptCall
+pendingScriptCall tc
+    | tc.tcState == Running = tc.tcScriptCalls >>= \s -> listToMaybe [sc | sc <- s.scsCalls, sc.scState == ScriptPending]
+    | otherwise = Nothing
+
+{- | Whether the turn waits for this running call, whatever it is doing now:
+a script that asked the client for something and was not put in the
+background. The LLM is not shown a placeholder for it.
+-}
+attachedScript :: TrackedToolCall -> Bool
+attachedScript tc = tc.tcState == Running && isJust tc.tcScriptCalls && isNothing tc.tcDetachedReason
 
 instance ToJSON TrackedToolCall where
     toJSON tc =
@@ -972,6 +1123,7 @@ instance ToJSON TrackedToolCall where
                 ++ ["attachDeadline" .= d | Just d <- [tc.tcAttachDeadline]]
                 ++ ["detachedReason" .= r | Just r <- [tc.tcDetachedReason]]
                 ++ ["childSessionId" .= s | Just s <- [tc.tcChildSessionId]]
+                ++ ["scriptCalls" .= s | Just s <- [tc.tcScriptCalls]]
 
 instance FromJSON TrackedToolCall where
     parseJSON = Aeson.withObject "TrackedToolCall" $ \v ->
@@ -987,6 +1139,7 @@ instance FromJSON TrackedToolCall where
             <*> v .:? "attachDeadline"
             <*> v .:? "detachedReason"
             <*> v .:? "childSessionId"
+            <*> v .:? "scriptCalls"
 
 -------------------------------------------------------------------------------
 -- Session Mailbox (Phase 1 of the session-mailbox spec, see
@@ -2264,6 +2417,7 @@ migrateLegacyPartialTurn completed pending =
             , tcAttachDeadline = Nothing
             , tcDetachedReason = Nothing
             , tcChildSessionId = Nothing
+            , tcScriptCalls = Nothing
             }
     mkPending idx call =
         TrackedToolCall
@@ -2278,6 +2432,7 @@ migrateLegacyPartialTurn completed pending =
             , tcAttachDeadline = Nothing
             , tcDetachedReason = Nothing
             , tcChildSessionId = Nothing
+            , tcScriptCalls = Nothing
             }
 
 -- | Completed tool calls with their responses (backward-compatible view).

@@ -15,7 +15,7 @@ import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as LByteString
 import Data.List (partition)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import qualified Data.Time
@@ -37,6 +37,7 @@ import System.Agents.Session.Async.Engine (
  )
 import qualified System.Agents.Session.Async.Engine as Engine
 import System.Agents.Session.Base
+import System.Agents.Session.ClientCalls (answerScriptCall, closeScript, markPending, putInBackground, scriptAsks, storedScript, syncScript)
 import System.Agents.Session.Compat (parseToolCallFromLlmToolCall)
 import System.Agents.Session.GivenAddresses (givenAddressRefusal)
 import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), presentedImageForModel, presentedModelText)
@@ -179,7 +180,7 @@ runStepMAsync convId agent sess =
         agent0' <- prepareAsyncEngine =<< prepareAgentWorld agent0
         sessL <- relaunchLostCalls (buildContext agent0' sess0 convId) agent0' sess0
         sessR <- refreshHeadPartialTurn (buildContext agent0' sessL convId) sessL
-        next <- agent0'.step sessR
+        next <- notWithoutScripts agent0' sessR =<< agent0'.step sessR
         case next of
             Stop r -> pure (agent0', Left r)
             Evolve agent1 ->
@@ -213,6 +214,19 @@ runStepMAsync convId agent sess =
                         -- R4: the completion was cancelled by an 'Interrupt'
                         -- envelope; amend the head turn and ask again.
                         go agent0' (amendHeadTurnWithMail envelopes sessR)
+
+{- | Before the LLM is shown placeholders for the calls of the head turn that
+still run, those are put in the background, so that a script among them can
+ask the client nothing any more: the conversation does not wait for it. A
+script that did ask meanwhile is waited for instead.
+-}
+notWithoutScripts :: Agent r -> Session -> Action r -> IO (Action r)
+notWithoutScripts agent sess next = case (next, getPartialTurn sess, agent.ctxWorld) of
+    (AskLlmCompletion _, Just partial, Just world) -> do
+        gone <- forM [eid | tc <- partial.pTrackedToolCalls, tc.tcState == Running, Just eid <- [tc.tcEntityId]] $ \eid ->
+            atomically (putInBackground world True eid)
+        pure $ if and gone then next else AskUserPrompt (MissingUserPrompt False [])
+    _ -> pure next
 
 {- | Get the most recent partial turn from a session, if any.
 
@@ -339,7 +353,20 @@ executeTrackedCalls ctx agent sess replaceHead sPrompt sTools uQuery mailEnvelop
     -- steps), attached per each call's own disposition, detachable at once
     -- by an 'Interrupt' envelope.
     let inFlight = [tc | tc <- engineStarted ++ finalCalls, tcState tc == Running]
-    attachOutcome <- waitAttachedCalls ctx agent.ctxMailbox sess.mailCursor agent.ctxAsyncYieldStrategy inFlight
+    waited <- waitAttachedCalls ctx agent.ctxMailbox sess.mailCursor agent.ctxAsyncYieldStrategy inFlight
+    -- An interrupt does not detach a script that waits for the client: like a
+    -- deferred call, it holds the turn until its answer is there.
+    asking <-
+        if waited.awoInterrupted
+            then flip filterM inFlight $ \tc -> case (,) <$> ctx.ctxWorld <*> tc.tcEntityId of
+                _ | isJust (pendingScriptCall tc) -> pure True
+                Just (world, eid) -> not <$> atomically (putInBackground world False eid)
+                Nothing -> pure False
+            else pure []
+    let attachOutcome = waited{awoAsking = map (.tcId) asking}
+    -- What the scripts asked is stored with this turn, and then clients see it.
+    handedOver <- getCurrentTime
+    forM_ ctx.ctxWorld $ \world -> forM_ [eid | tc <- inFlight, Just eid <- [tc.tcEntityId]] $ atomically . markPending world handedOver
 
     -- Reassemble in the original order using a map keyed by call id.
     let processedMap =
@@ -556,6 +583,8 @@ data AttachWaitOutcome = AttachWaitOutcome
     , awoInterrupted :: Bool
     -- ^ An 'Interrupt' envelope pre-empted the wait: every call still
     -- attached (any bucket) should be detached at once ("^Z then talk").
+    , awoAsking :: [ToolCallId]
+    -- ^ Calls an interrupt does not detach: their scripts wait for the client.
     }
 
 {- | R3a (@todos/session-mailbox.md@ §2, §4): "attached calls vs.
@@ -604,11 +633,13 @@ waitAttachedCalls ctx mMailbox cursor strategy calls =
                 atomically $
                     (noOutcome{awoInterrupted = True} <$ interruptArm)
                         `orElse` (noOutcome <$ controlArm)
+                        `orElse` (noOutcome <$ answerArm)
                         `orElse` deadlineArm deadlineVars
                         `orElse` (noOutcome <$ mainCondition world mTimeoutVar)
   where
-    noOutcome = AttachWaitOutcome [] False
-    running = filter ((== Running) . tcState) calls
+    noOutcome = AttachWaitOutcome [] False []
+    -- A call that an interrupt detached does not keep a script waiting.
+    running = [tc | tc <- calls, tc.tcState == Running, isNothing tc.tcDetachedReason || not (any attachedScript calls)]
     bucketOf :: TrackedToolCall -> AttachBucket
     bucketOf tc
         | isJust tc.tcAttachDeadline = BDeadline
@@ -644,15 +675,29 @@ waitAttachedCalls ctx mMailbox cursor strategy calls =
         Control _ -> True
         _ -> False
 
+    {- The client answered the call of one script while another call still
+    runs: the driver of the loop applies the answer, and the next step hands
+    it over. Without this, that script would wait for the other call too. -}
+    answerArm :: STM ()
+    answerArm = case (mMailbox, [sc.scToken | tc <- running, Just sc <- [pendingScriptCall tc]]) of
+        (Just mb, tokens@(_ : _)) -> void (awaitMail mb cursor (answers tokens))
+        _ -> retry
+    answers :: [ContinuationToken] -> Envelope -> Bool
+    answers tokens e = case e.envBody of
+        ContinuationResult token _ -> token `elem` tokens
+        _ -> False
+
     deadlineArm :: [(ToolCallId, TVar Bool)] -> STM AttachWaitOutcome
     deadlineArm [] = retry
     deadlineArm vars = do
         fired <- filterM (readTVar . snd) vars
-        if null fired then retry else pure $ AttachWaitOutcome (map fst fired) False
+        if null fired then retry else pure $ AttachWaitOutcome (map fst fired) False []
 
     mainCondition :: World -> Maybe (TVar Bool) -> STM ()
     mainCondition world mTimeoutVar = do
-        awaitEntities world all foreverEids
+        -- A script that waits for the client is waited for no longer.
+        working <- filterM (fmap not . scriptAsks world) foreverEids
+        awaitEntities world all working
         case strategy of
             YieldWhenAllDone -> awaitEntities world all strategyEids
             YieldOnAnyProgress -> unless (null strategyEids) $ awaitEntities world any strategyEids
@@ -674,6 +719,7 @@ ordinary "still running" placeholder, not a new detach.
 applyAttachOutcome :: AttachWaitOutcome -> TrackedToolCall -> TrackedToolCall
 applyAttachOutcome outcome tc
     | tc.tcState /= Running = tc
+    | tc.tcId `elem` outcome.awoAsking = tc
     | outcome.awoInterrupted = tc{tcDetachedReason = Just "interrupted"}
     | tc.tcId `elem` outcome.awoDeadlineElapsed = tc{tcDetachedReason = Just (deadlineReason tc)}
     | otherwise = tc
@@ -833,17 +879,29 @@ pollRunningCall ctx tc
     | otherwise =
         case (Ctx.ctxWorld ctx, tcEntityId tc) of
             (Just world, Just eid) -> do
-                (mState, mChildSessionId) <-
+                (mState, mChildSessionId, mWait) <-
                     atomically $
-                        (,)
+                        (,,)
                             <$> getComponent @OSConv.ToolCallState world eid
                             <*> ((>>= OSConv.tcChildSessionId) <$> getComponent @OSConv.ToolCallConfig world eid)
+                            <*> syncScript world eid tc.tcScriptCalls
                 let tc0 = maybe tc (\sid -> tc{tcChildSessionId = Just sid}) mChildSessionId
                 case mState of
-                    Nothing -> mailedOrOrphaned
-                    Just st -> updateFromState tc0 st
-            _ -> mailedOrOrphaned
+                    Nothing -> lost
+                    Just st -> do
+                        polled <- updateFromState tc0 st
+                        pure $
+                            if isFinalToolCallState polled.tcState
+                                then closeScript mWait polled
+                                else polled{tcScriptCalls = storedScript mWait <|> tc.tcScriptCalls}
+            _ -> lost
   where
+    -- The client may still answer what a lost script asked: the turn waits
+    -- for that before the LLM reads what became of the script.
+    lost
+        | isJust (pendingScriptCall tc) = pure tc
+        | otherwise = closeScript Nothing <$> mailedOrOrphaned
+
     mailedOrOrphaned = do
         unread <- maybe (pure []) (\await -> atomically (await `orElse` pure [])) (Ctx.ctxAwaitMail ctx)
         pure $ case [(st, result) | e <- unread, ToolCallFinished callId st result <- [e.envBody], callId == tc.tcId] of
@@ -856,7 +914,10 @@ pollRunningCall ctx tc
             , tcResult =
                 Just $
                     TextResponse $
-                        "tool call orphaned: it was running in a process that no longer tracks it (e.g. after a restart), so its result is lost "
+                        ( if isJust tc.tcScriptCalls
+                            then "the script was lost when the server restarted, and will not be run again "
+                            else "tool call orphaned: it was running in a process that no longer tracks it (e.g. after a restart), so its result is lost "
+                        )
                             <> lostCallMark tc.tcId
             }
 
@@ -928,7 +989,7 @@ relaunchLostCalls ctx agent sess =
 
     relaunchCall :: World -> Engine.AsyncEngine -> [ToolCallId] -> TrackedToolCall -> IO TrackedToolCall
     relaunchCall world engine answered tc
-        | tc.tcState /= Running || tc.tcDeliveredLate = pure tc
+        | tc.tcState /= Running || tc.tcDeliveredLate || isJust tc.tcScriptCalls = pure tc
         | rerunsLeft tc.tcPolicy.apDisposition <= 0 = pure tc
         | tc.tcId `elem` answered = pure tc
         | otherwise = do
@@ -1349,6 +1410,9 @@ applyContinuationMail agent envelopes sess =
 
     applyResult :: TrackedToolCall -> IO TrackedToolCall
     applyResult tc
+        | Just (token, answered) <- listToMaybe [(t, done) | (t, result) <- results, Just done <- [answerScriptCall t result tc]] = do
+            forM_ agent.ctxContinuationStore $ \store -> forM_ (lookup token results) $ csComplete store token
+            pure answered
         | tc.tcState /= Deferred = pure tc
         | otherwise = case tc.tcContinuation of
             Nothing -> pure tc
@@ -1649,6 +1713,7 @@ mkReadyTrackedCall ctx agent call = do
             , tcAttachDeadline = Nothing
             , tcDetachedReason = Nothing
             , tcChildSessionId = Nothing
+            , tcScriptCalls = Nothing
             }
 
 {- | Give the new calls that the agent refuses ('ctxRefuseCall') their
@@ -1866,7 +1931,16 @@ buildContext agent sess convId =
               Ctx.ctxDerivedNarrowings = Bindings.deriveAgentTable sess
             , Ctx.ctxParams = agent.ctxParams
             , Ctx.ctxInheritedBindings = agent.ctxInheritedBindings
+            , -- A script's call to the client is recorded as a deferred one is.
+              Ctx.ctxClientCalls = (\() -> recordScriptCall agent.ctxContinuationStore) <$> agent.ctxClientCalls
             }
+  where
+    recordScriptCall :: Maybe ContinuationStore -> TrackedToolCall -> IO ()
+    recordScriptCall mStore tc = forM_ mStore $ \store -> forM_ tc.tcContinuation $ \token -> do
+        now <- getCurrentTime
+        storeContinuation store $
+            mkToolContinuationSnapshot token now tc tc.tcPolicy.apDisposition $
+                mkToolExecutionContext sess.sessionId convId sess.turnId Nothing Nothing agent.toolPortal agent.ctxCallStack Nothing
 
 -- | Tracked calls of every partial turn of a session, newest turn first.
 sessionTrackedCalls :: Session -> [TrackedToolCall]
@@ -1957,6 +2031,15 @@ calculateLlmTurnByteUsage llmRsp llmTools =
 toolCallBytes :: LlmToolCall -> Int
 toolCallBytes (LlmToolCall val) = fromIntegral (LByteString.length (Aeson.encode val))
 
+{- | Whether the step has to go on with the calls of a partial turn before the
+LLM is asked: one is to be run, waits for a result from outside, or runs a
+script that asked for one ('attachedScript').
+-}
+goesOnWithCalls :: PartialUserTurnContent -> Bool
+goesOnWithCalls partial = hasReady calls || hasDeferred calls || any attachedScript calls
+  where
+    calls = partial.pTrackedToolCalls
+
 -- | Check whether any tracked call is in the 'Ready' state.
 hasReady :: [TrackedToolCall] -> Bool
 hasReady tcs = any (\tc -> tcState tc == Ready) tcs
@@ -1996,7 +2079,7 @@ naiveStep sess0 = do
                         -- If only deferred calls remain, ask for a user prompt with
                         -- an empty missing-tool list so the async scheduler yields.
                         -- Calls still running get a placeholder tool message.
-                        if hasReady partial.pTrackedToolCalls || hasDeferred partial.pTrackedToolCalls
+                        if goesOnWithCalls partial
                             then pure $ AskUserPrompt (MissingUserPrompt False (partialPendingCalls partial))
                             else do
                                 let sPrompt0 = partial.pUserPrompt
@@ -2038,7 +2121,7 @@ naiveTilNoToolCallStep sess = do
                             pure $ AskUserPrompt $ MissingUserPrompt False llmTurn.llmToolCalls
                 PartialUserTurn partial _mUsage ->
                     -- Last turn was partial - need to continue execution
-                    if hasReady partial.pTrackedToolCalls || hasDeferred partial.pTrackedToolCalls
+                    if goesOnWithCalls partial
                         then
                             -- Still have ready or deferred calls: continue execution
                             pure $ AskUserPrompt $ MissingUserPrompt False (partialPendingCalls partial)

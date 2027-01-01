@@ -850,7 +850,10 @@ formatPartialUserTurn opts content =
     trackedStatus tc = case tc.tcState of
         Session.Ready -> "pending"
         Session.Deferred -> "deferred"
-        Session.Running -> "running (placeholder sent)"
+        Session.Running
+            | Just sc <- Session.pendingScriptCall tc -> "waits for the client: call " <> Text.pack (show sc.scIndex) <> " of its script, `" <> Session.llmToolCallName sc.scCall <> "`"
+            | Session.attachedScript tc -> "running, its script has asked the client " <> Text.pack (show (sum (maybe mempty Session.scriptCallCounts tc.tcScriptCalls))) <> " times"
+            | otherwise -> "running (placeholder sent)"
         Session.Completed
             | tc.tcDeliveredLate -> "completed, result delivered in a later message"
             | otherwise -> "completed"

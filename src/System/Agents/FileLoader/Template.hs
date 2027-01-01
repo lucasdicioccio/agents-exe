@@ -181,6 +181,7 @@ standardLibrarySource =
         , "   MaxExecutionTimeSeconds: lookup($spec, \"maxExecutionTimeSeconds\", 300),"
         , "   AllowedTools: lookup($spec, \"allowedTools\", []),"
         , "   AllowedHosts: lookup($spec, \"allowedHosts\", [])}"
+        , "  <> $opt($spec, \"maxClientWaitSeconds\", (v) => {MaxClientWaitSeconds: $v})"
         , "  <> $opt($spec, \"httpMode\", (v) => {HttpMode: $v})"
         , "  <> $opt($spec, \"deniedHosts\", (v) => {DeniedHosts: $v})"
         , "  <> $opt($spec, \"sandbox\", (v) => {FileSandbox: $v})"

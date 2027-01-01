@@ -35,6 +35,7 @@ module AgentsServer.Types (
     DeletePlanBody (..),
     DeletedBody (..),
     DeferredCallBody (..),
+    DeferredScriptBody (..),
     MailPostBody (..),
     MailListBody (..),
     MailDroppedBody (..),
@@ -712,8 +713,33 @@ data DeferredCallBody = DeferredCallBody
     , dcDisposition :: RawJson
     , dcCall :: RawJson
     -- ^ The call as the LLM made it, with its arguments.
+    , dcScript :: Maybe DeferredScriptBody
+    -- ^ The script that made the call; left out for a call of the LLM's own.
     }
     deriving (Show, Eq, Generic)
+
+-- | Which call of which script a deferred call is.
+data DeferredScriptBody = DeferredScriptBody
+    { dsToolCallId :: Text
+    , dsTool :: Text
+    , dsIndex :: Int
+    }
+    deriving (Show, Eq, Generic)
+
+instance Aeson.ToJSON DeferredScriptBody where
+    toJSON = Aeson.genericToJSON (bodyOptions 2)
+
+instance Aeson.FromJSON DeferredScriptBody where
+    parseJSON = Aeson.genericParseJSON (bodyOptions 2)
+
+instance ToSchema DeferredScriptBody where
+    declareNamedSchema p =
+        withFieldDocs
+            [ ("tool_call_id", says "The model's call that runs the script: the same for all of its calls.")
+            , ("tool", says "The tool that runs the script.")
+            , ("index", says "The script's how-manieth call to the client, from 1.")
+            ]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
 instance Aeson.ToJSON DeferredCallBody where
     toJSON = Aeson.genericToJSON (bodyOptions 2)
@@ -727,6 +753,7 @@ instance ToSchema DeferredCallBody where
             [ ("continuation_token", says "Post the result to POST /v1/continuations/{token}.")
             , ("tool", says "The tool the agent wanted to call.")
             , ("call", says "The call as the model made it, with its arguments.")
+            , ("script", says "Only for a call made by a running Lua script instead of the model itself. Answer it like any other; the script then goes on, and may make its next call.")
             , ("disposition", says "Why the server did not run it itself.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p

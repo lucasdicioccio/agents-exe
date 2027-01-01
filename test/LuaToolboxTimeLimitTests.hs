@@ -61,6 +61,7 @@ mkDesc seconds =
         , luaToolboxDescription = "Test toolbox"
         , luaToolboxMaxMemoryMB = 64
         , luaToolboxMaxExecutionTimeSeconds = seconds
+        , luaToolboxMaxClientWaitSeconds = Nothing
         , luaToolboxAllowedTools = ["tool"]
         , luaToolboxAllowedHosts = ["127.0.0.1"]
         , luaToolboxHttpMode = Nothing

@@ -86,7 +86,7 @@ import qualified System.Agents.ToolPortal as ToolPortal
 import qualified System.Agents.ToolRegistration as ToolRegistration
 import System.Agents.ToolSchema (ToolDescription (..), getToolName)
 import System.Agents.Tools.Cache (ToolCache)
-import System.Agents.Tools.Context (CallStackEntry (..))
+import System.Agents.Tools.Context (CallStackEntry (..), noClientHere)
 import System.Agents.Tools.ExecuteToolCall (executeLlmToolCall)
 import System.Agents.Tools.Isolated (ToolIsolation, isolatePortal, isolateToolCalls)
 import System.Agents.Tools.Params.Types (ParamValue (..), Params)
@@ -268,6 +268,7 @@ buildAgent tracer deps role convId node = do
                   -- session tools (@io_message_parent@ of a detached helper).
                   toolPortal =
                     RunLimits.limitPortal limits $
+                     ToolPortal.clientToolsPortal (forcedDeferrals registrations) $
                       isolatePortal deps.adToolIsolation readTools $
                           ToolPortal.makeToolPortal (contramap ToolPortalTrace tracer) readTools
                 , complete = RunLimits.limitComplete limits budgetedF
@@ -301,6 +302,7 @@ buildAgent tracer deps role convId node = do
                 , ctxInterruptCompletions = False
                 , ctxMailInToolResult = False
                 , ctxAfterFailure = False
+                , ctxClientCalls = Left noClientHere
                 , ctxRefuseCall = Just (RunLimits.refuseCall limits)
                 , ctxToolBudget = (\(env, ab) -> BudgetTools.toolBudgetMiddleware env ab (budgetSessionKey convId)) <$> toolBudget
                 }

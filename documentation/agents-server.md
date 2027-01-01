@@ -310,9 +310,59 @@ running it, but before posting the result) can use it as an idempotency
 key. Posting a second result to the same token answers `409
 token_already_completed`.
 
-Outside agents-server (`agents-exe run`, a Lua script calling the tool
-through its portal), nothing can take the call over, so a call to a
-declared tool answers the model an error saying so.
+Outside agents-server (`agents-exe run`), nothing can take the call over,
+so a call to a declared tool answers the model an error saying so.
+
+### Calls of a script
+
+A Lua script of the agent can call declared tools too, when its toolbox's
+`AllowedTools` names them
+([Calling the client's tools](tools.md#calling-the-clients-tools)). The
+script then waits, and its call is pending like one of the model's own: same
+`waiting_external`, same `calls.deferred` event, same
+`POST /v1/continuations/:token`. A worker that answers deferred calls answers
+these without a change. Each has one field more:
+
+```json
+{"tool_call_id": "0f6c…", "continuation_token": "77ab…", "tool": "file_card",
+ "disposition": {"tag": "defer", "reason": "declared"},
+ "call": {"id": "0f6c…", "type": "function",
+          "function": {"name": "file_card", "arguments": "{\"title\":\"Mill\"}"}},
+ "script": {"tool_call_id": "5d1e…", "tool": "lua_box_execute", "index": 212}}
+```
+
+`script.tool_call_id` is the model's call that runs the script, the same for all
+of its calls, and `index` counts them from 1. Calls of the model have no
+`script` field.
+
+* A script has one pending call at a time: a loop over 300 items stops the
+  session 300 times, without a completion in between. Post each result with
+  `resume` (the default), and the script goes on.
+* `tool_call_id` and the token are set when the script makes the call, and the
+  call is stored before any client can see it. They stay the same in the event,
+  in `pending` and after a restart.
+* The script stops waiting after `MaxClientWaitSeconds` (default an hour). The
+  call then leaves `pending`, the model reads that its outcome is unknown, and
+  the session goes on by itself.
+* `POST /v1/sessions/:id/cancel` also works while no run is active, when a script
+  waits: the script is stopped, its call closed, and the session is stored as
+  `ready`. (With only calls of the model pending it answers
+  `409 no_active_run`, as before.)
+* A session paused while its script waits keeps an answer that comes meanwhile,
+  and the script gets it at the resume.
+* A result for a call that is closed answers `409 token_already_completed`.
+* After a server restart the session still waits for the same call, with the same
+  token, now without a time limit. Its answer, or a cancel, leads to a report for
+  the model: the script itself was lost and is not run again. When the server went
+  down between two calls of the script, the session is `ready`, and `resume` leads
+  to the report.
+* A fork of a session whose script waits has no pending call of it, and its model
+  reads that the script goes on in the original session.
+* Each call stores the session again. With a client that answers at once, a loop
+  makes roughly ten calls a second on a laptop's disk, and the database grows by
+  about 1.4 KB a call: one row that lets a second answer be refused. The session
+  itself keeps only the newest 20 or so calls of a running script.
+* Sessions in Postgres: the script gets an error instead.
 
 ### Tools for one session
 
@@ -1294,7 +1344,7 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `GET /v1/sessions/:id?wait=&timeout=` | | `200` session, or `202` when `wait` expired with a run still active | 404 `unknown_session` |
 | `POST /v1/sessions/:id/messages?wait=&timeout=` | `{prompt, media?, run?, params?, interrupt?}` | `202` or `200` session | 404, 409 `run_in_progress`, 409 `not_accepting_messages`, 422 `tools_fixed`, see [Parameters](#parameters) |
 | `POST /v1/sessions/:id/resume?wait=&timeout=` | `{mode?, params?}` or no body | `202` or `200` session | 404, 409 `run_in_progress`, see [Parameters](#parameters) |
-| `POST /v1/sessions/:id/cancel` | | `200` session metadata | 404, 409 `no_active_run` |
+| `POST /v1/sessions/:id/cancel` | | `200` session metadata | 404, 409 `no_active_run` (no run, and [no script](#calls-of-a-script) that waits) |
 | `POST /v1/sessions/:id/cancel-attached` | | `200` session metadata | 404 |
 | `POST /v1/sessions/:id/pause` | | `200` session metadata | 404 |
 | `POST /v1/sessions/:id/mail` | `{body, priority?}` | `202` mail `Receipt`: `{id, seq, duplicate}` | 404, see [Mail](#mail) |

@@ -2545,12 +2545,16 @@ luaTool box =
                         ctx
                         (Context.ctxToolPortal ctx)
 
+                -- What the script asked the client for, which a failed one left unsaid.
+                asked <- maybe (pure Nothing) Context.cpEnded (Context.ctxClientPortal ctx)
+
                 case result of
                     Left err ->
                         pure $
                             LuaToolError call $
                                 LuaTools.scriptErrorMessage err
                                     <> maybe "" ("\n\nPrinted before the error:\n" <>) printed
+                                    <> maybe "" ("\n\n" <>) asked
                     Right execResult ->
                         pure $
                             LuaToolResult call $
@@ -3877,10 +3881,10 @@ registerDeclaredTools box = map (registerDeclaredTool box.declaredToolboxName) b
 {- | Register a tool declared by schema only, under its own name.
 
 The tool has no implementation: the agent's policy defers every call to it
-('System.Agents.Session.AgentConfig.withForcedDeferrals'), so its run
-function is only reached where nothing defers, such as a one-shot @run@ or a
-Lua script calling it through the portal, and then answers an error the
-model can read.
+('System.Agents.Session.AgentConfig.withForcedDeferrals'), and a
+script's call goes to the client too ('System.Agents.ToolPortal.clientToolsPortal').
+So its run function is only reached where nobody can be asked, such as a
+one-shot @run@, and then answers an error the model can read, saying why.
 -}
 registerDeclaredTool :: Text -> DeclaredToolSpec -> ToolRegistration
 registerDeclaredTool boxName spec =
@@ -3892,14 +3896,15 @@ registerDeclaredTool boxName spec =
         tool =
             ToolBase.Tool
                 { ToolBase.toolDef = DeclaredTool boxName
-                , ToolBase.toolRun = \_ _ _ ->
+                , ToolBase.toolRun = \_ ctx _ ->
                     pure $
                         ToolNotFound () $
                             "The tool "
                                 <> spec.declaredToolName
                                 <> " is declared by schema only (toolbox "
                                 <> boxName
-                                <> "): it runs outside the agent, and this host has no way to hand the call over. Run the agent in agents-server, where the call is deferred."
+                                <> "): "
+                                <> either id (const Context.noClientHere) (Context.ctxClientCalls ctx)
                 }
 
         find :: ToolCall -> Maybe (Tool ToolCall)

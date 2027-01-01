@@ -75,10 +75,10 @@ module System.Agents.Session.Async.Engine (
 
 import Control.Concurrent (QSem, newQSem, signalQSem, waitQSem)
 import Control.Concurrent.Async (Async, async, cancel, poll, waitAnyCatch)
-import Control.Concurrent.STM (STM, TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
+import Control.Concurrent.STM (STM, TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, swapTVar, writeTVar)
 import System.IO.Unsafe (unsafePerformIO)
-import Control.Exception (SomeAsyncException, SomeException (..), bracket_, catch, displayException, finally, fromException, throwIO)
-import Control.Monad (forM, forM_, void, when)
+import Control.Exception (SomeAsyncException, SomeException (..), bracket_, catch, displayException, finally, fromException, mask_, throwIO)
+import Control.Monad (forM, forM_, unless, void, when)
 import Data.Aeson (Value, object, toJSON, (.=))
 import qualified Data.Aeson as Aeson
 import Data.Aeson.Types (Pair)
@@ -98,6 +98,8 @@ import System.Agents.Base (ConversationId)
 import System.Agents.OS.Core.Types (EntityId)
 import System.Agents.OS.Core.World (World, getComponent)
 import System.Agents.OS.Events (OSEmission (..), ToolCallActivity (..), ToolCallPhase (..))
+import System.Agents.Session.ClientCalls (clientPortal)
+import System.Agents.Session.Durable (flattenDisposition)
 import System.Agents.Session.Mailbox (Mailbox (..))
 import System.Agents.Session.Types (
     LlmToolCall (..),
@@ -526,15 +528,24 @@ startCall engine _batch baseCtx tc = do
             makeProgressCallback world eid payload
             emit (ToolCallProgressed payload)
             trace (AsyncCallProgressed payload)
+    slot <- newTVarIO SlotHeld
+    let (clientCalls, portal) = case ctxClientCalls baseCtx of
+            Left why -> (Left why, Nothing)
+            Right record
+                | ST.RunAsync _ <- snd (flattenDisposition tc.tcPolicy.apDisposition) ->
+                    (Left "the script runs in the background, and the client is only asked for a script that the conversation waits for", Nothing)
+                | otherwise -> (Right record, Just (clientPortal record (withoutSlot sem slot) world eid))
     let ctx =
             baseCtx
                 { ctxProgressCallback = Just (\payload -> onProgress payload >> postNotice engine tc noticesSent payload)
                 , ctxRecordChildSession = Just (TCT.recordChildSession world eid)
+                , ctxClientCalls = clientCalls
+                , ctxClientPortal = portal
                 }
     queuedAt <- getCurrentTime
     trace AsyncCallQueued
     a <- async $ (`finally` unregister) $ do
-        bracket_ (waitQSem sem) (signalQSem sem) $ do
+        bracket_ (waitQSem sem) (closeSlot sem slot) $ do
             TCT.startToolCall world eid
             emitStartedProgress world eid
             emit ToolCallStarted
@@ -563,6 +574,37 @@ startCall engine _batch baseCtx tc = do
   where
     sem = aeSemaphore engine
     unregister = atomically $ forgetCalls engine [tcId tc]
+
+{- | A call's place among the 'aeSemaphore' ones. A script that waits for the
+client gives it back meanwhile, so that it does not keep other calls out.
+-}
+data Slot = SlotHeld | SlotGiven | SlotClosed
+    deriving (Eq)
+
+{- | Run an action without the call's place, and take one again after it. An
+action that is killed takes none again: its call is over ('closeSlot').
+-}
+withoutSlot :: QSem -> TVar Slot -> IO a -> IO a
+withoutSlot sem slot action = do
+    mask_ $ do
+        held <- atomically (swapIf SlotHeld SlotGiven)
+        when held (signalQSem sem)
+    result <- action
+    mask_ $ do
+        waitQSem sem
+        taken <- atomically (swapIf SlotGiven SlotHeld)
+        unless taken (signalQSem sem)
+    pure result
+  where
+    swapIf from to = do
+        now <- readTVar slot
+        if now == from then True <$ writeTVar slot to else pure False
+
+-- | The call is over: give its place back, if it has one.
+closeSlot :: QSem -> TVar Slot -> IO ()
+closeSlot sem slot = do
+    before <- atomically (swapTVar slot SlotClosed)
+    when (before == SlotHeld) (signalQSem sem)
 
 {- | Post a call's final result as mail, if the engine has a mailbox.
 

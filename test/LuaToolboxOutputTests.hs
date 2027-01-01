@@ -166,6 +166,7 @@ callWith portal script = do
             , luaToolboxDescription = "Test toolbox"
             , luaToolboxMaxMemoryMB = 64
             , luaToolboxMaxExecutionTimeSeconds = 1
+            , luaToolboxMaxClientWaitSeconds = Nothing
             , luaToolboxAllowedTools = ["tool"]
             , luaToolboxAllowedHosts = []
             , luaToolboxHttpMode = Nothing

@@ -2284,6 +2284,7 @@ The Lua toolbox enables a powerful pattern called **Recursive Language Models (L
 | `Description` | string | Human-readable description |
 | `MaxMemoryMB` | integer | Maximum Lua heap memory in megabytes |
 | `MaxExecutionTimeSeconds` | integer | Maximum script execution time in seconds; see [Time limit](#time-limit) |
+| `MaxClientWaitSeconds` | integer? | How long a script waits for the client's answer to one call of a [declared tool](#calling-the-clients-tools); default 3600 |
 | `AllowedTools` | [string] | Whitelist of tool names Lua scripts can call via the portal |
 | `AllowedHosts` | [string] | Whitelist of network hosts accessible to Lua HTTP module (allowlist mode); must be empty or absent in denylist mode; defaults to `[]` |
 | `HttpMode` | string? | `"allowlist"` (default) or `"denylist"`; see [HTTP access](#http-access-allowlist-or-denylist) |
@@ -2389,6 +2390,8 @@ fails with `Lua script exceeded the time limit of N s`:
 - **Waiting functions** (`http`, `time.sleep`, `tools.call`, `fs`) end at the
   limit. A tool started by `tools.call` is cancelled, as `cancel-tool-call`
   would do: a script tool's processes are terminated.
+- The time the **client** takes to answer a call of a
+  [declared tool](#calling-the-clients-tools) does not count.
 - **Long searches**: `string.find`, `match`, `gmatch` and `gsub` are
   interrupted too, when a pattern backtracks for long.
 
@@ -2484,6 +2487,54 @@ other (JSON Lines) all stay text. For the exact text of a tool that prints an
 object or array, such as to copy it to a file unchanged, use
 `json.decode(result.result_txt).data`. A tool that prints JSON on some calls
 and text on others gives a table or a string: check `type(result.output)`.
+
+#### Calling the client's tools
+
+On agents-server and in the TUI, a script can call the tools that the client
+(in the TUI: you) runs: those of a
+[`DeclaredToolbox`](agents-server.md#declared-tools) and those a session was
+created with. Name them in `AllowedTools`, as any other tool. So one script can
+go through a list of 300 items that the model would otherwise handle one call,
+and one completion, at a time:
+
+```lua
+local made, failed = 0, {}
+for _, row in ipairs(rows) do
+    local r = tools.call("file_card", {title = row.title, tags = row.tags})
+    if r.status == "ok" then made = made + 1 else failed[#failed + 1] = row.title .. ": " .. r.error end
+end
+return {made = made, failed = failed}
+```
+
+`tools.call` waits for the client and gives its answer as `output`: a table when
+the client posted a JSON object or array (or a text that is one), else the text.
+An image is left out, and a line of text says so. The client has no way to mark
+an answer as failed: `status` is `ok` for every answer, so look at what it says.
+
+- **The client needs no change.** Each call is a pending call of the session,
+  one at a time for each script, and is answered like a deferred call of the
+  model; its `script` field tells the two apart. See
+  [agents-server](agents-server.md#calls-of-a-script).
+- **Time.** `MaxExecutionTimeSeconds` and the call's `timeout` stand still while
+  the client has the call. The client has `MaxClientWaitSeconds` (an hour by
+  default) for each call; then the script is stopped. The agent's
+  `asyncCallTimeoutSeconds` and a `timeout` decorator on the Lua tool count all
+  the time.
+- **A script that waits lives in the server's memory.** It gives its
+  `maxConcurrency` place to other calls meanwhile. When the server restarts, the
+  script is lost and is not run again, `rerunOnRestart` or not. The client can
+  still answer the call it has, under the same token. Then the model gets a
+  report instead of the script's result: how many calls were made, of which
+  tools, the last 20, and which one's outcome is not known.
+- The same report follows the error of a script that failed, was cancelled or ran
+  out of time after it had asked the client for something.
+- **Rules that hold as for the model's own calls:** `AllowedTools` first, then
+  [`givenAddresses`](async-tool-calls.md#only-addresses-the-session-was-given)
+  and `runLimits.toolCalls`. A script can make 1000 such calls at most.
+- **Refused, with an error for the script:** in a Lua call that runs in the
+  background (`runAsync`, or after an interrupting message); in a script that
+  another tool started; on a server that keeps its sessions in Postgres; in
+  `agents-exe run`.
 
 #### Numbers
 

@@ -269,6 +269,10 @@ plainHelperRef with narrowable = HelperRef with (resolveNarrowable (Just narrowa
 defaultMaxDetachedHelpers :: Int
 defaultMaxDetachedHelpers = 8
 
+-- | How long a Lua script waits for a client's answer when 'luaToolboxMaxClientWaitSeconds' is not set.
+defaultMaxClientWaitSeconds :: Int
+defaultMaxClientWaitSeconds = 3600
+
 -- | Custom JSON options for ExtraAgentRef to use hyphenated field names
 extraAgentRefOptions :: Aeson.Options
 extraAgentRefOptions =
@@ -1586,6 +1590,12 @@ data LuaToolboxDescription = LuaToolboxDescription
     -- ^ Maximum Lua heap memory in megabytes
     , luaToolboxMaxExecutionTimeSeconds :: Int
     -- ^ Maximum script execution time in seconds
+    , luaToolboxMaxClientWaitSeconds :: Maybe Int
+    {- ^ How long a script waits for the client's answer to one call of a
+    tool that the client runs ('DeclaredToolbox'), before it is stopped.
+    Default: 'defaultMaxClientWaitSeconds'. This wait does not count towards
+    'luaToolboxMaxExecutionTimeSeconds'.
+    -}
     , luaToolboxAllowedTools :: [Text]
     -- ^ Whitelist of tool names that Lua scripts can call via the portal
     , luaToolboxAllowedHosts :: [Text]

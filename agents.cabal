@@ -237,6 +237,7 @@ library agents-lib
                     , System.Agents.Session.Isolation
                     , System.Agents.Session.Async
                     , System.Agents.Session.Async.Engine
+                    , System.Agents.Session.ClientCalls
                     , System.Agents.Session.Edit
                     , System.Agents.Session.Compat
                     , System.Agents.Session.OpenAI
@@ -756,6 +757,7 @@ test-suite agents-tests
                     , SkillSourcesTests
                     , BudgetTests
                     , RunLimitsTests
+                    , ScriptClientCallsTests
                     , DelegationTests
                     , ToolBudgetTests
                     , SpectateTests

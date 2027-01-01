@@ -63,6 +63,7 @@ import qualified BudgetTests
 import qualified DelegationTests
 import qualified ToolBudgetTests
 import qualified RunLimitsTests
+import qualified ScriptClientCallsTests
 -- Import MCP Implementation tests
 import qualified McpEnvTests
 import qualified McpImplementationTests
@@ -223,6 +224,7 @@ tests =
         , DelegationTests.delegationTestSuite
         , ToolBudgetTests.toolBudgetTestSuite
         , RunLimitsTests.tests
+        , ScriptClientCallsTests.tests
         , FileSandboxPredicateTests.tests
         , FileSandboxRefTests.tests
         , ActivationSessionTests.activationSessionTestSuite
@@ -634,6 +636,7 @@ agentSerializationTests =
                     , Base.luaToolboxFileSandbox = Nothing
                     , Base.luaToolboxMaxMemoryMB = 256
                     , Base.luaToolboxMaxExecutionTimeSeconds = 300
+                    , Base.luaToolboxMaxClientWaitSeconds = Nothing
                     , Base.luaToolboxAllowedTools = ["bash", "sqlite"]
                     , Base.luaToolboxAllowedHosts = ["localhost"]
                     , Base.luaToolboxHttpMode = Nothing

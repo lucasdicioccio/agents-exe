@@ -77,6 +77,7 @@ testLuaToolbox =
         , luaToolboxDescription = "Test toolbox"
         , luaToolboxMaxMemoryMB = 64
         , luaToolboxMaxExecutionTimeSeconds = 10
+        , luaToolboxMaxClientWaitSeconds = Nothing
         , luaToolboxAllowedTools = []
         , luaToolboxFileSandbox = Just $ InlineFileSandbox $ FileSandboxConfig { fsbPredicate = fromPathList [], fsbMaxFileSize = Nothing, fsbName = Just "test-sandbox" }
         , luaToolboxAllowedHosts = []
