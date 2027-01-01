@@ -149,7 +149,6 @@ tests =
         , testCase "watch-session refuses a target outside the watcher's subtree" watchSessionScopeDenialTest
         , testCase "a watch survives a restart via recoverOnStartup" watchSurvivesRestartTest
         , testCase "a watch whose deadline passed is not recovered" expiredWatchNotRecoveredTest
-        , testCase "list-sessions merges live MailRouter entries with the persisted catalog" listSessionsMergeTest
         , testCase "run's spawn-session resolves a helper slug into a registered child session" oneShotSpawnSessionTest
         , testCase "run's spawn-session refuses an unknown helper slug" oneShotSpawnSessionUnknownSlugTest
         , testCase "event sequence numbers are strictly increasing" eventSeqIncreasingTest
@@ -1160,54 +1159,6 @@ spawnSessionTest = do
         case childInfo of
             Just (info, _) -> info.miParent @?= Just callerSid
             Nothing -> assertFailure "spawned session is not reachable via the MailRouter"
-
-{- | 'Mail.mergeLiveSessions' (@todos/session-mailbox.md@, Phase 4, §5)
-appends a live-only session to a @list-sessions@-shaped result and
-overwrites the status of one already present in it, leaving everything
-else (an id present in neither list) untouched.
--}
-listSessionsMergeTest :: Assertion
-listSessionsMergeTest = do
-    router <- newMailRouter
-    persistedSid <- SessionId <$> nextRandom
-    liveOnlySid <- SessionId <$> nextRandom
-    mb <- newInMemoryMailbox
-    _ <-
-        router.mrRegister
-            persistedSid
-            (MailboxInfo (Just "persisted-agent") Nothing "running" MailScopeSubtree MailScopeChildren Nothing)
-            mb
-    _ <-
-        router.mrRegister
-            liveOnlySid
-            (MailboxInfo (Just "live-agent") Nothing "running" MailScopeSubtree MailScopeChildren Nothing)
-            mb
-    let idText sid = case sid of SessionId uuid -> UUID.toText uuid
-        catalogResult =
-            Aeson.object
-                [ "sessions"
-                    Aeson..= [ Aeson.object
-                                [ "sessionId" Aeson..= idText persistedSid
-                                , "conversationId" Aeson..= idText persistedSid
-                                , "status" Aeson..= ("idle" :: Text)
-                                ]
-                             ]
-                , "totalAccessible" Aeson..= (1 :: Int)
-                ]
-    merged <- Mail.mergeLiveSessions (Just router) catalogResult
-    case merged of
-        Aeson.Object obj -> do
-            case Aeson.fromJSON <$> KeyMap.lookup "sessions" obj of
-                Just (Aeson.Success (sessions :: [Aeson.Object])) -> do
-                    let byId sid = [s | s <- sessions, KeyMap.lookup "sessionId" s == Just (Aeson.String (idText sid))]
-                    case byId persistedSid of
-                        [s] -> KeyMap.lookup "status" s @?= Just (Aeson.String "running")
-                        other -> assertFailure ("expected exactly one persisted entry, got " <> show other)
-                    length (byId liveOnlySid) @?= 1
-                    length sessions @?= 2
-                other -> assertFailure ("expected a decodable sessions array, got " <> show other)
-            KeyMap.lookup "totalAccessible" obj @?= Just (Aeson.Number 2)
-        other -> assertFailure ("expected a merged object, got " <> show other)
 
 {- | 'System.Agents.OneShot.oneShotSpawnSession' (@todos/session-mailbox.md@,
 Phase 4, §5) resolves @<slug>@ against the caller's own declared helpers and

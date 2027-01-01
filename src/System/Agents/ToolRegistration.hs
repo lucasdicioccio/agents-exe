@@ -1423,7 +1423,7 @@ buildSystemToolParams box =
             ParamProperty
                 { propertyKey = "offset"
                 , propertyType = NumberParamType
-                , propertyDescription = "For read-session: Starting turn index (0-based, alternative to drop_n)"
+                , propertyDescription = "For read-session: How many turns to skip from the start (alternative to drop_n). To go on after \"Turn 20\", pass 20"
                 , propertyRequired = False
                 }
 
@@ -1448,7 +1448,9 @@ buildSystemToolParams box =
             ParamProperty
                 { propertyKey = "include_tool_responses"
                 , propertyType = BoolParamType
-                , propertyDescription = "For read-session: Name the tools that answered in each turn, without what they answered (default: false)"
+                , propertyDescription = if maybe True SystemTools.introspectionIncludeToolOutputs (SystemTools.toolboxSessionIntrospection box)
+                        then "For read-session: Show what the tools answered in each turn, the first 500 characters of each answer (default: false)"
+                        else "For read-session: Name the tools that answered in each turn, without what they answered (default: false)"
                 , propertyRequired = False
                 }
         -- command parameter for execute-command capability
@@ -2875,16 +2877,26 @@ systemTool box =
                                                         then Just $ extractReadSessionParams v
                                                         else Nothing
 
-                                            result <- SystemTools.executeQueryWithParams (Prod.contramap SystemToolsTrace tracer) (askedFrom ctx) cap mSessionId mQuery mReadParams
+                                            result <- SystemTools.executeQueryWithParams (Prod.contramap SystemToolsTrace tracer) (askedFrom ctx []) cap mSessionId mQuery mReadParams
                                             case result of
                                                 Left err -> pure $ SystemToolError call err
                                                 Right rsp -> pure $ SystemToolResult call rsp
 
-    askedFrom ctx =
+    -- The session that asks is the call's, never one the model names.
+    askedFrom :: ToolExecutionContext -> [SystemTools.LiveSession] -> SystemTools.Toolbox
+    askedFrom ctx live =
         box
             { SystemTools.toolboxSessionIntrospection =
-                fmap (\c -> c{SystemTools.introspectionAskedFrom = Just (Context.ctxConversationId ctx)}) (SystemTools.toolboxSessionIntrospection box)
+                fmap (\c -> c{SystemTools.introspectionAsking = Just asking, SystemTools.introspectionLive = live}) (SystemTools.toolboxSessionIntrospection box)
             }
+      where
+        asking =
+            SystemTools.AskingSession
+                { SystemTools.askConversation = Context.ctxConversationId ctx
+                , SystemTools.askSession = Context.ctxSessionId ctx
+                , SystemTools.askForkedFrom = Context.ctxSessionSoFar ctx >>= SessionTypes.forkedFromSessionId
+                , SystemTools.askInSession = Maybe.isJust (Context.ctxSessionSoFar ctx)
+                }
 
     -- Handle the get-tool-call-status capability
     handleGetToolCallStatus :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())
@@ -3041,18 +3053,15 @@ systemTool box =
                     Right unwatchResult ->
                         pure $ SystemToolResult call $ SystemTools.QueryResult "unwatch-session" (Aeson.toJSON unwatchResult) 0 Nothing
 
-    {- | Handle the list-sessions capability, merging in the caller's
-    'ctxMailRouter' live sessions (@todos/session-mailbox.md@, Phase 4, §5)
-    on top of the ordinary catalog-only result.
-    -}
+    -- Handle the list-sessions capability, with the live sessions of the
+    -- mail router: one that was spawned just now may not be stored yet
+    -- (@todos/session-mailbox.md@, Phase 4, §5).
     handleListSessions :: Tracer IO Trace -> ToolExecutionContext -> IO (CallResult ())
     handleListSessions tracer ctx = do
-        result <- SystemTools.executeQueryWithParams (Prod.contramap SystemToolsTrace tracer) box "list-sessions" Nothing Nothing Nothing
-        case result of
-            Left err -> pure $ SystemToolError call err
-            Right rsp -> do
-                merged <- Mail.mergeLiveSessions (Context.ctxMailRouter ctx) (SystemTools.resultData rsp)
-                pure $ SystemToolResult call rsp{SystemTools.resultData = merged}
+        live <- maybe (pure []) SessionMailbox.mrList (Context.ctxMailRouter ctx)
+        let sessions = [SystemTools.LiveSession sid (SessionMailbox.miParent info) (SessionMailbox.miStatus info) | (sid, info) <- live]
+        either (SystemToolError call) (SystemToolResult call)
+            <$> SystemTools.executeQueryWithParams (Prod.contramap SystemToolsTrace tracer) (askedFrom ctx sessions) "list-sessions" Nothing Nothing Nothing
 
     -- Handle the cancel-tool-call capability
     handleCancel :: ToolExecutionContext -> Aeson.Object -> IO (CallResult ())

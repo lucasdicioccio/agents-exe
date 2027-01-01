@@ -1300,13 +1300,15 @@ Controls which sessions can be accessed when using session introspection
 capabilities like 'list-sessions', 'search-sessions', 'read-session', etc.
 -}
 data SessionIntrospectionScope
-    = -- | Can only see parent sessions (ancestors via forkedFromSessionId)
+    = {- | The sessions the asking one comes from, at any distance: those it
+      was forked from, and those that called it as a helper
+      -}
       ScopeParentsOnly
-    | -- | Can only see child sessions (descendants)
+    | -- | The sessions that come from the asking one, in the same two ways
       ScopeChildrenOnly
     | -- | Parents + current + children (default scope)
       ScopeSubtree
-    | -- | All sessions (requires explicit opt-in)
+    | -- | All sessions of the store, of any owner (requires explicit opt-in)
       ScopeAll
     deriving (Show, Ord, Eq, Generic)
 
@@ -1358,9 +1360,8 @@ The 'activation' field controls progressive disclosure (default: 'AlwaysActivate
 Session introspection configuration:
 The optional session introspection fields control access to session history:
 - 'sessionIntrospectionScope': Which sessions are accessible (default: ScopeSubtree)
-- 'sessionIntrospectionScope': Which sessions are accessible (default: ScopeSubtree)
 - 'sessionIntrospectionMaxResults': Max sessions to return (default: 50)
-- 'sessionIntrospectionIncludeToolOutputs': Include tool outputs in read operations (default: True)
+- 'sessionIntrospectionIncludeToolOutputs': Whether @read-session@ gives the tools' answers when asked for them (default: True)
 
 Command execution configuration:
 The optional 'commandFilter' field configures an approval command for the

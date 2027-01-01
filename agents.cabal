@@ -211,6 +211,7 @@ library agents-lib
                     , System.Agents.Tools.SystemToolbox.Directory
                     , System.Agents.Tools.SystemToolbox.Execute
                     , System.Agents.Tools.SystemToolbox.Formatting
+                    , System.Agents.Tools.SystemToolbox.Lineage
                     , System.Agents.Tools.SystemToolbox.Media
                     , System.Agents.Tools.SystemToolbox.ShowFile
                     , System.Agents.Tools.SystemToolbox.Session
@@ -751,6 +752,7 @@ test-suite agents-tests
                     , SessionEditTests
                     , SessionDurableTests
                     , SessionSearchBackendTests
+                    , SessionIntrospectionTests
                     , SessionMetadataTests
                     , SessionPrintTests
                     , SkillsTests

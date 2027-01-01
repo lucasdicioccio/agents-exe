@@ -394,7 +394,7 @@ catalogTests =
             sess <- idleSession
             backend.sbStore sess.sessionId sess
             let config = (defaultSessionIntrospectionConfig (backendCatalog backend)){introspectionScope = ScopeAll}
-            (_, result) <- getListSessionsInfo (Just config)
+            (_, result) <- either (assertFailure . show) pure =<< getListSessionsInfo (Just config)
             case result of
                 Aeson.Object obj -> KeyMap.lookup "totalAccessible" obj @?= Just (Aeson.Number 1)
                 _ -> assertFailure "expected an object"

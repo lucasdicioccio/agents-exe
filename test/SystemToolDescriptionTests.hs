@@ -33,7 +33,7 @@ import Test.Tasty.HUnit
 import System.Agents.Base
 import System.Agents.FileSandbox.Predicate (PathPredicate (..))
 import System.Agents.Session.Types (SessionId (..), TurnId (..))
-import System.Agents.SessionStore (CatalogEntry (..), SessionCatalog (..))
+import System.Agents.SessionStore (CatalogEntry (..), SessionCatalog (..), emptyCatalog)
 import System.Agents.ToolRegistration (ToolRegistration (..), registerSystemTool)
 import System.Agents.ToolSchema (ParamProperty (..), ParamType (..), ToolDescription (..))
 import qualified System.Agents.Tools.Base as ToolBase
@@ -336,7 +336,7 @@ searching = do
             , session 1 ["Set up staging", Text.replicate 60 "long talk " <> "settled: the staging database listens on port 5440 " <> Text.replicate 60 "and more ", "Thanks", "You are welcome"]
             , session 9 ["Which port has the staging database?"]
             ]
-    let catalog = SessionCatalog{catList = pure entries, catRead = const (pure Nothing)}
+    let catalog = emptyCatalog{catList = pure entries}
         config = (System.defaultSessionIntrospectionConfig catalog){System.introspectionScope = ScopeAll}
     either fail pure =<< System.initializeToolboxWithSessionIntrospection silent (description [SystemToolSearchSessions]) (Just config)
   where

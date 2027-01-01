@@ -128,22 +128,19 @@ module System.Agents.Tools.SystemToolbox (
 
     -- * Session introspection helpers (re-exported from Types and Session)
     SessionIntrospectionConfig (..),
+    AskingSession (..),
+    LiveSession (..),
     defaultSessionIntrospectionConfig,
     ReadSessionParams (..),
     defaultReadSessionParams,
 
     -- * Session utilities (re-exported from Session)
-    canAccessSession,
-    filterSessionsByScope,
-    sessionMatchesScope,
-    isParentSession,
-    isChildSession,
-    isCurrentSession,
     parseSessionId,
     sessionIdToConversationId,
     conversationIdToText,
     showScope,
     applySlicing,
+    ToolResponseDetail (..),
     formatSessionAsCondensedText,
     truncateText,
     extractToolCallName,

@@ -14,6 +14,8 @@ module System.Agents.Tools.SystemToolbox.Types (
 
     -- * Configuration
     SessionIntrospectionConfig (..),
+    AskingSession (..),
+    LiveSession (..),
     defaultSessionIntrospectionConfig,
     ReadSessionParams (..),
     defaultReadSessionParams,
@@ -127,29 +129,50 @@ operations should behave (scope, limits, etc.).
 data SessionIntrospectionConfig = SessionIntrospectionConfig
     { introspectionCatalog :: SessionStore.SessionCatalog
     -- ^ Sessions the capabilities can list and read
-    , introspectionCurrentSessionId :: Maybe SessionId
-    -- ^ Current session ID for scope filtering
-    , introspectionCurrentForkedFrom :: Maybe SessionId
-    -- ^ Current session's forkedFromSessionId for lineage tracking
-    , introspectionAskedFrom :: Maybe ConversationId
-    -- ^ The conversation of the call, which a search leaves out
+    , introspectionAsking :: Maybe AskingSession
+    {- ^ The session that asks, filled in from the context of each call: one
+    loaded toolbox serves many sessions at once.
+    -}
+    , introspectionLive :: [LiveSession]
+    -- ^ The sessions that take mail now, for @list-sessions@; per call too.
     , introspectionScope :: SessionIntrospectionScope
     -- ^ Scope of accessible sessions
     , introspectionMaxResults :: Int
     -- ^ Max sessions to return in list operations
     , introspectionIncludeToolOutputs :: Bool
-    -- ^ Whether to include tool outputs in read operations
+    -- ^ Whether @include_tool_responses@ of @read-session@ gives what the tools answered, or only their names
     }
     deriving (Show)
+
+-- | The session a call comes from.
+data AskingSession = AskingSession
+    { askConversation :: ConversationId
+    -- ^ What it is stored under.
+    , askSession :: SessionId
+    , askForkedFrom :: Maybe SessionId
+    , askInSession :: Bool
+    {- ^ Whether the call was made by a session at work. A tool that is
+    called outside of one has ids too, but they name nothing, unless the
+    store knows them.
+    -}
+    }
+    deriving (Show, Eq)
+
+-- | A session that takes mail now, which may not be stored yet.
+data LiveSession = LiveSession
+    { liveSession :: SessionId
+    , liveParent :: Maybe SessionId
+    , liveStatus :: Text
+    }
+    deriving (Show, Eq)
 
 -- | Default session introspection configuration.
 defaultSessionIntrospectionConfig :: SessionStore.SessionCatalog -> SessionIntrospectionConfig
 defaultSessionIntrospectionConfig catalog =
     SessionIntrospectionConfig
         { introspectionCatalog = catalog
-        , introspectionCurrentSessionId = Nothing
-        , introspectionCurrentForkedFrom = Nothing
-        , introspectionAskedFrom = Nothing
+        , introspectionAsking = Nothing
+        , introspectionLive = []
         , introspectionScope = ScopeSubtree
         , introspectionMaxResults = 50
         , introspectionIncludeToolOutputs = True
@@ -771,6 +794,10 @@ data QueryError
       FileAccessDeniedError !FilePath !Text
     | -- | Session store not configured for session introspection
       SessionStoreNotConfiguredError
+    | -- | The stored sessions could not be read
+      SessionStoreUnreadableError !Text
+    | -- | The scope is about the session that asks, and there is none
+      NoCurrentSessionError !SessionIntrospectionScope
     | -- | Session not found
       SessionNotFoundError !Text
     | -- | Invalid session ID format
@@ -795,12 +822,21 @@ queryErrorText err = case err of
     UnsupportedFileTypeError path ty -> "files of this type cannot be attached: " <> Text.pack path <> " (" <> ty <> ")"
     FileAccessDeniedError path why -> "access to " <> Text.pack path <> " was refused: " <> why
     SessionStoreNotConfiguredError -> "there is no session store here"
-    SessionNotFoundError sid -> "no such session: " <> quoted sid
+    SessionStoreUnreadableError why -> "the stored sessions could not be read: " <> why
+    NoCurrentSessionError _ -> "this call was not made from a session, so there are no parent or child sessions to find. Calling again gives the same answer"
+    SessionNotFoundError sid -> "no session " <> quoted sid <> ", or it is being written right now"
     InvalidSessionIdError sid -> "not a session id: " <> quoted sid
-    SessionAccessDeniedError sid _ -> "this toolbox does not give access to session " <> quoted sid
+    SessionAccessDeniedError sid scope -> "no session " <> quoted sid <> " that you can read: you can only read " <> readable scope
     MissingParameterError name -> invalidArguments (missingArgument name)
     CommandRefusedError why -> "the command was refused: " <> why
     InvalidFilterOutputError why -> "the command was not run, its filter did not work: " <> why
+
+  where
+    readable scope = case scope of
+        ScopeParentsOnly -> "the sessions that this one comes from (its parents)"
+        ScopeChildrenOnly -> "the sessions that come from this one (its children)"
+        ScopeSubtree -> "this session, those it comes from (its parents) and those that come from it (its children)"
+        ScopeAll -> "the sessions in the store"
 
 -------------------------------------------------------------------------------
 -- Utility Functions

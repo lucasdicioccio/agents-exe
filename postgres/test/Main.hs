@@ -104,6 +104,8 @@ import Control.Concurrent.STM (atomically)
 import System.Agents.SessionStore hiding (listSessions)
 import System.Agents.ToolRegistration (registerIOScriptInLLM)
 import qualified System.Agents.Tools.IO as IOTools
+import System.Agents.Tools.SystemToolbox.Session (conversationIdToText, getListSessionsInfo, getReadSessionInfo)
+import System.Agents.Tools.SystemToolbox.Types (AskingSession (..), SessionIntrospectionConfig (..), defaultReadSessionParams, defaultSessionIntrospectionConfig)
 
 main :: IO ()
 main = do
@@ -123,6 +125,7 @@ main = do
                         , testCase "a session's name is set by a rename only, kept by writes, and cleared" (renameTest baseUrl)
                         , testCase "a database from before gets the relation columns; old rows read as before" (relationMigrationTest baseUrl)
                         , testCase "a detached helper: its report wakes the idle parent, on Postgres" (detachedHelperTest baseUrl)
+                        , testCase "session introspection: the sessions around the one that asks, of its owner only" (introspectionTest baseUrl)
                         , testCase "concurrent compare-and-stores: exactly one wins" (concurrentCasTest baseUrl)
                         , testCase "a runner flow: deferred call, completion, cascade delete" (runnerTest baseUrl)
                         , testCase "stored agents: put, replace, list, delete" (agentStoreTest baseUrl)
@@ -155,6 +158,44 @@ migrationsTest baseUrl = withDatabase baseUrl $ \url -> do
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT component, version FROM schema_migrations ORDER BY component, version" :: IO [(Text, Int)]
         rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_sandboxes", 3), ("session_sandboxes", 4), ("session_watches", 1)]
+
+{- | The links and the owners as the Postgres store gives them: a caller, its
+helper, a fork of that, an unrelated session, and a fork of the helper that
+belongs to another owner.
+-}
+introspectionTest :: String -> Assertion
+introspectionTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do
+    let backend = stores.hsSessions
+        put owner parent forked = do
+            sid <- newSessionId
+            sess <- newSessionFromPrompt sid (SystemPrompt "sys") [] (UserQuery "hello" [])
+            backend.sbStoreLabelled noLabels{slOwner = owner, slParent = parent} sid sess{forkedFromSessionId = forked}
+            pure sid
+    caller <- put (Just "alice") Nothing Nothing
+    helper <- put Nothing (Just caller) Nothing
+    fork <- put (Just "alice") Nothing (Just helper)
+    alone <- put (Just "alice") Nothing Nothing
+    other <- put (Just "bob") Nothing (Just helper)
+    let config scope asking =
+            (defaultSessionIntrospectionConfig (backendCatalog backend))
+                { introspectionScope = scope
+                , introspectionAsking = Just (AskingSession (sessionIdToConversationId asking) asking Nothing True)
+                }
+        sees scope asking = do
+            (_, listed) <- expectRight =<< getListSessionsInfo (Just (config scope asking))
+            let text = TextEncoding.decodeUtf8 (LByteString.toStrict (Aeson.encode listed))
+                shown sid = conversationIdToText (sessionIdToConversationId sid)
+            reads' <- mapM (\sid -> either (const False) (const True) <$> getReadSessionInfo (Just (config scope asking)) (Just (shown sid)) defaultReadSessionParams) [caller, helper, fork, alone, other]
+            let lists = [shown sid `Text.isInfixOf` text | sid <- [caller, helper, fork, alone, other]]
+            reads' @?= lists
+            pure lists
+    sees Base.ScopeParentsOnly helper >>= (@?= [True, False, False, False, False])
+    sees Base.ScopeChildrenOnly helper >>= (@?= [False, False, True, False, False])
+    sees Base.ScopeSubtree helper >>= (@?= [True, True, True, False, False])
+    sees Base.ScopeChildrenOnly caller >>= (@?= [False, True, True, False, False])
+    sees Base.ScopeParentsOnly fork >>= (@?= [True, True, False, False, False])
+    sees Base.ScopeSubtree other >>= (@?= [False, False, False, False, True])
+    sees Base.ScopeAll helper >>= (@?= [True, True, True, True, True])
 
 renameTest :: String -> Assertion
 renameTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \stores -> do

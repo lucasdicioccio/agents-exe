@@ -921,9 +921,10 @@ oneShotSpawnSession env ownSid node slug narrowing text =
 
     start :: OSAgentNode -> IO (Either Text SessionId)
     start declared = do
-        childConvId <- newConversationId
         childSession <- Session [] <$> newSessionId <*> pure Nothing <*> newTurnId <*> pure (Just 1) <*> pure Nothing <*> pure 0 <*> pure Nothing
         let childSid = childSession.sessionId
+            -- Stored under the id its parent's model knows it by.
+            childConvId = SessionStore.sessionIdToConversationId childSid
         -- Bindings addressed at the helper wrap a copy of its tools.
         childNode <-
             if null narrowing.snHere
@@ -933,7 +934,7 @@ oneShotSpawnSession env ownSid node slug narrowing text =
                     let toolBindings = [Binding (sbTool sb) (sbArg sb) (Literal (sbValue sb)) Omit | sb <- narrowing.snHere]
                     wrapped <- newTVarIO (map (Bindings.applyBindings toolBindings) rawTools)
                     pure declared{osNodeTools = wrapped}
-        let deps = (fileAgentDeps env.seStore env.seApiKeys){adSessionTools = [Helpers.messageParentTool], adHelperSession = True}
+        let deps = (fileAgentDeps env.seStore env.seApiKeys){adSessionTools = [Helpers.messageParentTool], adHelperSession = True, adParentSession = Just ownSid}
         -- @todos/buckette-integration.md@ §7, D7: the share its caller took
         -- is the detached helper's, for each of its runs.
         Delegation.claimToken narrowing.snBudget (budgetSessionKey childConvId)

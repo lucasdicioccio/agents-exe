@@ -18,6 +18,7 @@ imports.
 -}
 module System.Agents.AgentTree.ToolLoader (
     Trace (..),
+    buildSessionIntrospectionConfig,
 
     -- * Tool loading
     loadAgentTools,
@@ -899,9 +900,9 @@ buildSessionIntrospectionConfig store desc =
                 Just $
                     SystemToolbox.SessionIntrospectionConfig
                         { SystemToolbox.introspectionCatalog = store
-                        , SystemToolbox.introspectionCurrentSessionId = Nothing
-                        , SystemToolbox.introspectionCurrentForkedFrom = Nothing
-                        , SystemToolbox.introspectionAskedFrom = Nothing
+                        , -- The toolbox serves many sessions: each call says which one asks.
+                          SystemToolbox.introspectionAsking = Nothing
+                        , SystemToolbox.introspectionLive = []
                         , SystemToolbox.introspectionScope = fromMaybe ScopeSubtree desc.systemToolboxSessionIntrospectionScope
                         , SystemToolbox.introspectionMaxResults = fromMaybe 50 desc.systemToolboxSessionIntrospectionMaxResults
                         , SystemToolbox.introspectionIncludeToolOutputs = fromMaybe True desc.systemToolboxSessionIntrospectionIncludeToolOutputs

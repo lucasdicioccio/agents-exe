@@ -1464,10 +1464,46 @@ Access control is managed through `SessionIntrospectionScope`:
 
 | Scope | Description |
 |-------|-------------|
-| `parents-only` | Can only see parent sessions (ancestors via forkedFromSessionId) |
-| `children-only` | Can only see child sessions (descendants) |
+| `parents-only` | The sessions this one comes from (its ancestors) |
+| `children-only` | The sessions that come from this one (its descendants) |
 | `subtree` | Parents + current + children (default) |
-| `all` | All sessions (requires explicit opt-in) |
+| `all` | Every session in the store (requires explicit opt-in) |
+
+"This one" is the session whose call it is. It is never an argument: a model
+can't ask on behalf of another session.
+
+**What a session comes from.** Both of these count:
+
+- the session it was **forked** from
+- the session that **called it as a helper** (`prompt_agent_...`, in any mode,
+  `spawn-session`), or that was given as its `parent` over HTTP. So with
+  `subtree`, a helper that has `read-session` can read the conversation of its
+  caller, and the caller that of its helpers. Give a helper `children-only`, or
+  none of these capabilities, when it shouldn't.
+
+Parents and children are followed at any distance: the parents of the parents,
+and the helpers of a fork of a helper, up to 1000 steps. Two forks of the same
+session are not related. The archives that a tail call or a compaction leaves
+behind are children of their session. Sub-sessions of `agents-exe run` from
+before this was recorded have no caller in their files, and are not found.
+
+**Where no session is known**, for instance in `agents-exe tool-call`, the
+scopes other than `all` are an error, as there is nothing to be a parent or a
+child of.
+
+**Owners.** On a server with `--auth-tokens`, `parents-only`, `children-only`
+and `subtree` only give sessions of the same owner, whatever the links say. A
+sub-session belongs to the owner of the session at the top, as over HTTP.
+
+> **`all` is not limited to an owner.** An agent with this scope lists,
+> searches and reads the sessions of every owner of the server, for whoever
+> may write to one of its sessions. Of another owner's session, it doesn't
+> get the tools' answers. Don't give this scope to an agent of a server whose
+> owners shouldn't see each other's sessions.
+
+Who may write to a session can have its agent use these capabilities. That
+includes the holder of a [session token](agents-server.md): with an agent that
+has the default scope, they can reach the parents and children of that session.
 
 #### Configuration with Session Introspection
 
@@ -1512,15 +1548,21 @@ Lists accessible sessions based on the configured scope.
       "conversationId": "uuid",
       "modificationTime": "2024-01-15T10:30:00Z",
       "turnCount": 15,
+      "isCurrent": false,
       "isParent": false,
       "isChild": true,
       "isLocked": false,
       "status": "idle"
     }
   ],
-  "totalAccessible": 42
+  "totalAccessible": 42,
+  "scope": "subtree"
 }
 ```
+
+`isCurrent`, `isParent` and `isChild` say what the session is to the one that
+asks, at any distance. At most `SessionIntrospectionMaxResults` sessions are
+listed; `totalAccessible` counts all of them.
 
 #### search-sessions
 
@@ -1576,10 +1618,10 @@ Reads session content with optional slicing and filtering.
 - `session_id` (string, required): Session UUID to read
 - `take_n` (number, optional): Take last N turns (alternative to offset/limit)
 - `drop_n` (number, optional): Drop first N turns
-- `offset` (number, optional): Starting turn index (0-based)
+- `offset` (number, optional): How many turns to skip from the start
 - `limit` (number, optional): Max turns to return
 - `include_thinking` (boolean, optional): Include LLM thinking/reasoning (default: false)
-- `include_tool_responses` (boolean, optional): Name the tools that answered in each turn; their answers are not included (default: false)
+- `include_tool_responses` (boolean, optional): Show what the tools answered in each turn, the first 500 characters of each answer (default: false). With `"SessionIntrospectionIncludeToolOutputs": false` in the agent file, it only names the tools
 
 **Output:**
 ```json
@@ -1588,12 +1630,18 @@ Reads session content with optional slicing and filtering.
   "conversationId": "uuid",
   "totalTurns": 25,
   "returnedTurns": 10,
-  "content": "Turn 1: [User] ...\nTurn 2: [LLM] ...",
+  "content": "Turn 16: [User] ...\n\nTurn 17: [LLM] ...",
   "format": "condensed-text",
   "scope": "subtree",
   "access": "granted"
 }
 ```
+
+A turn keeps its number in the session, whatever part of it is read: after
+"Turn 20", `"offset": 20` goes on with the next one.
+
+An id that isn't one, that no session has, or whose session is out of scope is
+an error of the tool. Out of scope and unknown give the same answer.
 
 #### get-session-stats
 
@@ -1625,7 +1673,7 @@ Returns aggregate statistics about accessible sessions.
 | `EnvVarFilter` | string? | Optional substring filter for env vars |
 | `SessionIntrospectionScope` | string? | Scope of accessible sessions (default: "subtree") |
 | `SessionIntrospectionMaxResults` | number? | Max sessions to return (default: 50) |
-| `SessionIntrospectionIncludeToolOutputs` | boolean? | Include tool outputs in read operations (default: true) |
+| `SessionIntrospectionIncludeToolOutputs` | boolean? | Whether `read-session` gives what the tools answered when the model asks for it with `include_tool_responses` (default: true); with `false`, only the tools' names |
 | `FileSandbox` | object? | File sandbox for attach-file/show-file/list-directory capabilities (default: deny all); inline or `{"ref": name}` |
 | `CommandFilter` | string? | Optional command approval filter for execute-command |
 | `CommandTimeoutSeconds` | number? | For execute-command: how long a command may run when the call does not say (default: 30) |
@@ -1635,8 +1683,8 @@ Returns aggregate statistics about accessible sessions.
 ### Security Considerations
 
 - **Capability-based access**: Only enabled capabilities are exposed
-- **Session scope enforcement**: Strict access control via `SessionIntrospectionScope`
-- **ScopeAll requires explicit opt-in**: Must be explicitly configured, never default
+- **Session scope enforcement**: `SessionIntrospectionScope`, relative to the session that asks; scopes other than `all` stay within one owner
+- **ScopeAll requires explicit opt-in**: Must be explicitly configured, never default. It crosses owners on a server
 - **Env var filtering**: Use `EnvVarFilter` to limit variable exposure
 - **Read-only**: System tools gather information but cannot modify the system
 - **Command filtering**: Use `CommandFilter` to control command execution
@@ -3464,6 +3512,8 @@ data QueryError
     | FileTooLargeError FilePath Int
     | UnsupportedFileTypeError FilePath Text
     | SessionStoreNotConfiguredError
+    | SessionStoreUnreadableError Text
+    | NoCurrentSessionError SessionIntrospectionScope
     | SessionNotFoundError Text
     | InvalidSessionIdError Text
     | SessionAccessDeniedError Text SessionIntrospectionScope
