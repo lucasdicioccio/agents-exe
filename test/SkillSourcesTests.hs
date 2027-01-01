@@ -280,5 +280,6 @@ withAgent enabled act = withSystemTempDirectory "skill-enable" $ \dir -> do
             , sessionCatalog = emptyCatalog
             , processParams = Map.empty
             , templateLibraries = standardLibraries
+            , sessionValues = Nothing
             }
         act

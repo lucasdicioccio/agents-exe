@@ -183,6 +183,19 @@
 
 ### New Features
 
+#### `serve`: the owner says what a session may type and what it may only choose
+- An agent's template can use a value that a session gives (`template_params`) for anything, such as a directory of the server. Three new options of `serve` and `agents-server` restrict that. **Without them nothing changes**
+- `--session-values-listed`: a value that decides the model's address, the container image, a host directory, the network, a command or which stored key is used has to come from a `one-of` list in the agent's file
+- `--session-typed-model-urls PATTERN` (repeatable, or `any`): the same, but a session may type a model's address that matches. `--session-typed-images`: the same, but it may type an image, within `--session-sandbox-images`, which is then needed
+- **Keys:** a typed address is called with the key that came with the session (`apiKeyParam`, which was refused with a typed address and still is without the option), or with none. It never gets a stored one: an agent that names one is refused. Redirects are not followed from a typed address
+- It counts where a value ends up: directly, through a function, joined with text, or in a helper's file. A file that breaks the rules is left out with a line in the log, and the server starts with the others
+- `GET /v1/agents`: each of `template_parameters` has `input` (`choice` or `text`) and `used_for` (such as `model_url` or `image`), with or without the options. The web UI's form says what a value decides
+- `GET /v1/server` has `session_value_rules` in `features`, and `session_values` when there are rules
+- **What to check** before turning them on: a file whose typed value only chooses between things written in the file, or that does not evaluate with any other value, needs a `one-of` list too. Sessions that were started with values the rules refuse can't go on after the restart
+- Also without the options: a template whose container image is a value of the session (`image: $ctx.image`, no default or list) loads now. It stopped the server at the start, as the server tried it with an empty text
+- See documentation/agents-server.md (What a session may type)
+- Library: `System.Agents.SessionValues`, new; `HostConfig.hcSessionValues`; `AgentTree.Props.sessionValues`; `OSAgentNode.osNodeTypedUrl`; `TemplateParam.tpUsedFor`
+
 #### Session sandboxes: start a session on the machine of an earlier one
 - **New:** `sandbox_from` in `POST /v1/sessions` names an earlier session of the same owner. The new session's sandbox starts with a copy of its files, as they are at that moment: what was installed or written there is there. Its conversation, parameters and secrets don't come along. Any number of sessions can start from the same one, each with its own copy, and either can be deleted without the other. The web UI has it in the panel of the sandbox badge. `sandbox_from` is in the `features` of `GET /v1/server`; an older server ignores the field
 - The answer has `sandbox_from: {session_id, snapshot, taken_at, turn_count, changes_lost}`, and the model is told that the sandbox was used before. Refusals: `404 unknown_session` (also for another owner's), `422 agent_without_sandbox`, `409 source_without_sandbox`, `409 source_sandbox_gone`, `422 sandbox_mismatch` (another image, or more files than the new session may write), `409 sandbox_elsewhere`, `503 sandbox_failed`

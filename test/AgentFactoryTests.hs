@@ -158,6 +158,7 @@ testNode extraFields = do
             , osNodeExposeBindings = exposeBindings
             , osNodeRelease = release
             , osNodeMcpServers = mcpServers
+            , osNodeTypedUrl = False
             }
   where
     merge (Aeson.Object a) (Aeson.Object b) = Aeson.Object (b <> a)

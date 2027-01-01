@@ -410,6 +410,7 @@ handleOneShot tracer sessionStore apiKeysFile processParams templateLibraries ag
                 , AgentTree.sessionCatalog = SessionStore.fileCatalog sessionStore
                 , AgentTree.processParams = processParams
                 , AgentTree.templateLibraries = templateLibraries
+                , AgentTree.sessionValues = Nothing
                 }
 
 

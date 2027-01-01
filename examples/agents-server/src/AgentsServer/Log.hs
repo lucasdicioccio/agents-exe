@@ -87,6 +87,7 @@ hostTraceLogger logger = Tracer $ \case
         for_ r.rrFailed $ \(file, reason, kept) ->
             logLine logger "agents.file_not_loaded" ["file" .= file, "reason" .= reason, "kept" .= kept]
         logLine logger "agents.reloaded" ["added" .= r.rrAdded, "changed" .= r.rrChanged, "removed" .= r.rrRemoved, "unchanged" .= r.rrUnchanged, "failed" .= length r.rrFailed]
+    HostAgentFileRefused file reason -> logLine logger "agents.file_not_loaded" ["file" .= file, "reason" .= reason]
     HostAgentsNotReloaded reason -> logLine logger "agents.not_reloaded" ["reason" .= reason]
     HostSandboxReconciled report -> logLine logger "sandbox.reconciled" ["report" .= report]
     HostSandboxKept containers snapshots why commands -> logLine logger "sandbox.kept" ["containers" .= containers, "snapshots" .= snapshots, "reason" .= why, "remove_with" .= commands]

@@ -146,6 +146,7 @@ handleCheck tracer opts apiKeysFile processParams templateLibraries agentFiles =
                 , AgentTree.sessionCatalog = SessionStore.fileCatalog SessionStore.defaultSessionStore
                 , AgentTree.processParams = processParams
                 , AgentTree.templateLibraries = templateLibraries
+                , AgentTree.sessionValues = Nothing
                 }
             $ \result -> case result of
                 AgentTree.Errors errs ->

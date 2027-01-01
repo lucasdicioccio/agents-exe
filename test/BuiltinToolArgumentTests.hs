@@ -434,6 +434,7 @@ withEveryTool action =
                     , sessionCatalog = emptyCatalog
                     , processParams = Map.empty
                     , templateLibraries = standardLibraries
+                    , sessionValues = Nothing
                     }
             groups = Set.fromList ["a", "b"]
         withAgentTree props $ \case

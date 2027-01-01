@@ -2325,6 +2325,7 @@ testHost nodes complete = do
             , hostStreamTokens = False
             , hostProcessParams = mempty
             , hostSandbox = Nothing
+            , hostSessionValues = Nothing
             , hostLiveSessionTtl = 15 * 60
             }
 

@@ -692,11 +692,13 @@ data ServerBody = ServerBody
     { svService :: Text
     , svVersion :: Text
     , svFeatures :: [Text]
+    , svSessionValues :: Maybe RawJson
+    -- ^ Only when the owner of the server set rules for them.
     }
     deriving (Show, Eq, Generic)
 
 instance Aeson.ToJSON ServerBody where
-    toJSON = Aeson.genericToJSON (bodyOptions 2)
+    toJSON = Aeson.genericToJSON (bodyOptions 2){Aeson.omitNothingFields = True}
 
 instance Aeson.FromJSON ServerBody where
     parseJSON = Aeson.genericParseJSON (bodyOptions 2)
@@ -706,7 +708,8 @@ instance ToSchema ServerBody where
         withFieldDocs
             [ ("service", says "Always agents-server.")
             , ("version", says "As in /healthz.")
-            , ("features", says "What this server can do that an older one could not: agent_reload (SIGHUP reads the agent files again), session_narrowing (narrow in POST /v1/sessions), script_client_calls (a Lua script can call the tools the client runs; not on a server that keeps its sessions in Postgres), failure_cause (cause and cause_limit_seconds on a session and its session.failed event), model_timeout (modelTimeoutSeconds in an agent file), sandbox_from (sandbox_from in POST /v1/sessions). Ignore the names you do not know.")
+            , ("features", says "What this server can do that an older one could not: agent_reload (SIGHUP reads the agent files again), session_narrowing (narrow in POST /v1/sessions), script_client_calls (a Lua script can call the tools the client runs; not on a server that keeps its sessions in Postgres), failure_cause (cause and cause_limit_seconds on a session and its session.failed event), model_timeout (modelTimeoutSeconds in an agent file), sandbox_from (sandbox_from in POST /v1/sessions), session_value_rules (input and used_for in template_parameters, and session_values here). Ignore the names you do not know.")
+            , ("session_values", says "Only when the server was started with rules for the values a session gives to an agent's template (--session-values-listed, --session-typed-model-urls, --session-typed-images): for each of model_url, image, directory, network, command and key, typed when a session may type one, list when it may only choose from a list in the agent's file. Without it, a typed value may be used for anything.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
@@ -784,7 +787,7 @@ instance ToSchema AgentBody where
             , ("helpers", says "Slugs of this agent's sub-agents (helpers), if any.")
             , ("source", oneOfValues "Where the definition comes from." ["file", "database"])
             , ("config", says "The stored configuration, for database agents only.")
-            , ("template_parameters", says "Only for an agent file that is a .tramaj template reading parameters the operator did not supply: what POST /v1/sessions must give in template_params, each {name, required, description, default, proposed, closed}. default is a value to pre-fill a form with; proposed is a list of values to choose from, from the template's one-of / proposed annotations; closed is true when only those values are accepted (one-of). Such an agent lists no tools or helpers: it is loaded per session.")
+            , ("template_parameters", says "Only for an agent file that is a .tramaj template reading parameters the operator did not supply: what POST /v1/sessions must give in template_params, each {name, required, description, default, proposed, closed, input, used_for}. default is a value to pre-fill a form with; proposed is a list of values to choose from, from the template's one-of / proposed annotations; closed is true when only those values are accepted (one-of). input says how to ask for it: choice (from proposed) or text (any value may be typed). used_for lists what the value decides about, as far as reading the files showed: model, model_url, image, directory, network, command, key; it is empty for anything else, such as a prompt. Such an agent lists no tools or helpers: it is loaded per session.")
             , ("llm_key", says "Only for an agent that calls its model with a key the person types (apiKeyParam): {param, endpoint}. Send the key in `params` under the name `param` when creating a session; it is used with `endpoint` only.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p

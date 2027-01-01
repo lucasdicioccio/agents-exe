@@ -260,7 +260,7 @@ buildAgent tracer deps role convId node = do
         Just mkCompletion -> pure (mkCompletion node)
         Nothing -> case agentKeySlot agentCfg of
             Just slot -> typedKeyCompletion tracer deps.adTypedKey slot deps.adOnTextDelta agentCfg
-            Nothing -> openAICompletion tracer deps.adApiKeys deps.adOnTextDelta agentCfg
+            Nothing -> openAICompletion tracer deps.adApiKeys node.osNodeTypedUrl deps.adOnTextDelta agentCfg
     budgetedF <- withAgentBudget deps.adBudgetOwner agentCfg resolvedParams convId completeF
     -- The agent's own limits (@runLimits@) are looked at first, so a run
     -- they stop asks buckette for nothing.
@@ -485,9 +485,20 @@ forcedDeferrals regs = Set.fromList (Maybe.mapMaybe ToolRegistration.toolIsDecla
 A key id that is not in the keys file fails the call, without a request.
 Loading the agent refuses it already ('MissingApiKey'); this covers an owner
 whose own keys file lacks it.
+
+At an address a session typed (the 'Bool', 'osNodeTypedUrl') there is never a
+stored key, whatever the agent names, and no redirect is followed: one could
+lead out of the addresses the server's owner allows.
 -}
-openAICompletion :: Tracer IO Trace -> LoadedApiKeys -> Maybe (Text.Text -> IO ()) -> Base.Agent -> IO Completion
-openAICompletion tracer keys onTextDelta agentCfg = case lookupApiKey keys (Base.apiKeyId agentCfg) of
+openAICompletion :: Tracer IO Trace -> LoadedApiKeys -> Bool -> Maybe (Text.Text -> IO ()) -> Base.Agent -> IO Completion
+openAICompletion tracer _ True onTextDelta agentCfg
+    | not (Text.null (Base.apiKeyId agentCfg)) =
+        pure $ \_ -> ioError $ userError $ Text.unpack $ "agent '" <> Base.slug agentCfg <> "' names a stored key (apiKeyId), and the address of its model was typed for this session: a stored key is never sent there"
+    | otherwise = do
+        runtimeFor <- HttpClient.newRuntimeForTokens (Base.modelTimeoutSeconds agentCfg)
+        refused <- newRefusedImages
+        pure $ mkOpenAICompletion (completionConfig (contramap OpenAITrace tracer) (runtimeFor HttpClient.NoToken) refused onTextDelta agentCfg)
+openAICompletion tracer keys False onTextDelta agentCfg = case lookupApiKey keys (Base.apiKeyId agentCfg) of
     Left keyId -> pure $ \_ -> ioError $ userError $ Text.unpack $ missingApiKeyMessage (Base.slug agentCfg) keyId
     Right (Just apiKey) -> completionWith (HttpClient.BearerToken $ Text.decodeUtf8 $ OpenAI.revealApiKey apiKey)
     Right Nothing -> completionWith HttpClient.NoToken

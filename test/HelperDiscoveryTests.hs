@@ -367,6 +367,7 @@ load rootFile tracer =
             , sessionCatalog = emptyCatalog
             , processParams = Map.empty
             , templateLibraries = standardLibraries
+            , sessionValues = Nothing
             }
 
 silent :: Tracer IO a

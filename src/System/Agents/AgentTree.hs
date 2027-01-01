@@ -49,6 +49,8 @@ module System.Agents.AgentTree (
 
     -- * Two-phase loading algorithm
     discoverAgentConfigs,
+    discoverAgentConfigsOf,
+    templateEvaluate,
     validateReferences,
     validateApiKeys,
     createAgents,
@@ -106,6 +108,7 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
+import qualified Data.Text.IO as Text
 import Prod.Tracer (Tracer (..), contramap, runTracer)
 import System.Directory (canonicalizePath, doesFileExist)
 import System.FilePath ((</>))
@@ -122,7 +125,7 @@ import qualified System.Agents.Tools.Helpers as Helpers
 import System.Agents.Tools.Bindings.Types (AgentAddress (..), BindingValue, ScopedBinding (..))
 import System.Agents.Tools.Context (ToolExecutionContext (..))
 import qualified System.Agents.Tools.IO as IOTools
-import System.Agents.Tools.Params.Types (ParamName, ParamScope (..), ParameterDecl (..), Params, ProcessParams)
+import System.Agents.Tools.Params.Types (ParamName, ParamScope (..), ParameterDecl (..), Params, ProcessParams, ProcessValue (..))
 import System.Agents.TypedKey (keyParamErrors)
 import System.Agents.ToolSchema (ParamProperty (..), ParamType (..), ToolDescription (..), ToolName (..), toJsonSchemaPair)
 import System.Agents.ApiKeys (
@@ -140,7 +143,9 @@ import System.Agents.Base (
  )
 import qualified System.Agents.Base as AgentsBase
 import qualified System.Agents.FileLoader as FileLoader
+import qualified System.Agents.FileLoader.Template as Template
 import System.Agents.SessionStore (SessionCatalog)
+import System.Agents.SessionValues (Evaluate, SessionValues (..), checkAgentValue)
 
 -- OS Core imports
 
@@ -272,6 +277,11 @@ data OSAgentNode = OSAgentNode
     keeps the tools registered at load: read both to see how they differ
     ("System.Agents.Host.ToolList").
     -}
+    , osNodeTypedUrl :: Bool
+    {- ^ Whether a session typed the address of this agent's model
+    ("System.Agents.SessionValues"): no stored key is sent there, and no
+    redirect followed from there.
+    -}
     }
 
 {- | The OS-native agent tree.
@@ -312,6 +322,8 @@ data AgentConfigNode = AgentConfigNode
     referenced agent's slug. Absent for an entry without one, and for a
     child reached through 'nodeChildren'. Read it with 'helperNarrowable'.
     -}
+    , nodeTypedUrl :: Bool
+    -- ^ See 'osNodeTypedUrl'.
     }
     deriving (Show)
 
@@ -428,6 +440,8 @@ data LoadingError
       MissingApiKey AgentSlug FilePath Text
     | -- | An agent (slug, file) whose @apiKeyParam@ is refused, and why.
       InvalidKeyParam AgentSlug FilePath Text
+    | -- | An agent (slug) that a session's typed value may not decide about, and why.
+      SessionValueRefused AgentSlug Text
     | OtherError String
     deriving (Show)
 
@@ -452,6 +466,7 @@ formatLoadingError (MissingApiKey agentSlug file keyId) _ =
     missingApiKeyMessage agentSlug keyId <> " (in " <> Text.pack file <> ")"
 formatLoadingError (InvalidKeyParam agentSlug file why) _ =
     "agent '" <> agentSlug <> "': " <> why <> " (in " <> Text.pack file <> ")"
+formatLoadingError (SessionValueRefused agentSlug why) _ = "agent '" <> agentSlug <> "': " <> why
 formatLoadingError (OtherError msg) _ = Text.pack msg
 
 -- | The errors of a tree that did not load, for the user.
@@ -506,11 +521,21 @@ data Props = Props
     , templateLibraries :: FileLoader.TemplateLibraries
     -- ^ Libraries a @.tramaj@ agent file may import; at least
     -- 'FileLoader.standardLibraries'. A template's @$ctx@ is 'processParams'.
+    , sessionValues :: Maybe SessionValues
+    {- ^ The values a session gave, which are among 'processParams', and the
+    rules they are under. 'Nothing': no session gave any, or there are no rules.
+    -}
     }
 
 -- | What 'Props' evaluates a @.tramaj@ agent file with.
 templateEnv :: Props -> FileLoader.TemplateEnv
 templateEnv props = FileLoader.TemplateEnv props.templateLibraries props.processParams
+
+-- | What a template gives for a session's values, over those of the environment.
+templateEvaluate :: FileLoader.TemplateEnv -> Text -> Evaluate
+templateEvaluate env source values =
+    either (Left . Text.pack . Template.renderTemplateError) (Right . snd) $
+        Template.evalTemplate env{FileLoader.teParams = Map.union (Map.map (`ProcessValue` False) values) env.teParams} source
 
 -------------------------------------------------------------------------------
 -- Phase 0: Configuration Discovery
@@ -600,12 +625,22 @@ bfsDiscovery props given ((filePath, foundBy) : queue) files visited = do
             bfsDiscovery props given queue files{frPaths = Set.insert filePath files.frPaths} (addFound foundSlug visited)
         Nothing -> do
             -- Load the agent config
-            loadResult <- case given of
-                Just (path, description) | path == filePath -> pure (Right description)
-                _ -> FileLoader.loadAgentFile (contramap DataLoadingTrace tracer) (templateEnv props) filePath
+            loadResult <- case (given, props.sessionValues) of
+                (Just (path, description), Nothing) | path == filePath -> pure (Right (description, False))
+                (Just (path, _), Just sv) | path == filePath -> pure (underRules sv (Right sv.svRootSource))
+                (_, Just sv) | FileLoader.isTemplateFile filePath -> do
+                    -- Read once: what is checked is what is loaded.
+                    source <- try (Text.readFile filePath)
+                    pure $ underRules sv (either (\e -> Left (show (e :: IOException))) Right source)
+                (_, mRules) -> do
+                    loaded <- FileLoader.loadAgentFile (contramap DataLoadingTrace tracer) (templateEnv props) filePath
+                    pure $ case (loaded, mRules) of
+                        (Left err, _) -> Left (AgentLoadingError err)
+                        (Right description, Just sv) -> checked sv (const (Right (Aeson.toJSON description))) (Aeson.toJSON description) description
+                        (Right description, Nothing) -> Right (description, False)
             case loadResult of
-                Left err -> pure $ Left (NonEmpty.singleton $ AgentLoadingError err)
-                Right (AgentDescription agent) -> do
+                Left err -> pure $ Left (NonEmpty.singleton err)
+                Right (AgentDescription agent, typedUrl) -> do
                     let agentSlug = slug agent
 
                     -- Check for duplicate slug
@@ -641,6 +676,7 @@ bfsDiscovery props given ((filePath, foundBy) : queue) files visited = do
                                         , nodeExtraRefs = extraRefs
                                         , nodeExtraWith = extraWith
                                         , nodeExtraNarrowable = extraNarrowable
+                                        , nodeTypedUrl = typedUrl
                                         }
 
                             let visited' = addFound agentSlug (Map.insert agentSlug node visited)
@@ -661,6 +697,19 @@ bfsDiscovery props given ((filePath, foundBy) : queue) files visited = do
                             bfsDiscovery props given (queue ++ childQueue ++ extraQueue) files' visited'
   where
     tracer = props.interactiveTracer
+
+    -- A template, evaluated and looked at under the rules for a session's values.
+    underRules :: SessionValues -> Either String Text -> Either LoadingError (AgentDescription, Bool)
+    underRules sv source = do
+        text <- failed source
+        (value, description) <- failed (either (Left . Template.renderTemplateError) Right (Template.evalAgentTemplate (templateEnv props) text))
+        checked sv (templateEvaluate (templateEnv props) text) value description
+      where
+        failed = either (Left . AgentLoadingError . FileLoader.LoadFailure filePath) Right
+
+    checked :: SessionValues -> Evaluate -> Aeson.Value -> AgentDescription -> Either LoadingError (AgentDescription, Bool)
+    checked sv evaluate value description@(AgentDescription agent) =
+        either (Left . SessionValueRefused (slug agent) . Text.intercalate "; ") (Right . (,) description) (checkAgentValue sv evaluate value)
 
     -- A symbolic link can lead to the file from another directory, which the
     -- relative paths in it would then be relative to.
@@ -874,6 +923,7 @@ createSingleAgent _props _graph registry (_agentSlug, node) = do
                 , osNodeExposeBindings = exposeBindingsTVar
                 , osNodeRelease = releaseTVar
                 , osNodeMcpServers = mcpServersTVar
+                , osNodeTypedUrl = node.nodeTypedUrl
                 }
 
     pure $ Right osNode
@@ -1568,6 +1618,7 @@ loadAgentTreeFromConfigs props root helpers = do
                     , nodeExtraRefs = map extraAgentSlug refs
                     , nodeExtraWith = Map.fromList [(r.extraAgentSlug, w) | r <- refs, Just w <- [r.extraAgentWith]]
                     , nodeExtraNarrowable = Map.fromList [(r.extraAgentSlug, n) | r <- refs, Just n <- [r.extraAgentNarrowable]]
+                    , nodeTypedUrl = False
                     }
         -- The root wins over a helper with its slug.
         nodes = Map.fromList [(AgentsBase.slug (snd a), toNode a) | a <- helpers ++ [root]]

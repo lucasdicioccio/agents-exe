@@ -166,6 +166,10 @@ data TemplateParam = TemplateParam
     -- ^ Values to propose, in the template's order.
     , tpClosed :: Bool
     -- ^ Only a value of 'tpProposed' is accepted (a @one-of@ annotation).
+    , tpUsedFor :: [Text]
+    {- ^ What the value decides about in the agent's files, as far as loading
+    them showed: 'System.Agents.SessionValues.kindName's.
+    -}
     }
     deriving (Show, Eq, Generic)
 
@@ -176,6 +180,8 @@ instance Aeson.ToJSON TemplateParam where
             , "required" Aeson..= True
             , "proposed" Aeson..= tpProposed p
             , "closed" Aeson..= tpClosed p
+            , "input" Aeson..= (if tpClosed p then "choice" else "text" :: Text)
+            , "used_for" Aeson..= tpUsedFor p
             ]
                 ++ maybe [] (\d -> ["description" Aeson..= d]) (tpDescription p)
                 ++ maybe [] (\d -> ["default" Aeson..= d]) (tpDefault p)
@@ -188,3 +194,4 @@ instance Aeson.FromJSON TemplateParam where
             <*> o Aeson..:? "default"
             <*> (maybe [] id <$> o Aeson..:? "proposed")
             <*> (maybe False id <$> o Aeson..:? "closed")
+            <*> (maybe [] id <$> o Aeson..:? "used_for")

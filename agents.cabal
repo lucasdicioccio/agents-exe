@@ -255,6 +255,7 @@ library agents-lib
                     , System.Agents.Session.Search.Query
                     , System.Agents.Session.Search.Types
                     , System.Agents.SessionStore
+                    , System.Agents.SessionValues
                     , System.Agents.Protocol
                     , System.Agents.HttpClient
                     , System.Agents.FailureCause
@@ -630,6 +631,7 @@ test-suite agents-server-tests
     other-modules:    AcmeTests
                       MarkdownTests
                       NarrowReloadTests
+                      SessionValuesServerTests
                       TemplateFormTests
                       TypedKeyServerTests
     ghc-options:      -threaded
@@ -761,6 +763,7 @@ test-suite agents-tests
                     , InitCommandTests
                     , ApiKeysTests
                     , TypedKeyTests
+                    , SessionValuesTests
                     , HostLegacySessionTests
                     , SessionEditTests
                     , SessionDurableTests

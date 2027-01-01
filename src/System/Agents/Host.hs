@@ -38,6 +38,7 @@ module System.Agents.Host (
     -- * Agents
     TemplateAgent (..),
     lookupTemplateAgent,
+    whyLeftOut,
     instantiateTemplateAgent,
     FileAgents,
     fixedFileAgents,
@@ -64,10 +65,11 @@ import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (STM, TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Exception (Exception (displayException), IOException, SomeAsyncException, SomeException, fromException, throwIO, try)
-import Control.Monad (forM, forM_, zipWithM)
+import Control.Monad (forM, forM_, when, zipWithM)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (partition)
-import Data.Maybe (fromMaybe, isJust, isNothing, maybeToList)
+import qualified Data.List.NonEmpty as NonEmpty
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, maybeToList)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
@@ -76,7 +78,7 @@ import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, getCurrentTime)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Database.SQLite.Simple (Only (..), query_, withConnection)
-import Prod.Tracer (Tracer, contramap, runTracer)
+import Prod.Tracer (Tracer (..), contramap, runTracer)
 import System.Directory (doesFileExist, removePathForcibly)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -85,7 +87,7 @@ import System.Agents.AgentFactory (AgentDeps (..), Completion, SessionSink (..),
 import qualified System.Agents.AgentFactory as AgentFactory
 import System.Agents.AgentStore (AgentStore (..), HelperError (..), StoredAgent (..), ToolFiles, fileBasedFields, materializeToolFiles, mkSqliteAgentStore, referencedSlugs, resolveHelpers, storedPathErrors)
 import qualified System.Agents.AgentTree.ToolPaths as ToolPaths
-import System.Agents.AgentTree (LoadAgentResult (..), OSAgentNode (..), OSAgentTree (..), Props (..), formatLoadingErrors, loadAgentTree, loadAgentTreeFromConfigs, loadAgentTreeOf, releaseAgentNode)
+import System.Agents.AgentTree (AgentConfigGraph (..), AgentConfigNode (..), LoadAgentResult (..), LoadingError (..), OSAgentNode (..), OSAgentTree (..), Props (..), discoverAgentConfigsOf, formatLoadingError, formatLoadingErrors, loadAgentTree, loadAgentTreeFromConfigs, loadAgentTreeOf, releaseAgentNode, templateEvaluate)
 import System.Agents.ApiKeys (LoadedApiKeys (..), addApiKeys, readOpenApiKeysFileStrict)
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import System.Agents.FailureCause (FailureCause)
@@ -105,6 +107,7 @@ import System.Agents.Session.MailStore (mkSqliteMailStore)
 import System.Agents.Session.Types (IsolationSpec, SessionId)
 import System.Agents.Session.WatchStore (WatchStore, mkSqliteWatchStore)
 import System.Agents.SessionStore (FileSessionStore (..), SessionBackend, backendCatalog, fileSessionBackend, mkCompositeSessionStore, mkSqliteSessionStore)
+import System.Agents.SessionValues (SessionValueRules (..), SessionValues (..), kindName, splitValues, valueUses)
 import System.Agents.SessionSandbox.Backend (BackendSupport (..), SandboxBackend (..), SandboxHostId (..), singleHost)
 import System.Agents.SessionSandbox.Manager (SandboxConfig (..), SandboxManager (..), defaultSandboxConfig, imageAllowed, newSandboxManager, operatorRefusals, withProbeInstance)
 import System.Agents.SessionSandbox.Limits (AllowedMount, HostMounts (..), allowedMountsProblem, resolveMounts)
@@ -167,6 +170,8 @@ data Host = Host
     by every agent this host loaded. A 'pinned' one cannot be overridden by
     a session or message value (@todos/tool-partial-application.md@, Phase 4).
     -}
+    , hostSessionValues :: Maybe SessionValueRules
+    -- ^ See 'hcSessionValues'.
     , hostSandbox :: Maybe SandboxManager
     {- ^ Session sandboxes (@todos/session-sandbox.md@), when the operator
     enabled a backend ('hcSessionSandbox').
@@ -273,6 +278,12 @@ data HostConfig = HostConfig
     environment. 'Nothing': such an agent fails to load. Refused together
     with 'hcToolIsolation', since both claim bash tool calls.
     -}
+    , hcSessionValues :: Maybe SessionValueRules
+    {- ^ What a session may type itself, among the values it gives to an
+    agent's template, and what it may only choose from a list. 'Nothing'
+    (the default): a template can use a typed value anywhere. A file that
+    breaks the rules is left out at the start ('HostAgentFileRefused').
+    -}
     , hcLegacySessionDirs :: [FilePath]
     {- ^ Read-only fallback locations for pre-existing @conv.<uuid>.json@
     session history (@todos/os-as-standalone-server.md@ Design §6). When
@@ -301,6 +312,7 @@ defaultHostConfig files keysFile dbPath =
         , hcOwnerApiKeysFiles = []
         , hcToolIsolation = Nothing
         , hcSessionSandbox = Nothing
+        , hcSessionValues = Nothing
         , hcLegacySessionDirs = []
         }
 
@@ -365,6 +377,8 @@ data HostTrace
       HostAgentsReloaded !ReloadReport
     | -- | The list of agent files could not be made, so nothing was read again: why.
       HostAgentsNotReloaded !Text
+    | -- | An agent file left out at the start for breaking 'hcSessionValues', and why.
+      HostAgentFileRefused !FilePath !Text
     deriving (Show)
 
 data HostError
@@ -378,12 +392,15 @@ data HostError
       ToolIsolationRefused Text
     | -- | 'hcSessionSandbox' cannot be used as configured.
       SessionSandboxRefused Text
+    | -- | 'hcSessionValues' cannot be used as configured.
+      SessionValuesRefused Text
     deriving (Show)
 
 instance Exception HostError where
     displayException = \case
         AgentLoadFailed file err -> "cannot load the agent " <> file <> ": " <> err
         ApiKeysFailed file err -> "cannot read the API keys file " <> file <> ": " <> err
+        SessionValuesRefused why -> Text.unpack why
         err -> show err
 
 -- | Where a host keeps sessions, continuations, and stored agents.
@@ -435,6 +452,9 @@ withHostStores cfg stores tracer action = do
     isolation <- case traverse toolIsolationFromSpec cfg.hcToolIsolation of
         Left err -> throwIO $ ToolIsolationRefused err
         Right iso -> pure iso
+    forM_ cfg.hcSessionSandbox $ \setup ->
+        when (maybe False (.svrImages) cfg.hcSessionValues && null setup.sssConfig.scImages) $
+            throwIO $ SessionValuesRefused "--session-typed-images needs --session-sandbox-images, the images a session may type: give patterns, or '*' for any image"
     sandboxManager <- case (cfg.hcSessionSandbox, cfg.hcToolIsolation) of
         (Nothing, _) -> pure Nothing
         (Just _, Just _) -> throwIO $ SessionSandboxRefused "--session-sandbox and --isolate-tools cannot be used together: both claim bash tool calls"
@@ -483,10 +503,11 @@ withHostStores cfg stores tracer action = do
                 , sessionCatalog = backendCatalog backend
                 , processParams = cfg.hcProcessParams
                 , templateLibraries = cfg.hcTemplateLibraries
+                , sessionValues = Nothing
                 }
         -- One agent file, at the start and when the files are read again:
         -- the same checks, against the same limits.
-        loadFile :: FilePath -> IO (Either Text FileAgent)
+        loadFile :: FilePath -> IO (Either LoadRefusal FileAgent)
         loadFile file =
             templateOf file >>= \case
                 Left err -> pure (Left err)
@@ -494,11 +515,11 @@ withHostStores cfg stores tracer action = do
                 Right Nothing -> do
                     started <- getPOSIXTime
                     loadAgentTree (props file) >>= \case
-                        Errors errs -> pure $ Left $ formatLoadingErrors errs
+                        Errors errs -> pure $ Left $ DoesNotLoad $ formatLoadingErrors errs
                         Initialized tree ->
                             sandboxRefusals tree.osTreeRoot >>= \case
                                 [] -> Right . FileAgent file (Right tree.osTreeRoot) <$> treeMark started tree.osTreeRoot
-                                errs -> releaseAgentNode tree.osTreeRoot >> pure (Left (Text.intercalate "; " errs))
+                                errs -> releaseAgentNode tree.osTreeRoot >> pure (Left (DoesNotLoad (Text.intercalate "; " errs)))
         -- A template that reads parameters the operator did not supply
         -- waits for a session to supply them; anything else loads now.
         templateOf file
@@ -509,9 +530,11 @@ withHostStores cfg stores tracer action = do
                     -- Loading it reports the error, as for any file.
                     Left (_ :: IOException) -> pure (Right Nothing)
                     Right txt -> case Template.probeTemplate (Template.TemplateEnv cfg.hcTemplateLibraries cfg.hcProcessParams) txt of
-                        Left err -> pure $ Left $ Text.pack $ Template.renderTemplateError err
+                        Left err -> pure $ Left $ DoesNotLoad $ Text.pack $ Template.renderTemplateError err
                         Right Nothing -> pure (Right Nothing)
-                        Right (Just probe) -> do
+                        Right (Just probe) -> lookAtValues file txt probe >>= \case
+                          Left why -> pure (Left (BreaksValueRules (Base.slug probe.tprAgent) why))
+                          Right params -> do
                             instances <- newTVarIO Map.empty
                             lock <- newMVar ()
                             pure $
@@ -521,28 +544,84 @@ withHostStores cfg stores tracer action = do
                                         , taFile = file
                                         , taSource = txt
                                         , taAgent = probe.tprAgent
-                                        , taParams = probe.tprParams
-                                        , taLoad = loadTemplate file txt [p.tpName | p <- probe.tprParams, p.tpClosed]
+                                        , taParams = params
+                                        , taLoad = loadTemplate file txt params
                                         , taInstances = instances
                                         , taLock = lock
                                         }
         -- The template's tree with a session's values, passed as process
         -- parameters (what --set-json would do), under the operator's.
-        loadTemplate file txt closed values = do
+        loadTemplate file txt params' values = do
             let params = Map.union cfg.hcProcessParams (Map.map (\v -> ProcessValue v False) values)
                 -- The template as it was read: an edit counts from the next
                 -- reload on, and one that does not evaluate never does.
                 evaluated = Template.evalAgentTemplate (Template.TemplateEnv cfg.hcTemplateLibraries params) txt
             case evaluated of
               Left err -> pure $ Left $ Text.pack $ Template.renderTemplateError err
-              Right (_, description) -> loadAgentTreeOf (props file){processParams = params} (Just description) >>= \case
+              Right (_, description) -> loadAgentTreeOf (props file){processParams = params, sessionValues = underRules False txt params' values} (Just description) >>= \case
                 Errors errs -> pure $ Left $ formatLoadingErrors errs
                 Initialized tree -> do
                     sandboxErrs <- sandboxRefusals tree.osTreeRoot
-                    let refusals = sandboxErrs <> keyEndpointErrors txt (Map.restrictKeys values (Set.fromList closed)) tree.osTreeRoot
+                    let refusals = sandboxErrs <> keyErrors tree.osTreeRoot
+                        closed = Set.fromList [p.tpName | p <- params', p.tpClosed]
+                        -- The rules look at every address themselves.
+                        keyErrors
+                            | isJust cfg.hcSessionValues = const []
+                            | otherwise = keyEndpointErrors txt (Map.restrictKeys values closed)
                     case refusals of
                         [] -> pure (Right tree.osTreeRoot)
                         errs -> releaseAgentNode tree.osTreeRoot >> pure (Left (Text.intercalate "; " errs))
+        underRules placeholders txt params values =
+            (\rules -> SessionValues rules allowed chosen typed txt placeholders) <$> cfg.hcSessionValues
+          where
+            (chosen, typed) = splitValues params values
+            allowed = maybe (const True) (\m -> imageAllowed m.smConfig) sandboxManager
+        -- What the values still to supply are used for, in the template and
+        -- its helpers' files, and whether that breaks the rules already:
+        -- with the values the template was listed with. What a helper's file
+        -- has wrong otherwise is said when a session loads it.
+        lookAtValues :: FilePath -> Text -> Template.TemplateProbe -> IO (Either Text [TemplateParam])
+        lookAtValues file txt probe = do
+            found <- discovered values >>= \case
+                -- A helper's file may want a text that is not empty, which the root did not mind.
+                Right (Left errs) | null [() | SessionValueRefused{} <- NonEmpty.toList errs] -> discovered (Map.map (\v -> if v == Aeson.String "" then Aeson.String "placeholder" else v) values)
+                result -> pure result
+            case found of
+                Right (Left errs) | refused@(_ : _) <- [e | e@SessionValueRefused{} <- NonEmpty.toList errs] -> pure $ Left $ Text.intercalate "; " [formatLoadingError e Map.empty | e <- refused]
+                Right (Right graph) -> do
+                    helpers <- mapM helperFile (helperFiles graph)
+                    pure $ Right $ described (root <> concat helpers)
+                Right (Left _) -> pure $ Right $ described root
+                Left (e :: SomeException)
+                    | Just (async :: SomeAsyncException) <- fromException e -> throwIO async
+                    | otherwise -> pure $ Right $ described root
+          where
+            -- A directory of tools that a value names is not known yet: with a
+            -- placeholder it can hold agents that have nothing to do with this one.
+            helperFiles :: AgentConfigGraph -> [FilePath]
+            helperFiles graph =
+                [ n.nodeFile
+                | (slug, n) <- Map.toList graph.graphNodes
+                , slug /= graph.graphRootSlug
+                , isJust cfg.hcSessionValues || slug `Set.member` referenced graph (Set.singleton graph.graphRootSlug)
+                ]
+            referenced :: AgentConfigGraph -> Set.Set Text -> Set.Set Text
+            referenced graph seen =
+                let more = Set.union seen (Set.fromList (concat [n.nodeExtraRefs | (slug, n) <- Map.toList graph.graphNodes, slug `Set.member` seen]))
+                 in if more == seen then seen else referenced graph more
+            values = probe.tprValues
+            discovered :: Map ParamName Aeson.Value -> IO (Either SomeException (Either (NonEmpty.NonEmpty LoadingError) AgentConfigGraph))
+            discovered with =
+                let given = Map.union cfg.hcProcessParams (Map.map (`ProcessValue` False) with)
+                    known = Base.AgentDescription probe.tprAgent
+                 in try $ discoverAgentConfigsOf (props file){processParams = given, interactiveTracer = Tracer (const (pure ())), sessionValues = underRules True txt probe.tprParams with} (Just known)
+            evaluateOf = templateEvaluate (Template.TemplateEnv cfg.hcTemplateLibraries cfg.hcProcessParams)
+            atThese evaluate = [(evaluate, value) | Right value <- [evaluate values]]
+            root = atThese (evaluateOf txt)
+            helperFile path
+                | not (Template.isTemplateFile path) = pure []
+                | otherwise = either (\(_ :: IOException) -> []) (atThese . evaluateOf) <$> try (Text.IO.readFile path)
+            described files = [p{tpUsedFor = map kindName (valueUses files values p)} | p <- probe.tprParams]
         -- An agent that asks a person for their LLM key ('Base.apiKeyParam')
         -- may not take the endpoint that key goes to from text typed for a
         -- session: only from the operator's values and from a closed list
@@ -588,11 +667,23 @@ withHostStores cfg stores tracer action = do
                     case refusals of
                         [] -> pure $ Right tree.osTreeRoot
                         errs -> releaseAgentNode tree.osTreeRoot >> pure (Left (Text.intercalate "; " errs))
-    fileAgents <- forM cfg.hcAgentFiles $ \file -> loadFile file >>= either (throwIO . AgentLoadFailed file . Text.unpack) pure
+    leftOut <- newTVarIO Map.empty
+    let noted file = do
+            loaded <- loadFile file
+            atomically $ modifyTVar' leftOut $ case loaded of
+                Left (BreaksValueRules slug why) -> Map.insert file (slug, why)
+                _ -> Map.delete file
+            pure loaded
+    fileAgents <- fmap concat $ forM cfg.hcAgentFiles $ \file ->
+        noted file >>= \case
+            Right agent -> pure [agent]
+            Left (DoesNotLoad why) -> throwIO (AgentLoadFailed file (Text.unpack why))
+            -- It is no reason for the other agents not to be there.
+            Left (BreaksValueRules _ why) -> [] <$ runTracer tracer (HostAgentFileRefused file why)
     withSystemTempDirectory "agents-stored" $ \filesRoot -> do
         forM_ sandboxManager $ \mgr -> atomically $ writeTVar mgr.smOwnDirs [filesRoot]
         agents <- indexBySlug fileAgents
-        files <- FileAgents <$> newTVarIO agents <*> pure loadFile <*> newMVar ()
+        files <- FileAgents <$> newTVarIO agents <*> pure (fmap (either (Left . refusalText) Right) . noted) <*> newMVar () <*> pure leftOut
         loaded <- newTVarIO Map.empty
         lock <- newMVar ()
         retire <- newTVarIO releaseAgentNode
@@ -627,6 +718,7 @@ withHostStores cfg stores tracer action = do
                 , hostStreamTokens = cfg.hcStreamTokens
                 , hostLiveSessionTtl = cfg.hcLiveSessionTtl
                 , hostProcessParams = cfg.hcProcessParams
+                , hostSessionValues = cfg.hcSessionValues
                 , hostSandbox = sandboxManager
                 }
   where
@@ -656,13 +748,32 @@ withHostStores cfg stores tracer action = do
 -- Agents from files
 -------------------------------------------------------------------------------
 
+-- | Why an agent file is not loaded.
+data LoadRefusal
+    = DoesNotLoad Text
+    | -- | It would, without 'hcSessionValues': the agent's slug, and why.
+      BreaksValueRules Text Text
+
+refusalText :: LoadRefusal -> Text
+refusalText = \case
+    DoesNotLoad why -> why
+    BreaksValueRules _ why -> why
+
 -- | The root agents from files, which can be read again while the host runs.
 data FileAgents = FileAgents
     { faLoaded :: TVar (Map Text FileAgent)
     , faLoad :: FilePath -> IO (Either Text FileAgent)
     , faLock :: MVar ()
     -- ^ Serialises reloads.
+    , faLeftOut :: TVar (Map FilePath (Text, Text))
+    -- ^ The files that broke 'hcSessionValues' when they were read last: the slug, and why.
     }
+
+{- | Why there is no agent with this slug, when a file has it and was left out
+for breaking 'hcSessionValues'.
+-}
+whyLeftOut :: Host -> Text -> IO (Maybe Text)
+whyLeftOut host slug = listToMaybe . (\files -> [why | (s, why) <- Map.elems files, s == slug]) <$> readTVarIO host.hostFiles.faLeftOut
 
 -- | A root agent file as it was loaded.
 data FileAgent = FileAgent
@@ -685,7 +796,7 @@ fileAgentRoots a = case a.fgAgent of
 fixedFileAgents :: [OSAgentNode] -> IO FileAgents
 fixedFileAgents nodes = do
     loaded <- newTVarIO (Map.fromList [(Base.slug n.osNodeConfig, FileAgent n.osNodeFile (Right n) Nothing) | n <- nodes])
-    FileAgents loaded (\_ -> pure (Left "this host loads no agent files")) <$> newMVar ()
+    FileAgents loaded (\_ -> pure (Left "this host loads no agent files")) <$> newMVar () <*> newTVarIO Map.empty
 
 -- | The root agents from files, without the templates a session has to fill in.
 hostFileAgents :: Host -> IO (Map Text OSAgentNode)
@@ -752,6 +863,7 @@ reloadAgentFiles host onReplaced listed = withMVar files.faLock $ \_ -> do
         keptFiles = Set.fromList [a.fgFile | (a, False) <- Map.elems after]
     replaced <- atomically $ do
         writeTVar files.faLoaded (Map.map fst after)
+        modifyTVar' files.faLeftOut (`Map.restrictKeys` Set.fromList listed)
         gone <- concat <$> mapM fileAgentRoots [a | a <- Map.elems before, a.fgFile `Set.notMember` keptFiles]
         gone <$ onReplaced gone
     forM_ [a | (_, a, fresh) <- held, fresh, (file', a', _, _) <- losers, file' == a.fgFile, file' == a'.fgFile] $ \a ->

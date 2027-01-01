@@ -441,7 +441,7 @@ probeTests =
                             ]
                         )
             case probeTemplate defaultTemplateEnv src of
-                Right (Just p) -> p.tprParams @?= [TemplateParam "model" (Just "the model") (Just (Aeson.String "qwen")) [] False]
+                Right (Just p) -> p.tprParams @?= [TemplateParam "model" (Just "the model") (Just (Aeson.String "qwen")) [] False []]
                 other -> assertFailure ("expected the model, got " <> either renderTemplateError (show . fmap (.tprParams)) other)
         , testCase "a read of an undeclared parameter is still refused" $
             expectError
@@ -506,8 +506,8 @@ proposalTests =
                     p.tprAgent.modelName @?= "gpt-4o-mini"
                     p.tprAgent.systemPrompt @?= ["Be terse."]
                     p.tprParams
-                        @?= [ TemplateParam "model" (Just "the model") Nothing [Aeson.String "gpt-4o-mini", Aeson.String "qwen3:8b"] True
-                            , TemplateParam "tone" Nothing Nothing [Aeson.String "terse", Aeson.String "friendly"] False
+                        @?= [ TemplateParam "model" (Just "the model") Nothing [Aeson.String "gpt-4o-mini", Aeson.String "qwen3:8b"] True []
+                            , TemplateParam "tone" Nothing Nothing [Aeson.String "terse", Aeson.String "friendly"] False []
                             ]
                 other -> assertFailure ("expected two parameters, got " <> either renderTemplateError (show . fmap (.tprParams)) other)
         , testCase "a declared default comes before the first proposed value" $
