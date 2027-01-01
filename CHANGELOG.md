@@ -4,6 +4,23 @@
 
 ### Breaking Changes
 
+#### Session introspection: the default scope finds the sessions around the one that asks
+- **Agents get access that they are configured for but never had.** With any `SessionIntrospectionScope` but `all`, `subtree` (the default) included, `search-sessions`, `read-session` and `get-session-stats` found nothing, as the toolbox didn't know which session was asking. They now give the session itself, those it comes from and those that come from it, as the scope says
+- **What to check:** agent files with these capabilities and no scope, or a scope other than `all`:
+  - a helper can read the conversation of the session that called it, and theirs in turn. It counts like the session a fork was made from. `children-only` leaves it out
+  - who may write to a session, a session token's holder included, can have its agent read that session's parents and children
+- `parents-only` and `children-only` follow parents of parents and children of children, as documented. On a server, these three scopes stay within one owner
+- **Breaking:** with these scopes, `list-sessions` lists the same sessions and no others. On a server it listed the ids and the status of every session, of every owner. An agent that needs that says `"SessionIntrospectionScope": "all"`
+- **What to check:** `read-session` with `include_tool_responses` gives what the tools answered, the first 500 characters of each, with every scope. It only named the tools. This is what `SessionIntrospectionIncludeToolOutputs` is documented for, with `true` as its default, but nothing read it. Write `false` to get the names only
+- Not changed: the scope `all` reaches the sessions of every owner of a server. The documentation now says so. The tools' answers of another owner's session are not given out
+- **Fixed:** the turns that `read-session` returns have their number in the session: with an `offset` or `take_n` they were numbered from 1. After "Turn 20", `offset` 20 goes on
+- **Changed:** an id that isn't one, is unknown or is out of scope is an error of the tool, which says what can be read; a store that can't be read is one too. They were results with an `error` field: a Lua script that looked at it gets the error as for any other tool
+- `list-sessions` has `isCurrent` and `scope`, lists at most `SessionIntrospectionMaxResults` sessions with live ones included, and counts each once. In `agents-exe run`, a detached helper is listed under the id that its parent was told
+- Reading the stored sessions may take 30 seconds (it was 5): to find what comes from a session, each stored one is looked at
+- In `agents-exe run`, the session file of a helper has a new field, `parentSessionId`. Files from before don't have it, so these helpers are not found
+- See documentation/tools.md (Session Introspection Capabilities)
+- Library: `SessionCatalog.catFamily`, `SessionFamily`, `SessionNode`, `emptyCatalog`, `storeSessionBelow`; `SystemToolbox.Lineage`, new; `SessionIntrospectionConfig` has `introspectionAsking` and `introspectionLive` instead of `introspectionCurrentSessionId`, `introspectionCurrentForkedFrom` and `introspectionAskedFrom`; `getListSessionsInfo` and the like return a `QueryError`; `isParentSession`, `canAccessSession` and the like, and `Mail.mergeLiveSessions`, are gone; `AgentDeps.adParentSession`
+
 #### System toolbox: a command that takes too long is stopped
 - **Breaking:** `execute-command` stops a command after 30 seconds, or after what the call asks for (next entry), with the processes it started. It used to answer "Command execution timed out" but let the command run to its end, and answered only then, without its output. A model that saw this ran the command again, and its effects came twice
 - **What to change:** commands that need longer than a call can ask for. They can run in the background with their output in a file, `./build.sh > build.log 2>&1 &`, and go on after the call. A background command without the redirection is waited for, as before, and now stopped at the limit

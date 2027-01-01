@@ -52,6 +52,7 @@ import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.UUID as UUID
 import qualified Data.Map.Strict as Map
 import qualified Data.Maybe as Maybe
+import Control.Applicative ((<|>))
 import Data.Foldable (for_)
 import Data.Set (Set)
 import qualified Data.Set as Set
@@ -168,6 +169,11 @@ data AgentDeps = AgentDeps
     {- ^ Whether another agent started the session these agents run for, so
     that its user messages are a model's writing. A 'SubAgent' is one anyway.
     -}
+    , adParentSession :: Maybe SessionId
+    {- ^ The session that started the one these agents run for, recorded with
+    it. For a detached helper of @agents-exe run@, which is no 'SubAgent';
+    the server records it itself.
+    -}
     }
 
 -- | Dependencies that store nothing.
@@ -186,6 +192,7 @@ defaultAgentDeps keys =
         , adBudgetOwner = Nothing
         , adTypedKey = Nothing
         , adHelperSession = False
+        , adParentSession = Nothing
         }
 
 -- | Dependencies that store sessions as files, as the CLI and TUI do.
@@ -249,7 +256,7 @@ buildAgent tracer deps role convId node = do
     let labels =
             SessionLabels
                 { slAgent = Just (Base.slug agentCfg)
-                , slParent = conversationIdToSessionId <$> parent
+                , slParent = (conversationIdToSessionId <$> parent) <|> deps.adParentSession
                 , slOwner = Nothing
                 }
     let base =

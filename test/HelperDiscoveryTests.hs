@@ -41,7 +41,7 @@ import System.Agents.AgentTree (
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import qualified System.Agents.Base as Base
 import System.Agents.FileLoader (standardLibraries)
-import System.Agents.SessionStore (SessionCatalog (..))
+import System.Agents.SessionStore (emptyCatalog)
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
 
@@ -364,7 +364,7 @@ load rootFile tracer =
             , rootAgentFile = rootFile
             , interactiveTracer = tracer
             , agentToTool = OneShotTool.turnAgentRuntimeIntoIOTool silent (defaultAgentDeps NoApiKeysFile)
-            , sessionCatalog = SessionCatalog{catList = pure [], catRead = const (pure Nothing)}
+            , sessionCatalog = emptyCatalog
             , processParams = Map.empty
             , templateLibraries = standardLibraries
             }

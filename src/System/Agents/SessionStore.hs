@@ -55,6 +55,9 @@ module System.Agents.SessionStore (
     -- * Session Catalog
     SessionCatalog (..),
     CatalogEntry (..),
+    SessionNode (..),
+    SessionFamily (..),
+    emptyCatalog,
     fileCatalog,
     backendCatalog,
     unionCatalog,
@@ -100,6 +103,7 @@ module System.Agents.SessionStore (
 
     -- * Session storage operations
     storeSession,
+    storeSessionBelow,
     readSession,
 
     -- * Listing sessions
@@ -110,18 +114,21 @@ module System.Agents.SessionStore (
 ) where
 
 import Control.Applicative ((<|>))
-import Control.Exception (IOException, bracket, catch, finally, onException, try)
+import Control.Exception (IOException, bracket, catch, evaluate, finally, onException, try)
+import Control.Concurrent.MVar (modifyMVar, newMVar)
 import Control.Monad (filterM, forM, forM_, unless)
 import qualified Data.Aeson.Types as AesonTypes
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
 import Data.Char (isControl, isSpace)
+import Data.Functor.Identity (Identity (..))
 import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.List (isInfixOf, isPrefixOf, sortOn)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Maybe (catMaybes, fromMaybe, listToMaybe, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Text (Text)
@@ -1186,7 +1193,11 @@ the file handle is closed promptly, preventing "resource busy" errors when
 listing sessions concurrently.
 -}
 readSessionFromFile :: FilePath -> IO (Maybe Session)
-readSessionFromFile path = do
+readSessionFromFile = readJsonFromFile
+
+-- | 'readSessionFromFile', for whatever part of the session is asked for.
+readJsonFromFile :: (Aeson.FromJSON a) => FilePath -> IO (Maybe a)
+readJsonFromFile path = do
     fileExists <- doesFileExist path
     if fileExists
         then do
@@ -1276,6 +1287,26 @@ Always writes to the 'sessionWritePrefix' location.
 storeSession :: SessionStore -> ConversationId -> Session -> IO ()
 storeSession store convId sess =
     storeSessionToFile sess (sessionWritePath store convId)
+
+{- | 'storeSession' for the session of a helper: the file also names the
+session that called it, as @parentSessionId@. The file store has no metadata
+next to a session, and a 'Session' doesn't know its caller; what reads the
+file as a 'Session' skips the field.
+-}
+storeSessionBelow :: SessionStore -> SessionId -> ConversationId -> Session -> IO ()
+storeSessionBelow store parent convId sess =
+    replaceFile (sessionWritePath store convId) (Aeson.encode withParent <> "\n")
+  where
+    withParent = case Aeson.toJSON sess of
+        Aeson.Object o -> Aeson.Object (KeyMap.insert "parentSessionId" (Aeson.toJSON parent) o)
+        other -> other
+
+-- | What a session file says about where the session comes from.
+data FileLinks = FileLinks SessionId (Maybe SessionId) (Maybe SessionId)
+
+instance Aeson.FromJSON FileLinks where
+    parseJSON = Aeson.withObject "Session" $ \o ->
+        FileLinks <$> o Aeson..: "sessionId" <*> o Aeson..:? "forkedFromSessionId" <*> o Aeson..:? "parentSessionId"
 
 {- | Read a session from disk for the given ConversationId.
 
@@ -1434,7 +1465,47 @@ data SessionCatalog = SessionCatalog
     { catList :: IO [CatalogEntry]
     -- ^ All sessions, most recently updated first.
     , catRead :: ConversationId -> IO (Maybe Session)
+    , catFamily :: SessionId -> IO SessionFamily
+    {- ^ The sessions that may be related to this one: those of the same
+    owner. A session belongs to the owner of the session at the top of its
+    parents, as over HTTP. One that is not stored has no owner, and is only
+    related to sessions without one.
+    -}
     }
+
+{- | The sessions of one owner, to follow where a session comes from and what
+comes from it. Neither operation gives a session of another owner.
+-}
+data SessionFamily = SessionFamily
+    { sfAll :: IO [SessionNode]
+    -- ^ All of them, most recently updated first.
+    , sfFind :: SessionId -> IO [SessionNode]
+    {- ^ Those with this id. In the file store it can be several: each run
+    that goes on with a session file stores the session under a new name.
+    -}
+    }
+
+-- | A session's place among the others.
+data SessionNode = SessionNode
+    { snConversationId :: ConversationId
+    -- ^ What 'catRead' takes.
+    , snIds :: [SessionId]
+    -- ^ The ids other sessions name it by.
+    , snComesFrom :: [SessionId]
+    -- ^ The session it was forked from, and the one that called it as a helper.
+    , snUpdatedAt :: Maybe UTCTime
+    , snBusy :: Bool
+    }
+    deriving (Show, Eq)
+
+-- | A catalog without any session.
+emptyCatalog :: SessionCatalog
+emptyCatalog =
+    SessionCatalog
+        { catList = pure []
+        , catRead = const (pure Nothing)
+        , catFamily = const (pure (SessionFamily (pure []) (const (pure []))))
+        }
 
 instance Show SessionCatalog where
     show _ = "SessionCatalog"
@@ -1457,7 +1528,32 @@ fileCatalog store =
                         , cePath = Just info.sessionInfoPath
                         }
         , catRead = readSession store
+        , catFamily = \_ -> do
+            -- No owners here. The files are read once, and only when asked for.
+            nodes <- newMVar Nothing
+            let scan = modifyMVar nodes $ \case
+                    Just known -> pure (Just known, known)
+                    Nothing -> (\found -> (Just found, found)) <$> (mapM fileNode =<< findSessionFiles store)
+            pure
+                SessionFamily
+                    { sfAll = scan
+                    , sfFind = \sid -> filter ((sid `elem`) . (.snIds)) <$> scan
+                    }
         }
+  where
+    fileNode :: SessionFileInfo -> IO SessionNode
+    fileNode info = do
+        links <- readJsonFromFile info.sessionInfoPath
+        busy <- isFileBusy info.sessionInfoPath
+        let fileId = conversationIdToSessionId info.sessionInfoConversationId
+        pure
+            SessionNode
+                { snConversationId = info.sessionInfoConversationId
+                , snIds = fileId : [sid | Just (FileLinks sid _ _) <- [links], sid /= fileId]
+                , snComesFrom = concat [catMaybes [forked, parent] | Just (FileLinks _ forked parent) <- [links]]
+                , snUpdatedAt = Just info.sessionInfoModTime
+                , snBusy = busy
+                }
 
 -- | The sessions of a 'SessionBackend'.
 backendCatalog :: SessionBackend -> SessionCatalog
@@ -1476,7 +1572,51 @@ backendCatalog backend =
                         , cePath = Nothing
                         }
         , catRead = sbLoad backend . conversationIdToSessionId
+        , catFamily = \asking -> do
+            let stored sid = fmap snd <$> sbLoadMeta backend sid
+            owner <- maybe (pure Nothing) (topOwner stored) =<< stored asking
+            pure
+                SessionFamily
+                    { sfFind = \sid ->
+                        sbLoadMeta backend sid >>= \case
+                            Nothing -> pure []
+                            Just (sess, meta) -> do
+                                itsOwner <- topOwner stored meta
+                                pure [nodeOf meta (Just sess) | itsOwner == owner]
+                    , sfAll = do
+                        metas <- sbQuery backend allSessionsQuery
+                        let byId = Map.fromList [(m.smSessionId, m) | m <- metas]
+                            ownerOf = runIdentity . topOwner (Identity . (`Map.lookup` byId))
+                        -- One session in memory at a time: only its links are kept.
+                        forM (filter ((== owner) . ownerOf) metas) $ \meta -> do
+                            node <- nodeOf meta <$> sbLoad backend meta.smSessionId
+                            node <$ evaluate (length node.snComesFrom)
+                    }
         }
+  where
+    nodeOf :: SessionMeta -> Maybe Session -> SessionNode
+    nodeOf meta mSess =
+        SessionNode
+            { snConversationId = sessionIdToConversationId meta.smSessionId
+            , snIds = [meta.smSessionId]
+            , snComesFrom = catMaybes [mSess >>= (.forkedFromSessionId), meta.smParent]
+            , snUpdatedAt = Just meta.smUpdatedAt
+            , snBusy = meta.smStatus == StatusRunning
+            }
+
+{- | Who a session belongs to: the owner of the topmost of its parents that
+records one, as sub-sessions may record none.
+-}
+topOwner :: (Monad m) => (SessionId -> m (Maybe SessionMeta)) -> SessionMeta -> m (Maybe Text)
+topOwner look = go Set.empty Nothing
+  where
+    go seen nearest meta = do
+        let here = meta.smOwner <|> nearest
+            seen' = Set.insert meta.smSessionId seen
+        above <- case meta.smParent of
+            Just parent | parent `Set.notMember` seen' -> look parent
+            _ -> pure Nothing
+        maybe (pure here) (go seen' here) above
 
 {- | Several catalogs as one: sessions are deduplicated by conversation ID,
 the earliest catalog winning, and read from the first catalog that has them.
@@ -1488,6 +1628,13 @@ unionCatalog cats =
             entries <- concat <$> mapM catList cats
             pure $ dedupeEntries entries
         , catRead = \cid -> firstJust [catRead c cid | c <- cats]
+        , catFamily = \sid -> do
+            families <- mapM (`catFamily` sid) cats
+            pure
+                SessionFamily
+                    { sfAll = dedupeBy snConversationId . concat <$> mapM sfAll families
+                    , sfFind = \other -> dedupeBy snConversationId . concat <$> mapM (`sfFind` other) families
+                    }
         }
   where
     dedupeEntries :: [CatalogEntry] -> [CatalogEntry]

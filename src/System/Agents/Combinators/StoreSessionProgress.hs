@@ -79,11 +79,13 @@ data SessionSink
 
 {- | Creates a callback that stores session progress into a 'SessionSink'.
 
-Backends also record the labels; the file store has nowhere to put them.
+Backends also record the labels; the file store records the parent only.
 -}
 sinkStoreCallback :: SessionSink -> SessionLabels -> ConversationId -> OnSessionProgress
 sinkStoreCallback (SinkBackend backend) labels _ = backendStoreCallbackWith backend labels
-sinkStoreCallback (SinkFiles store) _ convId = sessionStoreCallback store convId
+sinkStoreCallback (SinkFiles store) labels convId = case labels.slParent of
+    Nothing -> sessionStoreCallback store convId
+    Just parent -> storeEach (SessionStore.storeSessionBelow store parent convId)
 sinkStoreCallback SinkNone _ _ = const (pure ())
 
 -- | Wrap an agent to store its session into the given sink before every step.
@@ -94,15 +96,16 @@ agentPersistSession sink labels convId agent =
 
 -- | Creates a callback that stores session progress using a SessionStore.
 sessionStoreCallback :: SessionStore -> ConversationId -> OnSessionProgress
-sessionStoreCallback store convId progress =
+sessionStoreCallback store convId = storeEach (SessionStore.storeSession store convId)
+
+-- | Store the session of every progress event.
+storeEach :: (Session -> IO ()) -> OnSessionProgress
+storeEach store progress =
     case progress of
-        SessionUpdated sess -> storeSessionWithStore sess
-        SessionCompleted sess -> storeSessionWithStore sess
-        SessionStarted sess -> storeSessionWithStore sess
-        SessionFailed sess _ -> storeSessionWithStore sess
-  where
-    storeSessionWithStore sess =
-        SessionStore.storeSession store convId sess
+        SessionUpdated sess -> store sess
+        SessionCompleted sess -> store sess
+        SessionStarted sess -> store sess
+        SessionFailed sess _ -> store sess
 
 {- | Creates a callback that stores session progress using a 'SessionBackend'.
 

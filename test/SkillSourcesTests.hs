@@ -38,7 +38,7 @@ import System.Agents.Base (ConversationId (..))
 import System.Agents.Combinators.ProgressiveDisclosure (discloseTools, visibleTools)
 import System.Agents.FileLoader (standardLibraries)
 import System.Agents.Session.Types (LlmResponse (..), LlmToolCall (..), LlmTurnContent (..), Session (..), SessionId (..), Turn (..), TurnId (..))
-import System.Agents.SessionStore (SessionCatalog (..))
+import System.Agents.SessionStore (emptyCatalog)
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
 import System.Agents.Tools.Activation (Activation (..))
@@ -277,7 +277,7 @@ withAgent enabled act = withSystemTempDirectory "skill-enable" $ \dir -> do
             , rootAgentFile = file
             , interactiveTracer = silent
             , agentToTool = OneShotTool.turnAgentRuntimeIntoIOTool silent (defaultAgentDeps NoApiKeysFile)
-            , sessionCatalog = SessionCatalog{catList = pure [], catRead = const (pure Nothing)}
+            , sessionCatalog = emptyCatalog
             , processParams = Map.empty
             , templateLibraries = standardLibraries
             }

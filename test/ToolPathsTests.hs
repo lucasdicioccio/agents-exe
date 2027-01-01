@@ -37,7 +37,7 @@ import System.Agents.AgentTree.ToolPaths (ToolPaths (..), ToolSourcePath (..), r
 import System.Agents.Base (Agent (..), AgentDescription (..), BashToolboxDescription (..))
 import System.Agents.FileLoader (TemplateEnv (..), defaultTemplateEnv, readAgentDescriptionFile, standardLibraries)
 import System.Agents.Host (SandboxNeeds (..), nodeSandboxNeeds)
-import System.Agents.SessionStore (SessionCatalog (..))
+import System.Agents.SessionStore (emptyCatalog)
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
 import System.Agents.Tools.Base (Tool (..), ToolDef (..))
@@ -339,7 +339,7 @@ loadedFrom p file = do
                 , rootAgentFile = file
                 , interactiveTracer = tellingWarnings (\w -> modifyIORef warnings (short w :)) silent
                 , agentToTool = OneShotTool.turnAgentRuntimeIntoIOTool silent (defaultAgentDeps NoApiKeysFile)
-                , sessionCatalog = SessionCatalog{catList = pure [], catRead = const (pure Nothing)}
+                , sessionCatalog = emptyCatalog
                 , processParams = Map.empty
                 , templateLibraries = standardLibraries
                 }

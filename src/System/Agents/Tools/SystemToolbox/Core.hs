@@ -75,6 +75,7 @@ import System.Agents.Tools.SystemToolbox.Types (
     Toolbox (..),
     Trace (..),
     defaultReadSessionParams,
+    queryErrorText,
  )
 -------------------------------------------------------------------------------
 -- Initialization
@@ -224,8 +225,8 @@ executeQueryWithParams tracer toolbox capabilityName mSessionId mQuery mReadPara
 
                     case result of
                         Left err -> do
-                            runTracer tracer (SystemInfoErrorTrace capabilityName err)
-                            pure $ Left $ SystemInfoError err
+                            runTracer tracer (SystemInfoErrorTrace capabilityName (queryErrorText err))
+                            pure $ Left $ withHint toolbox err
                         Right (_, value) -> do
                             runTracer tracer (SystemInfoRetrievedTrace capabilityName execTime)
                             pure $
@@ -236,6 +237,19 @@ executeQueryWithParams tracer toolbox capabilityName mSessionId mQuery mReadPara
                                         , resultExecutionTime = execTime
                                         , resultNote = noteOn capability toolbox
                                         }
+
+-- | How a model that named a wrong session finds the right one.
+withHint :: Toolbox -> QueryError -> QueryError
+withHint toolbox err = case err of
+    SessionNotFoundError{} -> hinted
+    InvalidSessionIdError{} -> hinted
+    SessionAccessDeniedError{} -> hinted
+    _ -> err
+  where
+    hinted
+        | SystemToolListSessions `elem` toolboxCapabilities toolbox =
+            SystemInfoError (queryErrorText err <> ". The capability list-sessions gives their ids")
+        | otherwise = err
 
 -- | What the data of a capability doesn't show by itself.
 noteOn :: SystemToolCapability -> Toolbox -> Maybe Text
@@ -344,6 +358,12 @@ capabilityToName SystemToolShowFile = "show-file"
 defaultTimeoutSeconds :: Int
 defaultTimeoutSeconds = 5
 
+{- | Timeout for what reads the stored sessions: finding those that come from
+one means looking at each of them.
+-}
+sessionsTimeoutSeconds :: Int
+sessionsTimeoutSeconds = 30
+
 -------------------------------------------------------------------------------
 -- Helper Functions
 -------------------------------------------------------------------------------
@@ -359,13 +379,20 @@ getCapabilityInfoWithTimeout ::
     Maybe Text ->
     Maybe Text ->
     Maybe ReadSessionParams ->
-    IO (Either Text (Text, Aeson.Value))
+    IO (Either QueryError (Text, Aeson.Value))
 getCapabilityInfoWithTimeout capability toolbox mSessionId mQuery mReadParams = do
-    let timeoutMicros = defaultTimeoutSeconds * 1000000
+    let timeoutMicros = seconds * 1000000
     result <- race (threadDelay timeoutMicros) (getCapabilityInfoInternal capability toolbox mSessionId mQuery mReadParams)
     case result of
-        Left () -> pure $ Left "Timeout while gathering system information"
+        Left ()
+            | readsSessions ->
+                pure . Left . SessionStoreUnreadableError $
+                    "it took more than " <> Text.pack (show seconds) <> " seconds and was stopped"
+            | otherwise -> pure $ Left $ SystemInfoError "Timeout while gathering system information"
         Right val -> pure val
+  where
+    seconds = if readsSessions then sessionsTimeoutSeconds else defaultTimeoutSeconds
+    readsSessions = capability `elem` [SystemToolListSessions, SystemToolSearchSessions, SystemToolReadSession, SystemToolGetSessionStats]
 
 {- | Internal function to gather system information.
 
@@ -378,24 +405,24 @@ getCapabilityInfoInternal ::
     Maybe Text ->
     Maybe Text ->
     Maybe ReadSessionParams ->
-    IO (Either Text (Text, Aeson.Value))
+    IO (Either QueryError (Text, Aeson.Value))
 getCapabilityInfoInternal capability toolbox mSessionId mQuery mReadParams = do
     result <- try $ do
-        (name, value) <- case capability of
-            SystemToolDate -> getDateInfo
-            SystemToolOperatingSystem -> getOperatingSystemInfo
-            SystemToolEnvVars -> getEnvVarsInfo (toolboxEnvVarFilter toolbox)
-            SystemToolRunningUser -> getRunningUserInfo
-            SystemToolHostname -> getHostnameInfo
-            SystemToolWorkingDirectory -> getWorkingDirectoryInfo
-            SystemToolProcessInfo -> getProcessInfo
-            SystemToolUptime -> getUptimeInfo
+        case capability of
+            SystemToolDate -> Right <$> getDateInfo
+            SystemToolOperatingSystem -> Right <$> getOperatingSystemInfo
+            SystemToolEnvVars -> Right <$> getEnvVarsInfo (toolboxEnvVarFilter toolbox)
+            SystemToolRunningUser -> Right <$> getRunningUserInfo
+            SystemToolHostname -> Right <$> getHostnameInfo
+            SystemToolWorkingDirectory -> Right <$> getWorkingDirectoryInfo
+            SystemToolProcessInfo -> Right <$> getProcessInfo
+            SystemToolUptime -> Right <$> getUptimeInfo
             SystemToolAttachFile -> error "Use executeAttachFile for attach-file capability"
             SystemToolListSessions -> getListSessionsInfo (toolboxSessionIntrospection toolbox)
             SystemToolSearchSessions -> getSearchSessionsInfo (toolboxSessionIntrospection toolbox) mQuery
             SystemToolReadSession -> getReadSessionInfo (toolboxSessionIntrospection toolbox) mSessionId (fromMaybe defaultReadSessionParams mReadParams)
             SystemToolGetSessionStats -> getSessionStatsInfo (toolboxSessionIntrospection toolbox)
-            SystemToolListDirectory -> pure ("list-directory", Aeson.String "list-directory capability not yet implemented for system toolbox")
+            SystemToolListDirectory -> pure $ Right ("list-directory", Aeson.String "list-directory capability not yet implemented for system toolbox")
             SystemToolExecuteCommand -> error "Use executeToolboxCommand for execute-command capability"
             SystemToolGetToolCallStatus -> error "Use getToolCallStatus"
             SystemToolListRunningToolCalls -> error "Use listRunningToolCalls"
@@ -410,7 +437,6 @@ getCapabilityInfoInternal capability toolbox mSessionId mQuery mReadParams = do
             SystemToolSandbox -> error "Use the session's sandbox hook"
             SystemToolBudget -> error "Use the session's budget"
             SystemToolShowFile -> error "Use the show_file tool"
-        pure (name, value)
     case result of
-        Left (e :: SomeException) -> pure $ Left $ Text.pack $ show e
-        Right val -> pure $ Right val
+        Left (e :: SomeException) -> pure $ Left $ SystemInfoError $ Text.pack $ show e
+        Right val -> pure val

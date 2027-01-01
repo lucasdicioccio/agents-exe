@@ -39,7 +39,7 @@ import System.Agents.FileLoader (standardLibraries)
 import System.Agents.Session.Base (LlmToolCall (..), UserToolResponse (..))
 import System.Agents.Session.Compat (callResultToUserToolResponse, parseToolCallFromLlmToolCall)
 import System.Agents.Session.Types (SessionId (..), TurnId (..))
-import System.Agents.SessionStore (SessionCatalog (..))
+import System.Agents.SessionStore (emptyCatalog)
 import System.Agents.ToolPortal (makeToolPortal)
 import System.Agents.ToolRegistration (ToolRegistration (..), registerProcessesTool)
 import System.Agents.ToolSchema (ParamProperty (..), ParamType (..), ToolDescription (..), ToolName (..))
@@ -431,7 +431,7 @@ withEveryTool action =
                     , rootAgentFile = dir </> "root.json"
                     , interactiveTracer = quiet
                     , agentToTool = OneShotTool.turnAgentRuntimeIntoIOTool quiet deps
-                    , sessionCatalog = SessionCatalog{catList = pure [], catRead = const (pure Nothing)}
+                    , sessionCatalog = emptyCatalog
                     , processParams = Map.empty
                     , templateLibraries = standardLibraries
                     }

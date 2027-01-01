@@ -45,7 +45,7 @@ import System.Agents.CLI.Check (narrowingNeeds)
 import System.Agents.FileLoader (standardLibraries)
 import System.Agents.Session.Base (SubagentNarrowing (..))
 import System.Agents.Session.Types (SessionId (..), TurnId (..))
-import System.Agents.SessionStore (SessionCatalog (..))
+import System.Agents.SessionStore (emptyCatalog)
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import System.Agents.ToolSchema (ParamProperty (..), ToolDescription (..), ToolName (..))
 import System.Agents.Tools.Base (CallResult (..), toolNotFoundMessage, toolRun)
@@ -108,8 +108,6 @@ addressAlgebraTests =
 nullTracer :: Tracer IO a
 nullTracer = Tracer (const (pure ()))
 
-emptyCatalog :: SessionCatalog
-emptyCatalog = SessionCatalog{catList = pure [], catRead = const (pure Nothing)}
 
 -- | Writes a three-level fixture (root -> middle -> grandchild) and returns the root's file path.
 writeFixture :: FilePath -> Fixture -> IO FilePath

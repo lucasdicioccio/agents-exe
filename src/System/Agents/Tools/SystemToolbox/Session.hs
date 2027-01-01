@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedRecordDot #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -18,17 +19,12 @@ module System.Agents.Tools.SystemToolbox.Session (
     getSessionStatsInfo,
 
     -- * Utility functions
-    canAccessSession,
-    filterSessionsByScope,
-    sessionMatchesScope,
-    isParentSession,
-    isChildSession,
-    isCurrentSession,
     parseSessionId,
     sessionIdToConversationId,
     conversationIdToText,
     showScope,
     applySlicing,
+    ToolResponseDetail (..),
     formatSessionAsCondensedText,
     formatTurnCondensed,
     truncateText,
@@ -43,25 +39,31 @@ module System.Agents.Tools.SystemToolbox.Session (
     generateSessionPreview,
 ) where
 
-import Control.Exception (IOException, SomeException, bracket, try)
-import Data.Aeson (Value (..), (.=))
+import Control.Exception (IOException, SomeAsyncException, SomeException, bracket, displayException, fromException, throwIO, try)
+import Control.Monad (filterM)
+import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KeyMap
+import qualified Data.ByteString.Lazy as LByteString
 import Data.Char (isAlphaNum)
 import Data.List (nub, sortOn)
-import Data.Maybe (fromMaybe)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Ord (Down (..))
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEnc
+import Data.Time (UTCTime)
 import qualified Data.UUID as UUID
 import System.IO (IOMode (..), hClose, openBinaryFile)
 import System.IO.Error (ioeGetErrorString)
 
-import System.Agents.Tools.Arguments (quoted)
 import System.Agents.Base (
     ConversationId (..),
     SessionIntrospectionScope (..),
  )
+import System.Agents.Media.Types (contentPartText)
 import System.Agents.Session.Types (
     LlmResponse (..),
     LlmToolCall (..),
@@ -71,70 +73,179 @@ import System.Agents.Session.Types (
     SessionId (..),
     Turn (..),
     UserQuery (..),
+    UserToolResponse (..),
     UserTurnContent (..),
  )
-import System.Agents.SessionStore (CatalogEntry (..), SessionCatalog (..))
+import System.Agents.SessionStore (
+    CatalogEntry (..),
+    SessionCatalog (..),
+    SessionNode (..),
+    conversationIdToSessionId,
+    sessionIdToConversationId,
+ )
+import System.Agents.Tools.SystemToolbox.Lineage (Lineage (..), Relation (..), inScope, lineageOf, unrelated)
 import System.Agents.Tools.SystemToolbox.Types (
+    AskingSession (..),
+    LiveSession (..),
+    QueryError (..),
     ReadSessionParams (..),
     SessionIntrospectionConfig (..),
  )
 
 -------------------------------------------------------------------------------
+-- The sessions in scope
+-------------------------------------------------------------------------------
+
+{- | The surroundings of the session that asks, when there is one. For a scope
+that is about them, there has to be.
+-}
+askingLineage :: SessionIntrospectionConfig -> IO (Either QueryError (Maybe Lineage))
+askingLineage config = do
+    found <- mapM (\asking -> (,) asking <$> lineageOf (introspectionCatalog config) asking) (introspectionAsking config)
+    pure $ case found of
+        Just (asking, lineage) | askInSession asking || linStored lineage -> Right (Just lineage)
+        _
+            | introspectionScope config == ScopeAll -> Right Nothing
+            | otherwise -> Left (NoCurrentSessionError (introspectionScope config))
+
+-- | The sessions related to the one that asks, as far as the scope goes.
+relatedInScope :: SessionIntrospectionConfig -> Lineage -> IO [(SessionNode, Relation)]
+relatedInScope config lineage = filter (inScope (introspectionScope config) . snd) <$> linRelated lineage
+
+-- | The sessions in scope, without (or with) the one that asks.
+sessionsInScope :: Bool -> SessionIntrospectionConfig -> IO (Either QueryError [CatalogEntry])
+sessionsInScope withCurrent config = readingStore $
+    askingLineage config >>= \case
+        Left err -> pure (Left err)
+        Right (Just lineage) | introspectionScope config /= ScopeAll -> do
+            related <- relatedInScope config lineage
+            Right <$> mapM (entryOf . fst) [found | found@(_, rel) <- related, withCurrent || not (relCurrent rel)]
+        Right _ -> Right . filter (\entry -> withCurrent || not (isAsking entry)) <$> catList catalog
+  where
+    catalog = introspectionCatalog config
+    isAsking entry = any (\asking -> any (`elem` askingIds asking) (entryIds entry)) (introspectionAsking config)
+    entryOf node = do
+        mSession <- catRead catalog (snConversationId node)
+        pure
+            CatalogEntry
+                { ceConversationId = snConversationId node
+                , ceUpdatedAt = snUpdatedAt node
+                , ceSession = mSession
+                , ceBusy = snBusy node
+                , cePath = Nothing
+                }
+
+askingIds :: AskingSession -> [SessionId]
+askingIds asking = [conversationIdToSessionId (askConversation asking), askSession asking]
+
+-- | The ids a stored session goes by. Only a file can be named otherwise than its session.
+entryIds :: CatalogEntry -> [SessionId]
+entryIds entry =
+    conversationIdToSessionId (ceConversationId entry)
+        : [sess.sessionId | isJust (cePath entry), Just sess <- [ceSession entry]]
+
+-- | A store that fails is an error of the tool, and says why.
+readingStore :: IO (Either QueryError a) -> IO (Either QueryError a)
+readingStore action =
+    try action >>= \case
+        Right result -> pure result
+        Left (e :: SomeException)
+            | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
+            | otherwise -> pure (Left (SessionStoreUnreadableError (Text.pack (displayException e))))
+
+-------------------------------------------------------------------------------
 -- List Sessions
 -------------------------------------------------------------------------------
 
-{- | List accessible sessions based on scope.
+{- | List the sessions in scope, the most recently used first.
 
-Returns session IDs, timestamps, turn counts, and relationship info.
-Handles locked files gracefully by marking sessions that are currently
-being written to.
+Returns session IDs, timestamps, turn counts, and what each one is to the
+session that asks. A session that takes mail but is not stored yet
+('introspectionLive') is listed too, and a live one shows its live status.
 -}
-getListSessionsInfo :: Maybe SessionIntrospectionConfig -> IO (Text, Aeson.Value)
-getListSessionsInfo Nothing = pure ("list-sessions", String "Session store not configured")
-getListSessionsInfo (Just config) = do
-    -- List all sessions from the catalog with error handling for locked files
-    allSessionsResult <- try $ catList (introspectionCatalog config)
-
-    case allSessionsResult of
-        Left (e :: SomeException) -> do
-            -- If we can't list sessions at all, return an error
-            pure ("list-sessions", Aeson.object ["error" .= Text.pack (show e), "sessions" .= ([] :: [Aeson.Value])])
-        Right allSessions -> do
-            -- Filter sessions based on scope
-            let accessibleSessions = filterSessionsByScope config allSessions
-
-            -- Apply limit
-            let limitedSessions = take (introspectionMaxResults config) accessibleSessions
-
-            -- Build session info list; locked files have no session
-            let sessionInfos = flip map limitedSessions $ \entry ->
-                    let convId = entry.ceConversationId
-                        mSession = entry.ceSession
-                        mtime = entry.ceUpdatedAt
-                        isLocked = entry.ceBusy
-                        turnCount = maybe 0 (length . (.turns)) mSession
-                        isParent = isParentSession config mSession
-                        isChild = isChildSession config mSession
-                     in Aeson.object
-                        [ "sessionId" .= conversationIdToText convId
-                        , "conversationId" .= conversationIdToText convId
-                        , "modificationTime" .= maybe "" (Text.pack . show) mtime
-                        , "turnCount" .= turnCount
-                        , "isParent" .= isParent
-                        , "isChild" .= isChild
-                        , "isLocked" .= isLocked
-                        , "status" .= if isLocked then ("active" :: Text) else ("idle" :: Text)
-                        ]
-
-            let totalAccessible = length accessibleSessions
-
-            pure $
-                ( "list-sessions"
-                , Aeson.object
-                    [ "sessions" .= sessionInfos
-                    , "totalAccessible" .= totalAccessible
+getListSessionsInfo :: Maybe SessionIntrospectionConfig -> IO (Either QueryError (Text, Aeson.Value))
+getListSessionsInfo Nothing = pure (Left SessionStoreNotConfiguredError)
+getListSessionsInfo (Just config) = readingStore $
+    askingLineage config >>= \case
+        Left err -> pure (Left err)
+        Right (Just lineage) | introspectionScope config /= ScopeAll -> do
+            related <- relatedInScope config lineage
+            -- A session that started just now is a child when its parent is
+            -- this one, or a child of this one.
+            let above = concatMap askingIds (introspectionAsking config) <> concat [snIds node | (node, rel) <- related, relCurrent rel || relChild rel]
+                started =
+                    [ live
+                    | introspectionScope config /= ScopeParentsOnly
+                    , live <- notAmong (concatMap (snIds . fst) related)
+                    , maybe False (`elem` above) (liveParent live)
+                    , liveSession live `notElem` concatMap askingIds (introspectionAsking config)
                     ]
+            new <- filterM stillRelated started
+            answer
+                ( [pure (liveJson live (Relation False False True)) | live <- new]
+                    <> [ (\mSession -> itemJson (snConversationId node) (snIds node) (snUpdatedAt node) (snBusy node) mSession rel) <$> catRead catalog (snConversationId node)
+                       | (node, rel) <- related
+                       ]
                 )
+        Right mLineage -> do
+            entries <- catList catalog
+            let relationTo node = maybe (pure unrelated) (`linRelation` node) mLineage
+                new = if null (introspectionLive config) then [] else notAmong (concatMap entryIds entries)
+            answer
+                ( [liveJson live <$> relationTo (liveNode live) | live <- new]
+                    <> [ do
+                        nodes <- maybe (pure []) (\lineage -> linFind lineage (conversationIdToSessionId (ceConversationId entry))) mLineage
+                        rel <- maybe (pure unrelated) relationTo (listToMaybe nodes)
+                        pure (itemJson (ceConversationId entry) (entryIds entry) (ceUpdatedAt entry) (ceBusy entry) (ceSession entry) rel)
+                       | entry <- entries
+                       ]
+                )
+  where
+    catalog = introspectionCatalog config
+
+    -- One that is stored after all is another owner's, or was stored since
+    -- the sessions were looked at: then it has its parent now.
+    stillRelated live =
+        catRead catalog (liveConversation live) >>= \case
+            Nothing -> pure True
+            Just _ -> case introspectionAsking config of
+                Nothing -> pure False
+                Just asking -> do
+                    now <- lineageOf catalog asking
+                    any relChild <$> (mapM (linRelation now) =<< linFind now (liveSession live))
+
+    notAmong ids = let known = Set.fromList ids in filter ((`Set.notMember` known) . liveSession) (introspectionLive config)
+    liveConversation = sessionIdToConversationId . liveSession
+    liveNode live = SessionNode (liveConversation live) [liveSession live] (maybe [] pure (liveParent live)) Nothing False
+    liveStatuses = Map.fromList [(liveSession live, liveStatus live) | live <- introspectionLive config]
+
+    -- Only what fits is looked into.
+    answer items = do
+        sessions <- sequence (take (introspectionMaxResults config) items)
+        pure . Right $
+            ( "list-sessions"
+            , Aeson.object
+                [ "sessions" .= sessions
+                , "totalAccessible" .= length items
+                , "scope" .= showScope (introspectionScope config)
+                ]
+            )
+
+    liveJson live = itemJson (liveConversation live) [liveSession live] Nothing False Nothing
+
+    itemJson :: ConversationId -> [SessionId] -> Maybe UTCTime -> Bool -> Maybe Session -> Relation -> Aeson.Value
+    itemJson convId ids mtime isLocked mSession rel =
+        Aeson.object
+            [ "sessionId" .= conversationIdToText convId
+            , "conversationId" .= conversationIdToText convId
+            , "modificationTime" .= maybe "" (Text.pack . show) mtime
+            , "turnCount" .= maybe 0 (length . (.turns)) mSession
+            , "isCurrent" .= relCurrent rel
+            , "isParent" .= relParent rel
+            , "isChild" .= relChild rel
+            , "isLocked" .= isLocked
+            , "status" .= fromMaybe (if isLocked then "active" else "idle") (listToMaybe (mapMaybe (`Map.lookup` liveStatuses) ids))
+            ]
 
 -- | Check if a session file is currently locked (being written to)
 isSessionFileLocked :: FilePath -> IO Bool
@@ -166,59 +277,39 @@ user or the model wrote, those with the most of them first and the most recent
 first among equals, each with the passage that has the most. The session that
 asks is left out: its own question would always match.
 -}
-getSearchSessionsInfo :: Maybe SessionIntrospectionConfig -> Maybe Text -> IO (Text, Aeson.Value)
-getSearchSessionsInfo Nothing _ = pure ("search-sessions", String "Session store not configured")
-getSearchSessionsInfo (Just _config) Nothing =
-    pure ("search-sessions", Aeson.object ["error" .= ("Missing 'query' parameter for search-sessions" :: Text)])
-getSearchSessionsInfo (Just config) (Just searchQuery) = do
-    -- List all sessions from the catalog
-    allSessionsResult <- try $ catList (introspectionCatalog config)
-
-    case allSessionsResult of
-        Left (e :: SomeException) -> do
-            pure ("search-sessions", Aeson.object ["error" .= Text.pack (show e), "results" .= ([] :: [Aeson.Value])])
-        Right allSessions -> do
-            -- Filter sessions based on scope first
-            let accessibleSessions =
-                    filter ((/= introspectionAskedFrom config) . Just . ceConversationId) $
-                        filterSessionsByScope config allSessions
-
-            let searchTerms = searchTermsOf searchQuery
-            let matchingSessions =
-                    map snd $
-                        sortOn (Down . fst) $
-                            [ (n, entry)
-                            | entry <- accessibleSessions
-                            , let n = sessionTermCount searchTerms entry
-                            , n > 0
-                            ]
-
-            -- Apply limit
-            let limitedResults = take (introspectionMaxResults config) matchingSessions
-
-            -- Build result items
-            let resultItems = flip map limitedResults $ \entry ->
-                    let convId = entry.ceConversationId
-                        mSession = entry.ceSession
-                        turnCount = maybe 0 (length . (.turns)) mSession
-                        preview = generateSessionPreview mSession searchTerms
-                     in Aeson.object
-                        [ "sessionId" .= conversationIdToText convId
-                        , "conversationId" .= conversationIdToText convId
-                        , "turnCount" .= turnCount
-                        , "preview" .= preview
-                        , "matchType" .= ("content" :: Text)
+getSearchSessionsInfo :: Maybe SessionIntrospectionConfig -> Maybe Text -> IO (Either QueryError (Text, Aeson.Value))
+getSearchSessionsInfo Nothing _ = pure (Left SessionStoreNotConfiguredError)
+getSearchSessionsInfo (Just _config) Nothing = pure (Left (MissingParameterError "query"))
+getSearchSessionsInfo (Just config) (Just searchQuery) =
+    fmap (fmap found) (sessionsInScope False config)
+  where
+    found :: [CatalogEntry] -> (Text, Aeson.Value)
+    found accessibleSessions =
+        let searchTerms = searchTermsOf searchQuery
+            matchingSessions =
+                map snd $
+                    sortOn (Down . fst) $
+                        [ (n, entry)
+                        | entry <- accessibleSessions
+                        , let n = sessionTermCount searchTerms entry
+                        , n > 0
                         ]
-
-            pure $
-                ( "search-sessions"
-                , Aeson.object
-                    [ "query" .= searchQuery
-                    , "results" .= resultItems
-                    , "totalMatches" .= length matchingSessions
-                    , "scope" .= showScope (introspectionScope config)
+            resultItems = flip map (take (introspectionMaxResults config) matchingSessions) $ \entry ->
+                Aeson.object
+                    [ "sessionId" .= conversationIdToText entry.ceConversationId
+                    , "conversationId" .= conversationIdToText entry.ceConversationId
+                    , "turnCount" .= maybe 0 (length . (.turns)) entry.ceSession
+                    , "preview" .= generateSessionPreview entry.ceSession searchTerms
+                    , "matchType" .= ("content" :: Text)
                     ]
-                )
+         in ( "search-sessions"
+            , Aeson.object
+                [ "query" .= searchQuery
+                , "results" .= resultItems
+                , "totalMatches" .= length matchingSessions
+                , "scope" .= showScope (introspectionScope config)
+                ]
+            )
 
 -- | The words of a query, each once, without the punctuation around them.
 searchTermsOf :: Text -> [Text]
@@ -282,79 +373,68 @@ Parameters:
 - offset: Starting turn index (alternative to drop_n)
 - limit: Max turns to return (alternative to take_n)
 - include_thinking: Include LLM thinking content (default: false)
-- include_tool_responses: Include tool call responses (default: false)
+- include_tool_responses: Include what the tools answered, or only their names
+  when 'introspectionIncludeToolOutputs' is off (default: false)
 
-Returns condensed text format suitable for LLM consumption.
+Returns condensed text format suitable for LLM consumption. A session out of
+scope gets the same answer as one that doesn't exist.
 -}
-getReadSessionInfo :: Maybe SessionIntrospectionConfig -> Maybe Text -> ReadSessionParams -> IO (Text, Aeson.Value)
-getReadSessionInfo Nothing _ _ = pure ("read-session", String "Session store not configured")
-getReadSessionInfo (Just _config) Nothing _ =
-    pure ("read-session", Aeson.object ["error" .= ("Missing 'session_id' parameter for read-session" :: Text)])
-getReadSessionInfo (Just config) (Just sessionIdText) params = do
-    -- Parse the session ID from text
-    case parseSessionId sessionIdText of
-        Nothing ->
-            pure ("read-session", Aeson.object ["error" .= ("not a session id: " <> quoted sessionIdText)])
-        Just targetSessionId -> do
-            -- Convert SessionId to ConversationId for lookup
-            let targetConvId = sessionIdToConversationId targetSessionId
+getReadSessionInfo :: Maybe SessionIntrospectionConfig -> Maybe Text -> ReadSessionParams -> IO (Either QueryError (Text, Aeson.Value))
+getReadSessionInfo Nothing _ _ = pure (Left SessionStoreNotConfiguredError)
+getReadSessionInfo (Just _config) Nothing _ = pure (Left (MissingParameterError "session_id"))
+getReadSessionInfo (Just config) (Just sessionIdText) params =
+    case parseSessionId (Text.strip sessionIdText) of
+        Nothing -> pure (Left (InvalidSessionIdError sessionIdText))
+        Just target ->
+            readingStore $
+                askingLineage config >>= \case
+                    Left err -> pure (Left err)
+                    Right (Just lineage) | introspectionScope config /= ScopeAll -> do
+                        nodes <- linFind lineage target
+                        readable <- filterM (fmap (inScope (introspectionScope config)) . linRelation lineage) nodes
+                        found <- firstRead (map snConversationId readable)
+                        pure $ maybe (Left (SessionAccessDeniedError sessionIdText (introspectionScope config))) (Right . answer True) found
+                    Right mLineage -> do
+                        -- The nodes are of the same owner. Of another one's
+                        -- session, the tools' answers are not given out.
+                        nodes <- maybe (pure []) (`linFind` target) mLineage
+                        found <- firstRead (sessionIdToConversationId target : map snConversationId nodes)
+                        pure $ maybe (Left (SessionNotFoundError sessionIdText)) (Right . answer (not (null nodes))) found
+  where
+    firstRead [] = pure Nothing
+    firstRead (convId : rest) = catRead (introspectionCatalog config) convId >>= maybe (firstRead rest) (pure . Just . (,) convId)
 
-            -- Try to read the session
-            mSession <- catRead (introspectionCatalog config) targetConvId
-
-            case mSession of
-                Nothing ->
-                    pure
-                        ( "read-session"
-                        , Aeson.object
-                            [ "error" .= ("Session not found or is currently locked: " <> sessionIdText)
-                            , "sessionId" .= sessionIdText
-                            ]
-                        )
-                Just sess -> do
-                    -- Check scope access
-                    if canAccessSession config sess
-                        then do
-                            -- Apply slicing to get the desired turns
-                            let slicedTurns = applySlicing params sess.turns
-
-                            -- Format turns as condensed text
-                            let formattedText = formatSessionAsCondensedText params slicedTurns
-
-                            -- Return as JSON with text content and metadata
-                            pure
-                                ( "read-session"
-                                , Aeson.object
-                                    [ "sessionId" .= sessionIdText
-                                    , "conversationId" .= conversationIdToText targetConvId
-                                    , "totalTurns" .= length sess.turns
-                                    , "returnedTurns" .= length slicedTurns
-                                    , "content" .= formattedText
-                                    , "format" .= ("condensed-text" :: Text)
-                                    , "scope" .= showScope (introspectionScope config)
-                                    , "access" .= ("granted" :: Text)
-                                    ]
-                                )
-                        else do
-                            pure
-                                ( "read-session"
-                                , Aeson.object
-                                    [ "error" .= ("Access denied: session is outside configured scope" :: Text)
-                                    , "sessionId" .= sessionIdText
-                                    , "scope" .= showScope (introspectionScope config)
-                                    , "access" .= ("denied" :: Text)
-                                    ]
-                                )
+    answer :: Bool -> (ConversationId, Session) -> (Text, Aeson.Value)
+    answer sameOwner (convId, sess) =
+        let slicedTurns = applySlicing params sess.turns
+            outputs
+                | not (rspIncludeToolResponses params) = NoToolResponses
+                | introspectionIncludeToolOutputs config && sameOwner = ToolResponses
+                | otherwise = ToolResponseNames
+         in ( "read-session"
+            , Aeson.object
+                [ "sessionId" .= sessionIdText
+                , "conversationId" .= conversationIdToText convId
+                , "totalTurns" .= length sess.turns
+                , "returnedTurns" .= length slicedTurns
+                , "content" .= formatSessionAsCondensedText outputs params slicedTurns
+                , "format" .= ("condensed-text" :: Text)
+                , "scope" .= showScope (introspectionScope config)
+                , "access" .= ("granted" :: Text)
+                ]
+            )
 
 {- | Apply slicing parameters to a list of turns.
 Sessions store turns newest-first (most recent turn is first in the list).
-For display purposes, we want chronological order (oldest first).
+For display purposes, we want chronological order (oldest first). Each turn
+comes with its number in the whole session, from 1: after turn n, a reader
+goes on with @offset@ n.
 -}
-applySlicing :: ReadSessionParams -> [Turn] -> [Turn]
+applySlicing :: ReadSessionParams -> [Turn] -> [(Int, Turn)]
 applySlicing params turnList =
     let
         -- Reverse to get chronological order (oldest first)
-        chronological = reverse turnList
+        chronological = zip [1 ..] (reverse turnList)
 
         -- Apply drop_n or offset
         afterDrop = case (rspDropN params, rspOffset params) of
@@ -374,14 +454,18 @@ applySlicing params turnList =
     takeLast :: Int -> [a] -> [a]
     takeLast n xs = drop (max 0 (length xs - n)) xs
 
--- | Format a list of turns as condensed text suitable for LLM consumption.
-formatSessionAsCondensedText :: ReadSessionParams -> [Turn] -> Text
-formatSessionAsCondensedText params turnList =
-    Text.intercalate "\n\n" $ zipWith (formatTurnCondensed params) [1 ..] turnList
+-- | What is shown of the tools' answers.
+data ToolResponseDetail = NoToolResponses | ToolResponseNames | ToolResponses
+    deriving (Show, Eq)
+
+-- | Format numbered turns as condensed text suitable for LLM consumption.
+formatSessionAsCondensedText :: ToolResponseDetail -> ReadSessionParams -> [(Int, Turn)] -> Text
+formatSessionAsCondensedText detail params =
+    Text.intercalate "\n\n" . map (uncurry (formatTurnCondensed detail params))
 
 -- | Format a single turn in condensed format.
-formatTurnCondensed :: ReadSessionParams -> Int -> Turn -> Text
-formatTurnCondensed params turnNum turn = case turn of
+formatTurnCondensed :: ToolResponseDetail -> ReadSessionParams -> Int -> Turn -> Text
+formatTurnCondensed detail params turnNum turn = case turn of
     UserTurn content _ ->
         let
             -- User query
@@ -390,14 +474,17 @@ formatTurnCondensed params turnNum turn = case turn of
                 Nothing -> "[User] (no query)"
 
             -- Tool calls made by user (responses to LLM tool calls)
-            toolRespPart =
-                if rspIncludeToolResponses params && not (null (userToolResponses content))
-                    then
-                        let toolCount = length (userToolResponses content)
-                            toolNames = map (extractToolCallName . fst) (userToolResponses content)
-                            toolSummary = Text.intercalate ", " toolNames
-                         in "\n  [Tool Responses: " <> Text.pack (show toolCount) <> " tools - " <> toolSummary <> "]"
-                    else ""
+            toolRespPart = case (detail, userToolResponses content) of
+                (_, []) -> ""
+                (NoToolResponses, _) -> ""
+                (ToolResponseNames, responses) ->
+                    let toolSummary = Text.intercalate ", " (map (extractToolCallName . fst) responses)
+                     in "\n  [Tool Responses: " <> Text.pack (show (length responses)) <> " tools - " <> toolSummary <> "]"
+                (ToolResponses, responses) ->
+                    Text.concat
+                        [ "\n  [Tool Response: " <> extractToolCallName call <> "] " <> truncateText 500 (toolResponseText response)
+                        | (call, response) <- responses
+                        ]
          in
             "Turn " <> Text.pack (show turnNum) <> ": " <> queryPart <> toolRespPart
     LlmTurn content _ ->
@@ -429,6 +516,14 @@ formatTurnCondensed params turnNum turn = case turn of
     PartialUserTurn _ _ ->
         "Turn " <> Text.pack (show turnNum) <> ": [Partial/In Progress]"
 
+-- | What a tool answered, without its media.
+toolResponseText :: UserToolResponse -> Text
+toolResponseText response = case response of
+    TextResponse txt -> txt
+    JsonResponse val -> TextEnc.decodeUtf8 (LByteString.toStrict (Aeson.encode val))
+    MediaResponse _ -> "[media]"
+    MixedResponse parts -> Text.intercalate "\n" (map contentPartText parts)
+
 -- | Truncate text to a maximum length with ellipsis.
 truncateText :: Int -> Text -> Text
 truncateText maxLen txt
@@ -458,38 +553,21 @@ extractToolCallName (LlmToolCall val) =
 
 Returns: turn counts, token usage, byte counts, trajectory signals
 -}
-getSessionStatsInfo :: Maybe SessionIntrospectionConfig -> IO (Text, Aeson.Value)
-getSessionStatsInfo Nothing = pure ("get-session-stats", String "Session store not configured")
-getSessionStatsInfo (Just config) = do
-    -- List all accessible sessions with error handling
-    allSessionsResult <- try $ catList (introspectionCatalog config)
-
-    case allSessionsResult of
-        Left (_ :: SomeException) -> do
-            pure $
-                ( "get-session-stats"
-                , Aeson.object
-                    [ "totalSessions" .= (0 :: Int)
-                    , "totalTurnsAcrossAllSessions" .= (0 :: Int)
-                    , "scope" .= showScope (introspectionScope config)
-                    , "note" .= ("Could not access session store" :: Text)
-                    ]
-                )
-        Right allSessions -> do
-            let accessibleSessions = filterSessionsByScope config allSessions
-
-            -- Calculate aggregate stats, handling Nothing sessions (locked/unreadable)
-            let totalTurns = sum [maybe 0 (length . (.turns)) entry.ceSession | entry <- accessibleSessions]
-            let totalSessions = length accessibleSessions
-
-            pure $
-                ( "get-session-stats"
-                , Aeson.object
-                    [ "totalSessions" .= totalSessions
-                    , "totalTurnsAcrossAllSessions" .= totalTurns
-                    , "scope" .= showScope (introspectionScope config)
-                    ]
-                )
+getSessionStatsInfo :: Maybe SessionIntrospectionConfig -> IO (Either QueryError (Text, Aeson.Value))
+getSessionStatsInfo Nothing = pure (Left SessionStoreNotConfiguredError)
+getSessionStatsInfo (Just config) =
+    fmap (fmap stats) (sessionsInScope True config)
+  where
+    stats :: [CatalogEntry] -> (Text, Aeson.Value)
+    stats accessibleSessions =
+        ( "get-session-stats"
+        , Aeson.object
+            [ "totalSessions" .= length accessibleSessions
+            , -- A session that can't be read (a locked file) counts none.
+              "totalTurnsAcrossAllSessions" .= sum [maybe 0 (length . (.turns)) entry.ceSession | entry <- accessibleSessions]
+            , "scope" .= showScope (introspectionScope config)
+            ]
+        )
 
 -------------------------------------------------------------------------------
 -- Utility Functions
@@ -502,10 +580,6 @@ parseSessionId txt =
         Just uuid -> Just $ SessionId uuid
         Nothing -> Nothing
 
--- | Convert a SessionId to a ConversationId
-sessionIdToConversationId :: SessionId -> ConversationId
-sessionIdToConversationId (SessionId uuid) = ConversationId uuid
-
 -- | Helper to convert scope to text
 showScope :: SessionIntrospectionScope -> Text
 showScope ScopeParentsOnly = "parents-only"
@@ -513,59 +587,6 @@ showScope ScopeChildrenOnly = "children-only"
 showScope ScopeSubtree = "subtree"
 showScope ScopeAll = "all"
 
--- | Filter sessions based on the configured scope
-filterSessionsByScope :: SessionIntrospectionConfig -> [CatalogEntry] -> [CatalogEntry]
-filterSessionsByScope config sessions =
-    case introspectionScope config of
-        ScopeAll -> sessions
-        _ -> filter (sessionMatchesScope config) sessions
-
--- | Check if a session matches the configured scope
-sessionMatchesScope :: SessionIntrospectionConfig -> CatalogEntry -> Bool
-sessionMatchesScope config entry =
-    let mSession = entry.ceSession
-     in case introspectionScope config of
-            ScopeAll -> True
-            ScopeParentsOnly -> isParentSession config mSession
-            ScopeChildrenOnly -> isChildSession config mSession
-            ScopeSubtree -> isParentSession config mSession || isChildSession config mSession || isCurrentSession config mSession
-
--- | Check if a session is a parent (ancestor) of the current session
-isParentSession :: SessionIntrospectionConfig -> Maybe Session -> Bool
-isParentSession config mSession =
-    case (introspectionCurrentForkedFrom config, mSession) of
-        (Just currentForkedFrom, Just sess) ->
-            sess.sessionId == currentForkedFrom
-        _ -> False
-
--- | Check if a session is a child (descendant) of the current session
-isChildSession :: SessionIntrospectionConfig -> Maybe Session -> Bool
-isChildSession config mSession =
-    case (introspectionCurrentSessionId config, mSession) of
-        (Just currentId, Just sess) ->
-            sess.forkedFromSessionId == Just currentId
-        _ -> False
-
--- | Check if a session is the current session
-isCurrentSession :: SessionIntrospectionConfig -> Maybe Session -> Bool
-isCurrentSession config mSession =
-    case (introspectionCurrentSessionId config, mSession) of
-        (Just currentId, Just sess) ->
-            sess.sessionId == currentId
-        _ -> False
-
 -- | Helper to convert ConversationId to Text
 conversationIdToText :: ConversationId -> Text
 conversationIdToText (ConversationId uuid) = UUID.toText uuid
-
--- | Check if a session can be accessed based on the configured scope
-canAccessSession :: SessionIntrospectionConfig -> Session -> Bool
-canAccessSession config sess =
-    case introspectionScope config of
-        ScopeAll -> True
-        ScopeParentsOnly -> isParentSession config (Just sess)
-        ScopeChildrenOnly -> isChildSession config (Just sess)
-        ScopeSubtree ->
-            isParentSession config (Just sess)
-                || isChildSession config (Just sess)
-                || isCurrentSession config (Just sess)

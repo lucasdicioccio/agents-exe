@@ -123,6 +123,7 @@ import qualified DeveloperToolboxPatchTests
 import qualified ActivationStepTests
 import qualified AgentFactoryTests
 import qualified GivenAddressesTests
+import qualified SessionIntrospectionTests
 import qualified SessionMetadataTests
 import qualified ContinuationConsistencyTests
 import qualified MediaContentPartTests
@@ -262,6 +263,7 @@ tests =
         , DurableWorkflowTests.tests
         , AgentFactoryTests.tests
         , GivenAddressesTests.tests
+        , SessionIntrospectionTests.tests
         , SessionMetadataTests.tests
         , ContinuationConsistencyTests.tests
         , MediaContentPartTests.tests
