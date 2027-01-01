@@ -47,6 +47,13 @@
 - See documentation/agents-server.md (A message posted during a run)
 - Library: `Envelope.envStartsRun` and `Outgoing.outStartsRun`, new; `startsRun` in an envelope's JSON
 
+#### `serve`: one `resume` is enough after any number of pause requests, and a pause is not lost
+- **Fixed:** a pause asked for while the session had no run (it was paused already, for example) stayed in its mailbox, and the next `resume` was paused again before it did anything. A `resume` is now over with every pause request that came before it, also after a restart, or when the server died before the run acted on the request. A session that an earlier version left so goes on at the first `resume`
+- **Fixed:** a pause or a `stopRun` that came while the run waited for a background call was lost: the run read past it when the call ended, and went on. The run now stops there, with the call's result in the session, and the model is asked at the next `resume`
+- **What to check:** clients that pause a session with no run and then call `resume`, for the session to be `paused`. That `resume` now runs it
+- Not changed: a pause asked for with no run going still pauses the run that a message or a tool's answer starts. A `resume` drops pause requests only: messages, results, `stopRun` and cancel requests stay. One that is refused drops nothing
+- See documentation/agents-server.md (API reference, `pause`)
+
 #### System toolbox: a command that takes too long is stopped
 - **Breaking:** `execute-command` stops a command after 30 seconds, or after what the call asks for (next entry), with the processes it started. It used to answer "Command execution timed out" but let the command run to its end, and answered only then, without its output. A model that saw this ran the command again, and its effects came twice
 - **What to change:** commands that need longer than a call can ask for. They can run in the background with their output in a file, `./build.sh > build.log 2>&1 &`, and go on after the call. A background command without the redirection is waited for, as before, and now stopped at the limit

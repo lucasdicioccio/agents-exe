@@ -773,8 +773,7 @@ cancelAttachedH env sid = json status200 <$> orThrow (cancelAttachedCalls env.en
 loop reacts to at its next iteration by stopping the run and persisting
 'StatusPaused' (attached calls keep running unless the agent's config sets
 'pauseCancelsCalls' -- see 'cancelAttachedH' to cancel them explicitly).
-Resume with 'resumeH', which works from 'StatusPaused' regardless of
-whether this mail was ever read.
+Resume with 'resumeH', which drops this mail if no run read it.
 -}
 pauseH :: ServerEnv -> SessionId -> IO Response
 pauseH env sid = json status200 <$> orThrow (pauseSession env.envRunner sid)

@@ -2231,7 +2231,7 @@ runLoop runner live mode agent0 = do
     -- a batch of mixed mail is read again until a receive point moves the
     -- cursor past it.
     handledRef <- newIORef Set.empty
-    outcome <- try (go handledRef agent0 0 False)
+    outcome <- try (go handledRef agent0 0 False [])
     case outcome of
         Right () -> pure ()
         Left (e :: SomeException)
@@ -2261,7 +2261,9 @@ runLoop runner live mode agent0 = do
     counted :: Int -> Text -> Text -> [Text]
     counted n one many = [if n == 1 then one else Text.pack (show n) <> many | n > 0]
 
-    go handledRef agent steps finished = do
+    -- The last argument: requests to pause or stop that the step before read
+    -- past ('stopsReadPast').
+    go handledRef agent steps finished readPast = do
         next <- withMVar live.lsLock $ \_ -> do
             (sess0, meta0) <- applyInbox runner agent live
             -- Phase 3/6 (@todos/session-mailbox.md@ §4): unread 'Control'
@@ -2275,7 +2277,8 @@ runLoop runner live mode agent0 = do
             -- (once this run, or a later one, actually steps) is what
             -- renders it, and advancing the cursor here would silently
             -- drop it unread.
-            (sess1, controls) <- applyControlMail agent sess0
+            (sess1, unreadControls) <- applyControlMail agent sess0
+            let controls = readPast <> unreadControls
             forM_ [ids | CancelCalls ids <- controls] $ mapM_ (cancelAttachedCall agent)
             when (CancelAllAttached `elem` controls) $ mapM_ (cancelAttachedCall agent) (runningToolCallIds sess1)
             -- @todos/helper-call-modes.md@ §5.2: a 'ContinueAs' request
@@ -2351,7 +2354,7 @@ runLoop runner live mode agent0 = do
             Right (agent1, sess, Just req) ->
                 compact agent1 sess req >>= \case
                     -- The session is stored in its new frame: go on from it.
-                    Right agent2 -> go handledRef agent2 steps False
+                    Right agent2 -> go handledRef agent2 steps False []
                     Left why -> do
                         -- §6: the run goes on uncompacted, an event says so,
                         -- and the next attempt waits until the session has
@@ -2381,10 +2384,22 @@ runLoop runner live mode agent0 = do
                 Left (_, final) -> (final, True)
                 Right s -> (s, False)
         emitToolCallEvents runner sid sess sess'
+        readPast <- stopsReadPast agent' sess.mailCursor sess'.mailCursor
         withMVar live.lsLock $ \_ -> do
             (_, meta) <- latestOrThrow live
             void $ storeOrThrow runner live meta sess' StatusRunning
-        go handledRef agent' (steps + 1 :: Int) done
+        go handledRef agent' (steps + 1 :: Int) done readPast
+
+    -- A step that waits for a background call, or builds a turn, reads all the
+    -- mail there is then, and renders no control mail. A request to pause or
+    -- stop that came during the step is behind the cursor after it, where
+    -- 'applyControlMail' doesn't look.
+    stopsReadPast :: RunnerAgent -> Int -> Int -> IO [ControlMsg]
+    stopsReadPast agent before after = case agent.ctxMailbox of
+        Just mb | after > before -> do
+            envelopes <- atomically (mb.mbUnread before)
+            pure [msg | e <- envelopes, e.envSeq <= after, asksToStop e, Control msg <- [e.envBody]]
+        _ -> pure []
 
     -- A compaction somebody asked for (the user, or the model), as opposed
     -- to the runner's own threshold: it is done even on a run that has
@@ -3638,9 +3653,22 @@ unlessArchive runner sid action =
         Just (_, meta) | meta.smRelation == Just RelationArchive -> pure $ Left $ SessionArchived sid
         _ -> action
 
--- | Start a run on a session that has none.
+{- | Start a run on a session that has none.
+
+A request to pause from before this call is over with it, whether a run
+acted on it or not: left in the mailbox, it would stop the new run before
+its first step. It goes once the run is started, so a refused resume leaves
+it. One that comes after this call still pauses: it waits for the session's
+lock here, and on another server it is not among those read here.
+-}
 resume :: SessionRunner -> SessionId -> RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
-resume runner sid mode supplied =
+resume = resumeDropping [Pause]
+
+{- | 'resume', which takes out the control mail of these kinds from before it:
+none for a run that nobody asked for.
+-}
+resumeDropping :: [ControlMsg] -> SessionRunner -> SessionId -> RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
+resumeDropping over runner sid mode supplied =
     unlessArchive runner sid $ withLive runner sid $ \live ->
         withIdle runner live $ \sess meta ->
             sessionNodeFor runner live meta >>= \case
@@ -3653,7 +3681,14 @@ resume runner sid mode supplied =
                                 Left err -> pure (Left err)
                                 Right agent -> missingRequired runner meta node agent overlay >>= \case
                                     missing@(_ : _) -> pure $ Left $ MissingRequiredParams missing
-                                    [] -> startRun runner live mode overlay sess meta
+                                    [] -> do
+                                        when runner.srHost.hostCoordination.coEnabled $ syncMail live
+                                        unread <- maybe (pure []) (\mb -> atomically (mb.mbUnread sess.mailCursor)) agent.ctxMailbox
+                                        started <- startRun runner live mode overlay sess meta
+                                        -- The run's first look at its mail waits for the lock held here.
+                                        for_ started $ \_ -> for_ agent.ctxMailbox $ \mb ->
+                                            mb.mbForgetControls [e.envId | e <- unread, Control msg <- [e.envBody], msg `elem` over]
+                                        pure started
 
 -- | Load a session without an active run (call under its lock).
 withIdle ::
@@ -3864,9 +3899,8 @@ reacts to at its next iteration by stopping the run (persisting
 'StatusPaused') without cancelling any attached calls, unless the agent's
 config sets 'pauseCancelsCalls'. Reached the same way as
 'cancelAttachedCalls': works whether or not a run is currently active,
-since 'Control' mail is picked up the next time one starts. Resuming is
-'resume', which (per its own doc) works from 'StatusPaused' regardless of
-this mail ever being read.
+since 'Control' mail is picked up the next time one starts, unless that is
+by 'resume', which is over with this mail.
 -}
 pauseSession :: SessionRunner -> SessionId -> IO (Either RunnerError SessionMeta)
 pauseSession runner sid = sendControlMail runner sid Pause
@@ -4499,7 +4533,8 @@ resumeForReruns runner sid =
     getSession runner sid >>= \case
         Just (sess, _)
             | not (null (rerunnableCalls sess)) ->
-                either (const False) (const True) <$> resume runner sid UntilBlocked Map.empty
+                -- A request to pause from before the restart is still to be acted on.
+                either (const False) (const True) <$> resumeDropping [] runner sid UntilBlocked Map.empty
         _ -> pure False
 
 {- | Store a session left running by a process that is gone with the status

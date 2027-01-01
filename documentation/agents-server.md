@@ -1742,8 +1742,14 @@ cancelled call's result never arrives. Contrast with posting a message with
 **`pause`** posts `Pause` control mail: the run stops at its next iteration
 and the session is stored as `status: "paused"`. Attached calls keep running
 unless the agent's config sets `pauseCancelsCalls` — cancel them explicitly
-with `cancel-attached` instead. `resume` works from `paused` regardless of
-whether the pause has taken effect yet.
+with `cancel-attached` instead. While the run waits for a background call, its
+next iteration comes when that call ends.
+
+A pause request is kept until a run acts on it: without a run, it pauses the
+next one that a message or a tool's answer starts. `resume` is over with all
+pause requests from before it, so one `resume` is enough however many there
+were, and after a restart too. A pause request that comes after the `resume`
+pauses the session again.
 
 **Deleting** removes the session, all its sub-sessions, and their
 continuation tokens. It is refused while a run is active on any of them or on
