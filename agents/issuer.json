@@ -46,13 +46,13 @@
       }
     ],
     "bashToolboxes": [
-        {"tag": "FileSystemDirectory", "contents": {"Path": "tools/dev/read", "BasenameFilter": ".sh"}},
-        {"tag": "FileSystemDirectory", "contents": {"Path": "tools/dev/write", "BasenameFilter": ".sh"}},
-        {"tag": "FileSystemDirectory", "contents": {"Path": "tools/askuser", "BasenameFilter": ".bash"}},
-        {"tag": "FileSystemDirectory", "contents": {"Path": "tools/git/read", "BasenameFilter": ".sh"}},
-        {"tag": "FileSystemDirectory", "contents": {"Path": "tools/github/read", "BasenameFilter": ".sh"}},
-        {"tag": "FileSystemDirectory", "contents": {"Path": "tools/github/write", "BasenameFilter": ".sh"}},
-        {"tag": "FileSystemDirectory", "contents": {"Path": "tools/web/read", "BasenameFilter": ".sh"}}
+        {"tag": "FileSystemDirectory", "contents": {"Path": "../tools/dev/read", "BasenameFilter": ".sh"}},
+        {"tag": "FileSystemDirectory", "contents": {"Path": "../tools/dev/write", "BasenameFilter": ".sh"}},
+        {"tag": "FileSystemDirectory", "contents": {"Path": "../tools/askuser", "BasenameFilter": ".bash"}},
+        {"tag": "FileSystemDirectory", "contents": {"Path": "../tools/git/read", "BasenameFilter": ".sh"}},
+        {"tag": "FileSystemDirectory", "contents": {"Path": "../tools/github/read", "BasenameFilter": ".sh"}},
+        {"tag": "FileSystemDirectory", "contents": {"Path": "../tools/github/write", "BasenameFilter": ".sh"}},
+        {"tag": "FileSystemDirectory", "contents": {"Path": "../tools/web/read", "BasenameFilter": ".sh"}}
     ]
   }
 }

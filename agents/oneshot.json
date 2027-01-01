@@ -88,13 +88,13 @@
       {
         "tag": "FileSystemDirectory",
         "contents": {
-          "Path": "tools/dev/read"
+          "Path": "../tools/dev/read"
         }
       },
       {
         "tag": "FileSystemDirectory",
         "contents": {
-          "Path": "tools/dev/write"
+          "Path": "../tools/dev/write"
         }
       }
     ]

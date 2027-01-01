@@ -37,7 +37,7 @@ $a.agent({
     "Always use the bash tool to check facts about your machine instead of guessing."],
   builtinToolboxes: [
     $a.system-toolbox({name: "system", description: "Date, and your container's status and snapshots", capabilities: ["date", "sandbox"]})],
-  bashToolboxes: [$a.tool({path: "demo-agents/workbench-ubuntu/tools/bash"})],
+  bashToolboxes: [$a.tool({path: "tools/bash"})],
   mcpServers: [],
   sessionSandbox: {
     image: "docker.io/library/ubuntu:24.04",

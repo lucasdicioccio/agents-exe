@@ -149,21 +149,21 @@
       {
         "tag": "FileSystemDirectory",
         "contents": {
-          "Path": "tools/dev/read",
+          "Path": "../tools/dev/read",
           "BasenameFilter": ".sh"
         }
       },
       {
         "tag": "FileSystemDirectory",
         "contents": {
-          "Path": "tools/git/read",
+          "Path": "../tools/git/read",
           "BasenameFilter": ".sh"
         }
       },
       {
         "tag": "FileSystemDirectory",
         "contents": {
-          "Path": "tools/gen/graphviz",
+          "Path": "../tools/gen/graphviz",
           "BasenameFilter": ".sh"
         }
       }
