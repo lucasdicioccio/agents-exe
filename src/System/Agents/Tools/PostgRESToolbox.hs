@@ -451,7 +451,7 @@ fetchSpecFromUrl tracer runtime resolvedSecrets url = do
         HttpClient.runRequest runtime (contramap FetchingSpecFromUrlTrace tracer) req
 
     case result of
-        Left (HttpFailed why) ->
+        Left (HttpFailed _ why) ->
             pure $ Left $ NetworkError why
         Right (Left err) ->
             pure $ Left $ NetworkError (Text.pack $ show err)

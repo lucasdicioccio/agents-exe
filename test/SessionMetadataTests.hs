@@ -243,7 +243,7 @@ migrationTests =
             initializeSessionSchema conn
             initializeSessionSchema conn
             versions <- query_ conn "SELECT version FROM schema_migrations WHERE component = 'sessions' ORDER BY version" :: IO [Only Int]
-            map fromOnly versions @?= [1, 2, 3, 4, 5, 6, 7, 8, 9]
+            map fromOnly versions @?= [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         ]
 
 -------------------------------------------------------------------------------

@@ -19,10 +19,16 @@ module AgentsServer.UI (
     faviconPng,
 ) where
 
+import qualified Data.Aeson as Aeson
 import Data.ByteString (ByteString)
+import qualified Data.ByteString.Lazy as LByteString
 import Data.FileEmbed (embedFile)
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+
+import System.Agents.FailureCause (allFailureCodes, failureCodeMeaning, failureCodeText)
 
 {- | Whether to serve the page: on a loopback bind, or when callers are
 authenticated. On a public bind without tokens the API refuses browser
@@ -38,6 +44,12 @@ compile time so a binary serves it without the checkout. Served at
 -}
 faviconPng :: ByteString
 faviconPng = $(embedFile "website/src/favicon.png")
+
+-- | What each cause of a failed run says, as a script's object.
+causeTexts :: Text
+causeTexts =
+    Text.decodeUtf8 . LByteString.toStrict . Aeson.encode $
+        Map.fromList [(failureCodeText c, failureCodeMeaning c) | c <- allFailureCodes]
 
 -- | The page. Attributes are single-quoted so the markup needs no escaping.
 uiPage :: Text
@@ -429,6 +441,13 @@ jsSource =
         , "  return d;"
         , "}"
         , ""
+        , "// The texts of the server's list of causes. One that isn't there says nothing."
+        , "const causeTexts = " <> causeTexts <> ";"
+        , "function causeText(s) {"
+        , "  if (!s.cause || s.cause === 'other' || !Object.hasOwn(causeTexts, s.cause)) return '';"
+        , "  return causeTexts[s.cause] + (s.cause_limit_seconds ? ' (time limit: ' + s.cause_limit_seconds + ' s)' : '') + '. ';"
+        , "}"
+        , ""
         , "// Why the last run failed, and the way on."
         , "function failedNote(why) {"
         , "  const d = note('The last run failed: ' + why, 'failure');"
@@ -768,7 +787,7 @@ jsSource =
         , "  // with another one."
         , "  if (s.name || s.agent) $('#title').textContent = sessionTitle(s);"
         , "  // An archive or the history is on screen: leave it there."
-        , "  failure = s.status === 'failed' ? s.status_detail || 'no reason given' : null;"
+        , "  failure = s.status === 'failed' ? causeText(s) + (s.status_detail || 'no reason given') : null;"
         , "  held = s.status === 'idle' || s.status === 'ready' ? s.status_detail || null : null;"
         , "  if (!viewing) render(s.session, s.pending);"
         , "  showConfig(s.template_params, s.narrow);"

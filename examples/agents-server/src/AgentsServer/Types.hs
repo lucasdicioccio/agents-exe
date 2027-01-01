@@ -69,11 +69,13 @@ import Data.OpenApi (
 import qualified Data.OpenApi as OpenApi
 import Data.Proxy (Proxy (..))
 import Data.Text (Text)
+import qualified Data.Text as Text
 import Data.Time (UTCTime)
 import GHC.Generics (Generic)
 import Web.HttpApiData (FromHttpApiData (..), ToHttpApiData (..))
 
 import System.Agents.Base (DeclaredToolSpec)
+import System.Agents.FailureCause (allFailureCodes, failureCodeMeaning, failureCodeText)
 import System.Agents.Session.Base (ContinuationToken (..), SessionId (..))
 
 -------------------------------------------------------------------------------
@@ -681,7 +683,7 @@ instance ToSchema ServerBody where
         withFieldDocs
             [ ("service", says "Always agents-server.")
             , ("version", says "As in /healthz.")
-            , ("features", says "What this server can do that an older one could not: agent_reload (SIGHUP reads the agent files again), session_narrowing (narrow in POST /v1/sessions), script_client_calls (a Lua script can call the tools the client runs; not on a server that keeps its sessions in Postgres). Ignore the names you do not know.")
+            , ("features", says "What this server can do that an older one could not: agent_reload (SIGHUP reads the agent files again), session_narrowing (narrow in POST /v1/sessions), script_client_calls (a Lua script can call the tools the client runs; not on a server that keeps its sessions in Postgres), failure_cause (cause and cause_limit_seconds on a session and its session.failed event), model_timeout (modelTimeoutSeconds in an agent file). Ignore the names you do not know.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
@@ -827,6 +829,10 @@ data SessionMetaBody = SessionMetaBody
     , smbStatus :: Text
     -- ^ @ready@, @running@, @waiting_external@, @idle@, @paused@, or @failed@.
     , smbStatusDetail :: Maybe Text
+    , smbCause :: Maybe Text
+    -- ^ Why the last run failed, or was paused by a budget: a code of 'allFailureCodes'.
+    , smbCauseLimitSeconds :: Maybe Int
+    -- ^ The time limit that was reached, when the cause is one.
     , smbVersion :: Int
     -- ^ Incremented on every stored change.
     , smbCreatedAt :: UTCTime
@@ -855,6 +861,8 @@ instance ToSchema SessionMetaBody where
         withFieldDocs
             [ ("status", oneOfValues statusHelp ["ready", "running", "waiting_external", "idle", "paused", "failed"])
             , ("status_detail", says "Why the last run failed.")
+            , ("cause", oneOfValues causeHelp (map failureCodeText allFailureCodes))
+            , ("cause_limit_seconds", says "The time limit that was reached, in seconds, when that is the cause (llm_timeout; llm_connection when the connection was not made in time); absent otherwise.")
             , ("version", says "Incremented on every stored change; a conflicting write answers 409.")
             , ("owner", says "Who the session belongs to, when the server authenticates callers.")
             , ("parent_session_id", says "The session this one is a child of: the caller of a helper call, or the session a detached helper works for.")
@@ -884,6 +892,13 @@ instance ToSchema RenameBody where
             [ ("name", says "The new name, trimmed: at most 120 characters, no control characters, not necessarily unique. null or an empty string clears it.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
+
+causeHelp :: Text
+causeHelp =
+    "Why the last run failed, as a code: "
+        <> Text.intercalate ". " [failureCodeText c <> ": " <> failureCodeMeaning c | c <- allFailureCodes]
+        <> ". Also budget_refused on a session that a budget or a limit paused. Absent otherwise, \
+           \and for a run that failed under an older server. Codes may be added: take one you do not know for other."
 
 statusHelp :: Text
 statusHelp =

@@ -190,7 +190,7 @@ applyEvent now ev sp0 = prune (body sp)
         SessionDeleted sid -> deleteSession sid
         RunStarted _ -> onSession (setState now NodeRunning)
         RunStopped status -> onSession (setState now (NodeStopped status))
-        SessionFailed msg -> onSession (setState now (NodeFailed msg))
+        SessionFailed msg _ -> onSession (setState now (NodeFailed msg))
         TextDelta piece -> onSession (appendDelta now piece)
         SubcallStarted parent child slug _depth -> subcallStarted now parent child slug
         SubcallCompleted child _result -> subcallEnded now child NodeReturned

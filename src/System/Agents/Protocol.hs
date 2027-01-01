@@ -75,6 +75,7 @@ import qualified Data.Text as Text
 import Data.Time (NominalDiffTime, UTCTime)
 import qualified Data.UUID as UUID
 
+import System.Agents.FailureCause (FailureCause, failureCausePairs, parseFailureCause)
 import System.Agents.Media.Types (MediaAttachment (..))
 import System.Agents.OS.Events (ToolCallActivity)
 import System.Agents.Session.Base (
@@ -184,7 +185,10 @@ data EventBody
     | -- | The run stopped on deferred calls, which an external worker must complete.
       CallsDeferred [DeferredCallView]
     | RunStopped SessionStatus
-    | SessionFailed Text
+    | {- | The run failed: the text of the session's @status_detail@ and the
+      cause, which a server from before causes does not say.
+      -}
+      SessionFailed Text (Maybe FailureCause)
     | -- | A piece of the LLM's answer, when the host streams tokens.
       TextDelta Text
     | -- | A tracked tool call started running.
@@ -277,7 +281,7 @@ bodyPairs = \case
     SessionUpdated meta turn -> metaPairs meta <> ["head_turn" .= turn]
     CallsDeferred calls -> ["calls" .= calls]
     RunStopped status -> ["status" .= status]
-    SessionFailed msg -> ["message" .= msg]
+    SessionFailed msg cause -> ["message" .= msg] <> failureCausePairs cause
     TextDelta text -> ["text" .= text]
     ToolCallStarted callId toolName -> ["tool_call_id" .= callId, "tool" .= toolName]
     ToolCallCompleted callId toolName ok -> ["tool_call_id" .= callId, "tool" .= toolName, "succeeded" .= ok]
@@ -314,7 +318,7 @@ bodyFromKindAndObject kind o = case kind of
     "session.updated" -> SessionUpdated <$> Aeson.parseJSON (Aeson.Object o) <*> o .:? "head_turn"
     "calls.deferred" -> CallsDeferred <$> o .: "calls"
     "run.stopped" -> RunStopped <$> o .: "status"
-    "session.failed" -> SessionFailed <$> o .: "message"
+    "session.failed" -> SessionFailed <$> o .: "message" <*> parseFailureCause o
     "text.delta" -> TextDelta <$> o .: "text"
     "tool.started" -> ToolCallStarted <$> o .: "tool_call_id" <*> o .: "tool"
     "tool.completed" -> ToolCallCompleted <$> o .: "tool_call_id" <*> o .: "tool" <*> o .: "succeeded"

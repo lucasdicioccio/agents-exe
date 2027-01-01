@@ -13,7 +13,7 @@ whole result; the cut is made when the request is built.
 -}
 module ToolResultCapTests (tests) where
 
-import Control.Exception (IOException, try)
+import Control.Exception (SomeException, try)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Types as Aeson.Types
 import qualified Data.ByteString as ByteString
@@ -260,7 +260,7 @@ resumeTest = do
                         }
         uncapped <- try (complete Nothing bigSession)
         case uncapped of
-            Left (_ :: IOException) -> pure ()
+            Left (_ :: SomeException) -> pure ()
             Right _ -> assertFailure "the uncapped request was expected to be refused"
         (rsp, _) <- complete (Just defaultToolResultMaxBytes) bigSession
         rsp.responseText @?= Just "resumed"

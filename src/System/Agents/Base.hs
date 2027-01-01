@@ -2593,6 +2593,13 @@ data Agent
     only (@narrow@ on @POST \/v1\/sessions@, "System.Agents.Session.Narrow").
     Unset or @false@: such a request is refused.
     -}
+    , modelTimeoutSeconds :: Maybe Int
+    {- ^ How many seconds this agent's model may leave a request without an
+    answer: the whole answer when it is not streamed; the first piece, then
+    each next one, when it is ('System.Agents.HttpClient.newRuntimeWithin').
+    Unset: 10 minutes for the answer to begin, and no limit after that. A
+    helper has its own, from its own file.
+    -}
     }
     deriving (Show, Eq, Generic)
 
@@ -2602,6 +2609,10 @@ result then takes at most an eighth of a 64k-token context.
 -}
 defaultToolResultMaxBytes :: Int
 defaultToolResultMaxBytes = 32768
+
+-- | The most seconds @modelTimeoutSeconds@ may be: a day.
+maxModelTimeoutSeconds :: Int
+maxModelTimeoutSeconds = 86400
 
 {- | The thinking the @claude-v1@ flavor asks for in every request. The
 provider refuses a request whose cap on the answer is not above it.
@@ -2684,6 +2695,11 @@ instance FromJSON Agent where
                 | n <= claudeThinkingTokens
                 , agent.flavor `elem` ["claude-v1", "ClaudeV1"] ->
                     fail ("runLimits.maxOutputTokens must be over " <> show claudeThinkingTokens <> " with flavor " <> Text.unpack agent.flavor <> ", which asks for that many tokens of thinking")
+            _ -> pure ()
+        case agent.modelTimeoutSeconds of
+            Just n
+                | n < 1 || n > maxModelTimeoutSeconds ->
+                    fail ("modelTimeoutSeconds must be from 1 to " <> show maxModelTimeoutSeconds <> " (a day): it is " <> show n <> ". Leave it out for 10 minutes")
             _ -> pure ()
         pure agent
 

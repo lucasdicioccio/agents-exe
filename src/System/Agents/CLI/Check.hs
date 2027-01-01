@@ -412,6 +412,7 @@ printAgentCheckOS opts tree = do
             <> Text.pack (show toolCount)
             <> " tools"
             <> (if agent.sessionNarrowing == Just True then ", a session may be narrowed" else "")
+            <> maybe "" (\s -> ", " <> Text.pack (show s) <> " s for the model to answer") agent.modelTimeoutSeconds
             <> ")"
 
     -- Print tool information based on the selected mode

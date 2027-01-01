@@ -83,6 +83,9 @@ does not switch it on.
 
 The line of an agent whose sessions [may be narrowed](agents-server.md#narrowing-a-session)
 (`sessionNarrowing`) says so: `my-agent: A helpful file assistant (12 tools, a session may be narrowed)`.
+So does that of an agent with its own
+[time limit for the model](agents-server.md#how-long-a-model-may-take-modeltimeoutseconds):
+`(12 tools, 1800 s for the model to answer)`.
 
 An agent with an `apiKeyParam` asks the person for the key instead, on `serve`
 only ([agents-server.md](agents-server.md#a-key-each-person-types)). It does not

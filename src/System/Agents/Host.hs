@@ -88,6 +88,7 @@ import qualified System.Agents.AgentTree.ToolPaths as ToolPaths
 import System.Agents.AgentTree (LoadAgentResult (..), OSAgentNode (..), OSAgentTree (..), Props (..), formatLoadingErrors, loadAgentTree, loadAgentTreeFromConfigs, loadAgentTreeOf, releaseAgentNode)
 import System.Agents.ApiKeys (LoadedApiKeys (..), addApiKeys, readOpenApiKeysFileStrict)
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
+import System.Agents.FailureCause (FailureCause)
 import System.Agents.FileLoader (TemplateLibraries, standardLibraries)
 import qualified System.Agents.FileLoader.Template as Template
 import qualified Data.Aeson as Aeson
@@ -335,10 +336,10 @@ data HostTrace
     | -- | A runner event, by kind (e.g. @run.started@), for a session.
       HostRunnerTrace !Text !SessionId
     | {- | A session's run failed (the @session.failed@ event), with the
-      reason the session's @status_detail@ holds. Unbounded and unclassified
-      here: whoever logs it decides how much to keep.
+      reason the session's @status_detail@ holds and its cause. The reason is
+      unbounded here: whoever logs it decides how much to keep.
       -}
-      HostSessionFailed !SessionId !Text
+      HostSessionFailed !SessionId !Text !FailureCause
     | -- | A stored agent that was not loaded, and why.
       HostStoredAgentSkipped !Text !Text
     | -- | Session sandboxes reconciled at start (@todos/session-sandbox.md@ §8).

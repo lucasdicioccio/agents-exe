@@ -175,6 +175,7 @@ import qualified System.Agents.Tools.Helpers as Helpers
 import System.Agents.Tools.Bindings.Types (Binding (..), BindingValue (..), ScopedBinding (..), WhenUnbound (..))
 import qualified System.Agents.Base as Base
 import System.Agents.AgentStore (StoredAgent (..))
+import System.Agents.FailureCause (FailureCause, FailureCode (..), causeOfException, causeOfText, failureCause, failureCausePairs)
 import System.Agents.Host
 import System.Agents.Host.Coordination (Coordination (..), LeaseResult (..), SessionSignal (..))
 import System.Agents.OS.Events (OSEmission (..))
@@ -868,7 +869,7 @@ emitFrom remote runner sid owner body = do
     case body of
         -- One per token: too many, and too revealing, for the logs.
         TextDelta{} -> pure ()
-        SessionFailed reason -> runTracer runner.srHost.hostTracer $ HostSessionFailed sid reason
+        SessionFailed reason cause -> runTracer runner.srHost.hostTracer $ HostSessionFailed sid reason (fromMaybe (causeOfText reason) cause)
         _ -> runTracer runner.srHost.hostTracer $ HostRunnerTrace (eventKind body) sid
 
 -- | A session's owner, from this process's cached copy of its 'SessionMeta'
@@ -963,13 +964,22 @@ subscribeSession runner sid =
         Right next -> pure next
         Left ReplayUnavailable -> error "subscribeSession: unreachable, after = Nothing is always available"
 
--- | Store a new version of a session (call under its lock).
+{- | Store a new version of a session (call under its lock). A write that
+keeps the status and has a detail keeps the cause ('smCause') as well; any
+other clears it. 'storeStopped' sets one.
+-}
 store :: SessionRunner -> LiveSession -> SessionMeta -> Session -> SessionStatus -> Maybe Text -> IO (Either VersionConflict SessionMeta)
-store runner live meta sess status detail = do
+store runner live meta sess status detail = storeStopped runner live meta sess status detail cause
+  where
+    cause = if isJust detail && status == meta.smStatus then meta.smCause else Nothing
+
+-- | 'store', with why the session's run failed or was paused.
+storeStopped :: SessionRunner -> LiveSession -> SessionMeta -> Session -> SessionStatus -> Maybe Text -> Maybe FailureCause -> IO (Either VersionConflict SessionMeta)
+storeStopped runner live meta sess status detail cause = do
     nonSecretParams <- nonSecretSessionParams live
     result <-
         runner.srHost.hostBackend.sbCompareAndStore
-            meta{smStatus = status, smStatusDetail = detail, smParams = nonSecretParams}
+            meta{smStatus = status, smStatusDetail = detail, smCause = cause, smParams = nonSecretParams}
             sess
     for_ result $ \meta' -> do
         atomically $ writeTVar live.lsLatest (Just (sess, meta'))
@@ -1048,10 +1058,10 @@ failNarrowingLost runner live =
     loadLatest runner live >>= \case
         Just (sess, meta)
             | not (meta.smStatus == StatusFailed && meta.smStatusDetail == Just narrowingLostDetail) -> do
-                stored <- store runner live meta sess StatusFailed (Just narrowingLostDetail)
+                stored <- storeStopped runner live meta sess StatusFailed (Just narrowingLostDetail) (Just narrowingLostCause)
                 for_ stored $ \_ -> do
                     runTracer runner.srHost.hostTracer $ HostNarrowingLost meta.smSessionId
-                    emit runner live.lsSessionId $ SessionFailed narrowingLostDetail
+                    emit runner live.lsSessionId $ SessionFailed narrowingLostDetail (Just narrowingLostCause)
                     -- Not under this session's lock: the report takes the parent's.
                     void $ spawnTracked runner $ reportRunStopped runner live.lsSessionId False
         _ -> pure ()
@@ -1059,6 +1069,9 @@ failNarrowingLost runner live =
 -- | The status detail of a helper session that lost its secret narrowing.
 narrowingLostDetail :: Text
 narrowingLostDetail = "narrowing_lost"
+
+narrowingLostCause :: FailureCause
+narrowingLostCause = failureCause NarrowingLostCause
 
 -- | Whether a call narrows its helper at all.
 isNarrowed :: SubagentNarrowing -> Bool
@@ -1677,7 +1690,7 @@ watchedEventPayload event = case event of
     SessionUpdated meta _turn -> Aeson.object ["session_id" .= meta.smSessionId, "status" .= sessionStatusText meta.smStatus]
     CallsDeferred calls -> Aeson.object ["deferred_count" .= length calls]
     RunStopped status -> Aeson.object ["status" .= sessionStatusText status]
-    SessionFailed msg -> Aeson.object ["message" .= msg]
+    SessionFailed msg cause -> Aeson.object (["message" .= msg] <> failureCausePairs cause)
     TextDelta _ -> Aeson.object []
     ToolCallStarted callId toolName -> Aeson.object ["tool_call_id" .= callId, "tool" .= toolName]
     ToolCallCompleted callId toolName succeeded ->
@@ -2204,7 +2217,7 @@ runLoop runner live mode agent0 = do
             -- before a completion, or its agent's @runLimits@ did; the session
             -- pauses as it was.
             | Just (BudgetRefused refusal) <- fromException e -> budgetStopRun runner live refusal
-            | otherwise -> failRun runner live (exceptionText e <> maybe "" imagesHint (fromException e)) >> settleBudget sid "failed"
+            | otherwise -> failRun runner live (causeOfException e) (exceptionText e <> maybe "" imagesHint (fromException e)) >> settleBudget sid "failed"
   where
     sid = live.lsSessionId
     convId = sessionIdToConversationId sid
@@ -2291,7 +2304,7 @@ runLoop runner live mode agent0 = do
                     let status
                             | pauseRequested || isJust wrappedUp = StatusPaused
                             | otherwise = sessionStatusOf sess
-                    _ <- store runner live meta sess status (Budget.refusalMessage <$> wrappedUp) >>= either (throwIO . ConcurrentModification) pure
+                    _ <- storeStopped runner live meta sess status (Budget.refusalMessage <$> wrappedUp) (failureCause BudgetRefusedCause <$ wrappedUp) >>= either (throwIO . ConcurrentModification) pure
                     when (status == StatusIdle || isJust wrappedUp) $ void $ RunLimits.endRun (budgetKey sid)
                     atomically $ writeTVar live.lsRun Nothing
                     releaseRun runner sid
@@ -3023,18 +3036,18 @@ sessionMailbox runner sid = do
                     pure (Just mb)
 
 -- | Record a failed run: the last stored version, marked failed.
-failRun :: SessionRunner -> LiveSession -> Text -> IO ()
-failRun runner live reason = do
+failRun :: SessionRunner -> LiveSession -> FailureCause -> Text -> IO ()
+failRun runner live cause reason = do
     ours <- withMVar live.lsLock $ \_ -> do
         ours <- stillHoldsRun runner live.lsSessionId
         if ours
             then do
                 loaded <- loadLatest runner live
                 for_ loaded $ \(sess, meta) ->
-                    void $ store runner live meta sess StatusFailed (Just reason)
+                    void $ storeStopped runner live meta sess StatusFailed (Just reason) (Just cause)
                 atomically $ writeTVar live.lsRun Nothing
                 releaseRun runner live.lsSessionId
-                emit runner live.lsSessionId $ SessionFailed reason
+                emit runner live.lsSessionId $ SessionFailed reason (Just cause)
                 emit runner live.lsSessionId $ RunStopped StatusFailed
             else -- Another process took the session over: what failed here is its
             -- write meeting ours. The session is theirs, so nothing is stored.
@@ -3108,7 +3121,7 @@ budgetStopRun runner live refusal = do
             then do
                 loaded <- loadLatest runner live
                 for_ loaded $ \(sess, meta) ->
-                    void $ store runner live meta sess StatusPaused (Just (Budget.refusalMessage refusal))
+                    void $ storeStopped runner live meta sess StatusPaused (Just (Budget.refusalMessage refusal)) (Just (failureCause BudgetRefusedCause))
                 void $ RunLimits.endRun (budgetKey live.lsSessionId)
                 atomically $ writeTVar live.lsRun Nothing
                 releaseRun runner live.lsSessionId
@@ -4476,7 +4489,7 @@ recoverSession runner sid = withLive runner sid $ \live -> do
                     status
                         | narrowingLost = StatusFailed
                         | otherwise = sessionStatusOf stored
-                store runner live meta stored status detail >>= \case
+                storeStopped runner live meta stored status detail (if narrowingLost then Just narrowingLostCause else Nothing) >>= \case
                     Right _ -> do
                         -- whoever ran them is gone
                         when runner.srHost.hostCoordination.coEnabled $

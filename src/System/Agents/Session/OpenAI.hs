@@ -4,7 +4,7 @@
 
 module System.Agents.Session.OpenAI where
 
-import Control.Exception (Exception, throwIO)
+import Control.Exception (Exception, handle, throwIO)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Key as Key
@@ -28,7 +28,9 @@ import qualified Data.Text.Encoding as Text
 import qualified Data.UUID as UUID
 
 import Prod.Tracer (Tracer, runTracer)
+import System.Agents.FailureCause (FailureCause (..), FailureCode (..), LlmCallFailed (..), causeOfText, failureCause)
 import qualified System.Agents.HttpClient as HttpClient
+import System.Agents.HttpClient.Failure (HttpFailed (..), HttpFailedAt (..))
 import qualified System.Agents.LLMs.OpenAI as OpenAI
 
 import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), byteSizeText, decodeMostlyText, mediaByteSize, presentedImageForModel, presentedModelText)
@@ -278,16 +280,31 @@ mkOpenAICompletion config completion = do
             | otherwise = withImagesLeftOut (ImagesLeftOut (map attachmentText images) (map attachmentText files) (if Set.null (fst leftNow) then Nothing else snd leftNow))
 
     case result of
-        Left err -> ioError $ userError $ failed err
+        Left err -> failWith (failed err)
         Right responseValue ->
             case Aeson.parse OpenAI.parseLLMResponse responseValue of
-                Aeson.Error parseErr -> ioError $ userError $ "Failed to parse LLM response: " ++ parseErr
+                Aeson.Error parseErr -> failWith $ "Failed to parse LLM response: " ++ parseErr
                 Aeson.Success response -> pure $ first told $ extractResponse responseValue response
   where
     failed err = "LLM API call failed: " ++ err
 
+    -- Reads as the 'userError' it was before it carried a cause.
+    failWith why =
+        let text = "user error (" <> Text.pack why <> ")"
+         in throwIO $ LlmCallFailed (causeOfText text) text
+
+    -- A request without an answer, with the limit when it was for that.
+    noAnswer (HttpFailed at text) =
+        throwIO $ flip LlmCallFailed text $ case at of
+            NotReachedInTime -> FailureCause LlmConnection reached
+            NotReached -> failureCause LlmConnection
+            NoAnswerInTime -> FailureCause LlmTimeout reached
+            FailedOtherwise -> failureCause LlmError
+      where
+        reached = Just config.cfgRuntime.waitSeconds
+
     call :: Aeson.Value -> IO (Either String Aeson.Value)
-    call payload = case config.cfgOnTextDelta of
+    call payload = handle noAnswer $ case config.cfgOnTextDelta of
         Nothing -> OpenAI.callLLMPayload config.cfgTracer config.cfgRuntime config.cfgBaseUrl payload
         Just onText -> OpenAI.callLLMPayloadStreaming config.cfgTracer config.cfgRuntime config.cfgBaseUrl payload onText
 
