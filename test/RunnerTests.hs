@@ -27,11 +27,12 @@ module RunnerTests (
     hasBackgroundCall,
     sessionLeftRunning,
     waitUntil,
+    withPausedCall,
 ) where
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (concurrently)
-import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, takeMVar, tryPutMVar)
 import Control.Concurrent.STM (atomically, flushTQueue, newTVarIO, readTVarIO, writeTVar)
 import Control.Exception (bracket)
 import Control.Monad (void, when)
@@ -111,6 +112,7 @@ tests =
         , testCase "a call that ended just before the process died: the next request holds its result once" restartAdoptsMailedResultTest
         , testCase "a background call marked rerunOnRestart is run again after a restart in the middle" restartRerunsCallTest
         , testCase "recovery resumes a session left running with a rerunOnRestart call" recoveryRerunsCallTest
+        , testCase "a pause asked for before the restart holds the re-run back until a resume" recoveryKeepsPauseTest
         , testCase "a cancelled run's rerunOnRestart calls are not run again" cancelledRunNotRerunTest
         , testCase "awaitRun waits for the run or the timeout" awaitRunTest
         , testCase "deleting cascades to sub-sessions and continuations; sub-sessions have their root's owner" deleteTest
@@ -512,7 +514,13 @@ process is in memory here): one re-run is in the call's policy, so recovery
 starts a run that executes the call.
 -}
 recoveryRerunsCallTest :: Assertion
-recoveryRerunsCallTest = do
+recoveryRerunsCallTest = recoveredWithRerun False
+
+recoveryKeepsPauseTest :: Assertion
+recoveryKeepsPauseTest = recoveredWithRerun True
+
+recoveredWithRerun :: Bool -> Assertion
+recoveredWithRerun pausedBefore = do
     gate <- newEmptyMVar
     putMVar gate ()
     runs <- newIORef (0 :: Int)
@@ -523,9 +531,17 @@ recoveryRerunsCallTest = do
     sess <- rerunnable <$> sessionLeftRunning sid
     now <- getCurrentTime
     _ <- expectRight =<< host.hostBackend.sbCompareAndStore (freshSessionMeta sid now){smAgent = Just "test-agent", smStatus = StatusRunning} sess
+    when pausedBefore $ do
+        mb <- newDurableMailbox host.hostMail sid
+        void $ expectRight =<< mb.mbSend (Outgoing Nothing False (FromUser Nothing) Normal 0 (Control Pause))
     withSessionRunner host $ \runner -> do
         recovered <- recoverOnStartup runner
         recovered @?= [sid]
+        when pausedBefore $ do
+            (paused, _) <- expectRight =<< awaitRun runner sid 5
+            paused.smStatus @?= StatusPaused
+            readIORef runs >>= (@?= 0)
+            void $ expectRight =<< resume runner sid UntilBlocked Map.empty
         waitUntil $ (== StatusIdle) . (.smStatus) . fst <$> (expectRight =<< awaitRun runner sid 5)
         readIORef runs >>= (@?= 1)
         resumed <- currentSession runner sid
@@ -687,7 +703,7 @@ forkDoesNotShareStatusTest = do
 
         _ <- expectRight =<< pauseSession runner sid
         -- The mailbox is checked before any step, so this stops at once.
-        _ <- expectRight =<< resume runner sid StepOnce Map.empty
+        _ <- expectRight =<< postMessage runner sid (message "more") (Just UntilBlocked) Map.empty
         (paused, _) <- expectRight =<< awaitRun runner sid 5
         paused.smStatus @?= StatusPaused
 
@@ -1405,23 +1421,8 @@ setUpBackgroundCall runner node = do
 -- session's persisted status to 'StatusPaused', and (by default) leaves an
 -- attached background call running.
 controlPauseTest :: Assertion
-controlPauseTest = do
-    gate <- newEmptyMVar
-    node <- testNode backgroundAll
-    atomically $ writeTVar node.osNodeTools [gatedTool gate]
-    host <- testHost [node] (\_ c -> firstThen [slowCall] c)
-    withSessionRunner host $ \runner -> do
-        sid <- setUpBackgroundCall runner node
-
-        sendControl runner sid Pause
-        -- A new run's very first iteration checks the mailbox before
-        -- taking any step, so this stops immediately: no step, no LLM call.
-        _ <- expectRight =<< resume runner sid StepOnce Map.empty
-        (paused, active) <- expectRight =<< awaitRun runner sid 5
-        (paused.smStatus, active) @?= (StatusPaused, False)
-        stillRunning <- hasBackgroundCall <$> currentSession runner sid
-        assertBool "the background call keeps running through the pause by default" stillRunning
-
+controlPauseTest =
+    withPausedCall backgroundAll (firstThen [slowCall]) (\runner sid -> sendControl runner sid Pause) $ \gate runner sid -> do
         -- An explicit 'resume' works regardless of the persisted status.
         putMVar gate ()
         _ <- expectRight =<< resume runner sid UntilBlocked Map.empty
@@ -1431,19 +1432,8 @@ controlPauseTest = do
 -- | 'pauseCancelsCalls' makes 'Control' 'Pause' also cancel attached calls.
 controlPauseCancelsCallsTest :: Assertion
 controlPauseCancelsCallsTest = do
-    gate <- newEmptyMVar
-    node <- testNode backgroundAllPauseCancelsCalls
-    atomically $ writeTVar node.osNodeTools [gatedTool gate]
     complete <- onceThen [slowCall]
-    host <- testHost [node] (const complete)
-    withSessionRunner host $ \runner -> do
-        sid <- setUpBackgroundCall runner node
-
-        sendControl runner sid Pause
-        _ <- expectRight =<< resume runner sid StepOnce Map.empty
-        (paused, _) <- expectRight =<< awaitRun runner sid 5
-        paused.smStatus @?= StatusPaused
-
+    withPausedCall backgroundAllPauseCancelsCalls complete (\runner sid -> sendControl runner sid Pause) $ \_ runner sid -> do
         -- Cancellation of the background call's thread is asynchronous, so
         -- (per 'cancelTest's established pattern) it isn't asserted right
         -- here against the just-persisted turn; the next run re-polls the
@@ -1457,18 +1447,8 @@ controlPauseCancelsCallsTest = do
 -- | Without 'resumeOnAnyMail' (the default), 'postMessage' refuses an
 -- ordinary message sent to a paused session.
 controlPauseRefusesMessagesByDefaultTest :: Assertion
-controlPauseRefusesMessagesByDefaultTest = do
-    gate <- newEmptyMVar
-    node <- testNode backgroundAll
-    atomically $ writeTVar node.osNodeTools [gatedTool gate]
-    host <- testHost [node] (\_ c -> firstThen [slowCall] c)
-    withSessionRunner host $ \runner -> do
-        sid <- setUpBackgroundCall runner node
-        sendControl runner sid Pause
-        _ <- expectRight =<< resume runner sid StepOnce Map.empty
-        (paused, _) <- expectRight =<< awaitRun runner sid 5
-        paused.smStatus @?= StatusPaused
-
+controlPauseRefusesMessagesByDefaultTest =
+    withPausedCall backgroundAll (firstThen [slowCall]) (\runner sid -> sendControl runner sid Pause) $ \gate runner sid -> do
         refused <- postMessage runner sid (message "are you there") Nothing Map.empty
         case refused of
             Left (NotAcceptingMessages _ StatusPaused) -> pure ()
@@ -1478,18 +1458,8 @@ controlPauseRefusesMessagesByDefaultTest = do
 -- | With 'resumeOnAnyMail', 'postMessage' accepts a message into a paused
 -- session and starts a run again.
 controlResumeOnAnyMailTest :: Assertion
-controlResumeOnAnyMailTest = do
-    gate <- newEmptyMVar
-    node <- testNode backgroundAllResumeOnAnyMail
-    atomically $ writeTVar node.osNodeTools [gatedTool gate]
-    host <- testHost [node] (\_ c -> firstThen [slowCall] c)
-    withSessionRunner host $ \runner -> do
-        sid <- setUpBackgroundCall runner node
-        sendControl runner sid Pause
-        _ <- expectRight =<< resume runner sid StepOnce Map.empty
-        (paused, _) <- expectRight =<< awaitRun runner sid 5
-        paused.smStatus @?= StatusPaused
-
+controlResumeOnAnyMailTest =
+    withPausedCall backgroundAllResumeOnAnyMail (firstThen [slowCall]) (\runner sid -> sendControl runner sid Pause) $ \gate runner sid -> do
         accepted <- expectRight =<< postMessage runner sid (message "are you there") (Just UntilBlocked) Map.empty
         accepted.smStatus @?= StatusRunning
         putMVar gate ()
@@ -1501,18 +1471,8 @@ means an ordinary message does not wake a paused session by itself (§5
 "Scheduling rule": mail outside 'wakeOn' is queued, not a wake trigger).
 -}
 wakeOnExcludesUserTest :: Assertion
-wakeOnExcludesUserTest = do
-    gate <- newEmptyMVar
-    node <- testNode backgroundAllResumeOnAnyMailNoUserWake
-    atomically $ writeTVar node.osNodeTools [gatedTool gate]
-    host <- testHost [node] (\_ c -> firstThen [slowCall] c)
-    withSessionRunner host $ \runner -> do
-        sid <- setUpBackgroundCall runner node
-        sendControl runner sid Pause
-        _ <- expectRight =<< resume runner sid StepOnce Map.empty
-        (paused, _) <- expectRight =<< awaitRun runner sid 5
-        paused.smStatus @?= StatusPaused
-
+wakeOnExcludesUserTest =
+    withPausedCall backgroundAllResumeOnAnyMailNoUserWake (firstThen [slowCall]) (\runner sid -> sendControl runner sid Pause) $ \gate runner sid -> do
         refused <- postMessage runner sid (message "are you there") (Just UntilBlocked) Map.empty
         refused @?= Left (NotAcceptingMessages sid StatusPaused)
 
@@ -1548,18 +1508,8 @@ sendMailStopRunTest = do
 -- 'sendMail') classifies into one of its @wakeOn@ kinds ('WakeOnUser' by
 -- default).
 sendMailAgentMessageWakesPausedTest :: Assertion
-sendMailAgentMessageWakesPausedTest = do
-    gate <- newEmptyMVar
-    node <- testNode backgroundAllResumeOnAnyMail
-    atomically $ writeTVar node.osNodeTools [gatedTool gate]
-    host <- testHost [node] (\_ c -> firstThen [slowCall] c)
-    withSessionRunner host $ \runner -> do
-        sid <- setUpBackgroundCall runner node
-        sendControl runner sid Pause
-        _ <- expectRight =<< resume runner sid StepOnce Map.empty
-        (paused, _) <- expectRight =<< awaitRun runner sid 5
-        paused.smStatus @?= StatusPaused
-
+sendMailAgentMessageWakesPausedTest =
+    withPausedCall backgroundAllResumeOnAnyMail (firstThen [slowCall]) (\runner sid -> sendControl runner sid Pause) $ \gate runner sid -> do
         _ <- expectRight =<< sendMail runner sid (Just "bob") Normal (AgentMessage "ping" Nothing False)
         -- 'startRun' stores 'StatusRunning' synchronously before returning.
         (_, afterSend) <- maybe (assertFailure "session missing") pure =<< getSession runner sid
@@ -1662,21 +1612,8 @@ running, exactly like 'controlPauseTest' (which drives the same mail
 through 'sendControl' instead).
 -}
 pauseSessionTest :: Assertion
-pauseSessionTest = do
-    gate <- newEmptyMVar
-    node <- testNode backgroundAll
-    atomically $ writeTVar node.osNodeTools [gatedTool gate]
-    host <- testHost [node] (\_ c -> firstThen [slowCall] c)
-    withSessionRunner host $ \runner -> do
-        sid <- setUpBackgroundCall runner node
-        _ <- expectRight =<< pauseSession runner sid
-
-        _ <- expectRight =<< resume runner sid StepOnce Map.empty
-        (paused, active) <- expectRight =<< awaitRun runner sid 5
-        (paused.smStatus, active) @?= (StatusPaused, False)
-        stillRunning <- hasBackgroundCall <$> currentSession runner sid
-        assertBool "the background call keeps running through the pause by default" stillRunning
-
+pauseSessionTest =
+    withPausedCall backgroundAll (firstThen [slowCall]) (\runner sid -> void $ expectRight =<< pauseSession runner sid) $ \gate runner sid -> do
         putMVar gate ()
         _ <- expectRight =<< resume runner sid UntilBlocked Map.empty
         (final, _) <- expectRight =<< awaitRun runner sid 5
@@ -2373,6 +2310,33 @@ backgroundAllResumeOnAnyMailNoUserWake :: String
 backgroundAllResumeOnAnyMailNoUserWake =
     "{\"executionMode\": \"asynchronous\", \"asyncYieldStrategy\": {\"tag\": \"yieldOnTimeout\", \"milliseconds\": 20}, "
         <> "\"toolCallPolicyConfig\": {\"default\": {\"tag\": \"runAsync\"}, \"rules\": []}, \"resumeOnAnyMail\": true, \"wakeOn\": [\"tool\"]}"
+
+{- | A session paused while its call runs in the background, until the 'MVar'
+is filled. The request to pause comes while the model answers the call's
+placeholder, so the run acts on it with the call still going.
+-}
+withPausedCall :: String -> Completion -> (SessionRunner -> SessionId -> IO ()) -> (MVar () -> SessionRunner -> SessionId -> IO a) -> IO a
+withPausedCall config complete request k = do
+    gate <- newEmptyMVar
+    asked <- newEmptyMVar
+    answered <- newEmptyMVar
+    node <- testNode config
+    atomically $ writeTVar node.osNodeTools [gatedTool gate]
+    let held completion = do
+            first <- if null completion.completeToolResponses then pure False else tryPutMVar asked ()
+            when first $ takeMVar answered
+            complete completion
+    host <- testHost [node] (const held)
+    withSessionRunner host $ \runner -> do
+        meta <- expectRight =<< createSession runner (Base.slug node.osNodeConfig) (message "go") (Just UntilBlocked)
+        let sid = meta.smSessionId
+        readMVar asked
+        request runner sid
+        putMVar answered ()
+        (paused, active) <- expectRight =<< awaitRun runner sid 5
+        (paused.smStatus, active) @?= (StatusPaused, False)
+        hasBackgroundCall <$> currentSession runner sid >>= assertBool "the call still runs"
+        k gate runner sid
 
 {- | Post a 'Control' envelope directly to a session's mailbox, bypassing
 any tool: the way something like a future admin endpoint would reach it.

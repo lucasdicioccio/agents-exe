@@ -24,7 +24,7 @@ import Control.Concurrent.STM (readTVarIO, writeTVar)
 import qualified Data.Aeson.KeyMap as KeyMapA
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently)
-import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, tryPutMVar)
+import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, takeMVar, tryPutMVar)
 import Control.Exception (IOException, bracket, bracket_, throwIO, try)
 import Control.Monad (forM_, void, when)
 import Data.Aeson ((.=))
@@ -150,6 +150,7 @@ main = do
                         , testCase "two servers: the run is on one, the other queues mail for it and follows it" (twoServersTest baseUrl)
                         , testCase "two servers: messages posted on both around the end of runs are answered once each" (messageRaceTest baseUrl)
                         , testCase "two servers: a narrowed session stays so on the other one; one that cannot be read does not run" (narrowedTest baseUrl)
+                        , testCase "two servers: a resume on one is over with the pause requests of both, and the next one from the other pauses" (resumeAfterPauseTest baseUrl)
                         , testCase "two servers: the other takes the session over once its owner stops renewing" (takeOverTest baseUrl)
                         ]
 
@@ -1068,6 +1069,40 @@ messageRaceTest baseUrl = withDatabase baseUrl $ \url -> do
             Just (sess, _) <- getSession serverA sid
             let asked = Text.unlines [q | UserTurn content _ <- sess.turns, Just (UserQuery q _) <- [content.userQuery]]
             [(t, Text.count t asked) | t <- texts, Text.count t asked /= 1] @?= []
+
+resumeAfterPauseTest :: String -> Assertion
+resumeAfterPauseTest baseUrl = withDatabase baseUrl $ \url -> do
+    asked <- newEmptyMVar
+    release <- newEmptyMVar
+    let held c = putMVar asked () >> takeMVar release >> answer c
+    withServerOn url defaultRunnerConfig id held $ \serverA -> withServerOn url defaultRunnerConfig id answer $ \serverB -> do
+        meta <- expectRight =<< createSessionAs serverA Nothing "pg-test" (Just (NewMessage "hello" [] False)) (Just UntilBlocked) Map.empty
+        let sid = meta.smSessionId
+            statusIs status = waitUntil $ maybe False ((== status) . (.smStatus) . snd) <$> getSession serverB sid
+            pause server = void $ expectRight =<< pauseSession server sid
+            mail server text = void $ expectRight =<< sendMail server sid Nothing Normal (UserMessage (UserQuery text []))
+            unread = either (const []) (map (.envBody)) <$> listMail serverB sid True
+        takeMVar asked
+        pause serverB
+        _ <- expectRight =<< postMessage serverB sid (NewMessage "first" [] False) (Just UntilBlocked) Map.empty
+        putMVar release ()
+        statusIs StatusPaused
+        waitUntil $ (== Right False) . fmap snd <$> awaitRun serverA sid 0
+        -- paused already: nothing acts on these
+        pause serverB
+        mail serverB "second"
+        pause serverA
+        _ <- expectRight =<< resume serverA sid UntilBlocked Map.empty
+        takeMVar asked
+        pause serverB
+        putMVar release ()
+        statusIs StatusPaused
+        _ <- expectRight =<< resume serverB sid UntilBlocked Map.empty
+        statusIs StatusIdle
+        unread >>= (@?= [])
+        Just (sess, _) <- getSession serverB sid
+        let texts = Text.unlines [q | UserTurn content _ <- sess.turns, Just (UserQuery q _) <- [content.userQuery]]
+        [Text.count t texts | t <- ["first", "second"]] @?= [1, 1]
 
 narrowedTest :: String -> Assertion
 narrowedTest baseUrl = withDatabase baseUrl $ \url -> do

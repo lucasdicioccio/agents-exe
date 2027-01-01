@@ -741,6 +741,7 @@ test-suite agents-tests
                     , OpenAIStreamTests
                     , ProtocolTests
                     , MessageAfterAnswerTests
+                    , ResumeAfterPauseTests
                     , RunnerTests
                     , HelperCallModesTests
                     , HelperDiscoveryTests

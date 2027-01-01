@@ -262,15 +262,13 @@ tuiSequenceTest = do
 
         -- Pause, then resume with the chat page's mode (UntilBlocked). A
         -- pause posted while idle only queues a 'Control' 'Pause' envelope
-        -- (nothing is running to act on it -- 'sendMail's own Haddock);
-        -- 'resumeSession' still starts a run, which folds that queued
-        -- envelope in at its first receive point, so the run may re-pause
-        -- itself immediately. Either way, both calls must succeed.
+        -- (nothing is running to act on it -- 'sendMail's own Haddock), and
+        -- 'resumeSession' is over with it.
         paused <- expectRight =<< pauseSession client sid
         paused.smSessionId @?= sid
         _ <- expectRight =<< resumeSession client sid UntilBlocked Map.empty
         (final3, _) <- expectRight =<< awaitRun client sid 5
-        assertBool ("resumed to " <> show final3.smStatus) (final3.smStatus `elem` [StatusIdle, StatusPaused])
+        final3.smStatus @?= StatusIdle
 
         -- Fork at turn 0 (newest-first index), keeping the source's agent.
         forked <- expectRight =<< forkSession client sid (Just 0) Nothing

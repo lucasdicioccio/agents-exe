@@ -388,7 +388,7 @@ tuiSequenceTest = do
         _ <- expectRight =<< pauseSession client sid
         _ <- expectRight =<< resumeSession client sid UntilBlocked Map.empty
         (final3, _) <- expectRight =<< awaitRun client sid 5
-        assertBool ("resumed to " <> show final3.smStatus) (final3.smStatus `elem` [StatusIdle, StatusPaused])
+        final3.smStatus @?= StatusIdle
         forked <- expectRight =<< forkSession client sid (Just 0) Nothing
         forked.smParent @?= meta0.smParent
         _ <- expectRight =<< sendMail client sid Interrupt (Control StopRun)

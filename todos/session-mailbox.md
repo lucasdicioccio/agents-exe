@@ -334,7 +334,10 @@ may always interrupt; a session may interrupt its descendants; peers may not
 
 * `Pause`: the run stops at the next receive point, cursor committed, status
   `paused`; detached calls keep running unless `pauseCancelsCalls`. `Resume`
-  (or, by config, any mail) makes it runnable again.
+  (or, by config, any mail) makes it runnable again. The runner's `resume`
+  takes out the `Pause` mail from before it, which no run may have read. A
+  step's receive point reads past control mail; the runner then looks for
+  `Pause` and `StopRun` in what the step read (`stopsReadPast`).
 * `CancelCalls`: the engine's cancel; results come back as
   `ToolCallFinished … Failed`.
 * `StopRun`: today's `cancelRun`, now reachable by mail.
