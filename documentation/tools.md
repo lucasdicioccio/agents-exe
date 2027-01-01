@@ -330,24 +330,31 @@ fails, the first error is the one reported. An error about the key, the rate
 limit or a server that is down (401, 403, 408, 429, 502, 503, 504, 529) is never
 taken for one about images. `agents-server` logs `llm.images_refused`.
 
+A PDF, which is sent as a `file` part, goes the same way, with its name in the
+line: `[a file you can't see: report.pdf, application/pdf, 34 KB; this model did
+not take it]`. For a request that holds one, an error with another status also
+counts when it speaks of PDFs or of file input. When a request holds images and
+PDFs, it is tried without the PDFs, then without the images, then without both,
+so that a model with vision keeps the images.
+
 The person is told as well: the answer that was given without an image carries
 `Answered without 1 image (image/png, 34 KB): the model did not take it: ...` in
 the web UI, the terminal UI and `session-print`; `run` and `session resume` say
-it on stderr. The session keeps the image.
+it on stderr. The session keeps the image or the PDF.
 
 To never send an image, which saves the refused request, set it in the agent
-file:
+file (PDFs are still sent):
 
 ```json
 { "sendImages": false }
 ```
 
 Both apply to every image of a request, those of bash tools, `attach-file` and
-the user included. One case differs: an image the user attaches, in a session
-where no tool was called yet, is an error when the model refuses it, so that they
-can attach another. The session is not lost: `resume` goes on without the image,
-and so does the next `run --session-file` that attaches no file.
-See [A refused image](agents-server.md#a-refused-image).
+the user included. One case differs: an image or a PDF the user attaches, in a
+session where no tool was called yet, is an error when the model refuses it, so
+that they can attach another. The session is not lost: `resume` goes on without
+it, and so does the next `run --session-file` that attaches no file. See
+[A refused image or PDF](agents-server.md#a-refused-image-or-pdf).
 
 ### MCP Protocol Messages
 

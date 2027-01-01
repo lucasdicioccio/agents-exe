@@ -168,8 +168,11 @@ tests =
         , testCase "GET .../tools: an agent's and a session's tools now, activation, MCP list changes" toolListTest
         , testCase "session.failed logs a bounded, redacted reason and a category; successes log as before" failureReasonLogTest
         , testCase "failure reasons: credentials blanked, long ones cut, causes classified" failureReasonUnitTest
-        , testCase "an attached image the model refuses: failed, then resume goes on without it" (refusedImageTest False)
-        , testCase "the same with --stream-tokens" (refusedImageTest True)
+        , testCase "an attached image the model refuses: failed, then resume goes on without it" (refusedImageTest aPng False)
+        , testCase "the same with --stream-tokens" (refusedImageTest aPng True)
+        , testCase "an attached PDF the model refuses: the same" (refusedImageTest aPdf False)
+        , testCase "a refused PDF with --stream-tokens" (refusedImageTest aPdf True)
+        , testCase "an image and a PDF: the failure names both, resume keeps the image" refusedMixTest
         , acmeTests withSocketServer getFreePort
         , markdownTests
         , templateFormTests
@@ -2449,60 +2452,105 @@ mediaRoundTripTest = withServer "{}" mockCompletion $ \srv -> do
                 other -> assertFailure ("expected one attachment, got " <> show (length other))
         [] -> assertFailure "no user turn was stored"
 
-{- | A model that refuses images: the message with one fails and says how to
-go on, a new message says so too, and resume is answered without the image,
-after a restart as well. The session keeps the image; the events of the run
+-- | An attachment of the tests below, and how it shows.
+data Refused = Refused
+    { rfMedia :: Aeson.Value
+    , rfPart :: Text
+    -- ^ What a request with it holds.
+    , rfField :: Text
+    -- ^ Where the answer names it.
+    , rfShown :: Text
+    , rfLine :: Text
+    , rfHint :: Text
+    }
+
+aPng, aPdf :: Refused
+aPng = Refused (attachedFile "image/png" "iVBORw0KGgo=" "red.png") "image_url\":{" "images" "image/png, 8 bytes" "an image you can't see: image/png, 8 bytes" "The message holds an image, which"
+aPdf = Refused (attachedFile "application/pdf" "JVBERi0xLjQ=" "report.pdf") "file_data\":" "files" "report.pdf, application/pdf, 8 bytes" "a file you can't see: report.pdf, application/pdf, 8 bytes" "The message holds a file, which"
+
+attachedFile :: Text -> Text -> Text -> Aeson.Value
+attachedFile mime base64 name = Aeson.object ["mime" .= mime, "base64" .= base64, "filename" .= name]
+
+-- | The answers of a session that were given without something.
+leftOutOf :: Aeson.Value -> [Aeson.Value]
+leftOutOf view = [left | t <- arrayField "turns" (field "session" view), let left = field "agents_exe_images_left_out" (field "rawResponse" (field "llmResponse" (field "contents" t))), left /= Aeson.Null]
+
+-- | A PDF and an image for a model that takes only the image.
+refusedMixTest :: Assertion
+refusedMixTest = withSystemTempDirectory "refused-mix" $ \dir -> do
+    bodies <- newIORef ([] :: [Text])
+    let model req respond = do
+            body <- Text.decodeUtf8 . LByteString.toStrict <$> Wai.strictRequestBody req
+            modifyIORef' bodies (<> [body])
+            respond $
+                if aPdf.rfPart `Text.isInfixOf` body
+                    then Wai.responseLBS (toEnum 400) [] "{\"error\":{\"message\":\"unsupported content part\"}}"
+                    else Wai.responseLBS (toEnum 200) [("Content-Type", "application/json")] "{\"id\":\"x\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"fine\"}}]}"
+        post srv path fields = call srv "POST" (path <> "?wait=true") (Just (Aeson.object fields))
+    testWithApplication (pure model) $ \port ->
+        withServerConfigIn dir Nothing ("{\"modelUrl\":\"http://127.0.0.1:" <> show port <> "\"}") id id $ \srv -> do
+            (_, failed) <- post srv "/v1/sessions" ["agent" .= ("server-test" :: Text), "prompt" .= ("what are they" :: Text), "media" .= [aPng.rfMedia, aPdf.rfMedia]]
+            field "status" failed @?= "failed"
+            let why = textField "status_detail" failed
+            assertBool (show why) ("The message holds an image and a file, which" `Text.isInfixOf` why)
+            (_, resumed) <- post srv ("/v1/sessions/" <> textField "session_id" failed <> "/resume") []
+            field "status" resumed @?= "idle"
+            [(arrayField "images" l, arrayField "files" l) | l <- leftOutOf resumed] @?= [([], [Aeson.String aPdf.rfShown])]
+            held <- map (\b -> (Text.count aPng.rfPart b, Text.count aPdf.rfPart b)) <$> readIORef bodies
+            held @?= [(1, 1), (1, 1), (1, 0)]
+
+{- | A model that refuses images, or PDFs: the message with one fails and says how to
+go on, a new message says so too, and resume is answered without it, after a
+restart as well. The session keeps the attachment; the events of the run
 come in their usual order.
 -}
-refusedImageTest :: Bool -> Assertion
-refusedImageTest streaming = withSystemTempDirectory "refused-image" $ \dir -> do
+refusedImageTest :: Refused -> Bool -> Assertion
+refusedImageTest what streaming = withSystemTempDirectory "refused-image" $ \dir -> do
     bodies <- newIORef ([] :: [Text])
     let model req respond = do
             body <- Text.decodeUtf8 . LByteString.toStrict <$> Wai.strictRequestBody req
             modifyIORef' bodies (<> [body])
             let message = "{\"role\":\"assistant\",\"content\":\"fine\"}"
             respond $
-                if "image_url" `Text.isInfixOf` body
-                    then Wai.responseLBS (toEnum 400) [] "{\"error\":{\"message\":\"this model takes no image input\"}}"
+                if what.rfPart `Text.isInfixOf` body
+                    then Wai.responseLBS (toEnum 400) [] "{\"error\":{\"message\":\"this model takes no such input\"}}"
                     else
                         if streaming
                             then Wai.responseLBS (toEnum 200) [("Content-Type", "text/event-stream")] "data: {\"id\":\"x\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"fine\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
                             else Wai.responseLBS (toEnum 200) [("Content-Type", "application/json")] ("{\"id\":\"x\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":" <> message <> "}]}")
-        image = Aeson.object ["mime" .= ("image/png" :: Text), "base64" .= ("iVBORw0KGgo=" :: Text), "filename" .= ("red.png" :: Text)]
         post srv path fields = call srv "POST" (path <> "?wait=true") (Just (Aeson.object fields))
         turnsOf = arrayField "turns" . field "session"
-        leftOut view = [left | t <- turnsOf view, let left = field "agents_exe_images_left_out" (field "rawResponse" (field "llmResponse" (field "contents" t))), left /= Aeson.Null]
-        images view = sum [length (arrayField "media" (field "userQuery" (field "contents" t))) | t <- turnsOf view]
-        imagesSent = map (Text.count "image_url\":{") <$> readIORef bodies
+        kept view = sum [length (arrayField "media" (field "userQuery" (field "contents" t))) | t <- turnsOf view]
+        timesSent = map (Text.count what.rfPart) <$> readIORef bodies
     testWithApplication (pure model) $ \port -> do
         let server = withServerConfigIn dir Nothing ("{\"modelUrl\":\"http://127.0.0.1:" <> show port <> "\"}") (\c -> c{hcStreamTokens = streaming}) id
         sid <- server $ \srv -> do
             (_, created) <- post srv "/v1/sessions" ["agent" .= ("server-test" :: Text), "prompt" .= ("hello" :: Text)]
             field "status" created @?= "idle"
             let sid = textField "session_id" created
-            (_, failed) <- post srv ("/v1/sessions/" <> sid <> "/messages") ["prompt" .= ("what is it" :: Text), "media" .= [image]]
+            (_, failed) <- post srv ("/v1/sessions/" <> sid <> "/messages") ["prompt" .= ("what is it" :: Text), "media" .= [what.rfMedia]]
             field "status" failed @?= "failed"
             let why = textField "status_detail" failed
-            assertBool (show why) ("this model takes no image input" `Text.isInfixOf` why && "Resume the session to go on" `Text.isInfixOf` why)
+            assertBool (show why) ("this model takes no such input" `Text.isInfixOf` why && what.rfHint `Text.isInfixOf` why && "Resume the session to go on" `Text.isInfixOf` why)
             (refused, err) <- post srv ("/v1/sessions/" <> sid <> "/messages") ["prompt" .= ("never mind" :: Text)]
             (refused, field "error" err, field "message" err) @?= (409, "not_accepting_messages", "the session is failed, not idle; resume it first")
-            imagesSent >>= (@?= [0, 1])
+            timesSent >>= (@?= [0, 1])
             pure sid
         -- the failure outlives the server that met it
         server $ \srv -> do
             withEvents srv sid $ \next -> do
                 (_, resumed) <- post srv ("/v1/sessions/" <> sid <> "/resume") []
                 field "status" resumed @?= "idle"
-                map (arrayField "images") (leftOut resumed) @?= [["image/png, 8 bytes"]]
-                images resumed @?= 1
+                map (arrayField what.rfField) (leftOutOf resumed) @?= [[Aeson.String what.rfShown]]
+                kept resumed @?= 1
                 kinds <- map fst <$> untilStopped next
                 filter (`elem` ["run.started", "text.delta", "session.failed", "run.stopped"]) kinds
                     @?= ["run.started"] <> ["text.delta" | streaming] <> ["run.stopped"]
             (_, more) <- post srv ("/v1/sessions/" <> sid <> "/messages") ["prompt" .= ("thanks" :: Text)]
-            (field "status" more, length (leftOut more), images more) @?= ("idle", 1, 1)
-            imagesSent >>= (@?= [0, 1, 1, 0, 0])
+            (field "status" more, length (leftOutOf more), kept more) @?= ("idle", 1, 1)
+            timesSent >>= (@?= [0, 1, 1, 0, 0])
             sent <- readIORef bodies
-            assertBool "the model is told" (all ("an image you can't see: image/png, 8 bytes" `Text.isInfixOf`) (drop 3 sent))
+            assertBool "the model is told" (all (what.rfLine `Text.isInfixOf`) (drop 3 sent))
 
 -------------------------------------------------------------------------------
 -- Server fixture

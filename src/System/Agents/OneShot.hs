@@ -231,7 +231,7 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
         hook = (\mgr -> Sandbox.hookFor mgr (length . (.turns) <$> readIORef latest) sid) <$> config.runSandbox
         build node' = do
             built <- nodeToAgentWithThinking store agentPath config.thinkingOutput convId tracer loadedApiKeys node'
-            -- An image attached by this command and refused is an error. One of
+            -- An image or a PDF attached by this command and refused is an error. One of
             -- an earlier command that failed is left out instead: see
             -- 'completeAfterFailure'.
             pure (agentWithSessionProgress track built){ctxSessionSandbox = hook, ctxAfterFailure = null config.mediaAttachments}
@@ -772,7 +772,7 @@ nodeToAgentWithThinking store mPath thinkingOut convId tracer loadedApiKeys node
                     pure action
                 }
 
--- | Say on stderr when the model answered without an image, because its provider refused it.
+-- | Say on stderr when the model answered without an image or a file, because its provider refused it.
 tellingImagesLeftOut :: Agent r -> Agent r
 tellingImagesLeftOut agent =
     agent

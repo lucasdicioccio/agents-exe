@@ -363,7 +363,7 @@ handleResume ::
 handleResume store apiKeysFile agentFiles sid = do
     sess <- requireSession store sid "resume"
     withAgentForSession store apiKeysFile agentFiles sess $ \agent0 -> do
-        let -- Going on is what was asked for, also without an image the
+        let -- Going on is what was asked for, also without an attachment the
             -- provider refuses.
             agent = agent0{ctxExecutionMode = Asynchronous, ctxAfterFailure = True}
         let convId = SessionStore.sessionIdToConversationId sid

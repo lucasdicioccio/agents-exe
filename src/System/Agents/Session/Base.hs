@@ -359,7 +359,7 @@ data LlmCompletion = LlmCompletion
     -- ^ Optional session ID for prompt caching (used as prompt_cache_key)
     , completeAfterFailure :: Bool
     {- ^ The session's last run failed and somebody resumed it
-    ('ctxAfterFailure'): an image the user attached may be left out when the
+    ('ctxAfterFailure'): an image or a file the user attached may be left out when the
     provider refuses it (again).
     -}
     }

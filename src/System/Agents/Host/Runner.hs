@@ -2034,12 +2034,20 @@ runLoop runner live mode agent0 = do
     convId = sessionIdToConversationId sid
 
     imagesHint :: RefusedWithImages -> Text
-    imagesHint (RefusedWithImages n _) =
+    imagesHint (RefusedWithImages images files _) =
         ". The message holds "
-            <> (if n == 1 then "an image" else Text.pack (show n) <> " images")
+            <> Text.intercalate " and " (counted images "an image" " images" <> counted files "a file" " files")
             <> ", which this model may not take. Resume the session to go on: if refused again, "
-            <> (if n == 1 then "the image is" else "the images are")
+            <> case (images, files) of
+                (1, 0) -> "the image is"
+                (_, 0) -> "the images are"
+                (0, 1) -> "the file is"
+                (0, _) -> "the files are"
+                _ -> "what it doesn't take is"
             <> " left out of what the model gets, and the answer says so."
+
+    counted :: Int -> Text -> Text -> [Text]
+    counted n one many = [if n == 1 then one else Text.pack (show n) <> many | n > 0]
 
     go handledRef agent steps finished = do
         next <- withMVar live.lsLock $ \_ -> do

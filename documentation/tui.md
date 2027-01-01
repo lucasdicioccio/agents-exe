@@ -97,8 +97,8 @@ queuing a discrete message.
   and stops again.
 
 When a run has failed (the status bar says why), the pause key (`Ctrl+B`)
-resumes the session. If an attached image was the reason, it goes on
-[without it](agents-server.md#a-refused-image).
+resumes the session. If an attached image or PDF was the reason, it goes on
+[without it](agents-server.md#a-refused-image-or-pdf).
 
 The kernel never sees a draft: it only ever receives real messages and
 interrupts. An interrupt (`Ctrl+U`) always bypasses the draft and posts

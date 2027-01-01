@@ -36,7 +36,7 @@ import System.Agents.Media.Types (ContentPart (..), MediaAttachment (..), mediaB
 import System.Agents.Session.Base
 import System.Agents.Session.Compat (callResultToUserToolResponse)
 import System.Agents.Session.Continue (summaryRequest)
-import System.Agents.Session.OpenAI (OpenAICompletionConfig (..), mayBeOverImages, mkOpenAICompletion, newRefusedImages)
+import System.Agents.Session.OpenAI (OpenAICompletionConfig (..), mayBeOverAttachments, mayBeOverImages, mkOpenAICompletion, newRefusedImages)
 import System.Agents.Tools.Base (CallResult (McpToolResult))
 
 tests :: TestTree
@@ -67,6 +67,19 @@ tests =
             , testCase "an image of an earlier message is left out of a new one's request" earlierTest
             , testCase "going on after an error that is not the image's: the same error, the image kept" goOnOtherErrorTest
             , testCase "which errors are worth a second try" errorsTest
+            ]
+        , testGroup
+            "a refused PDF"
+            [ testCase "of a first message: an error, then asked without it, with its name in the line" pdfGoOnTest
+            , testCase "the images next to it stay, and the other way round" pdfAndImageTest
+            , testCase "a model that takes neither: asked without both" pdfNeitherTest
+            , testCase "several files, each named; a second name of a refused one too" pdfSeveralTest
+            , testCase "one of an earlier message does not cost a new image, nor a new one the earlier" pdfEarlierTest
+            , testCase "from a tool: text in its place, at once" pdfToolTest
+            , testCase "an error that is not the file's: the same error, the file kept" pdfOtherErrorTest
+            , testCase "sendImages false: the PDF is sent, and left out when refused" pdfNoImagesTest
+            , testCase "which errors are worth a second try" pdfErrorsTest
+            , testCase "what an answer was given without, stored and read back" leftOutStoredTest
             ]
         ]
 
@@ -247,7 +260,7 @@ asking sendImages rule completions = do
                 mkOpenAICompletion
                     OpenAICompletionConfig
                         { cfgTracer = Tracer $ \case
-                            OpenAI.ImagesRefused n _ -> modifyIORef' refusals (n :)
+                            OpenAI.ImagesRefused n files _ -> modifyIORef' refusals (n + files :)
                             _ -> pure ()
                         , cfgRuntime = rt
                         , cfgBaseUrl = OpenAI.ApiBaseUrl ("http://127.0.0.1:" <> Text.pack (show port))
@@ -352,7 +365,7 @@ goOnTest = do
             now.iloImages @?= ["image/png, 48 bytes"]
             has "image input is not supported" (maybe "" id now.iloReason)
             has "Answered without 1 image (image/png, 48 bytes)" (imagesLeftOutText now)
-            later @?= ImagesLeftOut ["image/png, 48 bytes"] Nothing
+            later @?= ImagesLeftOut ["image/png, 48 bytes"] [] Nothing
         other -> assertFailure (show other)
 
 onlyTheNewOneTest :: Assertion
@@ -416,3 +429,154 @@ errorsTest = do
     fmap Base.sendImages (Aeson.eitherDecode agent) @?= Right (Just False)
   where
     agent = "{\"slug\":\"a\",\"apiKeyId\":\"\",\"flavor\":\"OpenAIv1\",\"modelUrl\":\"u\",\"modelName\":\"m\",\"announce\":\"\",\"systemPrompt\":[],\"toolDirectory\":\"t\",\"sendImages\":false}"
+
+-------------------------------------------------------------------------------
+-- PDFs, which go as file parts
+-------------------------------------------------------------------------------
+
+pdf :: ByteString -> Text -> MediaAttachment
+pdf bytes name = MediaAttachment "application/pdf" (b64 ("%PDF-1.4 " <> bytes)) (Just name)
+
+pngFile :: ByteString -> MediaAttachment
+pngFile more = MediaAttachment "image/png" (b64 (png <> more)) Nothing
+
+attaching :: [MediaAttachment] -> LlmCompletion
+attaching media = (completionOf []){completeQuery = Just (UserQuery "what is this" media)}
+
+goingOn :: LlmCompletion -> LlmCompletion
+goingOn c = c{completeAfterFailure = True}
+
+-- | A model that takes images and no PDF.
+noPdf :: Text -> (Http.Status, LByteString.ByteString)
+noPdf body
+    | "\"file_data\"" `Text.isInfixOf` body = (Http.status400, "{\"error\":{\"message\":\"unsupported content part\"}}")
+    | otherwise = okAnswer
+
+-- | A model that takes text only.
+neither :: Text -> (Http.Status, LByteString.ByteString)
+neither body
+    | "\"image_url\":{" `Text.isInfixOf` body = (Http.status400, "{\"error\":{\"message\":\"expected a string\"}}")
+    | otherwise = noPdf body
+
+-- | How many images and files each request held.
+held :: Seen -> [(Int, Int)]
+held seen = [(Text.count "\"image_url\":{" b, Text.count "\"file_data\":" b) | b <- seen.seenBodies]
+
+-- | What each answer was given without.
+without :: Seen -> [Maybe ([Text], [Text])]
+without seen = map (fmap (\l -> (l.iloImages, l.iloFiles))) seen.seenLeftOut
+
+pdfGoOnTest :: Assertion
+pdfGoOnTest = do
+    let c = attaching [pdf "a" "report.pdf"]
+    seen <- asking True noPdf [c, goingOn c, c]
+    map (either (const "failed") id) seen.seenAnswers @?= ["failed", "ok", "ok"]
+    held seen @?= [(0, 1), (0, 1), (0, 0), (0, 0)]
+    mapM_ (has "[a file you can't see: report.pdf, application/pdf, 10 bytes; this model did not take it]") (drop 2 seen.seenBodies)
+    without seen @?= [Just ([], ["report.pdf, application/pdf, 10 bytes"]), Just ([], ["report.pdf, application/pdf, 10 bytes"])]
+    case seen.seenLeftOut of
+        Just now : _ -> do
+            has "Answered without 1 file (report.pdf, application/pdf, 10 bytes): the model did not take it: " (imagesLeftOutText now)
+            has "unsupported content part" (imagesLeftOutText now)
+        other -> assertFailure (show other)
+
+pdfAndImageTest :: Assertion
+pdfAndImageTest = do
+    let c = goingOn (attaching [pngFile "", pdf "a" "a.pdf"])
+    seen <- asking True noPdf [c, c]
+    seen.seenAnswers @?= [Right "ok", Right "ok"]
+    held seen @?= [(1, 1), (1, 0), (1, 0)]
+    map (fmap fst) (without seen) @?= [Just [], Just []]
+    seen.seenRefusals @?= [2]
+    -- the image is the bad one: the PDF stays
+    images <- asking True textOnly [c]
+    held images @?= [(1, 1), (1, 0), (0, 1)]
+    without images @?= [Just (["image/png, 48 bytes"], [])]
+
+pdfNeitherTest :: Assertion
+pdfNeitherTest = do
+    seen <- asking True neither [goingOn (attaching [pngFile "", pdf "a" "a.pdf"])]
+    seen.seenAnswers @?= [Right "ok"]
+    held seen @?= [(1, 1), (1, 0), (0, 1), (0, 0)]
+    map (fmap (Text.takeWhile (/= ':') . imagesLeftOutText)) seen.seenLeftOut
+        @?= [Just "Answered without 1 image and 1 file (image/png, 48 bytes; a.pdf, application/pdf, 10 bytes)"]
+
+pdfSeveralTest :: Assertion
+pdfSeveralTest = do
+    seen <- asking True noPdf [goingOn (attaching [pdf "a" "a.pdf", pdf "bb" "b.pdf"]), attaching [pdf "a" "copy.pdf"]]
+    seen.seenAnswers @?= [Right "ok", Right "ok"]
+    held seen @?= [(0, 2), (0, 0), (0, 0)]
+    without seen @?= [Just ([], ["a.pdf, application/pdf, 10 bytes", "b.pdf, application/pdf, 11 bytes"]), Just ([], ["copy.pdf, application/pdf, 10 bytes"])]
+
+pdfEarlierTest :: Assertion
+pdfEarlierTest = do
+    let after media old = goingOn (attaching media){completeConversationHistory = [answered "seen", asked (attaching old)]}
+    thanks <- asking True noPdf [(attaching []){completeConversationHistory = [answered "no idea", asked (attaching [pdf "a" "a.pdf"])]}]
+    (thanks.seenAnswers, held thanks) @?= ([Right "ok"], [(0, 1), (0, 0)])
+    newImage <- asking True noPdf [after [pngFile ""] [pdf "a" "a.pdf"]]
+    (newImage.seenAnswers, held newImage) @?= ([Right "ok"], [(1, 1), (0, 1), (1, 0)])
+    newPdf <- asking True noPdf [after [pdf "a" "a.pdf"] [pngFile ""]]
+    (newPdf.seenAnswers, held newPdf) @?= ([Right "ok"], [(1, 1), (1, 0)])
+    -- one damaged PDF, a model that takes them
+    let damaged body
+            | b64 "%PDF-1.4 bad" `Text.isInfixOf` body = (Http.status400, "{\"error\":\"could not read the document\"}")
+            | otherwise = okAnswer
+    bad <- asking True damaged [after [pdf "bad" "bad.pdf"] [pdf "a" "a.pdf"]]
+    (bad.seenAnswers, held bad) @?= ([Right "ok"], [(0, 2), (0, 1)])
+    without bad @?= [Just ([], ["bad.pdf, application/pdf, 12 bytes"])]
+
+pdfToolTest :: Assertion
+pdfToolTest = do
+    seen <- asking True noPdf [completionOf [MediaResponse (pdf "a" "a.pdf")], completionOf [MixedResponse [TextPart "before", MediaPart (pdf "a" "a.pdf")]]]
+    seen.seenAnswers @?= [Right "ok", Right "ok"]
+    held seen @?= [(0, 1), (0, 0), (0, 0)]
+    has "\"content\":\"[a file you can't see: a.pdf, application/pdf, 10 bytes; this model did not take it]\",\"role\":\"tool\"" (seen.seenBodies !! 1)
+    has "\"content\":\"before\\n[a file you can't see: a.pdf" (seen.seenBodies !! 2)
+
+pdfOtherErrorTest :: Assertion
+pdfOtherErrorTest = do
+    let c = goingOn (attaching [pdf "a" "a.pdf"])
+        failing status err = do
+            seen <- asking True (const (status, "{\"error\":\"" <> err <> "\"}")) [c, c]
+            mapM_ (either (has (Text.decodeUtf8 (LByteString.toStrict err))) (assertFailure . Text.unpack)) seen.seenAnswers
+            pure (held seen)
+    failing Http.status400 "no such model" >>= (@?= [(0, 1), (0, 0), (0, 1), (0, 0)])
+    failing Http.status401 "bad key for pdf" >>= (@?= [(0, 1), (0, 1)])
+    failing Http.status403 "pdf" >>= (@?= [(0, 1), (0, 1)])
+    failing Http.status503 "pdf service down" >>= (@?= [(0, 1), (0, 1)])
+    failing Http.status500 "could not open file" >>= (@?= [(0, 1), (0, 1)])
+
+pdfNoImagesTest :: Assertion
+pdfNoImagesTest = do
+    let c = goingOn (attaching [pngFile "", pdf "a" "a.pdf"])
+    taken <- asking False (const okAnswer) [c]
+    (held taken, without taken) @?= ([(0, 1)], [Nothing])
+    seen <- asking False noPdf [c]
+    held seen @?= [(0, 1), (0, 0)]
+    map (fmap fst) (without seen) @?= [Just []]
+
+pdfErrorsTest :: Assertion
+pdfErrorsTest = do
+    mapM_
+        (\e -> (e, mayBeOverAttachments True e, mayBeOverAttachments False e) @?= (e, True, False))
+        [ "HTTP error: 404 Not Found: No endpoints found that support file input"
+        , "HTTP error: 500 Internal Server Error: unsupported content[].type"
+        , "HTTP error: 500 Internal Server Error: this model does not read PDFs"
+        ]
+    mapM_
+        (\e -> assertBool e (not (mayBeOverAttachments True e)))
+        [ "HTTP error: 401 Unauthorized: pdf"
+        , "HTTP error: 429 Too Many Requests: file input"
+        , "HTTP error: 500 Internal Server Error: cannot open model file"
+        , "HTTP error: 503 Service Unavailable: no server for file input"
+        , "connection refused"
+        ]
+
+leftOutStoredTest :: Assertion
+leftOutStoredTest = do
+    let left = ImagesLeftOut ["image/png, 48 bytes"] ["a.pdf, application/pdf, 10 bytes"] (Just "no")
+    Aeson.decode (Aeson.encode left) @?= Just left
+    -- as an earlier version stored it, and as it goes on being stored without files
+    let old = ImagesLeftOut ["image/png, 48 bytes"] [] Nothing
+    Aeson.toJSON old @?= Aeson.object ["images" Aeson..= ["image/png, 48 bytes" :: Text]]
+    Aeson.decode "{\"images\":[\"image/png, 48 bytes\"]}" @?= Just old
