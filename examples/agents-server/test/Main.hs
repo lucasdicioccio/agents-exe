@@ -57,6 +57,7 @@ import AgentsServer.Auth (authTokensFromList, authenticate, bearerToken, loadAut
 import AgentsServer.Log (failureReason, failureReasonLimit, hostTraceLogger, newHandleLogger, silentLogger)
 import AgentsServer.Server (ServerOptions (..), agentsServerOptions, runServer)
 import MarkdownTests (markdownTests)
+import ModelAddressServerTests (modelAddressServerTests)
 import SessionValuesServerTests (sessionValuesServerTests)
 import TemplateFormTests (templateFormTests)
 import NarrowReloadTests (narrowReloadTests)
@@ -183,6 +184,7 @@ tests =
         , markdownTests
         , templateFormTests
         , sessionValuesServerTests
+        , modelAddressServerTests
         , typedKeyServerTests
         , narrowReloadTests
         ]
@@ -2238,7 +2240,7 @@ openApiTest = do
                 , "/mcp"
                 , "/v1/agents"
                 , "/v1/agents/{slug}"
-                , "/v1/agents/{slug}/tools"
+                , "/v1/agents/{slug}/model-address", "/v1/agents/{slug}/tools"
                 , "/v1/continuations/{token}"
                 , "/v1/events"
                 , "/v1/server"

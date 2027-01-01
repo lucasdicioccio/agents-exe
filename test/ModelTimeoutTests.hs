@@ -230,7 +230,7 @@ codeTests =
         "codes"
         [ testCase "the list, as clients rely on it" $
             map failureCodeText allFailureCodes
-                @?= ["llm_connection", "llm_timeout", "llm_context_overflow", "llm_http_status", "llm_bad_response", "llm_error", "narrowing_lost", "conflict", "tool_error", "budget_refused", "cancelled", "other"]
+                @?= ["llm_connection", "llm_timeout", "llm_context_overflow", "llm_http_status", "llm_bad_response", "llm_error", "narrowing_lost", "model_address_mismatch", "conflict", "tool_error", "budget_refused", "cancelled", "other"]
         , testCase "each is read back, each says something, and an unknown one is other" $ do
             map (parseFailureCode . failureCodeText) allFailureCodes @?= allFailureCodes
             length (nub (map failureCodeMeaning allFailureCodes)) @?= length allFailureCodes

@@ -33,7 +33,7 @@ import qualified Data.ByteString.Char8 as Char8
 import qualified Data.ByteString.Lazy as LByteString
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, listToMaybe)
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Time (getCurrentTime)
@@ -60,6 +60,7 @@ import System.Agents.AgentStore (AgentStore (..), StoredAgent (..))
 import qualified System.Agents.Base as Base
 import System.Agents.FailureCause (FailureCause (..), FailureCode (..), LlmCallFailed (..))
 import System.Agents.Host
+import System.Agents.ModelAddress (parseExpectedAddress)
 import System.Agents.Host.Coordination
 import System.Agents.Host.Runner
 import System.Agents.OS.Core.Types (newEntityId)
@@ -150,6 +151,7 @@ main = do
                         , testCase "two servers: the run is on one, the other queues mail for it and follows it" (twoServersTest baseUrl)
                         , testCase "two servers: messages posted on both around the end of runs are answered once each" (messageRaceTest baseUrl)
                         , testCase "two servers: a narrowed session stays so on the other one; one that cannot be read does not run" (narrowedTest baseUrl)
+                        , testCase "two servers: the address a session expects holds on the other one, whose agent calls another; what cannot be read does not run" (expectedAddressTest baseUrl)
                         , testCase "two servers: a resume on one is over with the pause requests of both, and the next one from the other pauses" (resumeAfterPauseTest baseUrl)
                         , testCase "two servers: the other takes the session over once its owner stops renewing" (takeOverTest baseUrl)
                         ]
@@ -164,7 +166,7 @@ migrationsTest baseUrl = withDatabase baseUrl $ \url -> do
     withPostgresStores url $ \_ -> pure ()
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT component, version FROM schema_migrations ORDER BY component, version" :: IO [(Text, Int)]
-        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("sessions", 9), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_sandboxes", 3), ("session_sandboxes", 4), ("session_watches", 1)]
+        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("sessions", 9), ("sessions", 10), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_sandboxes", 3), ("session_sandboxes", 4), ("session_watches", 1)]
 
 {- | The links and the owners as the Postgres store gives them: a caller, its
 helper, a fork of that, an unrelated session, and a fork of the helper that
@@ -333,7 +335,7 @@ relationMigrationTest baseUrl = withDatabase baseUrl $ \url -> do
         (map (.smSessionId) <$> backend.sbQuery allSessionsQuery{sqRelation = Just RelationCall}) >>= (@?= [childSid])
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT version FROM schema_migrations WHERE component = 'sessions' ORDER BY version" :: IO [Only Int]
-        map fromOnly rows @?= [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        map fromOnly rows @?= [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
   where
     jsonText :: Aeson.Value -> Text
     jsonText (Aeson.String t) = t
@@ -1131,6 +1133,45 @@ narrowedTest baseUrl = withDatabase baseUrl $ \url -> do
             Just (_, lost) <- getSession serverC sid
             assertBool (show (void outcome, lost)) (either (const True) (const False) outcome || lost.smStatus == StatusFailed)
         length <$> readIORef seen >>= (@?= 2)
+
+expectedAddressTest :: String -> Assertion
+expectedAddressTest baseUrl = withDatabase baseUrl $ \url -> do
+    calls <- newIORef (0 :: Int)
+    let counting c = modifyIORef' calls (+ 1) >> answer c
+        elsewhere = "https://elsewhere.example.com/v1"
+        moved = Aeson.encode $ Aeson.object ["tag" .= ("OpenAIAgentDescription" :: Text), "contents" .= withUrl elsewhere agentConfig]
+        withUrl u = \case
+            Aeson.Object o -> Aeson.Object (KeyMapA.insert "modelUrl" (Aeson.String u) o)
+            v -> v
+        here = case agentConfig of
+            Aeson.Object o | Just (Aeson.String u) <- KeyMapA.lookup "modelUrl" o -> either (error . show) id (parseExpectedAddress u)
+            _ -> error "no address"
+        withMovedServer k = withSystemTempDirectory "agents-pg-host" $ \dir -> do
+            LByteString.writeFile (dir </> "agent.json") moved
+            writeFile (dir </> "keys.json") "{\"keys\": []}"
+            withPostgresStores url $ \stores ->
+                withHostStores (defaultHostConfig [dir </> "agent.json"] (Just (dir </> "keys.json")) "unused.db"){hcCompletion = Just (const counting)} stores silent $ \host ->
+                    bracket (newSessionRunnerWith defaultRunnerConfig host) shutdownSessionRunner k
+        say server sid = fmap void (postMessage server sid (NewMessage "again" [] False) (Just UntilBlocked) Map.empty)
+        code = either runnerErrorCode (const "ran")
+    withServerOn url defaultRunnerConfig id counting $ \serverA -> withMovedServer $ \serverB -> do
+        refused <- createSessionExpecting serverB (Just here) Nothing Nothing Nothing "pg-test" (Just (NewMessage "hello" [] False)) (Just UntilBlocked) Map.empty noSecurity [] Map.empty Nothing
+        code refused @?= "model_address_mismatch"
+        meta <- expectRight =<< createSessionExpecting serverA (Just here) Nothing Nothing Nothing "pg-test" (Just (NewMessage "hello" [] False)) (Just UntilBlocked) Map.empty noSecurity [] Map.empty Nothing
+        let sid = meta.smSessionId
+        _ <- expectRight =<< awaitRun serverA sid 10
+        readIORef calls >>= (@?= 1)
+        say serverB sid >>= (@?= "model_address_mismatch") . code
+        resume serverB sid UntilBlocked Map.empty >>= (@?= "model_address_mismatch") . code
+        readIORef calls >>= (@?= 1)
+        say serverA sid >>= (@?= "ran") . code
+        _ <- expectRight =<< awaitRun serverA sid 10
+        readIORef calls >>= (@?= 2)
+        bracket (connectPostgreSQL url) close $ \conn -> void $ execute_ conn "UPDATE sessions SET expected_address = 'nonsense'"
+    withServerOn url defaultRunnerConfig id counting $ \serverC -> do
+        sid <- maybe (assertFailure "no session") (pure . (.smSessionId)) . listToMaybe =<< listSessions serverC allSessionsQuery
+        say serverC sid >>= (@?= "model_address_mismatch") . code
+    readIORef calls >>= (@?= 2)
 
 takeOverTest :: String -> Assertion
 takeOverTest baseUrl = withDatabase baseUrl $ \url -> do

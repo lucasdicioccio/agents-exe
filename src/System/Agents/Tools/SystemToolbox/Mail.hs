@@ -245,6 +245,7 @@ spawnSession ctx params = case ctxSpawnSession ctx of
                     , snRest = [sb | sb <- inherited, sbAddress sb /= AgentHere]
                     , snMode = CallDetached
                     , snSession = noSessionNarrow{narrowWithoutTools = Set.toList (ctxRemovedTools ctx)}
+                    , snHeld = ctxHeldKeys ctx
                     }
         -- @todos/buckette-integration.md@ §7, D7: a detached helper takes a
         -- share of this session's budget, as a prompt_agent_* call does.

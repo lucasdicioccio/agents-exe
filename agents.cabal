@@ -93,6 +93,10 @@ library agents-lib
                     , System.Agents.FileLoader
                     , System.Agents.FileLoader.JSON
                     , System.Agents.FileLoader.Template
+                    , System.Agents.FileLoader.TemplateDepends
+                    , System.Agents.AgentAddresses
+                    , System.Agents.ModelAddress
+                    , System.Agents.ExpectedAddress
                     , System.Agents.FileNotification
                     , System.Agents.Media.Types
                     , System.Agents.OS
@@ -630,6 +634,7 @@ test-suite agents-server-tests
     main-is:          Main.hs
     other-modules:    AcmeTests
                       MarkdownTests
+                      ModelAddressServerTests
                       NarrowReloadTests
                       SessionValuesServerTests
                       TemplateFormTests
@@ -764,6 +769,7 @@ test-suite agents-tests
                     , InitCommandTests
                     , ApiKeysTests
                     , TypedKeyTests
+                    , ModelAddressTests
                     , SessionValuesTests
                     , HostLegacySessionTests
                     , SessionEditTests

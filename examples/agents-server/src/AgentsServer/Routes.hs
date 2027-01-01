@@ -92,6 +92,16 @@ type AgentsAPI =
                                     \server last gave it."
                                 :> "tools"
                                 :> Get '[JSON] ToolListBody
+                            :<|> Summary "Where a session of the agent would call its model"
+                                :> Description
+                                    "For the given template_params, without creating a session: the address the agent's \
+                                    \run would call, and those of its helpers. The values are checked as POST /v1/sessions \
+                                    \checks them, with the same errors (404 unknown_agent, 422 template_params_required, \
+                                    \unknown_template_params, template_failed). No tool of the agent is started, so what \
+                                    \only shows then is not reported. Look for model_address in GET /v1/server first."
+                                :> "model-address"
+                                :> ReqBody '[JSON] ModelAddressRequest
+                                :> Post '[JSON] ModelAddressBody
                        )
            )
 

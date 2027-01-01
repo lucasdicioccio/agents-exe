@@ -49,6 +49,7 @@ data FailureCode
     | LlmBadResponse
     | LlmError
     | NarrowingLostCause
+    | ModelAddressCause
     | ConflictCause
     | ToolErrorCause
     | BudgetRefusedCause
@@ -69,6 +70,7 @@ failureCodeText code = case code of
     LlmBadResponse -> "llm_bad_response"
     LlmError -> "llm_error"
     NarrowingLostCause -> "narrowing_lost"
+    ModelAddressCause -> "model_address_mismatch"
     ConflictCause -> "conflict"
     ToolErrorCause -> "tool_error"
     BudgetRefusedCause -> "budget_refused"
@@ -91,6 +93,7 @@ failureCodeMeaning code = case code of
     LlmBadResponse -> "the model's server answered something that is not a completion"
     LlmError -> "the call to the model failed"
     NarrowingLostCause -> "the session lost the restrictions it was started with"
+    ModelAddressCause -> "the agent would call its model at another address than the session expects"
     ConflictCause -> "something else changed the session during the run"
     ToolErrorCause -> "a tool failed in a way that ended the run"
     BudgetRefusedCause -> "a budget or a limit stopped the run"

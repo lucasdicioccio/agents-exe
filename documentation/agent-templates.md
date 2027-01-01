@@ -123,6 +123,9 @@ session supplies them instead, and gets the agent its values evaluate to:
   value. A JSON string is what `--set NAME=VALUE` passes; any other JSON
   value is what `--set-json` passes. The operator's own values are still
   there, and cannot be overridden.
+- `model_address` says which of them decide where the agent calls its model, and
+  `POST /v1/agents/:slug/model-address` gives that address for given values
+  ([which address an agent calls](agents-server.md#which-address-an-agent-calls)).
 - The values are pinned: kept with the session (`template_params` on the
   session), and used again when it resumes, is recovered after a restart or
   is forked. One agent tree is loaded per distinct set of values, and kept

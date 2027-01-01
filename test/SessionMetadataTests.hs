@@ -34,6 +34,8 @@ import System.Agents.Base (AgentId (..), SessionIntrospectionScope (..))
 import qualified System.Agents.Base as Base
 import System.Agents.Session.Base
 import System.Agents.Session.Loop (run)
+import System.Agents.ExpectedAddress (Expected (..), HeldKey (..), KeyRef (..), isExpecting)
+import System.Agents.ModelAddress (parseExpectedAddress)
 import System.Agents.SessionStore
 import System.Agents.ToolRegistration (registerIOScriptInLLM)
 import qualified System.Agents.Tools.IO as IOTools
@@ -238,12 +240,35 @@ migrationTests =
             Aeson.fromJSON (Aeson.toJSON stored) @?= Aeson.Success stored
             let none = freshSessionMeta sess.sessionId now
             KeyMap.member "template_params" (case Aeson.toJSON none of Aeson.Object o -> o; _ -> KeyMap.empty) @?= False
+        , testCase "the address a session expects survives a store, a reload and an update; what cannot be read stays so" $ do
+            conn <- open ":memory:"
+            backend <- mkSqliteSessionStore conn
+            sess <- readySession
+            now <- getCurrentTime
+            here <- either (assertFailure . show) pure (parseExpectedAddress "https://a.example/v1")
+            let expected = Expected (Just here) [HeldKey (TypedFor "llm_key") here]
+                meta0 = (freshSessionMeta sess.sessionId now){smExpected = expected}
+                addressOf m = case Aeson.toJSON m of Aeson.Object o -> KeyMap.lookup "expected_model_address" o; _ -> Nothing
+            Right stored <- backend.sbCompareAndStore meta0 sess
+            addressOf stored @?= Just (Aeson.String "https://a.example/v1")
+            Just (_, loaded) <- backend.sbLoadMeta sess.sessionId
+            loaded.smExpected @?= expected
+            Right _ <- backend.sbCompareAndStore loaded{smStatus = StatusIdle} sess
+            Just (_, again) <- backend.sbLoadMeta sess.sessionId
+            again.smExpected @?= expected
+            execute_ conn "UPDATE sessions SET expected_address = '{\"new\": 1}'"
+            Just (_, lost) <- backend.sbLoadMeta sess.sessionId
+            (isExpecting lost.smExpected, addressOf lost) @?= (True, Nothing)
+            Right _ <- backend.sbCompareAndStore lost{smStatus = StatusIdle} sess
+            Just (_, still) <- backend.sbLoadMeta sess.sessionId
+            still.smExpected @?= lost.smExpected
+            addressOf (freshSessionMeta sess.sessionId now) @?= Nothing
         , testCase "migrations run once" $ do
             conn <- open ":memory:"
             initializeSessionSchema conn
             initializeSessionSchema conn
             versions <- query_ conn "SELECT version FROM schema_migrations WHERE component = 'sessions' ORDER BY version" :: IO [Only Int]
-            map fromOnly versions @?= [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+            map fromOnly versions @?= [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
         ]
 
 -------------------------------------------------------------------------------

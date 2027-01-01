@@ -29,6 +29,9 @@ module AgentsServer.Types (
     ServerBody (..),
     NarrowBody (..),
     AgentBody (..),
+    ModelAddressRequest (..),
+    ModelAddressBody (..),
+    HelperAddressBody (..),
     SessionMetaBody (..),
     RenameBody (..),
     SessionBody (..),
@@ -295,6 +298,8 @@ data CreateSessionBody = CreateSessionBody
     -- ^ What this session goes without, for an agent whose file says @sessionNarrowing: true@.
     , csSandboxFrom :: Maybe SessionId
     -- ^ An earlier session, whose sandbox's files this one's sandbox starts with.
+    , csExpectedModelAddress :: Maybe Text
+    -- ^ The only address the session may call its model at.
     }
     deriving (Show, Eq, Generic)
 
@@ -340,6 +345,7 @@ instance ToSchema CreateSessionBody where
                     \agent's sessions may write), 409 sandbox_elsewhere, 503 sandbox_failed. A server \
                     \older than this ignores it: look for sandbox_from in GET /v1/server first."
                 )
+            , ("expected_model_address", expectedAddressDoc "With an agent that would call another one, nothing is created.")
             , ("name", says "A name for the session, shown by the UIs instead of its agent: trimmed, at most 120 characters, no control characters (422 invalid_name). Change it with PUT /v1/sessions/{id}/name.")
             ,
                 ( "template_params"
@@ -393,6 +399,8 @@ data ResumeBody = ResumeBody
     { rbMode :: Maybe Text
     -- ^ @step@ or @until_blocked@ (the default).
     , rbParams :: Maybe (Map Text RawJson)
+    , rbExpectedModelAddress :: Maybe Text
+    -- ^ The only address the session may call its model at, from now on.
     }
     deriving (Show, Eq, Generic)
 
@@ -407,8 +415,22 @@ instance ToSchema ResumeBody where
         withFieldDocs
             [ ("mode", oneOfValues "One step, or until the run is blocked (the default)." ["step", "until_blocked"])
             , ("params", paramsDoc)
+            , ("expected_model_address", expectedAddressDoc "It replaces what the session was created or last resumed with, and has to be the address its agent calls now: refused, it changes nothing. Absent: what the session has still holds.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
+
+-- | What both requests say of @expected_model_address@.
+expectedAddressDoc :: Text -> OpenApi.Schema -> OpenApi.Schema
+expectedAddressDoc more =
+    says $
+        "The address the client expects the agent to call its model at, as `model_address` in GET /v1/agents and \
+        \POST /v1/agents/{slug}/model-address give it. Kept with the session: no run of it, however it starts and on whichever \
+        \server, calls another one, nor follows a redirect, and a helper that uses the same key is held to it too. "
+            <> more
+            <> " 409 model_address_mismatch has `expected` and `actual`; 422 invalid_expected_model_address for a text that is \
+               \no http or https address, or has credentials, a query or a fragment. Scheme, host (letter case aside), port (the \
+               \scheme's own when absent) and path (one last slash aside) count. A server older than this ignores it: look for \
+               \expected_model_address in GET /v1/server first."
 
 {- | @POST \/v1\/continuations\/:token@. A JSON string is a text result;
 an object is one of the tagged forms (@text@, @json@, @media@, @mixed@).
@@ -650,6 +672,10 @@ data ErrorBody = ErrorBody
     , ebMessage :: Text
     , ebSessionId :: Maybe SessionId
     -- ^ The session a @POST \/v1\/sessions@ created although its run was refused.
+    , ebExpected :: Maybe Text
+    -- ^ With @model_address_mismatch@: the address the session expects.
+    , ebActual :: Maybe Text
+    -- ^ With @model_address_mismatch@: the one its agent would call.
     }
     deriving (Show, Eq, Generic)
 
@@ -663,6 +689,8 @@ instance ToSchema ErrorBody where
     declareNamedSchema p =
         withFieldDocs
             [ ("session_id", says "Only when POST /v1/sessions created the session and its run could not start, as with 503 sandbox_failed: the session is there with its message. Resume it later (POST /v1/sessions/{id}/resume), or delete it. Otherwise nothing was created.")
+            , ("expected", says "Only with 409 model_address_mismatch: the address the session expects its model at.")
+            , ("actual", says "Only with 409 model_address_mismatch: the address its agent would call, without credentials.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
@@ -766,6 +794,8 @@ data AgentBody = AgentBody
     -- ^ What a new session supplies, for an agent file that is a @.tramaj@ template.
     , abLlmKey :: Maybe RawJson
     -- ^ The LLM key a person has to type, when the agent asks for one.
+    , abModelAddress :: Maybe ModelAddressBody
+    -- ^ Where the agent calls its model.
     }
     deriving (Show, Eq, Generic)
 
@@ -789,6 +819,75 @@ instance ToSchema AgentBody where
             , ("config", says "The stored configuration, for database agents only.")
             , ("template_parameters", says "Only for an agent file that is a .tramaj template reading parameters the operator did not supply: what POST /v1/sessions must give in template_params, each {name, required, description, default, proposed, closed, input, used_for}. default is a value to pre-fill a form with; proposed is a list of values to choose from, from the template's one-of / proposed annotations; closed is true when only those values are accepted (one-of). input says how to ask for it: choice (from proposed) or text (any value may be typed). used_for lists what the value decides about, as far as reading the files showed: model, model_url, image, directory, network, command, key; it is empty for anything else, such as a prompt. Such an agent lists no tools or helpers: it is loaded per session.")
             , ("llm_key", says "Only for an agent that calls its model with a key the person types (apiKeyParam): {param, endpoint}. Send the key in `params` under the name `param` when creating a session; it is used with `endpoint` only.")
+            , ("model_address", says "Where the agent calls its model: {address, depends_on, determined, helpers, helpers_complete}. address is there only when it is certain whatever values a session gives; depends_on names the template parameters that can change it, the key, or the helpers with the same key (one that is not in it plays no part); determined is false when that could not be worked out, and then depends_on is not to be relied on. helpers lists the agents below, each {agent, address, depends_on, same_key}; helpers_complete is false when there may be others. POST /v1/agents/{slug}/model-address answers it for given values. Never credentials in an address.")
+            ]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
+
+-- | What @POST \/v1\/agents\/:slug\/model-address@ takes.
+newtype ModelAddressRequest = ModelAddressRequest
+    { mrTemplateParams :: Maybe (Map Text RawJson)
+    }
+    deriving (Show, Eq, Generic)
+
+instance Aeson.ToJSON ModelAddressRequest where
+    toJSON = Aeson.genericToJSON (bodyOptions 2)
+
+instance Aeson.FromJSON ModelAddressRequest where
+    parseJSON = Aeson.genericParseJSON (bodyOptions 2)
+
+instance ToSchema ModelAddressRequest where
+    declareNamedSchema p =
+        withFieldDocs
+            [("template_params", says "The values a session would get, as in POST /v1/sessions: one for each of the agent's template_parameters, under the same rules. Leave it out for an agent that has none.")]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
+
+-- | Where an agent and its helpers call their models ("System.Agents.AgentAddresses").
+data ModelAddressBody = ModelAddressBody
+    { maAddress :: Maybe Text
+    , maDependsOn :: [Text]
+    , maDetermined :: Bool
+    , maHelpers :: [HelperAddressBody]
+    , maHelpersComplete :: Bool
+    }
+    deriving (Show, Eq, Generic)
+
+instance Aeson.ToJSON ModelAddressBody where
+    toJSON = Aeson.genericToJSON (bodyOptions 2){Aeson.omitNothingFields = True}
+
+instance Aeson.FromJSON ModelAddressBody where
+    parseJSON = Aeson.genericParseJSON (bodyOptions 2)
+
+instance ToSchema ModelAddressBody where
+    declareNamedSchema p =
+        withFieldDocs
+            [ ("address", says "The base address the model is called at, such as https://api.example.com/v1: scheme, host, port unless it is the scheme's own, path. Never user info, a query or a fragment. Absent when it is not known: it depends on values, or the agent's own cannot be read as an address.")
+            , ("depends_on", says "The template_parameters that may change the address, the key that is used, which helpers there are, or the address of a helper with the same key. One that is not named here has no influence on any of them, whatever its value. Empty once the values are given.")
+            , ("determined", says "False when the server could not find out what the address depends on: depends_on then names every template parameter.")
+            , ("helpers", says "Every agent below this one that it can call, and the helpers of those.")
+            , ("helpers_complete", says "False when the agent may call models that are not listed: its helpers are not known without values, or one of its agents has the spawn-session capability.")
+            ]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
+
+data HelperAddressBody = HelperAddressBody
+    { hbAgent :: Text
+    , hbAddress :: Maybe Text
+    , hbDependsOn :: [Text]
+    , hbSameKey :: Bool
+    }
+    deriving (Show, Eq, Generic)
+
+instance Aeson.ToJSON HelperAddressBody where
+    toJSON = Aeson.genericToJSON (bodyOptions 2){Aeson.omitNothingFields = True}
+
+instance Aeson.FromJSON HelperAddressBody where
+    parseJSON = Aeson.genericParseJSON (bodyOptions 2)
+
+instance ToSchema HelperAddressBody where
+    declareNamedSchema p =
+        withFieldDocs
+            [ ("address", says "As for the agent; absent when it is not known.")
+            , ("depends_on", says "The template_parameters that may change this helper's address.")
+            , ("same_key", says "It uses the same key as the agent (the same apiKeyParam or apiKeyId), or may do so.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
@@ -873,6 +972,8 @@ data SessionMetaBody = SessionMetaBody
     -- ^ The values its agent's template was evaluated with; absent when none.
     , smbNarrow :: Maybe RawJson
     -- ^ How it was narrowed; absent when it was not.
+    , smbExpectedModelAddress :: Maybe Text
+    -- ^ The only address it may call its model at; absent when it expects none.
     }
     deriving (Show, Eq, Generic)
 
@@ -897,6 +998,7 @@ instance ToSchema SessionMetaBody where
             , ("name", says "The name a person gave the session (POST /v1/sessions `name`, PUT /v1/sessions/{id}/name), which UIs show instead of its agent; absent when unnamed.")
             , ("template_params", says "The values the session's agent template was evaluated with (POST /v1/sessions `template_params`), pinned for the session's life; absent when its agent is not such a template.")
             , ("narrow", says "How the session was narrowed when it was created (POST /v1/sessions `narrow`): {without_tools, instructions, agent}, agent being the one the instructions were given for. A helper's session shows the removed tools it has from its caller. {unreadable: true} when this server cannot read it: the session then does not run (409 narrowing_lost). Absent when it was not narrowed.")
+            , ("expected_model_address", says "The only address the session may call its model at (POST /v1/sessions and POST /v1/sessions/{id}/resume `expected_model_address`); absent when none was given. A helper's session, held to its caller's, does not show it.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 3) p
 
