@@ -2066,24 +2066,26 @@ instance FromJSON LlmResponse where
             <*> v .: "rawResponse"
             <*> v .:? "responseTokenUsage"
 
-{- | Images the model got a line about instead of the image, because its
+{- | Images and files (PDFs) the model got a line about instead, because its
 provider refuses them. Kept with the answer that was given without them
 ('withImagesLeftOut'), so that whoever reads the session is told too. The
-images themselves stay in the turn that holds them.
+attachments themselves stay in the turn that holds them.
 -}
 data ImagesLeftOut = ImagesLeftOut
     { iloImages :: [Text]
-    -- ^ The type and size of each.
+    -- ^ The type and size of each image.
+    , iloFiles :: [Text]
+    -- ^ The name, type and size of each file.
     , iloReason :: Maybe Text
     -- ^ The provider's refusal, when this answer's request met it.
     }
     deriving (Show, Eq)
 
 instance ToJSON ImagesLeftOut where
-    toJSON left = Aeson.object $ ["images" .= left.iloImages] ++ ["reason" .= r | Just r <- [left.iloReason]]
+    toJSON left = Aeson.object $ ["images" .= left.iloImages] ++ ["files" .= left.iloFiles | not (null left.iloFiles)] ++ ["reason" .= r | Just r <- [left.iloReason]]
 
 instance FromJSON ImagesLeftOut where
-    parseJSON = Aeson.withObject "ImagesLeftOut" $ \v -> ImagesLeftOut <$> v .: "images" <*> v .:? "reason"
+    parseJSON = Aeson.withObject "ImagesLeftOut" $ \v -> ImagesLeftOut <$> v .: "images" <*> v .:? "files" .!= [] <*> v .:? "reason"
 
 {- | Where 'withImagesLeftOut' puts it in 'rawResponse': the provider's answer
 is stored whole, and older versions ignore a field they do not know.
@@ -2096,7 +2098,7 @@ withImagesLeftOut left rsp = case rsp.rawResponse of
     Aeson.Object o -> rsp{rawResponse = Aeson.Object (KeyMap.insert imagesLeftOutKey (Aeson.toJSON left) o)}
     _ -> rsp
 
--- | The images an answer was given without, if any.
+-- | The images and files an answer was given without, if any.
 imagesLeftOut :: LlmResponse -> Maybe ImagesLeftOut
 imagesLeftOut rsp = case rsp.rawResponse of
     Aeson.Object o -> KeyMap.lookup imagesLeftOutKey o >>= Aeson.Types.parseMaybe Aeson.parseJSON
@@ -2106,14 +2108,18 @@ imagesLeftOut rsp = case rsp.rawResponse of
 imagesLeftOutText :: ImagesLeftOut -> Text
 imagesLeftOutText left =
     "Answered without "
-        <> (if n == 1 then "1 image" else Text.pack (show n) <> " images")
+        <> Text.intercalate " and " (counted left.iloImages "image" <> counted left.iloFiles "file")
         <> " ("
-        <> Text.intercalate "; " left.iloImages
+        <> Text.intercalate "; " (left.iloImages <> left.iloFiles)
         <> "): the model did not take "
-        <> (if n == 1 then "it" else "them")
+        <> (if length (left.iloImages <> left.iloFiles) == 1 then "it" else "them")
         <> maybe "" (": " <>) left.iloReason
   where
-    n = length left.iloImages
+    counted :: [Text] -> Text -> [Text]
+    counted items kind = case length items of
+        0 -> []
+        1 -> ["1 " <> kind]
+        n -> [Text.pack (show n) <> " " <> kind <> "s"]
 
 -- | LLM tool-call.
 newtype LlmToolCall = LlmToolCall Aeson.Value

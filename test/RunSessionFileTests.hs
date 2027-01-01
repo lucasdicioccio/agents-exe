@@ -59,6 +59,7 @@ tests =
         , testCase "a failed run of an older version gets the files of the same command" mediaOldTest
         , testCase "attached files without a prompt are not stored twice" mediaAloneTest
         , testCase "an image refused in a failed run is left out when a later command attaches none" mediaRefusedTest
+        , testCase "a refused PDF is left out the same way" pdfRefusedTest
         , testCase "session resume goes on without a refused image, session step does not" sessionResumeTest
         , testCase "a compaction keeps the files of the run, as before" mediaCompactedTest
         , testCase "after a failed run, the same prompt is not added twice" retryTest
@@ -122,7 +123,7 @@ model requests fails req respond = do
                             ]
 
   where
-    refusesImages body = maybe False ((\b -> "noimages" `Text.isInfixOf` b && "<image>" `Text.isInfixOf` b) . Text.unwords . map snd . messagesOf) (Aeson.decode body)
+    refusesImages body = maybe False ((\b -> any (all (`Text.isInfixOf` b)) [["noimages", "<image>"], ["nofiles", "<file>"]]) . Text.unwords . map snd . messagesOf) (Aeson.decode body)
     wantsTool body = case messagesOf <$> Aeson.decode body of
         Just asked@(_ : _) -> "usetool" `Text.isInfixOf` snd (last asked)
         _ -> False
@@ -171,7 +172,7 @@ messagesOf request = [(text "role" m, lastLine (content m)) | Aeson.Object m <- 
         _ -> ""
     content m = case KeyMap.lookup "content" m of
         Just (Aeson.String t) -> t
-        Just (Aeson.Array parts) -> Text.unwords [if KeyMap.member "image_url" p then "<image>" else text "text" p | Aeson.Object p <- toList parts]
+        Just (Aeson.Array parts) -> Text.unwords [if KeyMap.member "image_url" p then "<image>" else if KeyMap.member "file" p then "<file>" else text "text" p | Aeson.Object p <- toList parts]
         _ -> ""
     lastLine t = case reverse (Text.lines (Text.strip t)) of
         (l : _) -> l
@@ -317,6 +318,19 @@ mediaRefusedTest = withEnv $ \env -> do
     keptFiles env >>= (@?= [([png], [png])])
     sess <- stored env
     [left.iloImages | LlmTurn c _ <- sess.turns, Just left <- [imagesLeftOut c.llmResponse]] @?= [["image/png, 8 bytes"]]
+
+pdfRefusedTest :: Assertion
+pdfRefusedTest = withEnv $ \env -> do
+    let report = MediaAttachment "application/pdf" "JVBERi0xLjQ=" (Just "report.pdf")
+    first <- try (runFile env [report] "nofiles")
+    either (\(e :: SomeException) -> assertBool (show e) ("HTTP error: 400" `Text.isInfixOf` Text.pack (show e))) (const (assertFailure "the PDF should have been refused")) first
+    asks env 1
+    _ <- runFile env [] "nofiles never mind"
+    asks env 3
+    map (Text.count "<file>" . snd) <$> lastAsked env >>= (@?= [0])
+    keptFiles env >>= (@?= [([report], [report])])
+    sess <- stored env
+    [left.iloFiles | LlmTurn c _ <- sess.turns, Just left <- [imagesLeftOut c.llmResponse]] @?= [["report.pdf, application/pdf, 8 bytes"]]
 
 sessionResumeTest :: Assertion
 sessionResumeTest = withEnv $ \env -> do

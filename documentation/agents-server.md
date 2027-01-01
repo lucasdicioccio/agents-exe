@@ -217,7 +217,8 @@ page keeps your place.
 **Attachments.** *Attach* adds files to the next message, up to 20 MB in
 total (the body limit is 32 MiB and base64 adds a third). They are sent as
 the `media` field described under
-[API reference](#api-reference), and the agent's model must accept them.
+[API reference](#api-reference), and the agent's model must accept them: see
+[A refused image or PDF](#a-refused-image-or-pdf).
 
 A PDF is sent as a `file` content part, text is inlined into the message,
 and anything else is sent as an image. So images, PDFs and text files
@@ -536,27 +537,31 @@ Each session has a `status`:
 
 Every stored change increments the session's `version`.
 
-### A refused image
+### A refused image or PDF
 
-When the model's provider refuses the image a user has just attached (a model
-without vision, a damaged or oversized file), the session is `failed` and
-`status_detail` holds the provider's message and the way on: **`resume`**
-(`POST /v1/sessions/:id/resume`, the web UI's Resume button, the terminal UI's
-pause key). The model is asked once more with the image, in case the refusal was
-of the moment, and when it is refused again, without it:
+When the model's provider refuses the image or the PDF a user has just attached
+(a model without vision, one that reads no PDF, a damaged or oversized file),
+the session is `failed` and `status_detail` holds the provider's message and the
+way on: **`resume`** (`POST /v1/sessions/:id/resume`, the web UI's Resume
+button, the terminal UI's pause key). The model is asked once more with the
+attachment, in case the refusal was of the moment, and when it is refused again,
+without it:
 
 * The model reads `[an image you can't see: image/png, 34 KB; this model did not
-  take it]` in its place.
+  take it]` in its place, for a PDF `[a file you can't see: report.pdf,
+  application/pdf, 34 KB; this model did not take it]`.
 * The answer's turn says what was left out, in
   `contents.llmResponse.rawResponse.agents_exe_images_left_out`: `{images:
-  ["image/png, 34 KB"], reason?}`, where `reason` is the provider's message. The
-  web UI shows it under the answer.
-* The stored message keeps the image. A fork with another agent, one whose model
-  takes images, sends it again.
+  ["image/png, 34 KB"], files?: ["report.pdf, application/pdf, 34 KB"],
+  reason?}`, where `images` is empty when only files were left out, and `reason`
+  is the provider's message. The web UI shows it under the answer.
+* The stored message keeps the attachment. A fork with another agent, one whose
+  model takes it, sends it again.
 
 Then the conversation goes on with new messages. This works after a restart too.
-It is for images: a refused PDF is sent again by `resume`.
-What counts as a refusal of images is in
+Of a message with images and a PDF, only the kind that is refused is left out.
+Text files are part of the message's text, and never left out.
+What counts as such a refusal is in
 [A model that takes no images](tools.md#a-model-that-takes-no-images).
 
 ### Waiting for a run
@@ -2444,7 +2449,7 @@ and, when known, `session_id`:
 | `agents.stored_skipped` | `slug`, `reason`: a stored agent hidden by an agent file |
 | `agent_tree.warning` | `message`: an agent loaded, but not as its file asks, such as skills from a git repository that is out of reach |
 | `agent_tree`, `tool`, `tool.portal` | `event`: what the agent loader and the tools reported |
-| `llm.images_refused` | `images`, `error`: the provider refused a request with that many images; it is made once more without them |
+| `llm.images_refused` | `images`, `files`, `error`: the provider refused a request with that many images and files (PDFs); it is made again without them |
 | `llm.backoff` | `attempt`, `delay_seconds` |
 | `tool_call.queued`, `tool_call.started`, `tool_call.progressed`, `tool_call.completed`, `tool_call.failed`, `tool_call.timed_out`, `tool_call.cancelled` | `session_id`, `conversation_id`, `tool_call_id`, `tool`, `provider_call_id`, and per step `queued_ms`, `elapsed_ms`, `error`, `timeout_seconds`, `payload_bytes`; `sub_agent` for a sub-agent's call. The lifecycle of a background tool call, see [async-tool-calls.md](async-tool-calls.md) (Logs) |
 | `server.signal`, `server.stopping`, `server.stopped`, `server.failed` | |

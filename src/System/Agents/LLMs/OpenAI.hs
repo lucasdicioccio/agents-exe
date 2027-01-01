@@ -149,10 +149,11 @@ data Trace
       HttpClientTrace !HttpClient.Trace
     | -- | Moonshot/Kimi overloaded error backoff: retry attempt and delay in seconds
       OverloadedBackoff !Int !Int
-    | {- | The provider refused a request with images (how many, its error):
-      it is sent once more with a text in place of each
+    | {- | The provider refused a request with images or files (how many
+      images, how many files, its error): it is sent once more with a text
+      in place of each
       -}
-      ImagesRefused !Int !Text
+      ImagesRefused !Int !Int !Text
     deriving (Show)
 
 {- | Calculate byte size of a JSON Value for tracking purposes.

@@ -492,7 +492,7 @@ typedKeyCompletion tracer mSource slot onTextDelta agentCfg = do
                         pure (cleanResponse key rsp, [LlmToolCall (redactKeyValue key v) | LlmToolCall v <- calls])
                     Left (e :: SomeException)
                         | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
-                        | Just (RefusedWithImages n err) <- fromException e -> throwIO $ RefusedWithImages n (redactCutKey key err)
+                        | Just (RefusedWithImages images files err) <- fromException e -> throwIO $ RefusedWithImages images files (redactCutKey key err)
                         | "HTTP error: 401" `Text.isInfixOf` shown -> do
                             for_ mSource $ \source -> source.tksRefused key
                             failWith $ typedKeyRefusedMessage slot.ksParam 401
@@ -520,4 +520,4 @@ typedKeyCompletion tracer mSource slot onTextDelta agentCfg = do
                     req{NetHttpClient.requestHeaders = [h | h <- NetHttpClient.requestHeaders req, fst h /= "Authorization"]}
                     (LByteString.fromStrict . redactKeyBytes key . LByteString.toStrict <$> rsp)
         t@OpenAI.OverloadedBackoff{} -> t
-        OpenAI.ImagesRefused count err -> OpenAI.ImagesRefused count (redactCutKey key err)
+        OpenAI.ImagesRefused images files err -> OpenAI.ImagesRefused images files (redactCutKey key err)

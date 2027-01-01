@@ -172,6 +172,15 @@
 - See documentation/tools.md (Requests Without an Answer)
 - Library: `HttpClient.Failure`; the functions of `HttpClient.Runtime` throw its `HttpFailed` instead of http-client's `HttpException`
 
+#### A refused PDF no longer ends the conversation
+- **Fixed:** in `serve`, `agents-server` and `tui`, a session whose attached PDF the provider refused could only be left: `resume` sent the PDF again, and a new message got `409`. `resume` now goes on without it when it is refused again, as for an image: the model reads `[a file you can't see: report.pdf, application/pdf, 34 KB; this model did not take it]`, the answer says what was left out, and the session keeps the file. This works for sessions that are stuck already, with `session resume`, and with the next `run --session-file` that attaches no file
+- **Changed:** a request refused over a PDF of a tool result, of an earlier message, or in a session where a tool was called, is asked again without the PDF and answered. It was an error each time. The answer says so
+- **Changed:** when a request with images and a PDF is refused, only the kind that the model doesn't take is left out
+- **Changed:** the failure's way on (`status_detail`) names files too. API: `agents_exe_images_left_out` of an answer gains `files`, and its `images` can be empty. The log's `llm.images_refused` gains `files`
+- Not changed: what counts as a refusal. An error about the key, the rate limit or a server that is down never costs the file
+- See documentation/agents-server.md (A refused image or PDF)
+- Library: `ImagesLeftOut` gains `iloFiles`; `RefusedWithImages` and the trace `ImagesRefused` have the number of files after that of images; `Session.OpenAI.withoutAttachments`, `payloadAttachments`, `latestAttachments`, `attachmentText` replace `withoutImages`, `payloadImages`, `latestImages`, `imageText`; `mayBeOverAttachments`
+
 #### A refused image no longer ends the conversation
 - **Fixed:** in `serve`, `agents-server` and `tui`, a session whose attached image the provider refused (a model without vision, a damaged file) could only be left: `resume` sent the image again, and a new message got `409`. `resume` now goes on without the image when it is refused again. The model reads a line in its place, the answer says what was left out, and the session keeps the image. This works for sessions that are stuck already, and with `session resume`
 - **Changed:** after a `run --session-file` that failed over an image, the next command goes on without that image when it attaches no file itself. It failed again, unless its prompt was the same
@@ -180,7 +189,7 @@
 - **Changed:** `409 not_accepting_messages` for a failed session says `the session is failed, not idle; resume it first` (it said `ready`). In the web UI, the refused message and its files go back into the message box
 - **Fixed:** one image that is refused no longer costs the model the images of earlier messages. After a restart, a message without an image no longer fails over a refused one of an earlier message
 - **Fixed:** an error 502, 503, 504 or 529 that has the word image in it, or a 500 with a word such as "provision", was taken for a refusal of images
-- See documentation/agents-server.md (A refused image)
+- See documentation/agents-server.md (A refused image or PDF)
 - Library: `LlmCompletion` gains `completeAfterFailure`, `Agent` gains `ctxAfterFailure` (`False` keeps the behaviour); `Session.Types.ImagesLeftOut`, `imagesLeftOut`; `Session.OpenAI.RefusedWithImages`; `OneShot.tellingImagesLeftOut`
 
 #### Attached files: sent once, and kept in the session by `run`
