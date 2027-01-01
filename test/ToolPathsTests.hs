@@ -11,17 +11,20 @@ they make a directory of a fresh name in it, and use that name in the paths.
 module ToolPathsTests (tests) where
 
 import Control.Concurrent.STM (readTVarIO)
-import Control.Monad (forM_)
+import Control.Monad (filterM, forM_)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
+import qualified Data.ByteString as ByteString
 import Data.IORef (modifyIORef, newIORef, readIORef)
 import Data.List (sort)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
 import Prod.Tracer (Tracer (..))
-import System.Directory (canonicalizePath, createDirectoryIfMissing, createDirectoryLink, doesDirectoryExist, getCurrentDirectory, getPermissions, renameFile, setOwnerExecutable, setPermissions)
-import System.FilePath (takeDirectory, takeFileName, (</>))
+import System.Directory (canonicalizePath, createDirectoryIfMissing, createDirectoryLink, doesDirectoryExist, doesFileExist, getCurrentDirectory, getPermissions, listDirectory, renameFile, setOwnerExecutable, setPermissions)
+import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory, withTempDirectory)
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -30,14 +33,16 @@ import System.Agents.AgentFactory (defaultAgentDeps)
 import System.Agents.AgentTree (LoadAgentResult (..), LoadedApiKeys (..), OSAgentNode (..), OSAgentTree (..), Props (..), formatLoadingErrors, tellingWarnings, withAgentTree)
 import qualified System.Agents.AgentTree.OneShotTool as OneShotTool
 import System.Agents.CLI.InitProject (initAgentFile, initAgentTooldir)
-import System.Agents.Base (AgentDescription (..))
-import System.Agents.FileLoader (standardLibraries)
+import System.Agents.AgentTree.ToolPaths (ToolPaths (..), ToolSourcePath (..), resolveBackends, resolveToolPaths, sourcePath, toolPathWarning)
+import System.Agents.Base (Agent (..), AgentDescription (..), BashToolboxDescription (..))
+import System.Agents.FileLoader (TemplateEnv (..), defaultTemplateEnv, readAgentDescriptionFile, standardLibraries)
 import System.Agents.Host (SandboxNeeds (..), nodeSandboxNeeds)
 import System.Agents.SessionStore (SessionCatalog (..))
 import System.Agents.ToolRegistration (ToolRegistration (..))
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
 import System.Agents.Tools.Base (Tool (..), ToolDef (..))
 import System.Agents.Tools.Bash (ScriptDescription (..))
+import System.Agents.Tools.Params.Types (ProcessValue (..))
 
 tests :: TestTree
 tests =
@@ -149,6 +154,11 @@ tests =
                         r.tools "new" @?= ["bash_a AGENT/new/D/tools/a"]
                         r.said @?= []
                 doesDirectoryExist (p.wd </> "tools") >>= (@?= False)
+        , testCase "the repository's own agents name their tools from the agent file" $ do
+            files <- concat <$> mapM agentFilesBelow ["agents", "demo-agents", "dev-agents", "qa-agent", "tasks-agents"]
+            assertBool "no agent files found" (not (null files))
+            complaints <- concat <$> mapM ownToolPaths files
+            assertBool (Text.unpack (Text.unlines complaints)) (null complaints)
         ]
   where
     check files assertions =
@@ -164,6 +174,49 @@ tests =
     says said parts = case said of
         [one] -> forM_ parts $ \part -> assertBool (Text.unpack one) (part `Text.isInfixOf` one)
         other -> assertFailure ("expected one warning, got: " <> show other)
+
+-- | The agent files of a directory of the repository and of those below it.
+agentFilesBelow :: FilePath -> IO [FilePath]
+agentFilesBelow dir = do
+    entries <- map (dir </>) . sort <$> listDirectory dir
+    (dirs, files) <- partitionM doesDirectoryExist entries
+    below <- concat <$> mapM agentFilesBelow dirs
+    agents <- filterM isAgent [f | f <- files, takeExtension f `elem` [".json", ".tramaj"], f `notElem` unreadable]
+    pure (agents <> below)
+  where
+    isAgent f
+        | takeExtension f == ".tramaj" = pure True
+        | otherwise = ("\"OpenAIAgentDescription\"" `Text.isInfixOf`) . Text.decodeUtf8 <$> ByteString.readFile f
+    partitionM test xs = do
+        marked <- mapM (\x -> (,) x <$> test x) xs
+        pure ([x | (x, True) <- marked], [x | (x, False) <- marked])
+    -- These don't load: their SQLite toolbox has no "Versioning".
+    unreadable = ["demo-agents/kimi-01.json", "tasks-agents/kimi-documenter.json"]
+
+{- | What loading the file's tools would complain about, when started from the
+repository's root. No tool is run.
+-}
+ownToolPaths :: FilePath -> IO [Text]
+ownToolPaths file =
+    readAgentDescriptionFile env file >>= \case
+        Left err -> pure [at <> Text.pack err]
+        Right (AgentDescription a) -> do
+            let dir = takeDirectory file
+            paths <- resolveToolPaths dir a
+            backends <- mapM (resolveBackends dir) [c | Capability c <- fromMaybe [] a.bashToolboxes]
+            -- tools of the working directory's directory would be added, with a warning
+            added <- concat <$> mapM filesIn [sourcePath d | s <- paths.tpSources, Just d <- [s.tspAlso]]
+            pure $
+                map (at <>) $
+                    paths.tpMissing
+                        <> map (toolPathWarning a.slug) (paths.tpWarnings <> concat [w | (_, _, w) <- backends])
+                        <> concat [missing | (_, missing, _) <- backends]
+                        <> ["finds " <> Text.pack f <> " from the working directory" | f <- added]
+  where
+    at = Text.pack file <> ": "
+    filesIn dir = filterM doesFileExist . map (dir </>) =<< listDirectory dir
+    -- a template's parameters
+    env = defaultTemplateEnv{teParams = Map.fromList [("model", ProcessValue (Aeson.String "google/gemma-4-E4B-it") False)]}
 
 {- | In paths and contents, @AGENT@ is the directory of the agent file, @WD@ one
 in the working directory, and @D@ its name there: so @D/tools@ is @WD/tools@

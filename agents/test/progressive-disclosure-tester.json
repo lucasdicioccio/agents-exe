@@ -37,7 +37,7 @@
       {
         "tag": "FileSystemDirectory",
         "contents": {
-          "Path": "tools/dev/read",
+          "Path": "../../tools/dev/read",
           "BasenameFilter": ".sh",
           "activation": "always"
         }
@@ -45,7 +45,7 @@
       {
         "tag": "FileSystemDirectory",
         "contents": {
-          "Path": "tools/dev/write",
+          "Path": "../../tools/dev/write",
           "BasenameFilter": ".sh",
           "activation": {
             "tag": "on-demand",

@@ -32,7 +32,7 @@
       {
         "tag": "SingleTool",
         "contents": {
-          "Path": "demo-agents/workbench-ubuntu/tools/bash"
+          "Path": "tools/bash"
         }
       }
     ],

@@ -120,7 +120,7 @@
       {
         "tag": "FileSystemDirectory",
         "contents": {
-          "Path": "tools/dev/read",
+          "Path": "../../tools/dev/read",
           "BasenameFilter": ".sh"
         }
       }

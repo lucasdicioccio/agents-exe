@@ -102,7 +102,7 @@ printf '{"tokens": [{"owner": "projectz", "sha256": "%s"}]}\n' \
   "$(tr -d '\n' < ~/.config/web-summarizer/server-token | sha256sum | cut -d' ' -f1)" \
   > ~/.config/web-summarizer/tokens.json
 
-cd agents-exe   # the checkout: the agent names its tool by a relative path
+cd agents-exe   # the checkout: the path of the agent file starts from here
 agents-exe --api-keys ~/.config/web-summarizer/keys.json \
   --agent-file demo-agents/web-summarizer/agent.json \
   serve --port 8090 --no-ui \

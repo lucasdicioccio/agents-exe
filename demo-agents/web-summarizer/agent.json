@@ -37,7 +37,7 @@
       "The only writing you do is the progress notes above and your last answer. File no feature, set no reminder, draw on no board, attach no file and ask no question, unless the request itself says so."
     ],
     "bashToolboxes": [
-      { "tag": "SingleTool", "contents": { "Path": "demo-agents/web-summarizer/tools/read-page" } }
+      { "tag": "SingleTool", "contents": { "Path": "tools/read-page" } }
     ],
     "toolCallPolicyConfig": {
       "default": { "tag": "runSync" },
