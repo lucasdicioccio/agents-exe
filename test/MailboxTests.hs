@@ -71,6 +71,7 @@ userOutgoing :: Outgoing
 userOutgoing =
     Outgoing
         { outId = Nothing
+        , outStartsRun = False
         , outFrom = FromUser Nothing
         , outPriority = Normal
         , outHops = 0
@@ -171,6 +172,7 @@ awaitMailFiltersByPredicateTest =
         let controlOutgoing =
                 Outgoing
                     { outId = Nothing
+                    , outStartsRun = False
                     , outFrom = FromSystem "test"
                     , outPriority = Normal
                     , outHops = 0
@@ -220,6 +222,7 @@ mailboxFullExemptsControlAndToolCallFinishedTest =
         let controlOutgoing =
                 Outgoing
                     { outId = Nothing
+                    , outStartsRun = False
                     , outFrom = FromSystem "test"
                     , outPriority = Normal
                     , outHops = 0
@@ -228,6 +231,7 @@ mailboxFullExemptsControlAndToolCallFinishedTest =
         let finishedOutgoing =
                 Outgoing
                     { outId = Nothing
+                    , outStartsRun = False
                     , outFrom = FromToolCall tcid
                     , outPriority = Normal
                     , outHops = 0
@@ -354,6 +358,7 @@ noticeOutgoing :: Value -> Outgoing
 noticeOutgoing payload =
     Outgoing
         { outId = Nothing
+        , outStartsRun = False
         , outFrom = FromToolCall (ToolCallId nil)
         , outPriority = Normal
         , outHops = 0

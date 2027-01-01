@@ -351,7 +351,7 @@ instance ToSchema MessageBody where
     declareNamedSchema p =
         withFieldDocs
             [ ("prompt", says "The next message in this conversation.")
-            , ("run", oneOfValues "How far the run should go." ["none", "step", "until_blocked"])
+            , ("run", oneOfValues "How far the run should go. During a run: until_blocked starts the next run if the one that is going does not read the message, the others do not." ["none", "step", "until_blocked"])
             ,
                 ( "interrupt"
                 , says
@@ -459,7 +459,7 @@ with how much of it is unread against the mailbox's bounds.
 -}
 data MailListBody = MailListBody
     { mlMail :: [RawJson]
-    -- ^ Each is an Envelope: @{id, seq, from, priority, hops, sentAt, body}@.
+    -- ^ Each is an Envelope: @{id, seq, from, priority, hops, sentAt, body, startsRun?}@.
     , mlUnread :: Int
     -- ^ How many envelopes are unread (pending), whatever @unread@ asked.
     , mlLanes :: RawJson
@@ -482,7 +482,9 @@ instance ToSchema MailListBody where
             [
                 ( "mail"
                 , says
-                    "Each is an Envelope: {id, seq, from, priority, hops, sentAt, body}. \
+                    "Each is an Envelope: {id, seq, from, priority, hops, sentAt, body, startsRun?}. \
+                    \startsRun is true on a message that starts the next run if the one that is \
+                    \going does not read it. \
                     \See the Mail section of documentation/agents-server.md."
                 )
             , ("unread", says "How many envelopes are unread (pending), whatever unread asked.")

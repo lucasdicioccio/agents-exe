@@ -346,7 +346,7 @@ replyRoundTripTest = do
     mid <- newMessageId
     let meta = (freshSessionMeta sid now){smOwner = Just "alice"}
         session = testSession sid
-        envelope = Envelope mid 1 (FromUser (Just "alice")) Normal 0 now (Control StopRun)
+        envelope = Envelope mid 1 False (FromUser (Just "alice")) Normal 0 now (Control StopRun)
         receipt = Receipt mid 1 False
     agent <- fileAgentDescriptor
     mapM_

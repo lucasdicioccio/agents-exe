@@ -468,6 +468,7 @@ oneShotContinueAs frame mMailbox call = case mMailbox of
                     mb.mbSend
                         Outgoing
                             { outId = Nothing
+                            , outStartsRun = False
                             , outFrom = FromSystem "continue"
                             , outPriority = Normal
                             , outHops = 0
@@ -813,7 +814,7 @@ agentWithMessage :: forall r. Cursor -> Maybe (Sender, UserQuery) -> Agent r -> 
 agentWithMessage cursor mMessage agent = do
     mb <- newInMemoryMailboxFrom cursor
     for_ mMessage $ \(sender, query) ->
-        mb.mbSend Outgoing{outId = Nothing, outFrom = sender, outPriority = Normal, outHops = 0, outBody = UserMessage query}
+        mb.mbSend Outgoing{outId = Nothing, outStartsRun = False, outFrom = sender, outPriority = Normal, outHops = 0, outBody = UserMessage query}
     pure agent{ctxMailbox = Just mb}
 
 {- | Register an agent's own mailbox on the router under its session id
@@ -974,6 +975,7 @@ oneShotSpawnSession env ownSid node slug narrowing text =
                         mb.mbSend
                             Outgoing
                                 { outId = Nothing
+                                , outStartsRun = False
                                 , outFrom = FromSession childSid (Just childSlug)
                                 , outPriority = Normal
                                 , outHops = runMailHops sess

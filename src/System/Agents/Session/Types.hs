@@ -1628,6 +1628,12 @@ data Envelope = Envelope
     -- ^ Idempotency key; resending the same one returns the original receipt.
     , envSeq :: Int
     -- ^ Assigned on accept; total order per session.
+    , envStartsRun :: Bool
+    {- ^ A user message that asked for a run ('outStartsRun'): left unread
+    when a run ends on its answer, it starts the next one
+    ('System.Agents.Host.Runner.startingMessages'). Left out of the JSON
+    when it is 'False', and read so from mail stored without it.
+    -}
     , envFrom :: Sender
     , envPriority :: Priority
     , envHops :: Int
@@ -1639,7 +1645,7 @@ data Envelope = Envelope
 
 instance ToJSON Envelope where
     toJSON e =
-        Aeson.object
+        Aeson.object $
             [ "id" .= e.envId
             , "seq" .= e.envSeq
             , "from" .= e.envFrom
@@ -1648,12 +1654,14 @@ instance ToJSON Envelope where
             , "sentAt" .= e.envSentAt
             , "body" .= e.envBody
             ]
+                <> ["startsRun" .= True | e.envStartsRun]
 
 instance FromJSON Envelope where
     parseJSON = Aeson.withObject "Envelope" $ \v ->
         Envelope
             <$> v .: "id"
             <*> v .: "seq"
+            <*> v .:? "startsRun" .!= False
             <*> v .: "from"
             <*> v .: "priority"
             <*> v .: "hops"
@@ -1667,6 +1675,11 @@ is generated on accept.
 -}
 data Outgoing = Outgoing
     { outId :: Maybe MessageId
+    , outStartsRun :: Bool
+    {- ^ The sender asked for a run until the session is blocked, as
+    @POST .\..\/messages@ does by default: see 'envStartsRun'. 'False' for
+    everything but a user's message.
+    -}
     , outFrom :: Sender
     , outPriority :: Priority
     , outHops :: Int

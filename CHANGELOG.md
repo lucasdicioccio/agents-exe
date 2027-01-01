@@ -31,6 +31,22 @@
 - See documentation/tools.md (Promoting a snapshot)
 - Library: `SqliteToolbox.Versions`, new; `SqliteToolbox.copyDatabaseWithWAL` and `copyFileIfExists` are gone
 
+#### `serve`: a message posted while the last answer is written gets its answer
+- **Fixed:** a message that came while the model was writing its last answer was accepted with `202` and never answered: the session went `idle` and the message stayed unread, often also after the next message. It now starts the next run when the one that is going ends on its answer. Several such messages are read by one run
+- **What to check:** clients that post with `run: "until_blocked"` (the default) during a run, for information only: each such message can now cost a run of its own. Post it with `run: "none"`, which starts nothing. An interrupt (`interrupt: true`) is a message too
+- **What to check:** clients that take `run.stopped` with `idle` for the end: a `run.started` can follow. With `wait=true` the answer comes when no run is going any more; the last turn is then the answer to the last message
+- **What to check:** a message posted with `run: "none"` or `"step"` during a run starts nothing when that run ends. The run may still read it, as before, and the next one does
+- Nothing starts after a run that failed, was paused (also by a budget or a limit), cancelled or stopped, that waits for a tool's answer, or in `step` mode. When a required parameter or the LLM key is missing, the session stays `idle` and its `status_detail` says so
+- `params` given with such a message are used for the run it starts. They were ignored
+- After a crash between the last answer and the end of its run, such a message starts its run when the server is back
+- A helper called for its answer (`return`) gives its caller the answer to the call; a message somebody wrote to the helper meanwhile is answered after that
+- **Fixed:** mail that was unread when a run started was read only after a tool call, and not at all when the model called none. A run now reads it at its start, with the message or the turn it starts on
+- **Fixed:** a session paused or stopped while a message was unread could not go on: each `resume` paused or stopped it again, since the request was still in its mailbox beside the message. It is now taken out once it is carried out, and the next run reads the message
+- The web UI shows messages that aren't read yet under the conversation. They disappeared at the next redraw. Its **Interrupt** button no longer causes an answer to "(interrupted by user)" when it comes too late to interrupt anything
+- The terminal UI's interrupt is such a message, and gets its answer in the same way
+- See documentation/agents-server.md (A message posted during a run)
+- Library: `Envelope.envStartsRun` and `Outgoing.outStartsRun`, new; `startsRun` in an envelope's JSON
+
 #### System toolbox: a command that takes too long is stopped
 - **Breaking:** `execute-command` stops a command after 30 seconds, or after what the call asks for (next entry), with the processes it started. It used to answer "Command execution timed out" but let the command run to its end, and answered only then, without its output. A model that saw this ran the command again, and its effects came twice
 - **What to change:** commands that need longer than a call can ask for. They can run in the background with their output in a file, `./build.sh > build.log 2>&1 &`, and go on after the call. A background command without the redirection is waited for, as before, and now stopped at the limit

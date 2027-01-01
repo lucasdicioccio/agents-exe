@@ -449,6 +449,7 @@ rerunSkipsAnsweredCall = do
         mb.mbSend
             Outgoing
                 { outId = Nothing
+                , outStartsRun = False
                 , outFrom = FromToolCall callId
                 , outPriority = Normal
                 , outHops = 0
@@ -974,6 +975,7 @@ finishedMail mb callId result =
         mb.mbSend
             Outgoing
                 { outId = Nothing
+                , outStartsRun = False
                 , outFrom = FromToolCall callId
                 , outPriority = Normal
                 , outHops = 0
@@ -1087,6 +1089,7 @@ interruptDetachesAttachedCalls = do
                 mb.mbSend
                     Outgoing
                         { outId = Nothing
+                        , outStartsRun = False
                         , outFrom = FromUser Nothing
                         , outPriority = Interrupt
                         , outHops = 0
@@ -1132,6 +1135,7 @@ runUntilBlockedStopsOnPauseMidWait = do
                 mb.mbSend
                     Outgoing
                         { outId = Nothing
+                        , outStartsRun = False
                         , outFrom = FromUser Nothing
                         , outPriority = Normal
                         , outHops = 0
@@ -1168,6 +1172,7 @@ normalMailDoesNotDetach = do
                 mb.mbSend
                     Outgoing
                         { outId = Nothing
+                        , outStartsRun = False
                         , outFrom = FromUser Nothing
                         , outPriority = Normal
                         , outHops = 0
@@ -1238,6 +1243,7 @@ waitWakesOnMail = do
         mb.mbSend
             Outgoing
                 { outId = Nothing
+                , outStartsRun = False
                 , outFrom = FromUser Nothing
                 , outPriority = Normal
                 , outHops = 0
@@ -1424,7 +1430,7 @@ mailEndsIdleWait = do
     (a3, s3) <- stepOk a2 s2
     void $ forkIO $ do
         threadDelay 50000
-        void $ mb.mbSend (Outgoing Nothing (FromUser Nothing) Normal 0 (UserMessage (UserQuery "any news?" [])))
+        void $ mb.mbSend (Outgoing Nothing False (FromUser Nothing) Normal 0 (UserMessage (UserQuery "any news?" [])))
     mStep <- timeout 5000000 (stepOk a3 s3)
     (a4, s4) <- maybe (assertFailure "the message did not end the idle wait" >> fail "unreachable") pure mStep
     case s4.turns of
@@ -1456,7 +1462,7 @@ controlMailKeepsIdleWait = do
     (a3, s3) <- stepOk a2 s2
     done <- newEmptyMVar
     void $ forkIO $ stepOk a3 s3 >>= putMVar done
-    void $ mb.mbSend (Outgoing Nothing (FromSystem "test") Normal 0 (Control (CancelCalls [])))
+    void $ mb.mbSend (Outgoing Nothing False (FromSystem "test") Normal 0 (Control (CancelCalls [])))
     early <- timeout 300000 (readMVar done)
     assertBool "the wait went on" (not (isJust early))
     putMVar gate ()

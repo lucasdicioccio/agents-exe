@@ -136,6 +136,7 @@ import qualified OpenAIStreamTests
 import qualified ProtocolTests
 import qualified RunnerCoordinationTests
 import qualified SandboxClaimTests
+import qualified MessageAfterAnswerTests
 import qualified RunnerTests
 import qualified HelperCallModesTests
 import qualified HelperDiscoveryTests
@@ -276,6 +277,7 @@ tests =
         , OpenAIStreamTests.tests
         , ProtocolTests.tests
         , RunnerTests.tests
+        , MessageAfterAnswerTests.tests
         , HelperCallModesTests.tests
         , HelperDiscoveryTests.tests
         , ToolPathsTests.tests

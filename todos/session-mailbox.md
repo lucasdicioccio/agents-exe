@@ -380,6 +380,11 @@ to each other (D10). The rule also replaces the special case in
 `completeCall`: `autoResume` becomes "post `ContinuationResult`", and `lsInbox`
 goes away.
 
+A user's message that the run accepted and did not read, because it came while
+the last answer was written, starts the next run when that one ends idle
+(`startingMessages`), whatever `wakeOn` says: posted a moment later, it would
+have started it too.
+
 `postMessage` during a run stops failing: it posts `UserMessage` and returns
 the receipt (HTTP 202 with `message_id`, `seq`), optionally
 `"interrupt": true`.

@@ -170,7 +170,7 @@ reportEnvelope :: SessionId -> SessionStatus -> Maybe Text -> Int -> IO Envelope
 reportEnvelope child status answer hops = do
     now <- getCurrentTime
     mid <- newMessageId
-    pure $ Envelope mid 1 (FromSession child (Just "reviewer")) Normal hops now (HelperReport child status answer)
+    pure $ Envelope mid 1 False (FromSession child (Just "reviewer")) Normal hops now (HelperReport child status answer)
 
 helperReportRenderTest :: Assertion
 helperReportRenderTest = do
@@ -202,7 +202,7 @@ runMailHopsTest = do
     report5 <- reportEnvelope child StatusIdle (Just "b") 5
     now <- getCurrentTime
     mid <- newMessageId
-    let userMail = Envelope mid 9 (FromUser Nothing) Normal 0 now (UserMessage (UserQuery "hello" []))
+    let userMail = Envelope mid 9 False (FromUser Nothing) Normal 0 now (UserMessage (UserQuery "hello" []))
         userTurn mail = UserTurn (UserTurnContent (SystemPrompt "") [] (Just (UserQuery "q" [])) [] mail) Nothing
         llmTurn = LlmTurn (LlmTurnContent (LlmResponse (Just "ok") Nothing Aeson.Null Nothing) []) Nothing
         session turns = Session turns (sidN 1) Nothing (TurnId UUID.nil) (Just 2) Nothing 0 Nothing

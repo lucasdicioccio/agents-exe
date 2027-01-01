@@ -624,6 +624,7 @@ notifyMailbox engine tc state response =
                 mb.mbSend
                     ST.Outgoing
                         { ST.outId = Nothing
+                        , ST.outStartsRun = False
                         , ST.outFrom = ST.FromToolCall (tcId tc)
                         , ST.outPriority = ST.Normal
                         , ST.outHops = 0
@@ -764,6 +765,7 @@ postNotice engine tc sentVar payload =
                     mb.mbSend
                         ST.Outgoing
                             { ST.outId = Nothing
+                            , ST.outStartsRun = False
                             , ST.outFrom = ST.FromToolCall (tcId tc)
                             , ST.outPriority = ST.Normal
                             , ST.outHops = 0

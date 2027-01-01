@@ -123,7 +123,7 @@ modelCalls :: Text -> Aeson.Value -> Turn
 modelCalls name args = LlmTurn (LlmTurnContent (LlmResponse Nothing Nothing Aeson.Null Nothing) [call "c" name (Text.decodeUtf8 (LByteString.toStrict (Aeson.encode args)))]) Nothing
 
 mailFrom :: Sender -> MailBody -> Envelope
-mailFrom from = Envelope (MessageId nil) 1 from Normal 0 (UTCTime (fromGregorian 2026 1 1) 0)
+mailFrom from = Envelope (MessageId nil) 1 False from Normal 0 (UTCTime (fromGregorian 2026 1 1) 0)
 
 tracked :: Text -> ToolCallState -> Bool -> Maybe Text -> Turn
 tracked name state late result =

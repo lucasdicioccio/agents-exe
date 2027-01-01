@@ -470,7 +470,7 @@ subAgentMailboxTest = do
                 modifyIORef' registered (<> [(sid, info.miParent) | (sid, info) <- live, info.miAgentSlug == Just "child"])
                 forM_ [sid | (sid, info) <- live, info.miAgentSlug == Just "child"] $ \sid -> do
                     Just (_, mb) <- router.mrLookup sid
-                    mb.mbSend (Outgoing Nothing (FromUser Nothing) Normal 0 (AgentMessage "also check staging" Nothing False))
+                    mb.mbSend (Outgoing Nothing False (FromUser Nothing) Normal 0 (AgentMessage "also check staging" Nothing False))
                 pure (LlmResponse Nothing Nothing Aeson.Null Nothing, [callNoop])
             | otherwise = do
                 modifyIORef' seenByChild (<> [maybe "" (.queryText) completion.completeQuery])
