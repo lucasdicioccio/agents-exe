@@ -1021,6 +1021,9 @@ container. Off by default: such an agent then fails to load.
 | `--session-sandbox-allow-mount DIR[:rw]` | any allowed | Refuse every host directory but this one and those below, read-only; `:rw` allows `DIR` itself read-write; repeatable |
 | `--session-sandbox-no-host-network` | allowed | Refuse `net: host` |
 | `--session-sandbox-disk-mb N` | not limited | What one session may write in its container; measured, and stopped beyond |
+| `--session-sandbox-export` | refused | `serve`: a session's owner may [download a snapshot](session-sandboxes.md#taking-a-snapshot-elsewhere) |
+| `--session-sandbox-export-max-mb N` | `4096` | Largest snapshot that may be downloaded |
+| `--session-sandbox-exports N` | `2` | Downloads at once |
 
 See [session-sandboxes.md](session-sandboxes.md#reference-operator-options).
 

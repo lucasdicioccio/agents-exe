@@ -148,6 +148,7 @@ import qualified HelperCallModesTests
 import qualified HelperDiscoveryTests
 import qualified ToolPathsTests
 import qualified SessionSandboxLimitsTests
+import qualified SessionSandboxExportTests
 import qualified SessionSandboxOwnershipTests
 import qualified SessionSandboxStartTests
 import qualified SessionSandboxTests
@@ -298,6 +299,7 @@ tests =
         , ToolPathsTests.tests
         , SessionSandboxTests.tests
         , SessionSandboxLimitsTests.tests
+        , SessionSandboxExportTests.tests
         , SessionSandboxOwnershipTests.tests
         , SessionSandboxStartTests.tests
         , SessionSandboxRunnerTests.tests

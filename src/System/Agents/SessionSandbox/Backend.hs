@@ -232,6 +232,15 @@ data SandboxBackend = SandboxBackend
     {- ^ Whether the backend still has this snapshot (checked before a
     restore, and by a recovery, §8). 'False' only when it says it has not.
     -}
+    , sbPinSnapshot :: SnapshotRef -> SnapshotName -> IO (Either SandboxError SnapshotRef)
+    {- ^ A second name for a snapshot: what it holds stays until this name is
+    dropped too ('sbDropSnapshot'), whatever happens to the first one.
+    -}
+    , sbSaveSnapshot :: SnapshotRef -> Integer -> Launch
+    {- ^ The host command that writes a snapshot to its output as an archive
+    ("System.Agents.SessionSandbox.Export"). No file it writes on the way may
+    be larger than this many bytes.
+    -}
     , sbDiskUsed :: InstanceRef -> SandboxSpec -> IO (Either SandboxError Integer)
     {- ^ The bytes a session has written: this instance's own files, and what
     the snapshot it was created from adds to the spec's image.

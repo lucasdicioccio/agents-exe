@@ -136,6 +136,10 @@ guarded ow b =
                 -- not taken, there is nothing to look for
                 making (snapshotKey name) (pure LabelsGone) $
                     b.sbSnapshot ref kind name ((labelStore, ow.owId) : labels)
+        , sbPinSnapshot = \ref name ->
+            ifOurs (snapshotVerdict ow b ref) ref.snName $
+                making (snapshotKey name) (pure LabelsGone) $
+                    b.sbPinSnapshot ref name
         , sbStart = \ref -> ifOurs (instanceVerdict ow b ref) ref.irName (b.sbStart ref)
         , sbStop = \ref -> ifOurs (instanceVerdict ow b ref) ref.irName (b.sbStop ref)
         , sbRemove = removingInstance b.sbRemove

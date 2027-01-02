@@ -144,7 +144,7 @@ import qualified Data.UUID as UUID
 import Database.SQLite.Simple (Connection, Only (..), Query (..), execute, execute_, query, query_, withConnection, withTransaction, (:.) (..))
 import Database.SQLite.Simple.QQ (sql)
 import Database.SQLite.Simple.ToField (toField)
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, getHomeDirectory, getModificationTime, listDirectory, removeFile, renameFile)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, getFileSize, getHomeDirectory, getModificationTime, listDirectory, removeFile, renameFile)
 import System.FilePath (takeDirectory, takeFileName, (</>))
 import System.IO (IOMode (..), hClose, openBinaryFile, openBinaryTempFileWithDefaultPermissions)
 import System.IO.Error (ioeGetErrorString)
@@ -213,6 +213,11 @@ data SessionBackend = SessionBackend
     no such session. Neither the version nor the update time change: a
     rename never conflicts with a run writing the session. The name is
     written by this operation only: the stores ignore 'smName' otherwise.
+    -}
+    , sbSize :: SessionId -> IO (Maybe Int)
+    {- ^ The bytes a stored session takes, known without reading it into
+    memory; 'Nothing' when there is no such session. Answers also for one
+    that 'sbLoad' can't read.
     -}
     }
 
@@ -737,6 +742,9 @@ fileSessionBackend (FileSessionStore path) =
             loadMeta sid >>= \case
                 Nothing -> pure False
                 Just (sess, meta) -> True <$ write meta{smName = name} sess
+        , sbSize = \sid -> do
+            size <- try (getFileSize (sessionWritePath simpleStore (sessionIdToConversationId sid)))
+            pure (either (\(_ :: IOException) -> Nothing) (Just . fromIntegral) size)
         }
   where
     simpleStore = mkSimpleSessionStore path
@@ -931,6 +939,9 @@ sqliteSessionBackend conn =
         , sbCompareAndStore = sqliteCompareAndStore conn
         , sbQuery = sqliteQuerySessions conn
         , sbRename = sqliteRenameSession conn
+        , sbSize = \sid -> do
+            rows <- query conn [sql| SELECT length(CAST(json AS BLOB)) FROM sessions WHERE session_id = ? |] (Only (sessionIdText sid)) :: IO [Only Int]
+            pure (fromOnly <$> listToMaybe rows)
         }
 
 sessionIdText :: SessionId -> Text
@@ -1135,6 +1146,7 @@ mkCompositeSessionStore backends =
             onPrimary (Left $ VersionConflict meta.smSessionId meta.smVersion 0) $ \p -> sbCompareAndStore p meta sess
         , sbQuery = \q -> onPrimary [] $ \p -> sbQuery p q
         , sbRename = \sid name -> onPrimary False $ \p -> sbRename p sid name
+        , sbSize = fallback sbSize
         }
   where
     onPrimary :: a -> (SessionBackend -> IO a) -> IO a

@@ -374,6 +374,13 @@ namedSessionTests =
         kept.smName @?= Just "triage"
         listed <- backend.sbQuery allSessionsQuery
         map (.smName) listed @?= [Just "triage"]
+        -- its size, without reading it
+        size <- backend.sbSize sid
+        let stated = fromIntegral (LBS.length (Aeson.encode sess))
+        -- a file ends with a line break
+        assertBool (show (size, stated)) (size `elem` [Just stated, Just (stated + 1)])
+        absent <- newSessionId
+        backend.sbSize absent >>= (@?= Nothing)
         -- cleared
         cleared <- backend.sbRename sid Nothing
         cleared @?= True

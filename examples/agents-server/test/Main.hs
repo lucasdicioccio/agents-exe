@@ -60,6 +60,7 @@ import MarkdownTests (markdownTests)
 import ModelAddressServerTests (modelAddressServerTests)
 import SessionBudgetServerTests (sessionBudgetServerTests)
 import SessionValuesServerTests (sessionValuesServerTests)
+import SessionExportTests (sessionExportTests)
 import TemplateFormTests (templateFormTests)
 import NarrowReloadTests (narrowReloadTests)
 import TypedKeyServerTests (typedKeyServerTests)
@@ -184,6 +185,7 @@ tests =
         , acmeTests withSocketServer getFreePort
         , markdownTests
         , templateFormTests
+        , sessionExportTests
         , sessionBudgetServerTests
         , sessionValuesServerTests
         , modelAddressServerTests
@@ -2265,10 +2267,12 @@ openApiTest = do
                 , "/v1/sessions/{id}/pause"
                 , "/v1/sessions/{id}/pending"
                 , "/v1/sessions/{id}/resume"
+                , "/v1/sessions/{id}/sandbox/export"
                 , "/v1/sessions/{id}/sandbox/file"
                 , "/v1/sessions/{id}/sandbox/files"
                 , "/v1/sessions/{id}/token"
                 , "/v1/sessions/{id}/tools"
+                , "/v1/sessions/{id}/trace"
                 ]
         -- Every body field the handlers read is documented.
         let bodyProps name = case field "properties" (field name (field "schemas" (field "components" doc))) of

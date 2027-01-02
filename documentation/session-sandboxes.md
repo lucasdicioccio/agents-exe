@@ -366,6 +366,88 @@ create it again. Its message waits: once another sandbox has stopped (by being
 idle for `idle.afterSeconds`, by `POST .../sandbox/stop`, or by its deletion),
 `POST /v1/sessions/:id/resume` starts it.
 
+## Taking a snapshot elsewhere
+
+`GET /v1/sessions/:id/sandbox/export` gives the session's owner a snapshot of
+its sandbox as an image archive, for `podman load` on any machine. The server
+has to allow it, with `--session-sandbox-export`:
+
+```sh
+curl --fail --http1.1 -H "Authorization: Bearer $TOKEN" -o sandbox.tar \
+  $SERVER/v1/sessions/$SID/sandbox/export \
+  && podman load -i sandbox.tar     # Loaded image: localhost/agents-exe/export-...
+podman run --rm -it localhost/agents-exe/export-... sh
+```
+
+**What is in it.** Every file of the container, the image it started from
+included, as it was at the snapshot. Secrets too, when the agent or one of its
+tools wrote them down: in a configuration file, a shell history, a clone's
+remote. The server can't tell, so treat the archive like the conversation, or
+better. What isn't in it: host directories (`mounts`, and those of the bash
+tools; empty directories may mark their places), running processes, and the
+values that the server passes to a tool's environment for one call.
+
+The image's own metadata tells its receiver:
+
+| what | where |
+|---|---|
+| the session's id, the id of the server's database, the sandbox host id (the hostname unless `--session-sandbox-host-id` says otherwise) | the labels `agents-exe.session`, `agents-exe.store`, `agents-exe.host` |
+| the size of the first image; whether an agent's tool used bwrap | the labels `agents-exe.base-bytes`, `agents-exe.bwrap` |
+| the session and the snapshot | the image's name, `localhost/agents-exe/export-<session>:<snapshot>-<random>` |
+| the image that the agent's file names, and the sandbox's `workdir` | the history, and the command |
+| the variables that the first image sets | the environment; the server adds none |
+
+**Which snapshot.** The newest one, or the one that `?snapshot=` names: an id
+from `GET /v1/sessions/:id/sandbox`, of a snapshot that this session took or
+that its sandbox started from. Any other name is `404 unknown_snapshot`.
+
+The container is never stopped, paused or snapshotted for a download. While it
+runs, the newest snapshot may lack its files, so the answer is `409
+sandbox_running`, and `409 snapshot_outdated` for one that stopped without a
+snapshot. Ask for one yourself, and name it:
+
+```sh
+SNAP=$(curl -s -X POST $SERVER/v1/sessions/$SID/sandbox/snapshot | jq -r .id)
+curl --fail --http1.1 -o sandbox.tar "$SERVER/v1/sessions/$SID/sandbox/export?snapshot=$SNAP"
+```
+
+| answer | |
+|---|---|
+| `403 sandbox_export_disabled` | the server was started without the option |
+| `404 unknown_session` | no such session, or another owner's |
+| `404 no_sandbox`, `404 no_snapshot` | the agent has no sandbox; it was never snapshotted |
+| `409 sandbox_shared` | a helper that uses its caller's container: the message names the session that has it |
+| `409 sandbox_elsewhere` | with [several servers](#several-servers-on-one-machine): the snapshot is on the named host, whose server has to be asked |
+| `410 snapshot_gone` | recorded, but somebody removed the image |
+| `413 sandbox_export_too_large` | over `--session-sandbox-export-max-mb` |
+| `429 sandbox_export_busy` | as many downloads as `--session-sandbox-exports` are going on |
+| `503 sandbox_failed` | podman failed before it gave anything |
+| `505 http_1_1_required` | asked with HTTP/1.0 or HTTP/2, see below |
+
+The holder of a session token is always refused (`403 forbidden`).
+
+**A download that breaks.** When podman fails, the limit is passed or the server
+stops halfway, the connection ends without the last chunk, which HTTP clients
+report (`curl` exits with 18). Don't keep what came until then. In HTTP/1.0, and
+in HTTP/2 as this server speaks it, a cut would look like the end, so the
+download needs HTTP/1.1. A reverse proxy has to speak HTTP/1.1 to the server
+too (nginx: `proxy_http_version 1.1`), and should not buffer the answer.
+`X-Sandbox-Snapshot-Bytes` is the size that podman states. The archive is
+slightly larger, and with very many small files a lot, so it isn't a
+`Content-Length`. A download is cut when it passes the limit by a quarter and
+16 MB.
+
+**What it costs the server.** Nothing is held in memory. podman puts one layer
+after the other in a temporary file, in a directory that is removed at the end:
+in `TMPDIR`, or `/var/tmp` when that isn't set. Count the largest layer for each
+download at once. The session goes on meanwhile. Its snapshots may be dropped
+and the session deleted: the download has a name of its own for the image, and
+the disk is freed when it ends. A client that takes nothing for a minute is
+disconnected (30 seconds, when the connection itself is stuck).
+
+The conversation that goes with it is the
+[trace](agents-server.md#the-whole-trace-of-a-session).
+
 ## Helpers: share, fork, fresh, none
 
 A helper reference in `extraAgents` takes a `sandbox` key:
@@ -511,6 +593,9 @@ spec, so a changed `capAdd` applies to new sessions.
 | `--session-sandbox-max-running N` | instances running at once on this host; a start beyond is refused | 8 |
 | `--session-sandbox-disk-quota-mb N` | disk all snapshots add to the images their sessions started from; a snapshot beyond fails and leaves the instance | reported, not limited |
 | `--session-sandbox-file-max-mb N` | the largest file `GET .../sandbox/file` (the web UI's file browser) reads from a sandbox; a larger one is `413` | 20 |
+| `--session-sandbox-export` | lets a session's owner [download a snapshot](#taking-a-snapshot-elsewhere), with every file in it (`agents-server` and `agents-exe serve`) | refused |
+| `--session-sandbox-export-max-mb N` | the largest snapshot that may be downloaded; a larger one is `413` | 4096 |
+| `--session-sandbox-exports N` | downloads at once; one more is `429` | 2 |
 | `--session-sandbox-host-id ID` | this machine's sandbox host id, stable across restarts; needed only for [servers that share a Postgres database](#several-servers-on-one-machine), or a copied database | the hostname |
 
 `idle-seconds`, `keep` and `snapshot-max-age` are defaults that an agent file
@@ -812,6 +897,7 @@ tools run as the server's account, outside it: restrict who may store agents
 | `POST /v1/sessions/:id/sandbox/recover` `{"choice", "resume"?, "mode"?}` | recovers it (`keep` or `discard`) and starts it; `resume` resumes the session after. Answers `started`, `started_from`, `snapshot_taken`, `start_error`, `resumed` or `resume_error`. `409 run_in_progress`, `409 sandbox_recover_refused`, `503 sandbox_failed` |
 | `GET /v1/sessions/:id/sandbox/files?path=` | a directory's entries inside the running container (the workdir by default; a relative path is from it): `{path, entries: [{name, type, link, size, mtime}], truncated}`, directories first, `path` resolved inside. Read with an exec in the container, never from the host, and never starting it: `409 sandbox_not_running` otherwise. `404 sandbox_file_not_found`, `400 sandbox_file_wrong_kind` |
 | `GET /v1/sessions/:id/sandbox/file?path=[&download=1]` | one file's bytes, typed by extension (`text/plain` for other UTF-8), with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox` and `Content-Disposition` (`attachment` with `download`). `413 sandbox_file_too_large` past `--session-sandbox-file-max-mb`; otherwise as `/files` |
+| `GET /v1/sessions/:id/sandbox/export[?snapshot=]` | a snapshot as an archive for `podman load`, with `--session-sandbox-export`: see [above](#taking-a-snapshot-elsewhere) |
 
 Events on the session's feed, each with `host`: `sandbox.started` (`from`:
 `image`, `stopped` or a snapshot id), `sandbox.snapshotted` (`snapshot`,
@@ -847,4 +933,5 @@ session's budget: see [budgets](budgets.md#the-sessions-container-reportcontaine
   sandbox.
 - Snapshots hold whatever the tools wrote, so treat them like the
   conversation: they stay on the host and are deleted with the session, or with
-  the last one that started from them.
+  the last one that started from them. With `--session-sandbox-export` the
+  session's owner can take a copy elsewhere, which no deletion here reaches.
