@@ -343,10 +343,10 @@ it: other sessions neither see nor reach it.
   `{"process", "tool", "events": [...], "elided": n}`, folded as
   `process.digest` declares: `{"per": "events", "n": N}` every N events,
   `{"per": "seconds", "n": N}` every N seconds, `{"per": "round"}` (the
-  default) once the output has been quiet for a second. Mail wakes the
-  session like any other mail from the system (`wakeOn` `tool`). Without a
+  default) once the output has been quiet for a second. Without a
   mail router (no mailbox in this front-end) the events are only in the
-  ring.
+  ring. When the model reads the mail is said
+  [below](#when-the-model-reads-a-services-mail).
 * **Input**: with `process.input`, standard input stays open (after the
   `stdin`-mode arguments) and the tool gets a typed companion,
   `<tool>_send` (`bash_log_watcher_send`), present from load. Its arguments
@@ -381,7 +381,37 @@ it: other sessions neither see nor reach it.
   exit mail says `"stopped": "idle for ...s"`.
 * Deleting a session stops its processes with their declared `cancel`.
   Processes are not durable (D3): they are lost with agents-exe, and a
-  handle from before a restart is answered as unknown.
+  handle from before a restart is answered as unknown. Their mail is durable
+  on a server: what was sent before the restart is read after it.
+
+#### When the model reads a service's mail
+
+* **During a run**, the mail is in the next request to the model that carries
+  a new user turn or tool results.
+* **On an idle session, it starts no run**, whatever the agent's `wakeOn`
+  says, nor does mail that came while the model wrote its last answer: a
+  service that prints a lot would start paid runs without end. The mail waits,
+  and the first request of the next run has all of it, once and in order, after
+  the text of the message that started the run. `GET
+  /v1/sessions/:id/mail?unread=true` and the TUI's mailbox (`Meta+M`) show it
+  meanwhile.
+* This is the same in the TUI and on `agents-server`, which run sessions alike.
+  In `agents-exe run` the services end with the command. Until then a detached
+  helper there that gave its answer goes on with any mail, its services' too.
+
+An agent that has to act on an event by itself stays in its run until the event
+comes:
+
+* the model calls the `wait` capability of a `SystemToolbox`
+  (`{"capability": "wait", "for": "mail", "timeout_seconds": 300}`, at most 300
+  seconds a call). It answers `{"woken_by": "mail"}`, and the same request has
+  the mail. Say so in the system prompt: a model that gives its final answer
+  instead ends the run;
+* or the tool is a `stream` that runs in the background: a run doesn't end
+  while such a call is going (see `documentation/async-tool-calls.md`).
+
+A program outside can also post a message to the session (`POST
+/v1/sessions/:id/messages`), which starts a run.
 
 ### Protocol v2: runtime
 

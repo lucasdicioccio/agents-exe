@@ -47,6 +47,11 @@
 - See documentation/agents-server.md (A message posted during a run)
 - Library: `Envelope.envStartsRun` and `Outgoing.outStartsRun`, new; `startsRun` in an envelope's JSON
 
+#### A service's mail is in the next run's first request also after `cancel-attached`
+- **Fixed:** control mail on a session without a run (`POST .../cancel-attached`, `cancelCalls`, `cancelAllAttached`) kept the other unread mail, such as the events of a service tool, out of the first request of the next run: the model read it one request later, or not in that run at all when it answered at once
+- **Documentation corrected:** a service's mail on an idle session starts no run. documentation/binary-tool.md said that it wakes the session with `tool` in `wakeOn`; it never did, and `tool` has no effect there. The behaviour hasn't changed. The guide now says when the model reads this mail, and how an agent can wait for it
+- See documentation/binary-tool.md (When the model reads a service's mail) and documentation/agents-server.md (Waking)
+
 #### `serve`: one `resume` is enough after any number of pause requests, and a pause is not lost
 - **Fixed:** a pause asked for while the session had no run (it was paused already, for example) stayed in its mailbox, and the next `resume` was paused again before it did anything. A `resume` is now over with every pause request that came before it, also after a restart, or when the server died before the run acted on the request. A session that an earlier version left so goes on at the first `resume`
 - **Fixed:** a pause or a `stopRun` that came while the run waited for a background call was lost: the run read past it when the call ended, and went on. The run now stops there, with the call's result in the session, and the model is asked at the next `resume`

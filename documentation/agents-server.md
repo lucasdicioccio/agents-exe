@@ -921,6 +921,11 @@ helper's mail and a helper on its parent's, and an agent can remove `child`
 to be left alone. A burst of mail costs one run: a run folds in everything
 unread. A `paused` recipient also needs `resumeOnAnyMail`; one that is
 `waiting_external` or `failed` is not woken, and the mail stays queued.
+Mail from the system starts no run on a session that has none: the output of a
+[service tool](binary-tool.md#when-the-model-reads-a-services-mail), the events
+of a `watch-session`, the notices of a background call. `tool` in `wakeOn`
+doesn't change that. Such mail waits, and the first request to the model of the
+next run has it.
 Mail a user posts (`POST .../mail`) wakes a paused session only. A user's
 message (`POST .../messages`) starts a run whatever `wakeOn` says, also when it
 came too late for the run that was going (see
