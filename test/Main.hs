@@ -143,6 +143,7 @@ import qualified RunnerCoordinationTests
 import qualified SandboxClaimTests
 import qualified MessageAfterAnswerTests
 import qualified ResumeAfterPauseTests
+import qualified ServiceMailTests
 import qualified RunnerTests
 import qualified HelperCallModesTests
 import qualified HelperDiscoveryTests
@@ -293,6 +294,7 @@ tests =
         , ProtocolTests.tests
         , RunnerTests.tests
         , MessageAfterAnswerTests.tests
+        , ServiceMailTests.tests
         , ResumeAfterPauseTests.tests
         , HelperCallModesTests.tests
         , HelperDiscoveryTests.tests

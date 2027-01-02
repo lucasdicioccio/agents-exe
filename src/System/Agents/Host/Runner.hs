@@ -2364,6 +2364,10 @@ runLoop runner live mode agent0 = do
             -- (once this run, or a later one, actually steps) is what
             -- renders it, and advancing the cursor here would silently
             -- drop it unread.
+            --
+            -- 'lookedAt' is read first, so that all control mail in it is acted
+            -- on below; what comes in between the two stays for the next look.
+            lookedAt <- maybe (pure []) (\mb -> atomically (mb.mbUnread sess0.mailCursor)) agent.ctxMailbox
             (sess1, unreadControls) <- applyControlMail agent sess0
             let controls = readPast <> unreadControls
             forM_ [ids | CancelCalls ids <- controls] $ mapM_ (cancelAttachedCall agent)
@@ -2428,7 +2432,7 @@ runLoop runner live mode agent0 = do
                     emit runner sid $ RunStopped status
                     pure (Left (status, lastStopIn beside))
                 else do
-                    sess' <- if steps == 0 && isNothing toSummarise then readWaiting agent1 meta sess else pure sess
+                    sess' <- if steps == 0 && isNothing toSummarise then readWaiting agent1 meta [e.envId | e <- lookedAt, actedOn e] sess else pure sess
                     pure (Right (agent1, sess', toSummarise))
         case next of
             -- The run is over and its lock released: tell the parent of a
@@ -2452,10 +2456,13 @@ runLoop runner live mode agent0 = do
 
     -- Mail that waited for a run is read with the user turn this one starts
     -- on, which the model is asked about next: the step itself reads mail
-    -- only when it builds a turn. Called under the lock.
-    readWaiting :: RunnerAgent -> SessionMeta -> Session -> IO Session
-    readWaiting agent meta sess = case sess.turns of
+    -- only when it builds a turn. Called under the lock. Control mail that
+    -- this run acted on already is taken out: left beside the other mail, it
+    -- would keep all of it from the model until a later request.
+    readWaiting :: RunnerAgent -> SessionMeta -> [MessageId] -> Session -> IO Session
+    readWaiting agent meta done sess = case sess.turns of
         UserTurn{} : _ -> do
+            for_ agent.ctxMailbox $ \mb -> mb.mbForgetControls done
             (past, envelopes) <- receiveMailAfterCalls agent sess
             if past.mailCursor == sess.mailCursor
                 then pure sess
@@ -2463,6 +2470,14 @@ runLoop runner live mode agent0 = do
                     let sess' = amendHeadTurnWithMail envelopes past
                     sess' <$ storeOrThrow runner live meta sess' StatusRunning
         _ -> pure sess
+
+    -- A request for a new frame is left out: 'handledRef' keeps it from being
+    -- acted on twice, and only a run that did what it asks moves past it.
+    actedOn :: Envelope -> Bool
+    actedOn e = case e.envBody of
+        Control ContinueAs{} -> False
+        Control _ -> True
+        _ -> False
 
     stepWith handledRef agent steps sess = do
         (agent', result) <- runStepM convId agent sess

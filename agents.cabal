@@ -756,6 +756,7 @@ test-suite agents-tests
                     , ProtocolTests
                     , MessageAfterAnswerTests
                     , ResumeAfterPauseTests
+                    , ServiceMailTests
                     , RunnerTests
                     , HelperCallModesTests
                     , HelperDiscoveryTests

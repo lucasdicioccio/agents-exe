@@ -326,6 +326,12 @@ is woken the same way any other asynchronous news wakes it, with the same
 `wakeOn` controls. This is the `notify` progress level that spec deferred
 (D9 there), given a producer.
 
+**As built**, this mail starts no run on a session that has none, and `wakeOn`
+has no say in it: it is in the first request of the next run. A chatty service
+could otherwise start paid runs without end. Waking an idle session would be
+asked for by the agent and limited, which is not decided
+(`documentation/binary-tool.md`, "When the model reads a service's mail").
+
 ### 2.4 Process tools: one typed `send` per family, one shared `processes`
 
 Two layers, split by what varies:
