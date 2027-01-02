@@ -13,6 +13,7 @@ rootless, as the operator's user.
 | 'sbDropSnapshot' | @podman rmi@, never @-f@, which removes the containers that use the image |
 | 'sbDiskUsed' | @du@ on the container's overlay directory (@podman unshare@), else @podman inspect --size@ |
 | 'sbImageLayers' | @podman history@ |
+| 'sbPinSnapshot', 'sbSaveSnapshot' | @podman tag@, @podman save@ |
 
 Secrets never go into @podman create@: a commit records the container's
 configuration, its environment included. Values reach a tool through
@@ -288,6 +289,14 @@ podmanBackend cfg =
                 Right (ExitFailure 1, _, _) -> False
                 Right _ -> True
                 Left (_ :: IOException) -> True
+        , sbPinSnapshot = \ref name -> do
+            let pin = snapshotPrefix <> name
+            r <- podman "pin-snapshot" ["tag", Text.unpack ref.snName, Text.unpack pin]
+            pure (SnapshotRef "podman" cfg.pcHost pin <$ r)
+        , sbSaveSnapshot = \ref most ->
+            -- podman puts one layer after the other in a temporary file, which
+            -- the limit (in blocks of 512 bytes) is for; the output is a pipe
+            Launch "sh" ["-c", "ulimit -f \"$1\" && shift && exec \"$@\"", "agents-exec-save", show (max 1 (most `div` 512)), cfg.pcExecutable, "save", "--format", "docker-archive", Text.unpack ref.snName] [] Nothing
         , sbDiskUsed = diskUsed
         , sbSnapshotAdds = \ref spec -> imageOrigin True (Text.unpack ref.snName) >>= traverse (addedTo spec)
         , sbImageLayers = \name -> either (const Nothing) (parseHistory . LBS8.pack) <$> podman "layers" ["history", "--no-trunc", "--format", "json", Text.unpack name]

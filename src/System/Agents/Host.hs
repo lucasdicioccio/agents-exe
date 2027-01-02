@@ -114,7 +114,7 @@ import System.Agents.Session.WatchStore (WatchStore, mkSqliteWatchStore)
 import System.Agents.SessionStore (FileSessionStore (..), SessionBackend, backendCatalog, fileSessionBackend, mkCompositeSessionStore, mkSqliteSessionStore)
 import System.Agents.SessionValues (SessionValueRules (..), SessionValues (..), kindName, splitValues, valueUses)
 import System.Agents.SessionSandbox.Backend (BackendSupport (..), SandboxBackend (..), SandboxHostId (..), singleHost)
-import System.Agents.SessionSandbox.Manager (SandboxConfig (..), SandboxManager (..), defaultSandboxConfig, imageAllowed, newSandboxManager, operatorRefusals, withProbeInstance)
+import System.Agents.SessionSandbox.Manager (ExportLimits (..), SandboxConfig (..), SandboxManager (..), defaultSandboxConfig, imageAllowed, newSandboxManager, operatorRefusals, withProbeInstance)
 import System.Agents.SessionSandbox.Limits (AllowedMount, HostMounts (..), allowedMountsProblem, resolveMounts)
 import System.Agents.SessionSandbox.Mcp (McpProbe (..), setMcpProbe)
 import System.Agents.SessionSandbox.Podman (PodmanConfig (..), defaultPodmanConfig, podmanBackend)
@@ -1239,6 +1239,12 @@ data SessionSandboxFlags = SessionSandboxFlags
     -- ^ @--session-sandbox-no-host-network@.
     , ssfDiskMb :: Maybe Int
     -- ^ @--session-sandbox-disk-mb@.
+    , ssfExport :: Bool
+    -- ^ @--session-sandbox-export@.
+    , ssfExportMaxMb :: Int
+    -- ^ @--session-sandbox-export-max-mb@.
+    , ssfExports :: Int
+    -- ^ @--session-sandbox-exports@.
     }
     deriving (Show, Eq)
 
@@ -1260,6 +1266,7 @@ sessionSandboxSetup f =
             , scHostMounts = if f.ssfNoHostMounts || not (null f.ssfAllowedMounts) then OnlyHostMounts f.ssfAllowedMounts else AnyHostMounts
             , scHostNetwork = not f.ssfNoHostNetwork
             , scDiskMb = f.ssfDiskMb
+            , scExport = if f.ssfExport then Just (ExportLimits (fromIntegral f.ssfExportMaxMb * 1024 * 1024) f.ssfExports) else Nothing
             }
 
 -- | What a session of an agent tree needs inside its sandbox.

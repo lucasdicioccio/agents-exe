@@ -190,6 +190,18 @@
 
 ### New Features
 
+#### `serve`: take a session elsewhere, its whole trace and a snapshot of its sandbox
+- **New:** `GET /v1/sessions/:id/trace` gives a session with its archives and its helpers, at any depth, in one JSON document. It says what it holds (`format`, `format_version`), what is missing and why, and whether a session ran meanwhile. It shows an owner nothing that the other routes don't, so it needs no option. More than 2000 sessions, or 256 MiB, is `413 trace_too_large`
+- **New:** `GET /v1/sessions/:id/sandbox/export[?snapshot=]` gives the newest snapshot of a session's sandbox, or the one named, as an archive that `podman load` takes. Off unless the server is started with `--session-sandbox-export`: **a snapshot has every file that the agent had, also secrets it wrote down.** Host directories aren't in it
+- Only the session's owner gets them, never the holder of a session token
+- A container that runs isn't touched: the answer is `409 sandbox_running` until the client takes a snapshot and names it. The session goes on during a download, and may be deleted
+- **What to check:** clients of the snapshot, for a download that breaks: it ends without the last chunk, and what came must not be kept. It needs HTTP/1.1, through a reverse proxy too (nginx: `proxy_http_version 1.1`)
+- **What to check:** the labels of the image name the session, the server's database id and its sandbox host id, which is the hostname unless `--session-sandbox-host-id` says otherwise
+- New options `--session-sandbox-export`, `--session-sandbox-export-max-mb` (4096) and `--session-sandbox-exports` (2 at once). podman needs room for the largest layer in `TMPDIR`, or `/var/tmp`, for each
+- `GET /v1/server` says `session_trace`, and `sandbox_export` where it is allowed
+- See documentation/agents-server.md (The whole trace of a session) and documentation/session-sandboxes.md (Taking a snapshot elsewhere)
+- Library: `SessionSandbox.Export`, new; `SandboxConfig.scExport`; `SandboxBackend` has `sbPinSnapshot` and `sbSaveSnapshot`; `SessionBackend.sbSize`
+
 #### Budgets: the time and the disk of a session's container are reported
 - **New:** `budget.report.container` in an agent's file: `{"seconds": "<dimension>", "diskGbHours": "<dimension>"}`. How long the session's container ran, and its snapshots' gigabytes times hours, are reported to the budget that the session brought, or to the server's own. Nothing is counted without it: existing agents and budgets are charged for nothing new
 - Each report is one of its own, with `kind: "container"`, the `image` and the session's labels. A bucket without these dimensions takes the tokens as before

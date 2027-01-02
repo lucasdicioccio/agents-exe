@@ -252,6 +252,8 @@ an older one could not:
 | `model_address` | `GET /v1/agents` has [`model_address`](#which-address-an-agent-calls), and `POST /v1/agents/:slug/model-address` gives it for given values. |
 | `expected_model_address` | `POST /v1/sessions` and `/resume` take [`expected_model_address`](#only-at-the-address-you-expect). An older server ignores it. |
 | `container_budget` | An agent's `budget.report` may have [`container`](budgets.md#the-sessions-container-reportcontainer). An older server doesn't load such an agent. |
+| `session_trace` | `GET /v1/sessions/:id/trace` gives [the whole trace of a session](#the-whole-trace-of-a-session). An older server answers `404 not_found`. |
+| `sandbox_export` | `GET /v1/sessions/:id/sandbox/export` gives [a snapshot of a session's sandbox](session-sandboxes.md#taking-a-snapshot-elsewhere). Only with `--session-sandbox-export`. |
 | `session_budget` | A session may bring [its own budget](budgets.md#a-session-with-its-own-budget). Only with `--session-budget-url`; the answer then also has `session_budget`, `{"url": ...}`. A server without the option refuses the field, an older one ignores it. |
 
 With such rules, the answer also has `session_values`: for each of `model_url`,
@@ -1201,6 +1203,68 @@ has no session of its own: a tail call from it is refused with an error
 saying so. Under the server and the TUI such a helper is a real session, and
 its tail call works: its caller gets the called agent's answer.
 
+## The whole trace of a session
+
+`GET /v1/sessions/:id/trace` gives a session with everything below it, in one
+JSON document: the archives that [tail calls and
+compaction](#tail-calls-and-compaction) left, its helpers, their archives and
+helpers, and so on.
+
+```json
+{ "format": "agents-exe.session-trace", "format_version": 1,
+  "exported_at": "2027-01-02T10:00:00Z", "server_version": "0.1.0.0+1f0c9a7be2d4",
+  "session_id": "7c1e...",
+  "media": "inline",
+  "not_included": ["budget", "llm_key", "mail", "sandbox", "events"],
+  "sessions": [
+    { "session_id": "7c1e...", "depth": 0, "agent": "lead", "status": "idle", "version": 14, "session": {"turns": []} },
+    { "session_id": "9c1e...", "depth": 1, "parent_session_id": "7c1e...", "relation": "detached", "...": "..." },
+    { "session_id": "b0aa...", "depth": 1, "parent_session_id": "7c1e...", "relation": "archive", "...": "..." } ],
+  "missing": [
+    { "session_id": "41d2...", "reason": "not_found", "referred_by": "7c1e...", "as": "helper" } ],
+  "settled": true, "unsettled": [],
+  "complete": true }
+```
+
+* `sessions`: each one as `GET /v1/sessions/:id` gives it, without `budget` and
+  `llm_key`, which are not part of what is stored. `depth` is new. The asked
+  session comes first, and each one after its parent. `parent_session_id` and
+  `relation` (`call`, `detached` or `archive`) say how they belong together, and
+  `continuedFrom` in a `session` names its newest archive. What the asked session
+  itself came from isn't there, only named (`parent_session_id`,
+  `forkedFromSessionId`).
+* `media`: images and files are in the turns, in base64, as the session has
+  them.
+* `not_included`: what has routes of its own.
+* `missing`: what should be there and isn't. `deleted`: while the trace was
+  written. `unreadable`: stored, but this server can't read it. `not_found`: a
+  turn names it as a helper, or a session as its archive, and there is no such
+  session, or it isn't yours. `elsewhere`: it exists, below another session, as
+  for a fork, whose turns name the helpers of the original. A helper that was
+  called for its answer is only named in its caller's turns while the call
+  goes on. Once it is deleted, nothing says that it was there.
+* `settled`: `false` when one of the sessions ran, or changed while the trace
+  was written; `unsettled` names them, new ones included. A running session is
+  not refused and not waited for. Each session is whole, as stored after one of
+  its steps, but two of them may be of different moments. Ask again once it is
+  idle for the final one.
+* `complete` is the last field. A document that was cut short has none, and
+  doesn't parse.
+
+It shows its reader nothing that the other routes don't, so no option turns it
+on: the session's owner gets it, another owner gets `404 unknown_session`, and
+the holder of a [session token](#session-tokens-and-sealed-sessions), who can't
+read helpers, gets `403 forbidden`. Values of secret parameters are in no
+session. A conversation can still quote a secret that somebody typed or a tool
+printed.
+
+It is written one session after the other, so the server holds one at a time.
+More than 2000 sessions, or 256 MiB as stored, is `413 trace_too_large`, known
+before anything is sent: read the sessions one by one then. Four traces are
+written at once; one more is `429 trace_busy`. With a Postgres database, any of
+its servers can be asked. The files of the session's sandbox are
+[another download](session-sandboxes.md#taking-a-snapshot-elsewhere).
+
 ## Mail
 
 `POST /v1/sessions/:id/mail` generalizes the `interrupt` flag on
@@ -1651,6 +1715,7 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `PUT /v1/sessions/:id/name` | `{name}` (a string, or `null`) | `200` session metadata | 404, 400 `bad_request`, 422 `invalid_name`, 409 `archived`; see [Naming a session](#naming-a-session) |
 | `GET /v1/sessions?agent=&status=&parent=&limit=&before=` | | `200 {sessions, next_before}` | 400 `bad_request` |
 | `GET /v1/sessions/:id?wait=&timeout=` | | `200` session, or `202` when `wait` expired with a run still active | 404 `unknown_session` |
+| `GET /v1/sessions/:id/trace` | | `200` trace, see [The whole trace of a session](#the-whole-trace-of-a-session) | 404 `unknown_session`, 413 `trace_too_large`, 429 `trace_busy` |
 | `POST /v1/sessions/:id/messages?wait=&timeout=` | `{prompt, media?, run?, params?, interrupt?, budget?}` | `202` or `200` session | 404, 409 `run_in_progress`, 409 `not_accepting_messages`, 409 [`model_address_mismatch`](#only-at-the-address-you-expect), 422 `tools_fixed`, see [Parameters](#parameters) |
 | `POST /v1/sessions/:id/resume?wait=&timeout=` | `{mode?, params?, expected_model_address?, budget?}` or no body | `202` or `200` session | 404, 409 `run_in_progress`, 409 `model_address_mismatch` and 422 `invalid_expected_model_address` (see [Only at the address you expect](#only-at-the-address-you-expect)), see [Parameters](#parameters) |
 | `POST /v1/sessions/:id/cancel` | | `200` session metadata | 404, 409 `no_active_run` (no run, and [no script](#calls-of-a-script) that waits) |
@@ -2465,6 +2530,9 @@ point before a risky step; forking the session is the undo.
 | `--session-sandbox-max-running N` | instances running at once on this host; a start beyond is refused | 8 |
 | `--session-sandbox-disk-quota-mb N` | disk all snapshots add to the images their sessions started from; a snapshot beyond fails and leaves the instance | reported, not limited |
 | `--session-sandbox-file-max-mb N` | the largest file `GET .../sandbox/file` (the web UI's file browser) reads from a sandbox; a larger one is `413` | 20 |
+| `--session-sandbox-export` | lets a session's owner [download a snapshot](session-sandboxes.md#taking-a-snapshot-elsewhere), with every file in it (`agents-server` and `agents-exe serve`) | refused |
+| `--session-sandbox-export-max-mb N` | the largest snapshot that may be downloaded; a larger one is `413` | 4096 |
+| `--session-sandbox-exports N` | downloads at once; one more is `429` | 2 |
 | `--session-sandbox-host-id ID` | this machine's sandbox host id, stable across restarts; [when to set it](session-sandboxes.md#several-servers-on-one-machine) | the hostname |
 
 What the mount, network and disk options refuse, and what they cannot, is in
@@ -2522,7 +2590,9 @@ directory of the running container and `GET
 /v1/sessions/:id/sandbox/file?path=[&download=1]` serves one file (`nosniff`,
 a sandbox CSP, `Content-Disposition`; `413` past
 `--session-sandbox-file-max-mb`), both read with an exec inside and `409
-sandbox_not_running` when it is not running. A delete's plan counts `sandbox_instances` and
+sandbox_not_running` when it is not running. `GET
+/v1/sessions/:id/sandbox/export` downloads a snapshot, on a server that allows
+it ([Taking a snapshot elsewhere](session-sandboxes.md#taking-a-snapshot-elsewhere)). A delete's plan counts `sandbox_instances` and
 `sandbox_snapshots`. Events on the session's feed: `sandbox.started`
 (`from`: `image`, `stopped` or a snapshot id), `sandbox.snapshotted`
 (`snapshot`, `kind`, `reason`, `size_bytes`, `seconds`), `sandbox.stopped`,

@@ -130,6 +130,15 @@ fakeSandbox host store = do
                     m <- readTVarIO snaps
                     pure (if Map.member r.snName m then LabelsFound (labelsFrom (Map.findWithDefault own r.snName ls)) else LabelsGone)
                 , sbSnapshotExists = \r -> Map.member r.snName <$> readTVarIO snaps
+                , sbPinSnapshot = \r name -> atomically $ do
+                    m <- readTVar snaps
+                    case Map.lookup r.snName m of
+                        Nothing -> pure (Left (SandboxFailed "pin-snapshot" "image not known"))
+                        Just files -> do
+                            writeTVar snaps (Map.insert name files m)
+                            modifyTVar' snapLabels (\ls -> maybe ls (\l -> Map.insert name l ls) (Map.lookup r.snName ls))
+                            pure (Right (SnapshotRef "fake" host name))
+                , sbSaveSnapshot = \r _ -> Launch "echo" ["archive of " <> Text.unpack r.snName] [] Nothing
                 , sbDiskUsed = \r _ -> do
                     m <- readTVarIO insts
                     pure $ case Map.lookup r.irName m of

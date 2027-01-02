@@ -124,6 +124,7 @@ library agents-lib
                     , System.Agents.OS.Resources.Types
                     , System.Agents.OS.Security.FileScope
                     , System.Agents.SessionSandbox.Backend
+                    , System.Agents.SessionSandbox.Export
                     , System.Agents.SessionSandbox.Fake
                     , System.Agents.SessionSandbox.Files
                     , System.Agents.SessionSandbox.Hook
@@ -577,6 +578,7 @@ library agents-server-internal
                     , AgentsServer.OpenApi
                     , AgentsServer.Routes
                     , AgentsServer.Server
+                    , AgentsServer.Trace
                     , AgentsServer.Types
                     , AgentsServer.UI
     build-depends:    base >=4.20,
@@ -643,6 +645,7 @@ test-suite agents-server-tests
                       NarrowReloadTests
                       SessionBudgetServerTests
                       SessionValuesServerTests
+                      SessionExportTests
                       TemplateFormTests
                       TypedKeyServerTests
     ghc-options:      -threaded
@@ -759,6 +762,7 @@ test-suite agents-tests
                     , ToolPathsTests
                     , SessionSandboxTests
                     , SessionSandboxLimitsTests
+                    , SessionSandboxExportTests
                     , SessionSandboxOwnershipTests
                     , SessionSandboxStartTests
                     , SessionSandboxRunnerTests

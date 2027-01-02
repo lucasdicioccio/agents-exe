@@ -245,12 +245,15 @@ sessionSandboxFlags =
         <*> many (option (eitherReader parseAllowedMount) (long "session-sandbox-allow-mount" <> metavar "DIR[:rw]" <> help "Refuse every host directory in a session sandbox but DIR and those below it, read-only; with :rw, also read-write, and then DIR itself only; repeat for several"))
         <*> switch (long "session-sandbox-no-host-network" <> help "Refuse sessionSandbox.net: host. Default: allowed")
         <*> optional (option (eitherReader parseMb) (long "session-sandbox-disk-mb" <> metavar "N" <> help "What one session may write in its container. Measured every 5 seconds: a session over it is stopped and says so (default: no limit)"))
+        <*> switch (long "session-sandbox-export" <> help "agents-server and agents-exe serve: let the owner of a session download a snapshot of its sandbox (GET /v1/sessions/:id/sandbox/export), with every file in it but those of host directories, secrets that the agent wrote down included. Default: refused")
+        <*> option (eitherReader parseMb) (long "session-sandbox-export-max-mb" <> metavar "N" <> value 4096 <> showDefault <> help "With --session-sandbox-export: a larger snapshot is refused (413)")
+        <*> option (eitherReader parseMb) (long "session-sandbox-exports" <> metavar "N" <> value 2 <> showDefault <> help "With --session-sandbox-export: how many downloads at once. Each may need the space of the snapshot's largest layer in TMPDIR (/var/tmp when not set)")
   where
-    build backend images idle keep maxAge maxRunning quota hostId fileMax caps noMounts mounts noNet diskMb =
-        (\b -> SessionSandboxFlags b images idle keep maxAge maxRunning quota hostId fileMax caps noMounts mounts noNet diskMb) <$> backend
+    build backend images idle keep maxAge maxRunning quota hostId fileMax caps noMounts mounts noNet diskMb export exportMax exports =
+        (\b -> SessionSandboxFlags b images idle keep maxAge maxRunning quota hostId fileMax caps noMounts mounts noNet diskMb export exportMax exports) <$> backend
     parseMb raw = case reads raw of
         [(n, "")] | n > (0 :: Int) -> Right n
-        _ -> Left "expected a positive number of MB"
+        _ -> Left "expected a positive number"
     parseCap = normalizeCapability . Text.pack
     parseBackend raw = case raw of
         "podman" -> Right ("podman" :: Text)

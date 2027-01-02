@@ -325,6 +325,9 @@ mkPostgresSessionStoreAs me pool = do
                 -- Other processes re-read the session and tell their subscribers.
                 unless (null rows) $ stored c sid
                 pure (not (null rows))
+            , sbSize = \sid -> with $ \c -> do
+                rows <- query c "SELECT octet_length(json) FROM sessions WHERE session_id = ?" (Only (sessionIdText sid)) :: IO [Only Int]
+                pure (case rows of [Only n] -> Just n; _ -> Nothing)
             }
 
 sessionIdText :: SessionId -> Text

@@ -108,6 +108,8 @@ handWritten =
         , ("/mcp", mempty & post ?~ mcpOperation)
         , ("/v1/sessions/{id}/sandbox/files", mempty & get ?~ sandboxFilesOperation)
         , ("/v1/sessions/{id}/sandbox/file", mempty & get ?~ sandboxFileOperation)
+        , ("/v1/sessions/{id}/sandbox/export", mempty & get ?~ sandboxExportOperation)
+        , ("/v1/sessions/{id}/trace", mempty & get ?~ traceOperation)
         ]
 
 -- | The paths this module documents without generating them.
@@ -241,6 +243,67 @@ sandboxFileOperation =
                , (404, errorResponse "`no_sandbox`, or `sandbox_file_not_found`.")
                , (409, errorResponse "`sandbox_not_running`, or `sandbox_elsewhere`.")
                , (413, errorResponse "`sandbox_file_too_large`.")
+               ]
+
+sandboxExportOperation :: Operation
+sandboxExportOperation =
+    mempty
+        & summary ?~ "Download a snapshot of the session's sandbox"
+        & description
+            ?~ "An image archive that `podman load` takes, for the session's owner only, and only on \
+               \a server started with `--session-sandbox-export` (`sandbox_export` in the `features` \
+               \of `GET /v1/server`). It holds every file of the container but those of host \
+               \directories, secrets that the agent wrote down included. The container is never \
+               \touched: while it may have changed since the newest snapshot the answer is 409, \
+               \unless `snapshot` names one. `X-Sandbox-Snapshot` is the snapshot's id, \
+               \`X-Sandbox-Snapshot-Bytes` its size (the archive is a little larger), \
+               \`X-Sandbox-Image` the image's name in the archive. There is no `Content-Length`. A \
+               \download that fails halfway ends without the last chunk, which an HTTP client \
+               \reports as an error: don't keep what it gave. HTTP/1.1 only."
+        & parameters
+            .~ [ Inline sessionIdParam
+               , Inline
+                    ( mempty
+                        & name .~ "snapshot"
+                        & in_ .~ ParamQuery
+                        & description ?~ "The id of one of the session's snapshots; the newest by default."
+                        & required ?~ False
+                        & schema ?~ Inline (mempty & type_ ?~ OpenApiString)
+                    )
+               ]
+        & responses . responses
+            .~ [ (200, Inline (mempty & description .~ "The archive." & content .~ [("application/x-tar", mempty)]))
+               , (403, errorResponse "`sandbox_export_disabled`; `forbidden` for a session token.")
+               , (404, errorResponse "`unknown_session`, `no_sandbox`, `no_snapshot`, or `unknown_snapshot`: none of this session's.")
+               , (409, errorResponse "`sandbox_running` or `snapshot_outdated`: take a snapshot and name it. `sandbox_shared`: another session has the sandbox. `sandbox_elsewhere`: the snapshot is on another host.")
+               , (410, errorResponse "`snapshot_gone`: recorded, and no longer on the host.")
+               , (413, errorResponse "`sandbox_export_too_large`.")
+               , (429, errorResponse "`sandbox_export_busy`: too many downloads at once.")
+               , (503, errorResponse "`sandbox_failed`.")
+               , (505, errorResponse "`http_1_1_required`.")
+               ]
+
+traceOperation :: Operation
+traceOperation =
+    mempty
+        & summary ?~ "A session with its archives and helpers, in one document"
+        & description
+            ?~ "`{format, format_version, exported_at, server_version, session_id, media, not_included, \
+               \sessions, missing, settled, unsettled, complete}`. `sessions` has the session and \
+               \everything below it, at any depth, each after the one it comes from: as in \
+               \`GET /v1/sessions/{id}`, without `budget` and `llm_key`, and with `depth` (0 for the \
+               \session itself); `parent_session_id` and `relation` say how they belong together. \
+               \`missing` names the sessions that should be there and aren't, with a `reason` \
+               \(`deleted`, `unreadable`, `not_found`, `elsewhere`). `settled` is false when one of \
+               \them ran or changed meanwhile (`unsettled`): each is then whole, but they may be of \
+               \different moments. `complete` comes last: a document without it was cut short."
+        & parameters .~ [Inline sessionIdParam]
+        & responses . responses
+            .~ [ (200, Inline (mempty & description .~ "The trace." & content .~ [("application/json", mempty)]))
+               , (403, errorResponse "`forbidden` for a session token.")
+               , (404, errorResponse "`unknown_session`.")
+               , (413, errorResponse "`trace_too_large`: more than 2000 sessions, or 256 MiB as stored.")
+               , (429, errorResponse "`trace_busy`: too many traces at once.")
                ]
 
 pathParam :: Bool -> Text -> Param

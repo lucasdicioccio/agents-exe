@@ -18,6 +18,7 @@ that starts an instance and an idle step that stops it never interleave.
 module System.Agents.SessionSandbox.Manager (
     -- * Configuration
     SandboxConfig (..),
+    ExportLimits (..),
     defaultSandboxConfig,
     SandboxLimits (..),
     sandboxLimits,
@@ -84,6 +85,8 @@ module System.Agents.SessionSandbox.Manager (
     -- * Reading
     SandboxStatus (..),
     sandboxStatus,
+    snapshotRow,
+    localBackend,
     totalSnapshotBytes,
     totalQuotaBytes,
     distinctBytes,
@@ -182,6 +185,17 @@ data SandboxConfig = SandboxConfig
     -- ^ Whether @net: host@ is allowed; @--session-sandbox-no-host-network@ says no.
     , scDiskMb :: Maybe Int
     -- ^ @--session-sandbox-disk-mb@: what one session may write in its container, default no limit.
+    , scExport :: Maybe ExportLimits
+    -- ^ @--session-sandbox-export@: whether a session's owner may download a snapshot; no by default.
+    }
+    deriving (Show, Eq)
+
+-- | The bounds of snapshot exports ("System.Agents.SessionSandbox.Export").
+data ExportLimits = ExportLimits
+    { elMaxBytes :: Integer
+    -- ^ @--session-sandbox-export-max-mb@: a larger snapshot is refused.
+    , elAtOnce :: Int
+    -- ^ @--session-sandbox-exports@: how many at a time.
     }
     deriving (Show, Eq)
 
@@ -200,6 +214,7 @@ defaultSandboxConfig =
         , scHostMounts = AnyHostMounts
         , scHostNetwork = True
         , scDiskMb = Nothing
+        , scExport = Nothing
         }
 
 -- | The retention and limits in force for one sandbox.
@@ -343,6 +358,8 @@ data SandboxManager = SandboxManager
     -- ^ Held while the running ones are counted and one more is let in.
     , smMetering :: Metering
     -- ^ What the containers cost the budgets of their sessions.
+    , smExports :: TVar Int
+    -- ^ How many snapshots are being exported ('elAtOnce').
     }
 
 newSandboxManager :: SandboxConfig -> SandboxHosts -> SandboxStore -> IO SandboxManager
@@ -368,6 +385,7 @@ newSandboxManager cfg hosts st = do
         <*> newTVarIO Set.empty
         <*> newMVar ()
         <*> pure metering
+        <*> newTVarIO 0
 
 -- | The label of what this manager makes.
 smStoreId :: SandboxManager -> Text

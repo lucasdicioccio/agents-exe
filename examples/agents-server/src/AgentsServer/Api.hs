@@ -18,9 +18,9 @@ module AgentsServer.Api (
     application,
 ) where
 
-import Control.Concurrent.Async (race_)
+import Control.Concurrent.Async (race, race_)
 import Control.Concurrent.STM
-import Control.Exception (Exception, SomeAsyncException, SomeException, displayException, fromException, throwIO, try)
+import Control.Exception (Exception, SomeAsyncException, SomeException, bracket, displayException, fromException, throwIO, try)
 import Control.Monad (unless, when)
 import Data.Aeson ((.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
@@ -39,16 +39,18 @@ import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
 import Data.Time (NominalDiffTime, UTCTime)
-import Data.Time.Format.ISO8601 (iso8601ParseM)
+import Data.Time.Format.ISO8601 (iso8601ParseM, iso8601Show)
 import qualified Data.UUID as UUID
 import Network.HTTP.Types
 import Network.Wai
+import System.Timeout (timeout)
 import Text.Read (readMaybe)
 
 import AgentsServer.Build (serverFeatures, serverVersion)
 import AgentsServer.Auth (AuthTokens, authenticate, bearerToken, mintSessionToken, tokenDigest)
 import AgentsServer.Mcp (McpContext (..), handleMcp)
 import AgentsServer.OpenApi (apiDocument)
+import AgentsServer.Trace
 import AgentsServer.UI (faviconPng, uiPage)
 import System.Agents.AgentStore (HelperError (..))
 import System.Agents.Host (AgentEditError (..), Host (..), deleteStoredAgent, formatHelperError, hostAllAgents, putStoredAgentWithFiles)
@@ -66,11 +68,12 @@ import System.Agents.Protocol (
 import System.Agents.Session.Base (ContinuationToken (..), MessageId (..), Priority (..), laneCounts, mailboxMaxInterrupts, mailboxMaxUnread, Session, SessionId (..), SessionStatus (..), UserToolResponse (..), parseSessionRelation, parseSessionStatus, pendingDeferredCalls)
 import System.Agents.Session.Narrow (parseNarrowRequest)
 import System.Agents.Session.Wake (findSessionForToken)
+import System.Agents.SessionSandbox.Export
 import System.Agents.SessionSandbox.Files (FileContent (..))
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
-import System.Agents.SessionSandbox.Store (SandboxOrigin (..))
+import System.Agents.SessionSandbox.Store (SandboxOrigin (..), SnapshotRow (..))
 import System.Agents.SessionBudget (BudgetAsk, parseBudgetAsk)
-import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..), SessionSecurity (..), allSessionsQuery, normalizeSessionName)
+import System.Agents.SessionStore (SessionBackend (..), SessionMeta (..), SessionQuery (..), SessionSecurity (..), allSessionsQuery, normalizeSessionName)
 import System.Agents.SessionValues (ruleSummary)
 import System.Agents.Tools.Params.Types (ParamName)
 
@@ -104,12 +107,14 @@ data ServerEnv = ServerEnv
     every response to a matching request carries @Access-Control-*@
     headers; see 'corsHeadersFor'.
     -}
+    , envTraces :: TVar Int
+    -- ^ How many traces are being written ('maxTraces').
     }
 
 newServerEnv :: Host -> SessionRunner -> Maybe AuthTokens -> IO ServerEnv
 newServerEnv host runner auth = do
     shutdown <- newTVarIO False
-    pure $ ServerEnv host runner shutdown 15_000_000 auth [] False (Aeson.toJSON (apiDocument Nothing)) []
+    ServerEnv host runner shutdown 15_000_000 auth [] False (Aeson.toJSON (apiDocument Nothing)) [] <$> newTVarIO 0
 
 -- | Who is calling: an owner when authentication is on, 'Nothing' when off.
 newtype Caller = Caller (Maybe Text)
@@ -230,30 +235,43 @@ application env req respond = do
         respond' rsp = respond (addHeaders corsHdrs rsp)
     result <- try (route env req)
     case result of
-        Right rsp -> respond' rsp
+        Right (Now rsp) -> respond' rsp
+        -- what fails once the answer has begun cuts it short
+        Right (Streaming go) -> go (either (respond' . errorResponse) respond')
         Left (e :: SomeException)
             | Just (_ :: SomeAsyncException) <- fromException e -> throwIO e
             | Just apiError <- fromException e -> respond' (errorResponse apiError)
             | otherwise -> respond' $ errorResponse $ ApiError status500 "internal_error" (Text.pack (displayException e))
+
+{- | An answer, or one that holds something (a process, a place among few) for
+as long as it is sent: that is given back when the client goes away too. It
+calls its argument once, with the response or with the refusal.
+-}
+data Answer
+    = Now Response
+    | Streaming ((Either ApiError Response -> IO ResponseReceived) -> IO ResponseReceived)
 
 {- | The endpoints a client can reach before it has a token describe
 the server itself (and its icon); everything else needs one, when tokens are in use.
 @OPTIONS@ (a CORS preflight) is answered on any path, before both auth and
 'checkOrigin': see 'preflightResponse'.
 -}
-route :: ServerEnv -> Request -> IO Response
+route :: ServerEnv -> Request -> IO Answer
 route env req = case (requestMethod req, path) of
-    ("OPTIONS", _) -> preflightResponse env req
-    ("GET", ["healthz"]) -> healthz env
-    ("GET", ["openapi.json"]) -> pure $ json status200 env.envDocument
-    ("GET", []) | env.envUI -> pure uiResponse
-    ("GET", ["favicon.ico"]) -> pure faviconResponse
-    ("GET", ["favicon.png"]) -> pure faviconResponse
+    ("OPTIONS", _) -> Now <$> preflightResponse env req
+    ("GET", ["healthz"]) -> Now <$> healthz env
+    ("GET", ["openapi.json"]) -> pure $ Now $ json status200 env.envDocument
+    ("GET", []) | env.envUI -> pure (Now uiResponse)
+    ("GET", ["favicon.ico"]) -> pure (Now faviconResponse)
+    ("GET", ["favicon.png"]) -> pure (Now faviconResponse)
     _ -> do
         checkOrigin env req
         identify env req path >>= \case
-            AsOwner caller -> routeAuthenticated env req caller path
-            AsSession sid -> routeSessionToken env req sid path
+            AsOwner caller -> case (requestMethod req, path) of
+                ("GET", ["v1", "sessions", sid, "trace"]) -> Streaming . traceH env caller <$> ownSession env caller sid
+                ("GET", ["v1", "sessions", sid, "sandbox", "export"]) -> Streaming . sandboxExportH env req <$> ownSession env caller sid
+                _ -> Now <$> routeAuthenticated env req caller path
+            AsSession sid -> Now <$> routeSessionToken env req sid path
   where
     path = filter (not . Text.null) (pathInfo req)
 
@@ -339,9 +357,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
         | otherwise -> throwIO $ ApiError status404 "not_found" "no such endpoint"
   where
     withSession :: Text -> (SessionId -> IO Response) -> IO Response
-    withSession txt k = case UUID.fromText txt of
-        Just uuid -> authorize env caller (SessionId uuid) >> k (SessionId uuid)
-        Nothing -> throwIO $ ApiError status404 "unknown_session" ("not a session id: " <> txt)
+    withSession txt k = ownSession env caller txt >>= k
 
     knownPath = \case
         [] -> env.envUI
@@ -355,8 +371,8 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
         ["v1", "sessions"] -> True
         ["v1", "sessions", _, "name"] -> True
         ["v1", "sessions", _] -> True
-        ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "budget", "budget-decision", "events", "params", "token", "sandbox", "tools"]
-        ["v1", "sessions", _, "sandbox", action] -> action `elem` ["stop", "snapshot", "recover", "files", "file"]
+        ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "budget", "budget-decision", "events", "params", "token", "sandbox", "tools", "trace"]
+        ["v1", "sessions", _, "sandbox", action] -> action `elem` ["stop", "snapshot", "recover", "files", "file", "export"]
         ["v1", "sessions", _, "mail", _] -> True
         ["v1", "events"] -> True
         ["v1", "continuations", _] -> True
@@ -513,6 +529,12 @@ authorize env (Caller (Just owner)) sid =
     sessionOwner env.envRunner sid >>= \case
         Just (Just o) | o == owner -> pure ()
         _ -> throwIO $ fromRunnerError (UnknownSession sid)
+
+-- | The session of a path, if the caller may use it ('authorize').
+ownSession :: ServerEnv -> Caller -> Text -> IO SessionId
+ownSession env caller txt = case UUID.fromText txt of
+    Just uuid -> SessionId uuid <$ authorize env caller (SessionId uuid)
+    Nothing -> throwIO $ ApiError status404 "unknown_session" ("not a session id: " <> txt)
 
 -------------------------------------------------------------------------------
 -- Handlers
@@ -952,6 +974,100 @@ contentDisposition download name =
         | c < ' ' || c > '~' || c == '"' || c == '\\' = '_'
         | otherwise = c
 
+{- | @GET /v1/sessions/:id/sandbox/export[?snapshot=]@: a snapshot of the
+session's sandbox as an archive for @podman load@, only with
+@--session-sandbox-export@ ("System.Agents.SessionSandbox.Export"). Its exact
+length is not known before its end. An answer cut short is an error in
+HTTP/1.1, which sends it in chunks; in HTTP/1.0 and in Warp's HTTP/2 it would
+look complete, so these are refused.
+-}
+sandboxExportH :: ServerEnv -> Request -> SessionId -> (Either ApiError Response -> IO ResponseReceived) -> IO ResponseReceived
+sandboxExportH env req sid respond = case env.envHost.hostSandbox of
+    Just mgr
+        | isJust mgr.smConfig.scExport && httpVersion req /= http11 ->
+            respond (Left (ApiError status505 "http_1_1_required" "this download needs HTTP/1.1, where one that was cut short can't be taken for complete"))
+        | otherwise ->
+            withSnapshotExport mgr sid (param "snapshot" (queryParams req)) (respond . Right . answer) >>= either (respond . Left . refused) pure
+    Nothing -> respond (Left (refused ExportOff))
+  where
+    refused why = ApiError (status why) (exportCode why) (exportText why)
+    status = \case
+        ExportOff -> status403
+        ExportNoSandbox -> status404
+        ExportNoSnapshot -> status404
+        ExportUnknown -> status404
+        ExportShared _ -> status409
+        ExportUnsaved _ -> status409
+        ExportElsewhere _ -> status409
+        ExportTooLarge _ _ -> status413
+        ExportBusy _ -> status429
+        ExportGone _ -> status410
+        ExportFailed _ -> status503
+    answer :: SnapshotExport -> Response
+    answer ex =
+        responseStream
+            status200
+            [ (hContentType, "application/x-tar")
+            , ("Content-Disposition", contentDisposition True (showId sid <> "-" <> ex.seSnapshot.snapId <> ".tar"))
+            , ("X-Content-Type-Options", "nosniff")
+            , ("Cache-Control", "no-store")
+            , ("X-Sandbox-Snapshot", Text.encodeUtf8 ex.seSnapshot.snapId)
+            , ("X-Sandbox-Snapshot-Created-At", Text.encodeUtf8 (Text.pack (iso8601Show ex.seSnapshot.snapCreatedAt)))
+            , ("X-Sandbox-Snapshot-Bytes", Text.encodeUtf8 (Text.pack (show ex.seBytes)))
+            , ("X-Sandbox-Image", Text.encodeUtf8 ex.seImage)
+            ]
+            $ \write flush ->
+                let loop = do
+                        chunk <- orShutdown env ex.seNext
+                        unless (ByteString.null chunk) $ sending (write (byteString chunk)) >> loop
+                 in loop >> sending flush
+
+{- | @GET /v1/sessions/:id/trace@: the session with its archives and its
+helpers, at any depth, in one document ("AgentsServer.Trace").
+-}
+traceH :: ServerEnv -> Caller -> SessionId -> (Either ApiError Response -> IO ResponseReceived) -> IO ResponseReceived
+traceH env caller sid respond = bracket enter leave $ \entered ->
+    if not entered
+        then respond (Left (ApiError status429 "trace_busy" "the server is writing as many traces as it does at once; try again later"))
+        else
+            try planned >>= \case
+                Left err -> respond (Left err)
+                Right plan ->
+                    respond $ Right $ responseStream status200 [(hContentType, jsonType), ("Cache-Control", "no-store")] $ \write flush -> do
+                        writeTrace env.envHost env.envRunner traceLimits serverVersion view visible plan (\c -> orShutdown env (pure ()) >> sending (write (byteString c)))
+                        sending flush
+  where
+    enter = atomically $ do
+        n <- readTVar env.envTraces
+        if n >= maxTraces then pure False else True <$ writeTVar env.envTraces (n + 1)
+    leave entered = when entered $ atomically $ modifyTVar' env.envTraces (subtract 1)
+    planned = do
+        (_, meta) <- loadSession env sid
+        planTrace env.envHost env.envRunner traceLimits meta >>= \case
+            Right plan -> pure plan
+            Left why -> throwIO $ ApiError status413 "trace_too_large" $ tooLarge why <> ". Read the sessions one by one: GET /v1/sessions/:id, and ?parent= with include_archived=true"
+    tooLarge = \case
+        TraceSessions n -> "there are more than " <> Text.pack (show n) <> " sessions in this trace"
+        TraceBytes n most -> "the sessions of this trace take " <> Text.pack (show n) <> " bytes, over the limit of " <> Text.pack (show most)
+    view s = fmap (\(sess, meta) -> (sess, sessionView sess meta)) <$> getSession env.envRunner s
+    visible s = do
+        stored <- env.envHost.hostBackend.sbSize s
+        if isNothing stored then pure False else either (\(_ :: ApiError) -> False) (const True) <$> try (authorize env caller s)
+
+-- | Traces written at once: each holds one session in memory.
+maxTraces :: Int
+maxTraces = 4
+
+{- | Send a piece of a long answer. A client that takes nothing for a minute is
+taken for gone.
+-}
+sending :: IO () -> IO ()
+sending io = timeout 60_000_000 io >>= maybe (throwIO (ExportBroken "the client takes nothing any more")) pure
+
+-- | Wait for the next piece of a long answer, unless the server stops.
+orShutdown :: ServerEnv -> IO a -> IO a
+orShutdown env io = race (atomically (readTVar env.envShutdown >>= check)) io >>= either (const (throwIO (ExportBroken "the server stops"))) pure
+
 {- | @GET /v1/sessions/:id/sandbox/recover@ (@todos/session-sandbox.md@ §8):
 what recovering a stuck sandbox would do, before choosing: the session's
 status, the sandbox's state and last error, the last good snapshot, and
@@ -1348,13 +1464,16 @@ loadView env sid = do
     llmKey <- sessionLlmKey env.envRunner meta
     pure $
         withFields
-            (Aeson.toJSON meta)
-            ( ["session" .= sess, "pending" .= pendingDeferredCalls sess]
-                <> maybe [] (\b -> ["budget" .= b]) budget
+            (sessionView sess meta)
+            ( maybe [] (\b -> ["budget" .= b]) budget
                 <> [ "llm_key" .= Aeson.object ["param" .= k.lkParam, "endpoint" .= k.lkEndpoint, "set" .= isSet]
                    | Just (k, isSet) <- [llmKey]
                    ]
             )
+
+-- | A session as its readers see it, without what is not stored with it.
+sessionView :: Session -> SessionMeta -> Aeson.Value
+sessionView sess meta = withFields (Aeson.toJSON meta) ["session" .= sess, "pending" .= pendingDeferredCalls sess]
 
 withFields :: Aeson.Value -> [Aeson.Pair] -> Aeson.Value
 withFields (Aeson.Object o) pairs = Aeson.Object (o <> KeyMap.fromList pairs)

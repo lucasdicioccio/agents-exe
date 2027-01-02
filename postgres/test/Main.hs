@@ -241,6 +241,9 @@ renameTest baseUrl = withDatabase baseUrl $ \url -> withPostgresStores url $ \st
     Just (_, unnamed) <- backend.sbLoadMeta sid
     unnamed.smName @?= Nothing
     other <- newSessionId
+    size <- backend.sbSize sid
+    size @?= Just (fromIntegral (LByteString.length (Aeson.encode sess)))
+    backend.sbSize other >>= (@?= Nothing)
     missing <- backend.sbRename other (Just "nobody")
     missing @?= False
 
