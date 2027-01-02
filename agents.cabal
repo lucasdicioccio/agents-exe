@@ -49,6 +49,7 @@ library agents-lib
                     , System.Agents.ApiKeys
                     , System.Agents.Base
                     , System.Agents.Budget.Agents
+                    , System.Agents.Budget.Container
                     , System.Agents.Budget.Delegation
                     , System.Agents.Budget.Fleet
                     , System.Agents.Budget.Http
@@ -129,6 +130,8 @@ library agents-lib
                     , System.Agents.SessionSandbox.Limits
                     , System.Agents.SessionSandbox.Manager
                     , System.Agents.SessionSandbox.Mcp
+                    , System.Agents.SessionSandbox.Meter
+                    , System.Agents.SessionSandbox.Metering
                     , System.Agents.SessionSandbox.Ownership
                     , System.Agents.SessionSandbox.Podman
                     , System.Agents.SessionSandbox.RunFile
@@ -759,6 +762,7 @@ test-suite agents-tests
                     , SessionSandboxOwnershipTests
                     , SessionSandboxStartTests
                     , SessionSandboxRunnerTests
+                    , ContainerBudgetTests
                     , TailCallTests
                     , RunSessionFileTests
                     , ReloadSignalTests

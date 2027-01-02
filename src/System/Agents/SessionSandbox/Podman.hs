@@ -50,6 +50,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Data.Time (UTCTime)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory)
 import System.Process (readProcessWithExitCode)
@@ -230,6 +231,16 @@ podmanBackend cfg =
                 Right out | Text.strip (Text.pack out) == "true" -> pure InstanceRunning
                 Right _ -> pure InstanceStopped
                 Left _ -> pure InstanceUnknown
+        , sbRanAt = \ref ->
+            podman "times" ["inspect", "--type", "container", "--format", "{{.State.Status}} {{json .State.StartedAt}} {{json .State.FinishedAt}}", Text.unpack ref.irName] >>= \case
+                Right out | [status, started, finished] <- words out -> pure (ranAt status (time started) (time finished))
+                Right _ -> pure RanUnknown
+                Left _ -> do
+                    r <- try (readProcessWithExitCode cfg.pcExecutable ["container", "exists", Text.unpack ref.irName] "")
+                    pure $ case r of
+                        Right (ExitFailure 1, _, _) -> RanNever
+                        Right _ -> RanUnknown
+                        Left (_ :: IOException) -> RanUnknown
         , sbList = do
             r <- podman "list" ["ps", "-a", "--filter", "label=" <> Text.unpack labelHost <> "=" <> Text.unpack (hostIdText cfg.pcHost), "--format", "json"]
             pure $ case r of
@@ -290,6 +301,18 @@ podmanBackend cfg =
             Left (e :: IOException) -> Left (SandboxFailed step (Text.pack (show e)))
             Right (ExitSuccess, out, _) -> Right out
             Right (ExitFailure _, out, err) -> Left (SandboxFailed step (Text.strip (Text.pack (if null err then out else err))))
+
+    time :: String -> Maybe UTCTime
+    time = Aeson.decode . LBS8.pack
+
+    -- paused: while a snapshot is taken of it
+    ranAt :: String -> Maybe UTCTime -> Maybe UTCTime -> InstanceRan
+    ranAt status started finished = case (status, started, finished) of
+        ("running", Just s, _) -> RanSince s
+        ("paused", Just s, _) -> RanSince s
+        ("created", _, _) -> RanNever
+        (_, Just s, Just e) | status `elem` ["exited", "stopped"], e >= s -> RanUntil s e
+        _ -> RanUnknown
 
     labelsFormat :: String -> String
     labelsFormat field = concat ["{{index " <> field <> " \"" <> Text.unpack l <> "\"}}\t" | l <- [labelSession, labelStore, labelHost]]

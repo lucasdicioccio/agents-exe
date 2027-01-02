@@ -173,6 +173,7 @@ import System.Agents.AgentFactory (AgentDeps (..), AgentRole (..), budgetSession
 import System.Agents.Budget.Run (BudgetRefused (..))
 import qualified System.Agents.Budget.Run as Budget
 import qualified System.Agents.Budget.RunLimits as RunLimits
+import qualified System.Agents.Budget.Container as Container
 import System.Agents.Budget.Session (SessionBudgets (..), accountView, getBudgetEnvFor, giveBudgetKey, hasBudgetKey, joinBudget, leaveBudget)
 import System.Agents.Budget.Ledger (etaSeconds)
 import qualified System.Agents.Budget.Delegation as Delegation
@@ -266,6 +267,7 @@ import System.Agents.Tools.Secrets (SecretSource (..))
 import System.Agents.ToolSchema (ToolDescription (..), ToolName (..))
 import System.Agents.Tools.ScriptService (globalProcessRegistry, handleStatus, isFinal, sessionHandles, stopSessionProcesses)
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
+import qualified System.Agents.SessionSandbox.Metering as Metering
 import System.Agents.SessionSandbox.Backend (SandboxError (..), SandboxHosts (..), hostIdText, sandboxErrorText)
 import System.Agents.SessionSandbox.Ownership (KeptSandboxes (..), keptCommands)
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), SandboxMount (..), SandboxSpec (..), StartPolicy (..))
@@ -517,6 +519,19 @@ newSessionRunnerWith config host = do
                     swept <- Sandbox.sweepOrphans mgr
                     unless (null swept.swRemoved && null swept.swDropped) $
                         runTracer host.hostTracer (HostSandboxReconciled (Text.pack (show swept)))
+    -- What the containers cost the sessions' budgets: sent when something asked
+    -- for it, tried again each minute, and looked at now and then.
+    meterLoops <- case host.hostSandbox of
+        Nothing -> pure []
+        Just mgr ->
+            mapM
+                (\act -> async $ atomically (readTMVar self) >>= \runner -> forever (guarded runner act))
+                [ Metering.flushAsked mgr.smMetering
+                , do
+                    forM_ [1 :: Int .. 9] $ \_ -> threadDelay 60_000_000 >> Metering.sendAgain mgr.smMetering
+                    threadDelay 60_000_000
+                    Metering.tick mgr.smMetering
+                ]
     scriptLoop <- async $ do
         runner <- atomically $ readTMVar self
         forever $ do
@@ -533,7 +548,7 @@ newSessionRunnerWith config host = do
     pinned <- newTVarIO Map.empty
     replacedTrees <- newTVarIO []
     releasedNodes <- newTVarIO []
-    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (scriptLoop : background <> sandboxLoop <> sweepLoop <> diskLoop) tasks (stopListening >> unsink) knownCalls pinned replacedTrees releasedNodes
+    let runner = SessionRunner host live events reaper watches seqVar ring ringSize leaseTtl signals remoteRunning remoteEvents (scriptLoop : background <> sandboxLoop <> meterLoops <> sweepLoop <> diskLoop) tasks (stopListening >> unsink) knownCalls pinned replacedTrees releasedNodes
     atomically $ putTMVar self runner
     for_ host.hostSandbox $ \mgr -> do
         Sandbox.setKeptReporter mgr (runTracer host.hostTracer . keptTrace)
@@ -674,6 +689,8 @@ shutdownSessionRunner runner = do
         when runner.srHost.hostCoordination.coEnabled $
             guarded runner (Sandbox.endUses mgr runner.srHost.hostCoordination.coInstance)
         Sandbox.shutdownSandboxes mgr (\owner _ -> sandboxUsedElsewhere runner mgr owner) 30
+        -- before the keys of the sessions' budgets go
+        Metering.flushSeconds mgr.smMetering 10
   where
     -- Not under the lock while cancelling: the run takes it to store its steps.
     leaveRunning :: LiveSession -> Async () -> IO ()
@@ -827,6 +844,7 @@ dropLive runner live = do
         writeTVar live.lsLlmKeys Map.empty
         modifyTVar' runner.srLive (Map.delete live.lsSessionId)
     leaveBudget (budgetKey live.lsSessionId)
+    Container.forgetAgent (budgetKey live.lsSessionId)
 
 {- | Evict sessions idle for longer than the host's TTL. One with a call that
 may still run stays ('callsMayRun'): dropping it would cancel the call.
@@ -3030,7 +3048,9 @@ not read them.
 afterRunStopped :: SessionRunner -> SessionId -> Bool -> [Waker] -> IO ()
 afterRunStopped runner sid cancelled wakers = do
     -- @todos/session-sandbox.md@ §5: the idle timer starts again.
-    for_ runner.srHost.hostSandbox $ \mgr -> guarded runner (Sandbox.armIdle mgr sid)
+    for_ runner.srHost.hostSandbox $ \mgr -> guarded runner $ do
+        Sandbox.armIdle mgr sid
+        Metering.askFlush mgr.smMetering sid
     reportRunStopped runner sid cancelled
     unless (null wakers) $ do
         awaited <- lookupLive runner sid >>= maybe (pure False) (readTVarIO . (.lsAwaited))
@@ -3192,16 +3212,18 @@ sessionBudgetJSON runner meta = do
     amounts <- maybe (pure Nothing) (\e -> Budget.sessionBudgetView e True key) env
     shared <- maybe (pure False) (\e -> isJust <$> Budget.lookupShare e key) env
     agentBudget <- either (const False) (isJust . Base.budget . osNodeConfig) <$> agentNodeFor runner meta
-    let fields = case amounts of
+    container <- maybe (pure Nothing) (\mgr -> Metering.waiting mgr.smMetering meta.smSessionId) runner.srHost.hostSandbox
+    let fields = containerField <> case amounts of
             Just (Aeson.Object o) -> o
             _ -> KeyMap.empty
+        containerField = maybe KeyMap.empty (\(secs, gbHours) -> KeyMap.singleton "container_waiting" (Aeson.object ["seconds" Aeson..= secs, "disk_gb_hours" Aeson..= gbHours])) container
         byAgent = agentBudget || shared
         whether counts = if counts then ["counted" .= True] else ["counted" .= False, "reason" .= ("agent_without_budget" :: Text)]
         answer pairs = Just (Aeson.Object (KeyMap.fromList pairs <> fields))
     case meta.smBudget of
         Just b -> answer . (whether (byAgent || isJust b.sbReport) <>) <$> accountView key b
         Nothing
-            | isNothing runner.srHost.hostSessionBudgets -> pure amounts
+            | isNothing runner.srHost.hostSessionBudgets -> pure (if KeyMap.null containerField then amounts else Just (Aeson.Object fields))
             | isNothing env -> pure (answer ["counted" .= False, "reason" .= ("no_budget" :: Text)])
             | otherwise -> pure (answer (("source" .= ("server" :: Text)) : whether byAgent))
   where
@@ -3251,7 +3273,10 @@ bringBudget runner sid asked =
   where
     server = runner.srHost.hostSessionBudgets
     key = budgetKey sid
-    give b = joinBudget server key b >> for_ asked.baKey (giveBudgetKey key)
+    give b = do
+        joinBudget server key b
+        for_ asked.baKey (giveBudgetKey key)
+        for_ runner.srHost.hostSandbox $ \mgr -> Metering.askFlush mgr.smMetering sid
 
 {- | Refuse what would start a run of a session whose budget has no key here,
 before anything is kept of it. The key went with a restart or a long idle time.
@@ -5106,6 +5131,10 @@ deleteSession runner sid mode =
                     -- (todos/bash-tools-v2.md §3)
                     stopSessionProcesses globalProcessRegistry s
                     host.hostBackend.sbDelete s
+                    -- what its container used is reported once that is gone, below
+                    for_ host.hostSandbox $ \mgr -> do
+                        metered <- isJust <$> Metering.waiting mgr.smMetering s
+                        when metered $ Container.holdBudget (budgetKey s)
                     dropLive runner live
                     atomically $ setKnownCalls runner s Set.empty
                     unpinExcept runner s Nothing

@@ -34,11 +34,12 @@ module System.Agents.SessionSandbox.Store (
     encodeRecord,
     decodeRecord,
     redactRecord,
+    changeMeter,
 ) where
 
 import Control.Monad (forM_)
 import Control.Exception (IOException, SomeException, bracket, try)
-import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVarIO)
+import Control.Concurrent.STM (atomically, modifyTVar', newTVarIO, readTVar, readTVarIO)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy as LBS
@@ -60,6 +61,7 @@ import qualified System.Posix.Files as Posix
 
 import System.Agents.Session.Types (SessionId (..))
 import System.Agents.SessionSandbox.Backend
+import System.Agents.SessionSandbox.Meter (Meter, decodeMeter, encodeMeter)
 import System.Agents.SessionSandbox.Spec
 import System.Agents.SessionStore (Migration (..), runMigrations)
 
@@ -349,6 +351,13 @@ data SandboxStore = SandboxStore
     -- ^ This server uses no sandbox but those of these owners.
     , sstUses :: SessionId -> IO [SandboxUse]
     -- ^ The servers noted as using this owner's sandbox, the expired ones included.
+    , sstMeter :: SessionId -> (Maybe Meter -> Maybe Meter) -> IO (Maybe Meter)
+    {- ^ Change the meter of a session's sandbox in one step, and return it as
+    it is then. The function may be asked again, when another server was
+    faster. It outlives the record: 'sstDelete' leaves it. One that this
+    version cannot read stays as it is, and is 'Nothing' here.
+    -}
+    , sstMeters :: IO [(SessionId, Meter)]
     , sstClaims :: Maybe SandboxClaims
     -- ^ How the servers of this store take turns with a sandbox; 'Nothing' when only one can be on it (SQLite, memory).
     }
@@ -428,6 +437,7 @@ mkMemorySandboxStoreAs identity = do
     recs <- newTVarIO Map.empty
     snaps <- newTVarIO Map.empty
     uses <- newTVarIO (Map.empty :: Map.Map (SessionId, Text) UTCTime)
+    meters <- newTVarIO Map.empty
     pure
         SandboxStore
             { sstGet = \sid -> Map.lookup sid <$> readTVarIO recs
@@ -453,6 +463,10 @@ mkMemorySandboxStoreAs identity = do
                 now <- getCurrentTime
                 noted <- readTVarIO uses
                 pure [SandboxUse by t (t < now) | ((s, by), t) <- Map.toList noted, s == sid]
+            , sstMeter = \sid f -> atomically $ do
+                modifyTVar' meters (Map.alter f sid)
+                Map.lookup sid <$> readTVar meters
+            , sstMeters = Map.toList <$> readTVarIO meters
             , sstClaims = Nothing
             }
 
@@ -514,6 +528,9 @@ initializeSandboxSchema conn =
                     used_until TIMESTAMP NOT NULL,
                     PRIMARY KEY (session_id, server)
                 ) |]
+        , -- what the containers cost, not yet reported to a budget ('sstMeter')
+          Migration 4 $ \c ->
+            execute_ c [sql| CREATE TABLE IF NOT EXISTS sandbox_meters (session_id TEXT PRIMARY KEY, meter TEXT NOT NULL) |]
         ]
 
 {- | The identity a SQLite database keeps, made at the first opening.
@@ -585,6 +602,21 @@ sqliteIdentity conn = do
             Direct.Row -> (: []) <$> Direct.columnText st 0
             Direct.Done -> pure []
 
+{- | 'sstMeter' for a database: read the stored text, and write the new one if
+the old is still there, as often as it takes.
+-}
+changeMeter :: IO (Maybe Text) -> (Maybe Text -> Maybe Text -> IO Bool) -> (Maybe Meter -> Maybe Meter) -> IO (Maybe Meter)
+changeMeter readText swap f = go
+  where
+    go =
+        readText >>= \stored -> case (stored, stored >>= decodeMeter) of
+            (Just _, Nothing) -> pure Nothing
+            (_, old)
+                | new == old -> pure old
+                | otherwise -> swap stored (encodeMeter <$> new) >>= \done -> if done then pure new else go
+              where
+                new = f old
+
 mkSqliteSandboxStore :: Connection -> IO SandboxStore
 mkSqliteSandboxStore conn = do
     initializeSandboxSchema conn
@@ -645,6 +677,21 @@ mkSqliteSandboxStore conn = do
                 now <- getCurrentTime
                 rows <- query conn [sql| SELECT server, used_until FROM sandbox_uses WHERE session_id = ? ORDER BY server |] (Only (sidText sid))
                 pure [SandboxUse by t (t < now) | (by, t) <- rows]
+            , sstMeter = \sid f ->
+                changeMeter
+                    (listToMaybe . map fromOnly <$> query conn [sql| SELECT meter FROM sandbox_meters WHERE session_id = ? |] (Only (sidText sid)))
+                    ( \old new -> do
+                        done <- case (old, new) of
+                            (Nothing, Just t) -> query conn [sql| INSERT INTO sandbox_meters (session_id, meter) VALUES (?, ?) ON CONFLICT(session_id) DO NOTHING RETURNING session_id |] (sidText sid, t)
+                            (Just o, Just t) -> query conn [sql| UPDATE sandbox_meters SET meter = ? WHERE session_id = ? AND meter = ? RETURNING session_id |] (t, sidText sid, o)
+                            (Just o, Nothing) -> query conn [sql| DELETE FROM sandbox_meters WHERE session_id = ? AND meter = ? RETURNING session_id |] (sidText sid, o)
+                            (Nothing, Nothing) -> pure [Only (sidText sid)]
+                        pure (not (null (done :: [Only Text])))
+                    )
+                    f
+            , sstMeters = do
+                rows <- query_ conn [sql| SELECT session_id, meter FROM sandbox_meters |] :: IO [(Text, Text)]
+                pure [(SessionId u, m) | (s, t) <- rows, Just u <- [UUID.fromText s], Just m <- [decodeMeter t]]
             , sstClaims = Nothing
             }
   where

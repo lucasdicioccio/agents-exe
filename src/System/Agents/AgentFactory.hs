@@ -65,12 +65,13 @@ import System.Agents.AgentTree (OSAgentNode (..))
 import System.Agents.ApiKeys (LoadedApiKeys, lookupApiKey, missingApiKeyMessage)
 import System.Agents.Base (ConversationId)
 import qualified System.Agents.Base as Base
+import qualified System.Agents.Budget.Container as Container
 import qualified System.Agents.Budget.Delegation as Delegation
 import qualified System.Agents.Budget.Run as Budget
 import qualified System.Agents.Budget.Session as BudgetSession
 import qualified System.Agents.Budget.RunLimits as RunLimits
 import qualified System.Agents.Budget.Tools as BudgetTools
-import System.Agents.Budget.Types (BudgetConfig (..), BudgetMode (..))
+import System.Agents.Budget.Types (BucketRef (..), BudgetConfig (..), BudgetMode (..))
 import System.Agents.Budget.Types (RunLimits (..))
 import System.Agents.Combinators.ProgressiveDisclosure (agentEvaluateActiveTools, toolRegistrationToSystemTool)
 import qualified System.Agents.Combinators.ProgressiveDisclosure as ProgressiveDisclosure
@@ -439,6 +440,7 @@ withAgentBudget ::
 withAgentBudget owner agentCfg params convId completeF = do
     -- Once at least: a helper's call finds the budget its caller was built with.
     _ <- budgeted
+    Container.noteAgent sid (Container.AgentNote owner slug model (Base.budget agentCfg) bucketParam Nothing)
     pure $ \completion -> budgeted >>= ($ completion)
   where
     slug = Base.slug agentCfg
@@ -473,6 +475,9 @@ withAgentBudget owner agentCfg params convId completeF = do
                 pure (Delegation.shareAwareComplete env sid slug model own completeF)
             _ -> pure completeF
     sid = budgetSessionKey convId
+    bucketParam = case Base.budget agentCfg >>= (.budgetBucket) of
+        Just (BucketByParam p) -> paramText p
+        _ -> Nothing
     paramText p = case Map.lookup p params of
         Just pv | Aeson.String t <- pv.pvValue -> Just t
         _ -> Nothing

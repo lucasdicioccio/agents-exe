@@ -84,7 +84,7 @@ sessionBudgetTests =
   where
     t = id :: Text -> Text
     secret = "bk-secret-Zq7" :: Text
-    stored = SessionBudget "https://budget.example.com" "b-1" (Map.singleton "project" "red") "root" (Just (ReportConfig (Just "turns") Map.empty Nothing Map.empty))
+    stored = SessionBudget "https://budget.example.com" "b-1" (Map.singleton "project" "red") "root" (Just (ReportConfig (Just "turns") Map.empty Nothing Map.empty Nothing))
     parsed = either (assertFailure . Text.unpack) pure . parseBudgetAsk
     keysOf = \case
         Aeson.Object o -> KeyMap.keys o

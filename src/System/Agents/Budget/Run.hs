@@ -74,6 +74,7 @@ module System.Agents.Budget.Run (
     flushReporter,
     commitLost,
     traceOutcome,
+    usageMetadata,
     usageAmounts,
     enqueueReport,
 
@@ -823,7 +824,7 @@ budgetComplete env ab sid inner completion = do
     completionKey = (\u -> sid <> ":" <> u <> ":llm") <$> shortId
 
 emptyReport :: ReportConfig
-emptyReport = ReportConfig Nothing Map.empty Nothing Map.empty
+emptyReport = ReportConfig Nothing Map.empty Nothing Map.empty Nothing
 
 -- | A completion with one more system note.
 withNote :: LlmCompletion -> Text -> LlmCompletion
@@ -878,6 +879,9 @@ usageAmounts report completion (rsp, calls) =
 own, then ours (agent, session, model, kind), our values cut so the whole
 stays under buckette's 1 KiB.
 -}
+usageMetadata :: BudgetEnv -> AgentBudget -> Text -> Text -> Metadata
+usageMetadata = metadata
+
 metadata :: BudgetEnv -> AgentBudget -> Text -> Text -> Metadata
 metadata env ab sid kind =
     let caller = Map.union (maybe Map.empty (.reportMetadata) ab.abConfig.budgetReport) env.beLabels

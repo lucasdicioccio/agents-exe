@@ -181,9 +181,73 @@ and is never refused. `report` maps usage to the bucket's dimensions:
 * `metadata`: added to each report, with `agent`, `session`, `model` and
   the process's `labels`.
 
+* `container`: the time and the disk of a session's container, see
+  [below](#the-sessions-container-reportcontainer). Not counted unless named.
+
 A provider that returns no usage is counted from the bytes (four to a
 token) and the report is flagged `estimated`. What a `Locking` dimension
 cannot take is traced `budget.overrun`.
+
+### The session's container: `report.container`
+
+For a session with a [container](session-sandboxes.md), its time and its disk can
+be reported too. Each is counted only when the agent's file names a dimension for it:
+
+```json
+"report": {
+  "tokens": {"total": "tokens"},
+  "container": {"seconds": "container_seconds", "diskGbHours": "disk_gb_hours"}
+}
+```
+
+* `seconds`: how long the container ran, from its start to its end as podman says
+  them, the idle time after the answer included.
+* `diskGbHours`: what the session's snapshots take on the disk, times how long:
+  gigabytes (10^9 bytes) times hours. 2 GB kept for a day are 48, every day, until
+  the snapshots are gone. So the sum of a day is the disk of that day: divided by
+  24, it is the average number of gigabytes.
+
+The size is that of the layers that the session's own snapshots add to its image.
+Snapshots share layers, and each layer counts once per session; the image itself
+isn't counted. A layer that two sessions hold (a fork that took a snapshot of its
+own) counts for both. What a container has written is counted from its first
+snapshot on. A snapshot that outlives its deleted session, because a fork started
+from it, is not counted any more.
+
+Each report is a `consume` of its own, with `kind: "container"`, the `image`, and
+the `agent`, `session`, `model` and labels that the tokens have. When the bucket
+doesn't have a dimension, its part is not counted, with one `budget.unmapped` trace,
+and the tokens are reported as ever. Nothing of it is ever held or refused: also with
+`mode: "reserve"`, it is only reported, and `run.hold` can't name these dimensions.
+
+**When**: at the end of each run, when the container stops, when the session is
+deleted, when the server stops, and about once an hour in between, for the disk of a
+session that does nothing too. A report is booked at the moment it is made.
+
+**Who pays**: the session that holds the container. A helper that shares it isn't
+counted for it, whatever the helper's own file says; one with a container of its own
+(`fork`, `fresh`) is a session of its own here, as is a fork or a session started with
+`sandbox_from`.
+
+**Restarts**: what was counted and isn't reported yet is in the database, next to the
+sandbox's record. A container that runs on while no server does is counted for that
+time when a server finds it again; one that ended meanwhile, until its end. Servers that
+share a Postgres don't count a second twice. A report whose answer got lost is sent
+again with the same idempotency key.
+
+**What can be lost**:
+
+* the time since the last look (ten minutes at most while a server runs) of a container
+  that somebody else removed;
+* what buckette refuses for another reason than the key, and a report that had no answer
+  for six days, each with a `budget.report_lost` trace;
+* for [a session's own budget](#a-session-with-its-own-budget), what has no key when the
+  session is deleted (see there).
+
+An agent whose file gets `container` while its container runs is counted from
+the next run on, not for the time before. When it is taken out, counting ends with
+the next run. `agents-exe run` reports at its end; with a session file, the disk of the
+time between two commands is reported by the next one.
 
 ### `mode: "reserve"`
 
@@ -553,6 +617,22 @@ bounds that. A report is also given up after waiting for 6 days, when buckette r
 it for another reason than the key, and, oldest first, beyond 10,000 waiting in
 one session with its helpers. `lost` in the session's `budget` counts them.
 
+**The container's time and disk** ([`report.container`](#the-sessions-container-reportcontainer))
+don't wait in memory: they are in the database until buckette took them, also over a
+restart or a crash, and for as long as it takes. `container_waiting` in the session's
+`budget` says how much that is.
+
+* While the container runs, the server keeps the key, also when the session has left the
+  memory. So the last part, up to the stop, is reported. Then the key goes.
+* After a restart the server has no key. What the container uses from then on waits, and
+  is reported when the session gets a key again: the next request with one, or
+  `PUT /v1/sessions/:id/budget`.
+* The snapshots stay after the stop, and nobody has the key then. Their disk is reported
+  the next time there is one, all at once, on that day.
+* **Lost**: what waits when the session is deleted and the server has no key, with a
+  `budget.report_lost` trace. Give the session its key right before you delete it, and
+  nothing is.
+
 ### What a client sees
 
 `GET /v1/sessions/:id`, and the answer of `PUT /v1/sessions/:id/budget`:
@@ -575,6 +655,14 @@ one session with its helpers. `lost` in the session's `budget` counts them.
 that brought the budget with all its helpers. `counted` is about the session's own
 runs. With limits, the fields that a budget of the process has are there too. The
 holder of a session token sees this, and can't set it (`403 forbidden_budget`).
+
+Where the container is counted, with a budget of the server too, there is also
+`"container_waiting": {"seconds": 12.5, "disk_gb_hours": 0.25}`: counted, and not
+reported yet. `container_budget` in the server's `features` says that an agent's file
+may have `report.container`; an older server refuses to load such a file.
+
+The label name `image` is not refused. A session's own label `image` is on every report,
+and then the container's image is on none: use another name to see it.
 
 `GET /v1/server` has `session_budget` in `features` and `{"url": ...}` as
 `session_budget`. Look for it first: a server without the option refuses the

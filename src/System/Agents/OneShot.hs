@@ -119,7 +119,9 @@ import qualified System.Agents.Budget.Run as Budget
 import qualified System.Agents.Budget.RunLimits as RunLimits
 import System.Agents.Host (SandboxNeeds (..), checkSandboxNeeds, nodeSandboxNeeds)
 import System.Agents.SessionSandbox.Backend (sandboxErrorText)
+import qualified System.Agents.Budget.Container as Container
 import System.Agents.SessionSandbox.Manager (SandboxManager (..))
+import qualified System.Agents.SessionSandbox.Metering as Metering
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
 import System.Agents.SessionSandbox.RunFile (writeSessionWithSandbox)
 import System.Agents.SessionSandbox.Spec (SandboxMount (..), SandboxSpec (..), StartPolicy (..))
@@ -236,6 +238,10 @@ runOneShotWithConfig store config convId tracer loadedApiKeys node query = do
             -- 'completeAfterFailure'.
             pure (agentWithSessionProgress track built){ctxSessionSandbox = hook, ctxAfterFailure = null config.mediaAttachments}
     agent1 <- build node
+    -- The agent's budget is known from here on; its container was started above.
+    for_ config.runSandbox $ \mgr -> do
+        Container.noteSameAgent (budgetSessionKey convId) (budgetSessionKey (SessionStore.sessionIdToConversationId sid))
+        Sandbox.recordOf mgr sid >>= mapM_ (\r -> when (r.recState == SbRunning) (Metering.observeStart mgr.smMetering sid r))
 
     -- Phase 4 (@todos/session-mailbox.md@, D12): one 'MailRouter' for this
     -- run, so a spawned session (and, through it, further descendants) can
@@ -384,10 +390,13 @@ runSandboxAfter mgr sid latest mPath = do
       Just path -> do
         sess <- readIORef latest
         _ <- Sandbox.stopNow mgr sid (Just (length sess.turns))
+        -- what the container cost, before the file says what is still to be reported
+        Metering.flushSeconds mgr.smMetering 10
         writeSessionWithSandbox mgr.smStore path sess
       Nothing -> do
         recs <- mgr.smStore.sstList
         void (Sandbox.deleteSandboxes mgr False (map fst recs))
+        Metering.flushSeconds mgr.smMetering 10
 
 -------------------------------------------------------------------------------
 -- Tail calls and compaction of the root session (todos/helper-call-modes.md §7.6)

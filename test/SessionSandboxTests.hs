@@ -282,6 +282,7 @@ fakeBackend host = do
                     pure $ case Map.lookup r.irName m of
                         Nothing -> InstanceUnknown
                         Just i -> if i.fiRunning then InstanceRunning else InstanceStopped
+                , sbRanAt = \_ -> pure RanUnknown
                 , sbList = do
                     m <- readTVarIO insts
                     pure [(ref n, labelsFrom i.fiLabels) | (n, i) <- Map.toList m]

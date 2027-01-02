@@ -65,9 +65,11 @@ server can do it.
   start a run, and @PUT \/v1\/sessions\/:id\/budget@. Only on a server started
   with @--session-budget-url@; another one refuses the field, and an older one
   ignores it: nothing would be counted.
+* @container_budget@: @report.container@ in an agent's @budget@. A server
+  without it does not load the agent.
 -}
 serverFeatures :: Host -> [Text]
 serverFeatures host =
-    ["agent_reload", "session_narrowing", "failure_cause", "model_timeout", "sandbox_from", "session_value_rules", "model_address", "expected_model_address"]
+    ["agent_reload", "session_narrowing", "failure_cause", "model_timeout", "sandbox_from", "session_value_rules", "model_address", "expected_model_address", "container_budget"]
         <> ["session_budget" | isJust host.hostSessionBudgets]
         <> ["script_client_calls" | not host.hostCoordination.coEnabled]

@@ -100,8 +100,9 @@ import System.Agents.Session.Base (Envelope (..), Session, SessionId (..), Sessi
 import System.Agents.Session.Mailbox (MailStore (..))
 import System.Agents.Session.WatchStore (PersistedWatch (..), WatchStore (..), decodeWatchRequest, encodeWatchRequest)
 import System.Agents.SessionSandbox.Backend (hostIdText)
+import System.Agents.SessionSandbox.Meter (decodeMeter)
 import System.Agents.SessionSandbox.Spec (snapshotKindText)
-import System.Agents.SessionSandbox.Store (ClaimState (..), Claimed (..), SandboxClaims (..), SandboxStore (..), SandboxUse (..), SnapshotRow (..), StoreIdentity (..), decodeRecord, encodeRecord, newStoreId)
+import System.Agents.SessionSandbox.Store (ClaimState (..), Claimed (..), SandboxClaims (..), SandboxStore (..), SandboxUse (..), SnapshotRow (..), StoreIdentity (..), changeMeter, decodeRecord, encodeRecord, newStoreId)
 import System.Agents.SessionStore (
     hidesArchives,
     SessionBackend (..),
@@ -767,6 +768,13 @@ sandboxMigrations =
               \ claimed_until TIMESTAMPTZ NOT NULL,\
               \ taken_from TEXT)"
             ]
+    , -- what the containers cost, not yet reported to a budget ('sstMeter')
+      PgMigration 5 $
+        statements
+            [ "CREATE TABLE IF NOT EXISTS sandbox_meters (\
+              \ session_id TEXT PRIMARY KEY,\
+              \ meter TEXT NOT NULL)"
+            ]
     ]
 
 {- | The identity a database keeps, made at the first opening, and shared by
@@ -870,6 +878,20 @@ mkPostgresSandboxStore pool = do
             , sstUses = \sid -> with $ \c -> do
                 rows <- query c "SELECT server, used_until, used_until < now() FROM sandbox_uses WHERE session_id = ? ORDER BY server" (Only (sessionIdText sid))
                 pure [SandboxUse by t expired | (by, t, expired) <- rows]
+            , sstMeter = \sid f ->
+                changeMeter
+                    (with $ \c -> listToMaybe . map fromOnly <$> query c "SELECT meter FROM sandbox_meters WHERE session_id = ?" (Only (sessionIdText sid)))
+                    ( \old new -> with $ \c ->
+                        (> 0) <$> case (old, new) of
+                            (Nothing, Just t) -> execute c "INSERT INTO sandbox_meters (session_id, meter) VALUES (?, ?) ON CONFLICT (session_id) DO NOTHING" (sessionIdText sid, t)
+                            (Just o, Just t) -> execute c "UPDATE sandbox_meters SET meter = ? WHERE session_id = ? AND meter = ?" (t, sessionIdText sid, o)
+                            (Just o, Nothing) -> execute c "DELETE FROM sandbox_meters WHERE session_id = ? AND meter = ?" (sessionIdText sid, o)
+                            (Nothing, Nothing) -> pure 1
+                    )
+                    f
+            , sstMeters = with $ \c -> do
+                rows <- query_ c "SELECT session_id, meter FROM sandbox_meters" :: IO [(Text, Text)]
+                pure [(SessionId u, m) | (t, j) <- rows, Just u <- [UUID.fromText t], Just m <- [decodeMeter j]]
             , sstClaims = Just (postgresClaims pool)
             }
 

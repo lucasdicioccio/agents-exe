@@ -20,6 +20,7 @@ module System.Agents.SessionSandbox.Backend (
     InstanceName,
     SnapshotName,
     InstanceStatus (..),
+    InstanceRan (..),
     InstanceLabels (..),
     LabelsFound (..),
 
@@ -45,6 +46,7 @@ import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.=))
 import qualified Data.Aeson as Aeson
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Data.Time (UTCTime)
 
 import System.Agents.SessionSandbox.Spec (SandboxSpec, SnapshotKind)
 import System.Agents.Tools.ScriptRuntime (Launch)
@@ -102,6 +104,16 @@ instance FromJSON SnapshotRef where
 
 -- | What a backend says of an instance.
 data InstanceStatus = InstanceRunning | InstanceStopped | InstanceUnknown
+    deriving (Show, Eq)
+
+-- | When an instance ran, as its backend knows it: the last time it was started, and its end.
+data InstanceRan
+    = RanSince UTCTime
+    | RanUntil UTCTime UTCTime
+    | -- | It was never started, or there is no such instance (any more).
+      RanNever
+    | -- | The backend does not say.
+      RanUnknown
     deriving (Show, Eq)
 
 -- | The labels a backend put on an instance, for reconciliation (§8).
@@ -202,6 +214,8 @@ data SandboxBackend = SandboxBackend
     , sbRemoveStopped :: InstanceRef -> IO (Either SandboxError ())
     -- ^ An error, and nothing removed, when the instance runs: the backend decides, at that moment.
     , sbStatus :: InstanceRef -> IO InstanceStatus
+    , sbRanAt :: InstanceRef -> IO InstanceRan
+    -- ^ For what is counted of it ("System.Agents.SessionSandbox.Meter").
     , sbList :: IO [(InstanceRef, InstanceLabels)]
     -- ^ Every instance with this host's label, whichever store made it (§8).
     , sbInstanceLabels :: InstanceRef -> IO LabelsFound

@@ -31,6 +31,7 @@ import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Aeson.Types as Aeson
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.UUID as UUID
@@ -38,6 +39,7 @@ import System.Directory (canonicalizePath)
 
 import System.Agents.Session.Types (Session, SessionId (..))
 import System.Agents.SessionSandbox.Backend (InstanceRef (..), hostIdText)
+import System.Agents.SessionSandbox.Meter (Meter)
 import System.Agents.SessionSandbox.Spec (SandboxSpec (..), snapshotKindText)
 import System.Agents.SessionSandbox.Store
 import System.Agents.SessionStore (replaceFile)
@@ -48,6 +50,7 @@ data SandboxSection = SandboxSection
     , ssSnapshots :: [SnapshotRow]
     , ssStore :: Maybe (Text, Text)
     -- ^ The store id of the file's containers and snapshots, and where the file was; none in a file of an earlier version.
+    , ssMeters :: [(SessionId, Meter)]
     }
     deriving (Show, Eq)
 
@@ -58,6 +61,7 @@ instance ToJSON SandboxSection where
             , "snapshots" .= s.ssSnapshots
             ]
                 <> ["store" .= Aeson.object ["id" .= i, "file" .= f] | Just (i, f) <- [s.ssStore]]
+                <> ["meters" .= [Aeson.object ["session_id" .= sid, "meter" .= m] | (sid, m) <- s.ssMeters] | not (null s.ssMeters)]
 
 instance FromJSON SandboxSection where
     parseJSON = Aeson.withObject "SandboxSection" $ \o -> do
@@ -66,6 +70,7 @@ instance FromJSON SandboxSection where
             <$> mapM (Aeson.withObject "record" (\r -> (,) <$> r .: "session_id" <*> r .: "record")) recs
             <*> o .: "snapshots"
             <*> (o .:? "store" >>= traverse (Aeson.withObject "store" (\st -> (,) <$> st .: "id" <*> st .: "file")))
+            <*> (o .:? "meters" >>= mapM (Aeson.withObject "meter" (\m -> (,) <$> m .: "session_id" <*> m .: "meter")) . fromMaybe [])
 
 -- | The key of the section in a session file.
 sandboxSectionKey :: Text
@@ -73,13 +78,14 @@ sandboxSectionKey = "sandbox"
 
 -- | Everything a store holds: a run's store holds its own session's and archives' only.
 sandboxSection :: SandboxStore -> IO SandboxSection
-sandboxSection st = SandboxSection <$> st.sstList <*> st.sstSnapshots <*> pure (Just (st.sstIdentity.siId, st.sstIdentity.siPlace))
+sandboxSection st = SandboxSection <$> st.sstList <*> st.sstSnapshots <*> pure (Just (st.sstIdentity.siId, st.sstIdentity.siPlace)) <*> st.sstMeters
 
 -- | Put a section's records and rows into a store.
 loadSandboxSection :: SandboxStore -> SandboxSection -> IO ()
 loadSandboxSection st s = do
     forM_ s.ssRecords $ \(sid, r) -> st.sstPut sid r
     forM_ s.ssSnapshots st.sstPutSnapshot
+    forM_ s.ssMeters $ \(sid, m) -> st.sstMeter sid (const (Just m))
 
 -- | The section of a session file, if it has one.
 readSandboxSection :: FilePath -> IO (Either String (Maybe SandboxSection))

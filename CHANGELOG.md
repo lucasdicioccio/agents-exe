@@ -190,6 +190,18 @@
 
 ### New Features
 
+#### Budgets: the time and the disk of a session's container are reported
+- **New:** `budget.report.container` in an agent's file: `{"seconds": "<dimension>", "diskGbHours": "<dimension>"}`. How long the session's container ran, and its snapshots' gigabytes times hours, are reported to the budget that the session brought, or to the server's own. Nothing is counted without it: existing agents and budgets are charged for nothing new
+- Each report is one of its own, with `kind: "container"`, the `image` and the session's labels. A bucket without these dimensions takes the tokens as before
+- It is reported at the end of a run, when the container stops, at a deletion, when the server stops and about hourly. What isn't reported yet is in the database, in a new table (`sandbox_meters`, SQLite and Postgres), so restarts and several servers neither lose nor double it
+- A container that helpers share is counted once, for the session that holds it
+- **What to check:** for an agent with `container` and a session's own budget, the server keeps the key until the container has stopped, also when the session has left the memory
+- **What to check:** with `container`, a running container is stopped, with up to 5 seconds for its processes to end, before it is removed (it was 2): podman can't say afterwards when it ended
+- **What to check:** an earlier release refuses to load an agent's file with `container`. The server says `container_budget` in `features`
+- A session's `budget` has `container_waiting`, where the container is counted
+- See documentation/budgets.md (The session's container)
+- Library: `SessionSandbox.Meter`, `SessionSandbox.Metering`, `Budget.Container`, new; `ReportConfig.reportContainer`, `SandboxStore.sstMeter` and `sstMeters`, `SandboxBackend.sbRanAt`, `SandboxSection.ssMeters`
+
 #### `serve`: a session can bring its own budget
 - **New:** with `--session-budget-url URL`, a client gives a session a bucket of buckette, a key for it and labels: `budget` in `POST /v1/sessions`. What the session and its helpers use, at every depth, is charged to that bucket, with these labels on every report. Before, a server had one key for everything
 - **New:** `PUT /v1/sessions/:id/budget` gives a new key, also during a run, and so does `budget` in the requests that go on with a session. What could not be reported waits for it, and is counted once

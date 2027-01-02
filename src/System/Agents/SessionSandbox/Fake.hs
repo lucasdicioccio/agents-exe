@@ -17,10 +17,13 @@ module System.Agents.SessionSandbox.Fake (
     fakeFileOf,
 ) where
 
+import Control.Applicative ((<|>))
 import Control.Concurrent.STM
+import Control.Monad (when)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Data.Time (UTCTime, getCurrentTime)
 
 import System.Agents.SessionSandbox.Backend
 import System.Agents.SessionSandbox.Podman (labelHost, labelSession, labelStore)
@@ -43,6 +46,8 @@ data FakeSandbox = FakeSandbox
     , fsSnapshotLabels :: TVar (Map.Map Text [(Text, Text)])
     -- ^ Those a snapshot was taken with; one put in 'fsSnapshots' by hand has the store id given to 'fakeSandbox'.
     , fsFailCreate :: TVar Bool
+    , fsTimes :: TVar (Map.Map Text (UTCTime, Maybe UTCTime))
+    -- ^ When each instance last started, and ended.
     }
 
 {- | A fake backend on this host. The store id labels what is made without a
@@ -54,6 +59,7 @@ fakeSandbox host store = do
     snaps <- newTVarIO Map.empty
     snapLabels <- newTVarIO Map.empty
     failCreate <- newTVarIO False
+    times <- newTVarIO Map.empty
     let ref = InstanceRef "fake" host
         own = [(labelHost, hostIdText host), (labelStore, store)]
         labelsFrom ls = InstanceLabels (lookup labelSession ls) (lookup labelStore ls) (lookup labelHost ls)
@@ -75,12 +81,15 @@ fakeSandbox host store = do
                                         allLabels = labels <> own
                                     modifyTVar' insts (Map.insert name (FakeBox False files ((.snName) <$> from) allLabels))
                                     pure (Right (ref name))
-                , sbStart = \r -> atomically $ do
+                , sbStart = \r -> getCurrentTime >>= \now -> atomically $ do
                     m <- readTVar insts
+                    when (maybe False (not . (.fbRunning)) (Map.lookup r.irName m)) $ modifyTVar' times (Map.insert r.irName (now, Nothing))
                     case Map.lookup r.irName m of
                         Nothing -> pure (Left (SandboxFailed "start" "no such instance"))
                         Just i -> Right () <$ writeTVar insts (Map.insert r.irName i{fbRunning = True} m)
-                , sbStop = \r -> atomically $ Right () <$ modifyTVar' insts (Map.adjust (\i -> i{fbRunning = False}) r.irName)
+                , sbStop = \r -> getCurrentTime >>= \now -> atomically $ do
+                    modifyTVar' times (Map.adjust (\(s, e) -> (s, e <|> Just now)) r.irName)
+                    Right () <$ modifyTVar' insts (Map.adjust (\i -> i{fbRunning = False}) r.irName)
                 , sbRemove = \r -> atomically $ Right () <$ modifyTVar' insts (Map.delete r.irName)
                 , sbRemoveStopped = \r -> atomically $ do
                     runs <- maybe False (.fbRunning) . Map.lookup r.irName <$> readTVar insts
@@ -89,6 +98,13 @@ fakeSandbox host store = do
                     readTVarIO insts >>= \m -> pure $ case Map.lookup r.irName m of
                         Nothing -> InstanceUnknown
                         Just i -> if i.fbRunning then InstanceRunning else InstanceStopped
+                , sbRanAt = \r -> do
+                    m <- readTVarIO insts
+                    ts <- readTVarIO times
+                    pure $ case (Map.lookup r.irName m, Map.lookup r.irName ts) of
+                        (Just _, Just (s, Nothing)) -> RanSince s
+                        (Just _, Just (s, Just e)) -> RanUntil s e
+                        _ -> RanNever
                 , sbList = do
                     m <- readTVarIO insts
                     pure [(ref n, labelsFrom i.fbLabels) | (n, i) <- Map.toList m]
@@ -125,7 +141,7 @@ fakeSandbox host store = do
                     pure (Just (ImageLayer "image" 100 : [ImageLayer n (fromIntegral (Map.size fs)) | Just fs <- [Map.lookup n m]]))
                 , sbExec = \_ _ -> Launch "true" [] [] Nothing
                 }
-    pure (FakeSandbox b insts snaps snapLabels failCreate)
+    pure (FakeSandbox b insts snaps snapLabels failCreate times)
 
 -- | Write a file in an instance, as a tool inside would. 'False' when there is no such instance.
 fakeWrite :: FakeSandbox -> Text -> FilePath -> Text -> IO Bool
