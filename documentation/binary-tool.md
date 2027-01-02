@@ -302,8 +302,13 @@ REPL, a small server. Starting it is an ordinary call with the declared
 **process handle**:
 
 ```json
-{"process": "p-1a2b3c4d", "tool": "bash_log_watcher", "status": "running", "since": "..."}
+{"process": "p-1a2b3c4d", "tool": "bash_log_watcher", "status": "running", "since": "...",
+ "ready_event": {"line": "watching /var/log/syslog"}}
 ```
+
+`ready_event` is the output event that made the process ready, such as the
+address a server listens on. Only a service whose `ready` is a `line` has it
+(see `ready` below).
 
 Each start is a new process with its own handle; starting the same tool on
 two files gives two handles. A process belongs to the session that started
@@ -330,8 +335,17 @@ it: other sessions neither see nor reach it.
 }
 ```
 
-* `ready`: `{"kind": "line", "match": REGEX}` (that line is still an event)
-  or `{"kind": "immediate"}` (the default); `exit` does not apply.
+* `ready`: `{"kind": "line", "match": REGEX}` or `{"kind": "immediate"}`
+  (the default); `exit` does not apply. The line that matched is an event,
+  and the start's result has it as `ready_event`, as `processes tail` shows
+  it: the text, the JSON value under `jsonl`, or
+  `{"invalid": {"raw", "error"}}`. So it is **not mailed**; every event
+  before and after it is. A script that starts the service gets it in the
+  result too, and has to pass it on if the model is to know. After a restart
+  (`on_exit`) no call is waiting, so that ready line is mailed. An
+  `immediate` ready has no `ready_event`, nor has a blank line that matches.
+  A very long one is cut in the middle in the model's request, like any tool
+  result (`toolResultMaxBytes`); the handle stays readable.
   `runtime.timeout.start` bounds reaching a `line` ready (a service with
   `timeout.start` and no `line` ready fails to load). A process that exits,
   or times out, before it is ready fails the call, with the tail of its

@@ -195,6 +195,12 @@
 
 ### New Features
 
+#### Bash tools: starting a service gives the line that made it ready
+- A service with `"ready": {"kind": "line", ...}` answers its start with the process handle and a new field, `ready_event`: the event of the line that matched, e.g. `{"process": "p-1a2b3c4d", ..., "ready_event": "listening on http://127.0.0.1:4321/"}`. It is JSON under `jsonl`, as in `processes tail`. A model that answers right after the start now knows the address. The handle's other fields are as before, and an `immediate` ready has no such field
+- **What to check:** that event is no longer mailed after the start, so the model doesn't read it twice. Clients and prompts that wait for it as mail from `process:<handle>` read the start's result instead. A service that prints nothing else brings no mail: an agent told to wait for mail after the start waits for its time limit. A Lua script that starts a service gets the event in the result, and has to return it if the model is to know
+- Every other event is mailed as before, and so is the ready line after a restart (`on_exit`). `processes` shows them all
+- See documentation/binary-tool.md (Protocol v2: service)
+
 #### `serve`: take a session elsewhere, its whole trace and a snapshot of its sandbox
 - **New:** `GET /v1/sessions/:id/trace` gives a session with its archives and its helpers, at any depth, in one JSON document. It says what it holds (`format`, `format_version`), what is missing and why, and whether a session ran meanwhile. It shows an owner nothing that the other routes don't, so it needs no option. More than 2000 sessions, or 256 MiB, is `413 trace_too_large`
 - **New:** `GET /v1/sessions/:id/sandbox/export[?snapshot=]` gives the newest snapshot of a session's sandbox, or the one named, as an archive that `podman load` takes. Off unless the server is started with `--session-sandbox-export`: **a snapshot has every file that the agent had, also secrets it wrote down.** Host directories aren't in it
