@@ -30,6 +30,7 @@ module System.Agents.Budget.Session (
     SessionBudgets (..),
     BudgetDefaults (..),
     setBudgetDefaults,
+    defaultBudgetTracer,
     openSessionBudgets,
     closeSessionBudgets,
     sessionBudgetsAllowed,
@@ -158,6 +159,10 @@ budgetDefaultsRef = unsafePerformIO (newIORef (BudgetDefaults silent False Nothi
 
 setBudgetDefaults :: BudgetDefaults -> IO ()
 setBudgetDefaults = writeIORef budgetDefaultsRef
+
+-- | Where a session's budget is traced when it has no account here.
+defaultBudgetTracer :: IO (Tracer IO BudgetTrace)
+defaultBudgetTracer = (.bdTracer) <$> readIORef budgetDefaultsRef
 
 -- | A server that takes the budgets sessions bring, for one address.
 data SessionBudgets = SessionBudgets
@@ -482,9 +487,9 @@ fitMetadata labels meta
     fits m = size (Just (Aeson.Object m)) <= 1024
     size = LByteString.length . Aeson.encode
     extra = [k | k <- KeyMap.keys meta, Key.toText k `notElem` (labels <> ours)]
-    ours = ["agent", "session", "model", "kind", "parent", "tool", "toolCall", "end"]
+    ours = ["agent", "session", "model", "kind", "parent", "tool", "toolCall", "end", "image"]
     cut k = \case
-        Aeson.String t | Key.toText k `elem` ["agent", "model", "parent", "tool", "end"], Key.toText k `notElem` labels -> Aeson.String (Text.take 24 t)
+        Aeson.String t | Key.toText k `elem` ["agent", "model", "parent", "tool", "end", "image"], Key.toText k `notElem` labels -> Aeson.String (Text.take 24 t)
         v -> v
 
 -------------------------------------------------------------------------------

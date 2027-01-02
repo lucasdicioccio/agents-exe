@@ -27,6 +27,7 @@ module System.Agents.Budget.Types (
     BudgetMode (..),
     BucketRef (..),
     ReportConfig (..),
+    ContainerReport (..),
     TokenField (..),
     tokenFieldName,
     CostConfig (..),
@@ -259,18 +260,42 @@ data ReportConfig = ReportConfig
     , reportTokens :: Map TokenField Dimension
     , reportCost :: Maybe CostConfig
     , reportMetadata :: Map Text Text
+    , reportContainer :: Maybe ContainerReport
     }
     deriving (Show, Eq, Ord)
 
+{- | @report.container@: what the session's container costs, each part to its
+dimension. Neither is counted unless it is named here. It is reported as it is
+counted, under any @mode@: no run holds it.
+-}
+data ContainerReport = ContainerReport
+    { crSeconds :: Maybe Dimension
+    -- ^ The seconds the container ran.
+    , crDiskGbHours :: Maybe Dimension
+    -- ^ What its snapshots take on the disk, by how long: gigabytes times hours.
+    }
+    deriving (Show, Eq, Ord)
+
+instance FromJSON ContainerReport where
+    parseJSON = Aeson.withObject "budget.report.container" $ \o -> do
+        rejectUnknown "budget.report.container" ["seconds", "diskGbHours"] o
+        c <- ContainerReport <$> o .:? "seconds" <*> o .:? "diskGbHours"
+        when (c == ContainerReport Nothing Nothing) $ fail "budget.report.container: name a dimension for seconds, diskGbHours or both"
+        pure c
+
+instance ToJSON ContainerReport where
+    toJSON c = Aeson.object (catMaybes [("seconds" .=) <$> c.crSeconds, ("diskGbHours" .=) <$> c.crDiskGbHours])
+
 instance FromJSON ReportConfig where
     parseJSON = Aeson.withObject "budget.report" $ \o -> do
-        rejectUnknown "budget.report" ["turns", "tokens", "cost", "metadata"] o
+        rejectUnknown "budget.report" ["turns", "tokens", "cost", "metadata", "container"] o
         tokens <- o .:? "tokens" >>= maybe (pure Map.empty) parseDims
         ReportConfig
             <$> o .:? "turns"
             <*> pure tokens
             <*> o .:? "cost"
             <*> o .:? "metadata" .!= Map.empty
+            <*> o .:? "container"
       where
         parseDims v = do
             m <- parseTokenMap "budget.report.tokens" v
@@ -284,6 +309,7 @@ instance ToJSON ReportConfig where
                 , if Map.null r.reportTokens then Nothing else Just ("tokens" .= tokenMapJSON r.reportTokens)
                 , ("cost" .=) <$> r.reportCost
                 , if Map.null r.reportMetadata then Nothing else Just ("metadata" .= r.reportMetadata)
+                , ("container" .=) <$> r.reportContainer
                 ]
 
 -- | @report.cost@: money derived from the usage, per million tokens.
@@ -838,7 +864,7 @@ budgetDimensions b =
             ]
   where
     reportDims :: ReportConfig -> [Dimension]
-    reportDims r = catMaybes [r.reportTurns] <> Map.elems r.reportTokens <> maybe [] (\c -> [c.costDimension]) r.reportCost
+    reportDims r = catMaybes [r.reportTurns] <> Map.elems r.reportTokens <> maybe [] (\c -> [c.costDimension]) r.reportCost <> maybe [] (\c -> catMaybes [c.crSeconds, c.crDiskGbHours]) r.reportContainer
     runDims :: RunConfig -> [Dimension]
     runDims r = Map.keys r.runHold <> Map.keys r.runGrow <> maybe [] Map.keys r.runMax <> Map.keys r.runWrapUp
     delegationDims :: DelegationConfig -> [Dimension]

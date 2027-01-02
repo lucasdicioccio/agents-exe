@@ -62,6 +62,7 @@ import qualified FileSandboxRefTests
 import qualified SkillSourcesTests
 import qualified SkillsTests
 import qualified BudgetTests
+import qualified ContainerBudgetTests
 import SessionBudgetTests (sessionBudgetTests)
 import qualified DelegationTests
 import qualified ToolBudgetTests
@@ -234,6 +235,7 @@ tests =
         , SkillsTests.skillsTestSuite
         , SkillSourcesTests.tests
         , BudgetTests.budgetTestSuite
+        , ContainerBudgetTests.tests
         , sessionBudgetTests
         , DelegationTests.delegationTestSuite
         , ToolBudgetTests.toolBudgetTestSuite

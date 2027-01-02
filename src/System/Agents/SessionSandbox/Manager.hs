@@ -131,6 +131,8 @@ import System.Agents.SessionSandbox.Hook (SessionSandboxHook (..))
 import qualified System.Agents.SessionSandbox.Files as SandboxFiles
 import System.Agents.SessionSandbox.Limits (HostMounts (..), imageRefused, resolveMounts)
 import System.Agents.SessionSandbox.Mcp (stopSessionMcp)
+import System.Agents.SessionSandbox.Metering (Metering, newMetering)
+import qualified System.Agents.SessionSandbox.Metering as Metering
 import System.Agents.SessionSandbox.Ownership
 import System.Agents.SessionSandbox.Podman (labelBwrap, labelSession)
 import System.Agents.SessionSandbox.Spec
@@ -339,12 +341,17 @@ data SandboxManager = SandboxManager
     -- ^ The owners whose instance this server is starting: they count as running ('scMaxRunning').
     , smStartLock :: MVar ()
     -- ^ Held while the running ones are counted and one more is let in.
+    , smMetering :: Metering
+    -- ^ What the containers cost the budgets of their sessions.
     }
 
 newSandboxManager :: SandboxConfig -> SandboxHosts -> SandboxStore -> IO SandboxManager
 newSandboxManager cfg hosts st = do
     owner <- Owner (if Text.null cfg.scStoreId then st.sstIdentity.siId else cfg.scStoreId) st <$> newTVarIO Set.empty <*> newTVarIO (\_ -> pure ())
-    SandboxManager cfg hosts{shBackend = fmap (guarded owner) . hosts.shBackend} st localSnapshots
+    metering <- newMetering st hosts
+    -- each change of a record is one of what its container costs
+    let noted = st{sstPut = \sid r -> st.sstPut sid r >> Metering.observe metering sid r}
+    SandboxManager cfg hosts{shBackend = fmap (guarded owner) . hosts.shBackend} noted localSnapshots
         <$> newTVarIO Map.empty
         <*> newTVarIO (\_ -> pure ())
         <*> newTVarIO Set.empty
@@ -360,6 +367,7 @@ newSandboxManager cfg hosts st = do
         <*> pure 30
         <*> newTVarIO Set.empty
         <*> newMVar ()
+        <*> pure metering
 
 -- | The label of what this manager makes.
 smStoreId :: SandboxManager -> Text
@@ -481,6 +489,7 @@ withClaim how mgr sid refused act = case mgr.smStore.sstClaims of
                     ok <- claims.scPut sid token expected r
                     unless ok $ throwIO ClaimLost
                     writeIORef lastRead (Just r)
+                    Metering.observe mgr.smMetering s r
             careful :: SandboxBackend -> SandboxBackend
             careful b =
                 b
@@ -535,6 +544,7 @@ store's, for one of an earlier version too.
 removeSaved :: SandboxManager -> SandboxBackend -> SessionId -> InstanceRef -> SandboxRecord -> IO ()
 removeSaved mgr b owner inst r = do
     getCurrentTime >>= mgr.smStore.sstMade (instanceKey inst.irName)
+    Metering.endFirst mgr.smMetering owner r{recInstance = Just inst} (b.sbStop inst)
     mgr.smStore.sstPut owner r
     _ <- removeInstance mgr b inst
     atomically $ modifyTVar' mgr.smBwrapChecked (Set.delete inst.irName)
@@ -771,6 +781,7 @@ startAllowed mgr b owner r = case r.recInstance of
                 mgr.smStore.sstPut owner r{recState = SbStopped, recStoppedAs = Nothing, recInstance = Just inst}
                 pure (Left e)
             Right () -> do
+                Metering.observeStart mgr.smMetering owner r{recInstance = Just inst}
                 mgr.smStore.sstPut owner r{recState = SbRunning, recInstance = Just inst, recDetail = Nothing, recLostSince = notice <|> r.recLostSince, recStoppedProcesses = [], recStoppedAs = Nothing}
                 emitEv mgr owner "started" r.recHost ["backend" .= b.sbName, "from" .= (from :: Text)]
                 pure (Right inst)
@@ -1091,6 +1102,7 @@ idleStepHeld how mgr0 sid reason stillIdle = withLocalLock mgr0 sid $ withClaim 
                                 emitEv mgr sid "removed" r.recHost []
                                 clearFailures
                                 _ <- applyRetentionLocked mgr sid
+                                mgr.smStore.sstGet sid >>= mapM_ (Metering.observe mgr.smMetering sid)
                                 pure Acted
         _ -> pure NothingDone
   where
@@ -1753,9 +1765,12 @@ deleteSandboxes mgr dryRun sessions = do
             -- from these files has its own written by then, or finds none.
             removed <- forM owners $ \(sid, _) ->
                 withSandboxLock mgr sid (const (pure False)) $ \held -> do
-                    inst <- (>>= (.recInstance)) <$> held.smStore.sstGet sid
-                    done <- case inst of
-                        Just i | Just b <- held.smHosts.shBackend i.irHost ->
+                    rec0 <- held.smStore.sstGet sid
+                    -- its last seconds, while the backend still knows them
+                    mapM_ (Metering.observe mgr.smMetering sid) rec0
+                    done <- case rec0 >>= (.recInstance) of
+                        Just i | Just b <- held.smHosts.shBackend i.irHost -> do
+                            forM_ rec0 $ \r -> Metering.endFirst mgr.smMetering sid r (b.sbStop i)
                             removeInstance held b i >>= \case
                                 Right () -> emitEv mgr sid "removed" i.irHost [] >> pure True
                                 -- swept later, once its record is gone
@@ -1764,6 +1779,7 @@ deleteSandboxes mgr dryRun sessions = do
                     done <$ mgr.smStore.sstDelete sid
             -- those that share, and any whose lock was not to be had
             forM_ (map fst mine) mgr.smStore.sstDelete
+            forM_ owners $ \(sid, _) -> Metering.close mgr.smMetering sid
             snaps <- unneeded <$> mgr.smStore.sstList <*> mgr.smStore.sstSnapshots
             dropped <- forM snaps $ \s -> do
                 done <- dropSnapshot mgr s
@@ -2234,6 +2250,7 @@ recoverSandbox mgr0 sid choice turnCount =
                         RecoverDiscard -> do
                             stopServersIn mgr owner
                             procs <- stopProcessesIn mgr owner "sandbox recovered"
+                            forM_ r.recInstance $ \i -> Metering.endFirst mgr.smMetering owner r (b.sbStop i)
                             removed <- maybe (pure (Right ())) (removeInstance mgr b) r.recInstance
                             let done = case removed of
                                     -- another server's: it is kept, and no longer this session's

@@ -830,6 +830,11 @@ the sandbox or the session is stuck) opens the recovery panel, one card per
 choice, stacked on a phone; in the TUI, Meta+R opens the same view (K keeps,
 D discards, each pressed twice; A toggles resuming after).
 
+## Cost
+
+The time a container runs and the disk its snapshots take can be reported to the
+session's budget: see [budgets](budgets.md#the-sessions-container-reportcontainer).
+
 ## Limits
 
 - One backend, podman (rootless works). A VM backend fits the same

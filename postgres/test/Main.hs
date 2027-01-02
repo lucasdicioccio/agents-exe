@@ -17,15 +17,22 @@ module Main (main) where
 import System.Agents.SessionSandbox.Backend (InstanceRef (..), SandboxBackend (..), SandboxHostId (..), singleHost)
 import System.Agents.SessionSandbox.Spec (HelperSandbox (..), IdleThen (..), SandboxSpec (..), SnapshotKind (..), defaultSandboxSpec)
 import System.Agents.SessionSandbox.Store (ClaimState (..), Claimed (..), SandboxClaims (..), SandboxOrigin (..), SandboxRecord (..), SandboxState (..), SandboxStore (..), SnapshotReason (..), SnapshotRow (..), SandboxUse (..), StoreIdentity (..))
+import System.Agents.Budget.Container (AgentNote (..), noteAgent)
+import System.Agents.Budget.Ledger (ConsumeRequest (..))
+import System.Agents.Budget.Memory (MemCall (..), MemoryLedger (..), addBucket, memBucket, newMemoryLedger)
+import qualified System.Agents.Budget.Memory as Ledger (calls)
+import System.Agents.Budget.Run (BudgetSetting (..), newBudgetEnv, setBudgetSetting)
+import System.Agents.Budget.Types (BudgetFlags (..), mergeBucketteConfig)
+import qualified System.Agents.SessionSandbox.Metering as Metering
 import System.Agents.SessionSandbox.Fake (FakeBox (..), FakeSandbox (..), fakeFileOf, fakeSandbox, fakeWrite)
-import System.Agents.SessionSandbox.Manager (SandboxManager (smClaimTtl, smStore), armIdle, createRecord, defaultSandboxConfig, ensureRunning, idleTick, newSandboxManager)
+import System.Agents.SessionSandbox.Manager (SandboxManager (smClaimTtl, smMetering, smStore), armIdle, createRecord, defaultSandboxConfig, ensureRunning, idleTick, newSandboxManager, stopNow)
 import System.Agents.Protocol (ContinueParams (..), runnerErrorCode)
 import Control.Concurrent.STM (readTVarIO, writeTVar)
 import qualified Data.Aeson.KeyMap as KeyMapA
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (forConcurrently)
 import Control.Concurrent.MVar (MVar, newEmptyMVar, putMVar, readMVar, takeMVar, tryPutMVar)
-import Control.Exception (IOException, bracket, bracket_, throwIO, try)
+import Control.Exception (IOException, bracket, bracket_, finally, throwIO, try)
 import Control.Monad (forM_, void, when)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as Aeson
@@ -36,7 +43,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, listToMaybe)
 import Data.String (fromString)
 import Data.Text (Text)
-import Data.Time (getCurrentTime)
+import Data.Time (diffUTCTime, getCurrentTime)
 import Database.PostgreSQL.Simple (Only (..), close, connectPostgreSQL, execute, execute_, query_)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
@@ -77,7 +84,7 @@ import System.Agents.Session.Base (
     LlmTurnContent (..),
     PartialUserTurnContent (..),
     Session (..),
-    SessionId,
+    SessionId (..),
     newSessionId,
     newTurnId,
     SessionRelation (..),
@@ -146,6 +153,7 @@ main = do
                         , testCase "session sandboxes: two servers leave running what a third uses, until its note expires" (sandboxSharedTest baseUrl)
                         , testCase "session sandboxes: a claim is one server's, until it is given back or expires" (sandboxClaimTest baseUrl)
                         , testCase "session sandboxes: of servers that find one idle at once, one snapshots it" (sandboxOneActsTest baseUrl)
+                        , testCase "session sandboxes: two servers count and report one container's time once" (sandboxMeterTest baseUrl)
                         , testCase "session sandboxes: a run started while another server snapshots goes on from the snapshot" (sandboxResumeRaceTest baseUrl)
                         , testCase "session sandboxes: a call lost by a restart holds nothing up" (sandboxLostCallTest baseUrl)
                         , testCase "session sandboxes: a call that ended after its run holds nothing up on the server that ran it" (sandboxEndedCallTest baseUrl)
@@ -170,7 +178,7 @@ migrationsTest baseUrl = withDatabase baseUrl $ \url -> do
     withPostgresStores url $ \_ -> pure ()
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT component, version FROM schema_migrations ORDER BY component, version" :: IO [(Text, Int)]
-        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("sessions", 9), ("sessions", 10), ("sessions", 11), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_sandboxes", 3), ("session_sandboxes", 4), ("session_watches", 1)]
+        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("sessions", 9), ("sessions", 10), ("sessions", 11), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_sandboxes", 3), ("session_sandboxes", 4), ("session_sandboxes", 5), ("session_watches", 1)]
 
 {- | The links and the owners as the Postgres store gives them: a caller, its
 helper, a fork of that, an unrelated session, and a fork of the helper that
@@ -789,6 +797,36 @@ sandboxOneActsTest baseUrl = withIdleSandbox baseUrl $ \fs a b sid -> do
     concat acted @?= [sid]
     length <$> a.smStore.sstSnapshots >>= (@?= 1)
     Map.size <$> readTVarIO fs.fsInstances >>= (@?= 0)
+
+-- | Two servers look at one container, and report it, at the same time.
+sandboxMeterTest :: String -> Assertion
+sandboxMeterTest baseUrl = withDatabase baseUrl $ \url -> do
+    fs <- fakeSandbox (SandboxHostId "here") "default"
+    mem <- newMemoryLedger
+    addBucket mem "b1" (memBucket [("secs", (1e9, True))])
+    env <- newBudgetEnv mem.mlLedger (mergeBucketteConfig Nothing (BudgetFlags Nothing Nothing (Just "b1") Nothing Nothing False False [] [])) False silent
+    budget <- either fail pure (Aeson.eitherDecode "{\"report\": {\"container\": {\"seconds\": \"secs\"}}}")
+    setBudgetSetting (BudgetOn env)
+    (`finally` setBudgetSetting BudgetOff) $ withTwoProcesses url $ \a b -> do
+        ma <- newSandboxManager defaultSandboxConfig (singleHost fs.fsBackend) a.hsSandboxes
+        mb <- newSandboxManager defaultSandboxConfig (singleHost fs.fsBackend) b.hsSandboxes
+        sid@(SessionId u) <- newSessionId
+        noteAgent (Text.pack (show u)) (AgentNote Nothing "lead" "m" (Just budget) Nothing Nothing)
+        _ <- createRecord ma sid (defaultSandboxSpec "img") False
+        _ <- expectRight =<< ensureRunning ma sid
+        forM_ [1 .. 5 :: Int] $ \_ -> do
+            threadDelay 50_000
+            Just r <- a.hsSandboxes.sstGet sid
+            void $ forConcurrently [ma, mb, ma, mb] $ \m -> Metering.observe m.smMetering sid r >> Metering.flush m.smMetering sid
+        _ <- stopNow mb sid Nothing
+        void $ forConcurrently [ma, mb, ma, mb] $ \m -> Metering.flush m.smMetering sid
+        lives <- Map.elems <$> readTVarIO fs.fsTimes
+        booked <- readTVarIO mem.mlConsumeKeys
+        sent <- Ledger.calls mem
+        let life = sum [realToFrac (diffUTCTime e s) | (s, Just e) <- lives] :: Double
+            once = Map.elems (Map.fromList [(key, rq.crqAmounts) | CallConsume _ rq <- sent, Just key <- [rq.crqIdempotencyKey], Map.member key booked])
+            total = sum (map (Map.findWithDefault 0 "secs") once)
+        assertBool (show (total, life)) (life > 0.2 && abs (total - life) < 0.005)
 
 sandboxResumeRaceTest :: String -> Assertion
 sandboxResumeRaceTest baseUrl = withIdleSandbox baseUrl $ \fs a b sid -> do

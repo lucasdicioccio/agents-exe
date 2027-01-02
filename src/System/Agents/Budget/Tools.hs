@@ -29,6 +29,7 @@ module System.Agents.Budget.Tools (
     toolBudgetMiddleware,
     declaredResourcesPolicy,
     warnOnce,
+    bucketDims,
     resolveAmount,
     refusalText,
     toolCallKey,

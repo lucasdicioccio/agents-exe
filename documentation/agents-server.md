@@ -251,6 +251,7 @@ an older one could not:
 | `session_value_rules` | `input` and `used_for` in `template_parameters`, and the rules for [what a session may type](#what-a-session-may-type). An older server has no such rules: any typed value is accepted. |
 | `model_address` | `GET /v1/agents` has [`model_address`](#which-address-an-agent-calls), and `POST /v1/agents/:slug/model-address` gives it for given values. |
 | `expected_model_address` | `POST /v1/sessions` and `/resume` take [`expected_model_address`](#only-at-the-address-you-expect). An older server ignores it. |
+| `container_budget` | An agent's `budget.report` may have [`container`](budgets.md#the-sessions-container-reportcontainer). An older server doesn't load such an agent. |
 | `session_budget` | A session may bring [its own budget](budgets.md#a-session-with-its-own-budget). Only with `--session-budget-url`; the answer then also has `session_budget`, `{"url": ...}`. A server without the option refuses the field, an older one ignores it. |
 
 With such rules, the answer also has `session_values`: for each of `model_url`,
