@@ -1334,6 +1334,13 @@ mail, `owner` set when the server authenticates callers -- this is what
 (another session, e.g. `send-message`), `{"tag": "toolCall", "toolCallId"}`,
 or `{"tag": "system", "source"}` (the runner itself, e.g. `watch-session`).
 
+A `watch-session` forwards each event that matches it and happens after the
+tool has answered, once and in order. The mail is sent after the event: it may
+come a moment later than the same event on a stream, so read the mailbox again
+if you don't see it yet. Not forwarded are events while the server is stopped
+or stopping, and events that come while the watcher's mailbox is
+[full](#limits-a-full-mailbox).
+
 ### Limits: a full mailbox
 
 A mailbox refuses new mail with `429 mailbox_full` ("has too much unread

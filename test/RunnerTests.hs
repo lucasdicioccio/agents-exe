@@ -76,7 +76,7 @@ import System.Agents.OS.Events (OSEmission (..), newQueueEmitter)
 import System.Agents.OneShot (oneShotSpawnSession, newSpawnEnv, SpawnEnv (..))
 import System.Agents.Session.Async (ContinuationStore (..), mkSqliteContinuationStore)
 import System.Agents.Session.Base hiding (SessionProgress (..))
-import System.Agents.Session.Mailbox (Mailbox (..), MailboxInfo (..), MailRouter (..), newDurableMailbox, newInMemoryMailbox, newMailRouter)
+import System.Agents.Session.Mailbox (MailStore (..), Mailbox (..), MailboxInfo (..), MailRouter (..), newDurableMailbox, newInMemoryMailbox, newMailRouter)
 import System.Agents.Session.MailStore (mkSqliteMailStore)
 import System.Agents.Session.WatchStore (mkSqliteWatchStore)
 import System.Agents.SessionStore hiding (listSessions)
@@ -150,6 +150,9 @@ tests =
         , testCase "unwatch-session stops forwarding" unwatchSessionTest
         , testCase "watch-session refuses a target outside the watcher's subtree" watchSessionScopeDenialTest
         , testCase "a watch survives a restart via recoverOnStartup" watchSurvivesRestartTest
+        , testCase "a watch forwards all that happens after it is registered, once and in order" watchForwardsAllTest
+        , testCase "a watched event reaches a watcher that is being loaded" watchForwardsToLoadingWatcherTest
+        , testCase "a watch goes on after an event that could not be stored" watchOutlivesFailureTest
         , testCase "a watch whose deadline passed is not recovered" expiredWatchNotRecoveredTest
         , testCase "run's spawn-session resolves a helper slug into a registered child session" oneShotSpawnSessionTest
         , testCase "run's spawn-session refuses an unknown helper slug" oneShotSpawnSessionUnknownSlugTest
@@ -2073,11 +2076,11 @@ watchSessionTest =
                         sid
                         WatchRequest{wrTarget = sid, wrEvents = Just ["tool.completed"], wrTool = Nothing, wrTtlSeconds = Nothing}
         )
-        ( \_runner host sid -> do
-            mb <- newDurableMailbox host.hostMail sid
-            waitUntil (any isWatchedEvent <$> atomically (mbUnread mb 0))
-            unread <- atomically (mbUnread mb 0)
-            case [e | e <- unread, isWatchedEvent e] of
+        ( \runner _host sid -> do
+            let watched = filter isWatchedEvent <$> (expectRight =<< listMail runner sid False)
+            waitUntil (not . null <$> watched)
+            forwarded <- watched
+            case forwarded of
                 (e : _) -> case e.envBody of
                     WatchedEvent watchedSid kind _ -> do
                         watchedSid @?= sid
@@ -2182,10 +2185,89 @@ watchSurvivesRestartTest = do
         recovered @?= []
         _ <- expectRight =<< postMessage runner2 sid (message "again") (Just UntilBlocked) Map.empty
         _ <- expectRight =<< awaitRun runner2 sid 5
-        mb <- newDurableMailbox host.hostMail sid
-        waitUntil (any isWatchedEvent <$> atomically (mbUnread mb 0))
-        unread <- atomically (mbUnread mb 0)
-        assertBool "watch survived the restart" (any isWatchedEvent unread)
+        waitUntil $ (== ["run.started"]) <$> watchedKinds runner2 sid
+
+{- | What a client reads of a session's watched events: the kinds, oldest
+first, through 'listMail' (the @mail@ route). Each call reads anew; a mailbox
+of one's own ('newDurableMailbox') only shows what was stored when it was
+opened, and a watch forwards on a thread of its own, after the event.
+-}
+watchedKinds :: SessionRunner -> SessionId -> IO [Text]
+watchedKinds runner sid = do
+    mail <- expectRight =<< listMail runner sid False
+    pure [kind | WatchedEvent _ kind _ <- map (.envBody) mail]
+
+-- | The host, with an action run before each watched event is stored as mail.
+beforeForwarding :: IO () -> Host -> Host
+beforeForwarding act host = host{hostMail = host.hostMail{msAppend = append}}
+  where
+    append sid e = do
+        when (isWatchedEvent e) act
+        host.hostMail.msAppend sid e
+
+{- | Everything that happens to a session once the watch on it is registered
+arrives, once and in order, however long the forwarding takes.
+-}
+watchForwardsAllTest :: Assertion
+watchForwardsAllTest = do
+    node <- testNode "{}"
+    host <- beforeForwarding (threadDelay 30_000) <$> testHost [node] (const mockCompletion)
+    withSessionRunner host $ \runner -> do
+        watcher <- (.smSessionId) <$> (expectRight =<< createSessionAs runner Nothing "test-agent" Nothing Nothing Map.empty)
+        target <- (.smSessionId) <$> (expectRight =<< createSessionAsWithParent runner (Just watcher) Nothing "test-agent" Nothing Nothing Map.empty)
+        next <- subscribeSession runner target
+        _ <- expectRight =<< serverWatchSession runner watcher (WatchRequest target Nothing Nothing Nothing)
+        _ <- expectRight =<< postMessage runner target (message "hello") (Just UntilBlocked) Map.empty
+        _ <- expectRight =<< awaitRun runner target 5
+        let untilStopped = next >>= \ev -> (eventKind ev.evBody :) <$> if eventKind ev.evBody == "run.stopped" then pure [] else untilStopped
+        happened <- maybe (assertFailure "the run did not stop") pure =<< timeout 5_000_000 untilStopped
+        assertBool "the run has several events" (length happened > 2)
+        waitUntil $ (>= length happened) . length <$> watchedKinds runner watcher
+        -- Time for one too many.
+        threadDelay 100_000
+        watchedKinds runner watcher >>= (@?= happened)
+
+{- | An event that a recovered watch forwards while its watcher is being
+loaded: the watcher's mailbox in memory was filled before the mail was stored,
+and has it all the same.
+-}
+watchForwardsToLoadingWatcherTest :: Assertion
+watchForwardsToLoadingWatcherTest = do
+    node <- testNode "{}"
+    storing <- newEmptyMVar
+    gate <- newEmptyMVar
+    host <- beforeForwarding (putMVar storing () >> readMVar gate) <$> testHost [node] (const mockCompletion)
+    (watcher, target) <- withSessionRunner host $ \runner -> do
+        watcher <- (.smSessionId) <$> (expectRight =<< createSessionAs runner Nothing "test-agent" Nothing Nothing Map.empty)
+        target <- (.smSessionId) <$> (expectRight =<< createSessionAsWithParent runner (Just watcher) Nothing "test-agent" Nothing Nothing Map.empty)
+        _ <- expectRight =<< serverWatchSession runner watcher (WatchRequest target (Just ["run.started"]) Nothing Nothing)
+        pure (watcher, target)
+    withSessionRunner host $ \runner -> do
+        _ <- recoverOnStartup runner
+        _ <- expectRight =<< postMessage runner target (message "hello") (Just UntilBlocked) Map.empty
+        timeout 5_000_000 (takeMVar storing) >>= maybe (assertFailure "nothing was forwarded") pure
+        -- The mail is on its way to a watcher that is not in memory; now it is.
+        _ <- expectRight =<< postMessage runner watcher (message "hello") (Just UntilBlocked) Map.empty
+        _ <- expectRight =<< awaitRun runner watcher 5
+        putMVar gate ()
+        waitUntil $ (== ["run.started"]) <$> watchedKinds runner watcher
+
+-- | An event that cannot be stored is lost, the watch is not.
+watchOutlivesFailureTest :: Assertion
+watchOutlivesFailureTest = do
+    node <- testNode "{}"
+    failures <- newIORef (1 :: Int)
+    let failOnce = do
+            failing <- atomicModifyIORef' failures (\n -> (n - 1, n > 0))
+            when failing $ ioError (userError "database is locked")
+    host <- beforeForwarding failOnce <$> testHost [node] (const mockCompletion)
+    withSessionRunner host $ \runner -> do
+        watcher <- (.smSessionId) <$> (expectRight =<< createSessionAs runner Nothing "test-agent" Nothing Nothing Map.empty)
+        target <- (.smSessionId) <$> (expectRight =<< createSessionAsWithParent runner (Just watcher) Nothing "test-agent" Nothing Nothing Map.empty)
+        _ <- expectRight =<< serverWatchSession runner watcher (WatchRequest target (Just ["run.started", "run.stopped"]) Nothing Nothing)
+        _ <- expectRight =<< postMessage runner target (message "hello") (Just UntilBlocked) Map.empty
+        _ <- expectRight =<< awaitRun runner target 5
+        waitUntil $ (== ["run.stopped"]) <$> watchedKinds runner watcher
 
 {- | A watch whose deadline passed while no process was watching is dropped
 on recovery rather than resurrected: 'recoverWatches' treats an expired row

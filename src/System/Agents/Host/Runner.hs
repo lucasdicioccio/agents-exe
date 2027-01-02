@@ -147,6 +147,7 @@ import qualified Data.Aeson as Aeson
 import Data.Aeson ((.=))
 import Control.Applicative ((<|>))
 import Data.Dynamic (fromDynamic)
+import Data.Either (isRight)
 import Data.Foldable (for_, toList)
 import Data.Traversable (for)
 import Data.Unique (Unique, newUnique)
@@ -1076,6 +1077,9 @@ sessionAgent runner live meta =
                         built <- newAgent runner live owner meta.smTools meta.smRelation narrowing.snSession meta.smExpected node
                         let agent = if isNarrowed narrowing then applyNarrowing narrowing built else built
                         atomically $ writeTVar live.lsAgent (Just agent)
+                        -- Mail stored since 'newAgent' read the mailbox, by a
+                        -- sender that did not find the agent yet ('serverMailRouter').
+                        syncMail live
                         pure $ Right agent
   where
     pinnedAgentNode =
@@ -1497,7 +1501,7 @@ serverMailRouter runner =
                             mb <- newDurableMailbox runner.srHost.hostMail sid
                             mb.mbMarkRead sess.mailCursor
                             info <- mailboxInfoFor meta
-                            pure $ Just (info, mb)
+                            pure $ Just (info, reachingLive sid mb)
         , mrList = do
             metas <- sbQuery runner.srHost.hostBackend allSessionsQuery
             mapM (\meta -> (,) meta.smSessionId <$> mailboxInfoFor meta) metas
@@ -1535,6 +1539,20 @@ serverMailRouter runner =
                         , isWakingMail outgoing.outFrom outgoing.outBody ->
                             wakeOnMail runner [AgentMail] sid
                     _ -> pure ()
+                pure sent
+            }
+
+    {- | The store's mailbox of a session that was not live when it was looked
+    up. The session may have become live since, with a mailbox read before this
+    mail was stored: that one is told to read the store again. 'sessionAgent'
+    does the other half, so one of the two sees the mail whatever the order.
+    -}
+    reachingLive :: SessionId -> Mailbox -> Mailbox
+    reachingLive sid mb =
+        mb
+            { mbSend = \outgoing -> do
+                sent <- mb.mbSend outgoing
+                when (isRight sent) $ guarded runner $ lookupLive runner sid >>= mapM_ syncMail
                 pure sent
             }
 
@@ -1662,7 +1680,8 @@ startWatch runner watchId watcherSid req deadline = do
                         -- that runs the target forwards; a copy of its
                         -- events seen here would be forwarded twice.
                         remote <- Set.member event.evSeq <$> readTVarIO runner.srRemoteEvents
-                        when (eventMatches req event && not remote) $ forwardEvent runner watcherSid req.wrTarget event
+                        -- A failure is traced: the watch goes on with the next event.
+                        when (eventMatches req event && not remote) $ guarded runner $ forwardEvent runner watcherSid req.wrTarget event
                         forwardLoop next currentDeadline
 
 -- | Forget a watch, in memory and in 'hostWatches' (its TTL elapsed, or
@@ -5021,7 +5040,9 @@ stopLocally runner live = do
     loaded <- loadLatest runner live
     emit runner live.lsSessionId $ RunStopped (maybe StatusFailed ((.smStatus) . snd) loaded)
 
--- | Pick up the mail other processes accepted for a session held here.
+{- | Pick up the mail stored for a session held here that its mailbox in
+memory has not seen: accepted by another process, or while it was being loaded.
+-}
 syncMail :: LiveSession -> IO ()
 syncMail live = do
     mAgent <- readTVarIO live.lsAgent

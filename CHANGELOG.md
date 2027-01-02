@@ -1064,6 +1064,11 @@
 
 ### Bug Fixes
 
+#### `watch-session`: an event is no longer missed while its watcher is being loaded
+- **Fixed:** an event that `watch-session` forwarded at the moment when the watching session was loaded into memory (its first run after a server restart or after a long idle time) was stored, but the session's next run and `GET /v1/sessions/:id/mail` didn't show it until the session got other mail or was unloaded. The same held for mail from another session and for a helper's report
+- **Fixed:** after one event that could not be stored, e.g. because the database was locked, a watch stopped without a word. It now goes on with the next event, and the server logs the failure (`coordination.failed`)
+- See documentation/agents-server.md (`GET /v1/sessions/:id/mail`)
+
 #### Helper agents: one file named by several paths is one agent
 - **Fixed:** an agent didn't load when two paths of different spelling led to the same helper file, such as `bob.json` in one agent's `extraAgents` and `../bob.json` in that of `helpers/amy.json`: "Duplicate agent slug 'bob'". The same for a helper in another directory that references its caller back, for an absolute path next to a relative one, for a file both in a `toolDirectory` and referenced, and for symbolic links. It's now one agent, offered once to each agent that names it
 - Two different files with one slug are refused as before, with both paths. So is a copy
