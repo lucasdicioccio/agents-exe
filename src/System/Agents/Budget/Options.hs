@@ -39,6 +39,7 @@ import System.Agents.Budget.Fleet
 import System.Agents.Budget.Http (HttpLedgerConfig (..), newHttpLedger)
 import System.Agents.Budget.Ledger (ledgerErrorText)
 import System.Agents.Budget.Run
+import System.Agents.Budget.Session (BudgetDefaults (..), setBudgetDefaults)
 import System.Agents.Budget.Trace (BudgetTrace)
 import qualified System.Agents.Budget.Trace as Trace
 import System.Agents.Budget.Types
@@ -96,7 +97,13 @@ flags; the errors if they do not make a configuration. @--no-budget@ wins
 Call before any agent is loaded.
 -}
 setupBudget :: FilePath -> Maybe BucketteConfig -> BudgetFlags -> Tracer IO BudgetTrace -> IO (Either [Text] ())
-setupBudget apiKeysFile fileCfg flags tracer
+setupBudget apiKeysFile fileCfg flags tracer = do
+  -- What holds for the budgets sessions bring too.
+  let asked = mergeBucketteConfig fileCfg flags
+  setBudgetDefaults (BudgetDefaults tracer flags.bfDryRun asked.bkOnUnreachable asked.bkTimeoutMs asked.bkRetries)
+  setUp
+ where
+  setUp
     | flags.bfNoBudget = do
         setBudgetSetting BudgetDisabled
         runTracer tracer Trace.BudgetDisabled

@@ -53,7 +53,7 @@ import System.Agents.Budget.Http (HttpLedgerConfig (..), newHttpLedger)
 import System.Agents.Budget.Ledger
 import System.Agents.Budget.Memory
 import System.Agents.Budget.Run
-import System.Agents.Budget.Tools (declaredResourcesPolicy, refusalText, resolveAmount, toolBudgetMiddleware)
+import System.Agents.Budget.Tools (declaredResourcesPolicy, refusalText, resolveAmount, toolBudgetMiddleware, warnOnce)
 import qualified System.Agents.Budget.Trace as Trace
 import System.Agents.Budget.Types
 import System.Agents.Host.Runner (awaitRun, createSession, withSessionRunner)
@@ -226,7 +226,7 @@ mergeTests =
         , testCase "a tool's own declaration comes first: the agent's wrappers override it, a bad one is traced" $ do
             fx <- newFixture
             let agentPolicy _ _ = Decorate [WithBudget (decls "[{\"name\": \"usd\", \"kind\": \"none\"}]") Nothing] RunSync
-            policy <- declaredResourcesPolicy fx.fxEnv [("bash_t", Right (decls "[{\"name\": \"usd\", \"kind\": \"reserve\", \"amount\": 1}, {\"name\": \"slots\", \"kind\": \"hold\", \"amount\": 1}]")), ("mcp_x", Left "bad")] agentPolicy
+            policy <- declaredResourcesPolicy (warnOnce fx.fxEnv) [("bash_t", Right (decls "[{\"name\": \"usd\", \"kind\": \"reserve\", \"amount\": 1}, {\"name\": \"slots\", \"kind\": \"hold\", \"amount\": 1}]")), ("mcp_x", Left "bad")] agentPolicy
             let (ds, base) = flattenDisposition (policy ctx0 (callNamed "c" "bash_t" "{}"))
             base @?= RunSync
             fmap (map (.rdName) . (.bcResources)) (budgetedCallOf ds) @?= Just ["slots"]

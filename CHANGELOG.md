@@ -190,6 +190,18 @@
 
 ### New Features
 
+#### `serve`: a session can bring its own budget
+- **New:** with `--session-budget-url URL`, a client gives a session a bucket of buckette, a key for it and labels: `budget` in `POST /v1/sessions`. What the session and its helpers use, at every depth, is charged to that bucket, with these labels on every report. Before, a server had one key for everything
+- **New:** `PUT /v1/sessions/:id/budget` gives a new key, also during a run, and so does `budget` in the requests that go on with a session. What could not be reported waits for it, and is counted once
+- The key is in memory only, and nobody can read it back. After a restart or a long idle time the next request brings it, else it gets `409 budget_key_required`. Another address than the owner's is refused (`403 budget_address_refused`), and redirects are not followed. The holder of a session token can't set a budget
+- An agent with a `budget` loads on such a server without `--buckette-url` or `--no-budget`. A session of it without a budget runs and is not counted, and says so: `"budget": {"counted": false, "reason": "no_budget"}`. On such a server the `budget` of each session has `counted`
+- `GET /v1/server` has `session_budget` in `features`. A server without the option refuses the field; an older one ignores it
+- **Without the option nothing changes**, but for two things: a request with a `budget` field is refused with `422 budget_not_accepted` (it was ignored), and when a hold could not be settled, the report that is sent instead leaves out the amounts that are zero
+- **What can be lost:** use that waits for a key is in memory. What can't be sent within 5 seconds when the server stops is lost, as is all of it in a crash. Holds end by themselves
+- **What to check:** the database gets a new column. Servers that share a Postgres must all be of this version, with the same `--session-budget-url`, and each needs the key
+- See documentation/budgets.md (A session with its own budget)
+- Library: `System.Agents.SessionBudget` and `Budget.Session`, new; `Runner.createSessionBringing`, `bringBudget`, `forkSessionBringing`; `sessionBudgetJSON` takes the runner and the session's metadata; `HostConfig.hcSessionBudgetUrl`, `Host.hostSessionBudgets`; `SessionMeta.smBudget`; `LedgerError.LedgerKeyRefused`, `Ledger.lgHoldStatus`; `BudgetTools.declaredResourcesPolicy` takes the warning first; `RunnerError.SessionBudgetRefused`
+
 #### `serve`: a client can know, and insist on, the address an agent calls its model at
 - **New:** each agent of `GET /v1/agents` has `model_address`: the address when it is certain, the template values it depends on (`depends_on`), whether that could be worked out (`determined`), and the same for its helpers, with whether they use the same key. A free text that plays no part is not named
 - **New:** `POST /v1/agents/:slug/model-address` with `template_params` gives the address for these values, without creating a session. It reads the agent's files the way a session does and has the same errors. No address has credentials in it

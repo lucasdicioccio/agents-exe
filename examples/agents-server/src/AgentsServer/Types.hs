@@ -47,6 +47,8 @@ module AgentsServer.Types (
     ForkBody (..),
     ContinueBody (..),
     BudgetDecisionBody (..),
+    BudgetBody (..),
+    BudgetAnswerBody (..),
     RawJson (..),
     ToolListBody (..),
 
@@ -300,6 +302,7 @@ data CreateSessionBody = CreateSessionBody
     -- ^ An earlier session, whose sandbox's files this one's sandbox starts with.
     , csExpectedModelAddress :: Maybe Text
     -- ^ The only address the session may call its model at.
+    , csBudget :: Maybe RawJson
     }
     deriving (Show, Eq, Generic)
 
@@ -346,6 +349,8 @@ instance ToSchema CreateSessionBody where
                     \older than this ignores it: look for sandbox_from in GET /v1/server first."
                 )
             , ("expected_model_address", expectedAddressDoc "With an agent that would call another one, nothing is created.")
+            , ("budget", budgetDoc "A session created without one reports to the server's own buckette, if it has one. Under a parent that has one, the parent's is used.")
+            , ("budget", budgetDoc "A session created without one reports to the server's own buckette, if it has one. Under a parent that has one, the parent's is used.")
             , ("name", says "A name for the session, shown by the UIs instead of its agent: trimmed, at most 120 characters, no control characters (422 invalid_name). Change it with PUT /v1/sessions/{id}/name.")
             ,
                 ( "template_params"
@@ -368,6 +373,7 @@ data MessageBody = MessageBody
     , mbRun :: Maybe Text
     , mbInterrupt :: Maybe Bool
     , mbParams :: Maybe (Map Text RawJson)
+    , mbBudget :: Maybe RawJson
     }
     deriving (Show, Eq, Generic)
 
@@ -391,6 +397,7 @@ instance ToSchema MessageBody where
                     \and ask the model again with this message folded in."
                 )
             , ("params", paramsDoc)
+            , ("budget", budgetDoc "Refused for the holder of a session token (403 forbidden_budget).")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
@@ -401,6 +408,7 @@ data ResumeBody = ResumeBody
     , rbParams :: Maybe (Map Text RawJson)
     , rbExpectedModelAddress :: Maybe Text
     -- ^ The only address the session may call its model at, from now on.
+    , rbBudget :: Maybe RawJson
     }
     deriving (Show, Eq, Generic)
 
@@ -415,9 +423,76 @@ instance ToSchema ResumeBody where
         withFieldDocs
             [ ("mode", oneOfValues "One step, or until the run is blocked (the default)." ["step", "until_blocked"])
             , ("params", paramsDoc)
+            , ("budget", budgetDoc "")
             , ("expected_model_address", expectedAddressDoc "It replaces what the session was created or last resumed with, and has to be the address its agent calls now: refused, it changes nothing. Absent: what the session has still holds.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
+
+{- | What the requests say of @budget@. It is the body of
+@PUT \/v1\/sessions\/:id\/budget@ too.
+-}
+budgetDoc :: Text -> OpenApi.Schema -> OpenApi.Schema
+budgetDoc more = says $ "The budget the session brings: {bucket, key, labels, url}. " <> budgetHelp <> (if more == "" then "" else " " <> more)
+
+budgetHelp :: Text
+budgetHelp =
+    "`bucket` (a bucket's id in buckette) and `key` (a key that can spend from it and read it) are needed the first \
+    \time. `labels` is an object of texts that go on every report, at most 400 bytes of JSON; the names agent, session, \
+    \model, kind, parent, tool, toolCall and end are the server's. `url` is checked against the one address the server \
+    \reports to (GET /v1/server `session_budget`), and may be left out. Helpers' sessions report to the same bucket \
+    \with the same labels. Later only `key` changes, and {key} is enough. The key is kept in the server's memory only and \
+    \is never answered: after a restart or a long idle time the next request that starts a run has to bring it \
+    \(409 budget_key_required). 422 budget_not_accepted (the server takes none), 403 budget_address_refused (nothing was \
+    \sent there), 422 invalid_budget, 409 budget_fixed (another bucket or other labels). Look for session_budget in \
+    \GET /v1/server first: an older server ignores it."
+
+-- | @PUT \/v1\/sessions\/:id\/budget@.
+data BudgetBody = BudgetBody
+    { bbKey :: Maybe Text
+    , bbBucket :: Maybe Text
+    , bbLabels :: Maybe (Map Text Text)
+    , bbUrl :: Maybe Text
+    }
+    deriving (Generic)
+
+instance Aeson.ToJSON BudgetBody where
+    toJSON = Aeson.genericToJSON (bodyOptions 2)
+
+instance Aeson.FromJSON BudgetBody where
+    parseJSON = Aeson.genericParseJSON (bodyOptions 2)
+
+instance ToSchema BudgetBody where
+    declareNamedSchema p =
+        withFieldDocs [("key", says budgetHelp)]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
+
+-- | What @PUT \/v1\/sessions\/:id\/budget@ answers.
+newtype BudgetAnswerBody = BudgetAnswerBody
+    { baBudget :: RawJson
+    }
+    deriving (Show, Eq, Generic)
+
+instance Aeson.ToJSON BudgetAnswerBody where
+    toJSON = Aeson.genericToJSON (bodyOptions 2)
+
+instance Aeson.FromJSON BudgetAnswerBody where
+    parseJSON = Aeson.genericParseJSON (bodyOptions 2)
+
+instance ToSchema BudgetAnswerBody where
+    declareNamedSchema p =
+        withFieldDocs [("budget", says sessionBudgetHelp)]
+            <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
+
+-- | A session's @budget@, as its view has it.
+sessionBudgetHelp :: Text
+sessionBudgetHelp =
+    "Only with buckette, or on a server that takes the budgets of sessions. On the latter: `counted`, whether the use \
+    \of the session's own runs is reported, and if not `reason` (no_budget: it has none; agent_without_budget: its \
+    \agent's file has no budget, so nothing says what to count; its helpers may still be counted). `source`: session \
+    \(it brought one, or its caller's session did) or server. With session: `url`, `bucket`, `labels`, `key` (held, \
+    \refused or missing: never the key), `key_error` (buckette's code when refused), `waiting` (reports not sent yet, \
+    \for the whole session with its helpers) and `lost` (reports given up since the server holds the session). \
+    \With limits also class, held and used per dimension, the share of its caller and the last refusal."
 
 -- | What both requests say of @expected_model_address@.
 expectedAddressDoc :: Text -> OpenApi.Schema -> OpenApi.Schema
@@ -440,6 +515,7 @@ data ContinuationBody = ContinuationBody
     , cbResume :: Maybe Bool
     -- ^ Start a run once the result is stored. Defaults to true.
     , cbParams :: Maybe (Map Text RawJson)
+    , cbBudget :: Maybe RawJson
     }
     deriving (Show, Eq, Generic)
 
@@ -463,6 +539,7 @@ instance ToSchema ContinuationBody where
                         [ ("result", OpenApi.Inline (opaqueObject "The tool's result, as a string or a tagged object."))
                         , ("resume", boolRef)
                         , ("params", OpenApi.Inline (paramsDoc (opaqueObject "")))
+                        , ("budget", OpenApi.Inline (budgetDoc "" (opaqueObject "")))
                         ]
                     }
 
@@ -575,6 +652,7 @@ data ForkBody = ForkBody
     { fbAtTurn :: Maybe Int
     , fbAgent :: Maybe Text
     , fbParams :: Maybe (Map Text RawJson)
+    , fbBudget :: Maybe RawJson
     }
     deriving (Show, Eq, Generic)
 
@@ -595,6 +673,7 @@ instance ToSchema ForkBody where
                 )
             , ("agent", says "Rebind the fork to another agent's slug; absent keeps the source's agent.")
             , ("params", paramsDoc)
+            , ("budget", budgetDoc "Without it the fork has the source's bucket and labels, but not its key. With another bucket it has nothing of the source's.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
@@ -604,6 +683,7 @@ data ContinueBody = ContinueBody
     , nbPrompt :: Maybe Text
     , nbParams :: Maybe (Map Text RawJson)
     , nbCompact :: Maybe Bool
+    , nbBudget :: Maybe RawJson
     }
     deriving (Show, Eq, Generic)
 
@@ -619,6 +699,7 @@ instance ToSchema ContinueBody where
             [ ("agent", says "The agent the session continues with: one of the host's, or a helper of the session's agent. Absent keeps the session's agent.")
             , ("prompt", says "The first message of the new frame. Required unless compact is set.")
             , ("params", paramsDoc)
+            , ("budget", budgetDoc "")
             , ("compact", says "Replace the conversation by a summary of it (agent and prompt are then not used).")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
@@ -627,6 +708,7 @@ instance ToSchema ContinueBody where
 data BudgetDecisionBody = BudgetDecisionBody
     { bdDecision :: Text
     , bdTurns :: Maybe Int
+    , bdBudget :: Maybe RawJson
     }
     deriving (Show, Eq, Generic)
 
@@ -641,6 +723,7 @@ instance ToSchema BudgetDecisionBody where
         withFieldDocs
             [ ("decision", says "retry (ask the budget again: a run starts), unreserved (run the next turns completions unreserved, reporting only) or stop (stay paused).")
             , ("turns", says "With unreserved: how many completions run unreserved. Positive.")
+            , ("budget", budgetDoc "")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
 
@@ -722,6 +805,8 @@ data ServerBody = ServerBody
     , svFeatures :: [Text]
     , svSessionValues :: Maybe RawJson
     -- ^ Only when the owner of the server set rules for them.
+    , svSessionBudget :: Maybe RawJson
+    -- ^ Only when a session may bring a budget.
     }
     deriving (Show, Eq, Generic)
 
@@ -736,7 +821,8 @@ instance ToSchema ServerBody where
         withFieldDocs
             [ ("service", says "Always agents-server.")
             , ("version", says "As in /healthz.")
-            , ("features", says "What this server can do that an older one could not: agent_reload (SIGHUP reads the agent files again), session_narrowing (narrow in POST /v1/sessions), script_client_calls (a Lua script can call the tools the client runs; not on a server that keeps its sessions in Postgres), failure_cause (cause and cause_limit_seconds on a session and its session.failed event), model_timeout (modelTimeoutSeconds in an agent file), sandbox_from (sandbox_from in POST /v1/sessions), session_value_rules (input and used_for in template_parameters, and session_values here). Ignore the names you do not know.")
+            , ("features", says "What this server can do that an older one could not: agent_reload (SIGHUP reads the agent files again), session_narrowing (narrow in POST /v1/sessions), script_client_calls (a Lua script can call the tools the client runs; not on a server that keeps its sessions in Postgres), failure_cause (cause and cause_limit_seconds on a session and its session.failed event), model_timeout (modelTimeoutSeconds in an agent file), sandbox_from (sandbox_from in POST /v1/sessions), session_value_rules (input and used_for in template_parameters, and session_values here), session_budget (budget in POST /v1/sessions and the requests that start a run, and PUT /v1/sessions/{id}/budget; only on a server started with --session-budget-url). Ignore the names you do not know.")
+            , ("session_budget", says "Only with the session_budget feature: {url}, the one address of buckette to which a session's own budget is reported.")
             , ("session_values", says "Only when the server was started with rules for the values a session gives to an agent's template (--session-values-listed, --session-typed-model-urls, --session-typed-images): for each of model_url, image, directory, network, command and key, typed when a session may type one, list when it may only choose from a list in the agent's file. Without it, a typed value may be used for anything.")
             ]
             <$> genericDeclareNamedSchema (bodySchemaOptions 2) p
@@ -1067,6 +1153,7 @@ instance ToSchema SessionBody where
                             <> [ ("session", OpenApi.Inline (opaqueObject "The conversation: a turn tree. See documentation/sessions.md."))
                                , ("pending", pendingRef)
                                , ("llm_key", OpenApi.Inline (opaqueObject "Only when the session's agent calls its model with a key the person types (apiKeyParam): {param, endpoint, set}. `set` is false when the server does not have the key (after a restart, an idle time, a fork, or when the endpoint refused it): send it again in `params` under the name `param`. The key itself is never answered."))
+                               , ("budget", OpenApi.Inline (opaqueObject sessionBudgetHelp))
                                , ("sandbox_from", OpenApi.Inline (opaqueObject "Only in the answer of a POST /v1/sessions with `sandbox_from`: {session_id, snapshot, taken_at, turn_count, changes_lost}. The files are a copy of that session's as they were at `taken_at`, when it had `turn_count` turns (null when not known); `changes_lost` is true when its container was gone, with what it changed after that. Later it is `startedFrom` in the record of GET /v1/sessions/{id}/sandbox."))
                                ]
                     }

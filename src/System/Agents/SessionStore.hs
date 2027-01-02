@@ -154,6 +154,7 @@ import System.Agents.Base (ConversationId (..), DeclaredToolSpec)
 import System.Agents.ExpectedAddress (Expected (..), decodeExpected, encodeExpected, expectAddress, expectedOwn, isExpecting, noExpected)
 import System.Agents.FailureCause (FailureCause, failureCausePairs, parseFailureCause)
 import System.Agents.ModelAddress (parseExpectedAddress, renderAddress)
+import System.Agents.SessionBudget (SessionBudget, decodeSessionBudget, encodeSessionBudget)
 import System.Agents.Session.Narrow (SessionNarrow, isNoNarrow)
 import System.Agents.SessionSandbox.Spec (HelperSandbox)
 import System.Agents.Session.Types (
@@ -309,6 +310,11 @@ data SessionMeta = SessionMeta
     {- ^ The address it is to call its model at ("System.Agents.ExpectedAddress"):
     for every run of it, wherever that runs. Clients are shown the session's
     own (@expected_model_address@).
+    -}
+    , smBudget :: Maybe SessionBudget
+    {- ^ The budget the session, or the one whose helper it is, was given: the
+    bucket, its address and the labels ("System.Agents.SessionBudget"). Not
+    the key, which is stored nowhere. Clients see it in the session's @budget@.
     -}
     }
     deriving (Show, Eq)
@@ -536,6 +542,7 @@ instance Aeson.FromJSON SessionMeta where
             <*> v Aeson..:? "name"
             <*> (fromMaybe Map.empty <$> v Aeson..:? "template_params")
             <*> expectedOf v
+            <*> v Aeson..:? "session_budget"
       where
         -- The same: a server's answer has the session's own address only.
         expectedOf v =
@@ -571,6 +578,7 @@ freshSessionMeta sid now =
         , smName = Nothing
         , smTemplateParams = Map.empty
         , smExpected = noExpected
+        , smBudget = Nothing
         }
 
 {- | The metadata an unconditional store ('sbStoreLabelled') writes, given the
@@ -748,7 +756,7 @@ fileSessionBackend (FileSessionStore path) =
                     -- It may have held a narrowing: the session does not run.
                     Nothing -> do
                         mtime <- getModificationTime p
-                        pure (Just (freshSessionMeta sid mtime){smHelperCall = Just (decodeHelperCall (TextEnc.decodeUtf8Lenient raw)), smExpected = ExpectedUnreadable Aeson.Null})
+                        pure (Just (freshSessionMeta sid mtime){smHelperCall = Just (decodeHelperCall (TextEnc.decodeUtf8Lenient raw)), smExpected = ExpectedUnreadable Aeson.Null, smBudget = Just (decodeSessionBudget "")})
             else pure Nothing
 
     write :: SessionMeta -> Session -> IO ()
@@ -757,8 +765,9 @@ fileSessionBackend (FileSessionStore path) =
         -- The helper call is never part of the JSON a client reads, so the
         -- sidecar adds it here; 'Aeson.FromJSON' reads it back.
         -- So is what the session expects, as the JSON has its own address only.
+        -- And where a budget of its own is.
         let sidecar = case Aeson.toJSON meta of
-                Aeson.Object o -> Aeson.Object (maybe id (KeyMap.insert "helper_call" . Aeson.toJSON) meta.smHelperCall (if isExpecting meta.smExpected then KeyMap.insert "expected_address" (Aeson.toJSON meta.smExpected) o else o))
+                Aeson.Object o -> Aeson.Object (maybe id (KeyMap.insert "session_budget" . Aeson.toJSON) meta.smBudget $ maybe id (KeyMap.insert "helper_call" . Aeson.toJSON) meta.smHelperCall (if isExpecting meta.smExpected then KeyMap.insert "expected_address" (Aeson.toJSON meta.smExpected) o else o))
                 value -> value
         LByteString.writeFile (metaPath meta.smSessionId) (Aeson.encode sidecar)
 
@@ -888,6 +897,9 @@ sessionMigrations =
     , -- The address a session expects its model at ('encodeExpected'); NULL without one.
       Migration 11 $ \conn ->
         execute_ conn [sql| ALTER TABLE sessions ADD COLUMN expected_address TEXT |]
+    , -- Where a session with a budget of its own reports ('encodeSessionBudget'); NULL without one.
+      Migration 12 $ \conn ->
+        execute_ conn [sql| ALTER TABLE sessions ADD COLUMN session_budget TEXT |]
     ]
 
 -- | Create or migrate the SQLite session schema.
@@ -929,12 +941,12 @@ encodeSession = TextEnc.decodeUtf8 . LByteString.toStrict . Aeson.encode
 
 -- | Columns read into a 'SessionMeta', in 'MetaRow' order.
 metaColumns :: Text
-metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call, name, template_params, cause, expected_address"
+metaColumns = "session_id, agent_slug, parent_session_id, owner, status, status_detail, version, created_at, updated_at, params, security, tools, relation, helper_call, name, template_params, cause, expected_address, session_budget"
 
-type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text) :. (Maybe Text, Text, Maybe Text, Maybe Text)
+type MetaRow = (Text, Maybe Text, Maybe Text, Maybe Text, Text) :. (Maybe Text, Int, UTCTime, UTCTime, Text, Text, Text, Maybe Text, Maybe Text) :. (Maybe Text, Text, Maybe Text, Maybe Text, Maybe Text)
 
 metaFromRow :: MetaRow -> Maybe SessionMeta
-metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall) :. (name, templateParams, cause, expected)) = do
+metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, updated, params, security, tools, relation, helperCall) :. (name, templateParams, cause, expected, budget)) = do
     uuid <- UUID.fromText sid
     pure
         SessionMeta
@@ -956,6 +968,7 @@ metaFromRow ((sid, agent, parent, owner, status) :. (detail, version, created, u
             , smName = name
             , smTemplateParams = fromMaybe Map.empty (Aeson.decodeStrict' (TextEnc.encodeUtf8 templateParams))
             , smExpected = decodeExpected expected
+            , smBudget = decodeSessionBudget <$> budget
             }
 
 -- | JSON-encode a map of session parameters for the @params@ column.
@@ -1003,15 +1016,15 @@ sqliteCompareAndStore conn meta sess = do
         columns =
             (now, encodeSession sess, meta.smAgent, sessionIdText <$> meta.smParent)
                 :. (meta.smOwner, sessionStatusText meta.smStatus, meta.smStatusDetail, encodeParams meta.smParams, encodeSecurity meta.smSecurity, encodeSessionTools meta.smTools)
-                :. (sessionRelationText <$> meta.smRelation, encodeHelperCall <$> meta.smHelperCall, encodeParams meta.smTemplateParams, encodeCause (meta.smVersion + 1) <$> meta.smCause, encodeExpected meta.smExpected)
+                :. (sessionRelationText <$> meta.smRelation, encodeHelperCall <$> meta.smHelperCall, encodeParams meta.smTemplateParams, encodeCause (meta.smVersion + 1) <$> meta.smCause, encodeExpected meta.smExpected, encodeSessionBudget <$> meta.smBudget)
     rows <-
         if meta.smVersion == 0
             then
                 query
                     conn
                     [sql| INSERT INTO sessions
-                            (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools, relation, helper_call, template_params, cause, expected_address)
-                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+                            (session_id, created_at, updated_at, json, agent_slug, parent_session_id, owner, status, status_detail, version, params, security, tools, relation, helper_call, template_params, cause, expected_address, session_budget)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                           ON CONFLICT(session_id) DO UPDATE SET
                             updated_at = excluded.updated_at,
                             json = excluded.json,
@@ -1028,7 +1041,8 @@ sqliteCompareAndStore conn meta sess = do
                             helper_call = excluded.helper_call,
                             template_params = excluded.template_params,
                             cause = excluded.cause,
-                            expected_address = excluded.expected_address
+                            expected_address = excluded.expected_address,
+                            session_budget = excluded.session_budget
                           WHERE sessions.version = 0
                           RETURNING version, created_at, name |]
                     ((sid, now) :. columns)
@@ -1038,7 +1052,7 @@ sqliteCompareAndStore conn meta sess = do
                     [sql| UPDATE sessions SET
                             updated_at = ?, json = ?, agent_slug = ?, parent_session_id = ?,
                             owner = ?, status = ?, status_detail = ?, version = version + 1, params = ?, security = ?, tools = ?,
-                            relation = ?, helper_call = ?, template_params = ?, cause = ?, expected_address = ?
+                            relation = ?, helper_call = ?, template_params = ?, cause = ?, expected_address = ?, session_budget = ?
                           WHERE session_id = ? AND version = ?
                           RETURNING version, created_at, name |]
                     (columns :. (sid, meta.smVersion))

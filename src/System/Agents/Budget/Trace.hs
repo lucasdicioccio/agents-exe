@@ -96,6 +96,12 @@ data BudgetTrace
       BudgetSplit {btSession :: Text, btChildSlug :: Text, btBucket :: BucketId, btChildBucket :: BucketId, btAmounts :: Amounts, btScopedKey :: Bool}
     | -- | §7.3: a split child bucket given back.
       BudgetReclaimed {btSession :: Text, btBucket :: BucketId, btChildBucket :: BucketId}
+    | -- | The key a session brought was refused: once for each key. So many reports wait.
+      BudgetKeyRefused {btSession :: Text, btBucket :: BucketId, btCode :: Text, btWaiting :: Int}
+    | -- | A session got a (new) key. So many reports waited for it.
+      BudgetKeySet {btSession :: Text, btBucket :: BucketId, btWaiting :: Int}
+    | -- | Use of a session with its own budget that is not and will not be reported.
+      BudgetReportLost {btSession :: Text, btBucket :: BucketId, btAmounts :: Amounts, btWhy :: Text}
     deriving (Show, Eq)
 
 budgetTraceEvent :: BudgetTrace -> Text
@@ -128,6 +134,9 @@ budgetTraceEvent = \case
     BudgetDelegatedReserved{} -> "budget.delegated_reserved"
     BudgetSplit{} -> "budget.split"
     BudgetReclaimed{} -> "budget.reclaimed"
+    BudgetKeyRefused{} -> "budget.key_refused"
+    BudgetKeySet{} -> "budget.key_set"
+    BudgetReportLost{} -> "budget.report_lost"
 
 instance ToJSON BudgetTrace where
     toJSON t =
@@ -182,3 +191,6 @@ instance ToJSON BudgetTrace where
                 BudgetDelegatedReserved sess child b cc c r a -> ["session" .= sess, "child" .= child, "bucket" .= b, "caller_class" .= cc, "class" .= c, "reservation" .= r, "allocation" .= a]
                 BudgetSplit sess child b cb a k -> ["session" .= sess, "child" .= child, "bucket" .= b, "child_bucket" .= cb, "allocation" .= a, "scoped_key" .= k]
                 BudgetReclaimed sess b cb -> ["session" .= sess, "bucket" .= b, "child_bucket" .= cb]
+                BudgetKeyRefused sess b code n -> ["session" .= sess, "bucket" .= b, "code" .= code, "waiting" .= n]
+                BudgetKeySet sess b n -> ["session" .= sess, "bucket" .= b, "waiting" .= n]
+                BudgetReportLost sess b a why -> ["session" .= sess, "bucket" .= b, "amounts" .= a, "why" .= why]

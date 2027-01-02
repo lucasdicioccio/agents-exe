@@ -821,5 +821,6 @@ clusterHost cluster me complete = do
             , hostProcessParams = mempty
             , hostSandbox = Nothing
             , hostSessionValues = Nothing
+            , hostSessionBudgets = Nothing
             , hostLiveSessionTtl = 15 * 60
             }

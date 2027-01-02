@@ -13,6 +13,9 @@ are not traced; the @Authorization@ header is set here and nowhere else).
 module System.Agents.Budget.Http (
     HttpLedgerConfig (..),
     newHttpLedger,
+    SessionCalls (..),
+    sessionHttpLedger,
+    newSessionManager,
 
     -- * Exposed for tests
     classifyError,
@@ -52,76 +55,117 @@ data HttpLedgerConfig = HttpLedgerConfig
 
 newHttpLedger :: HttpLedgerConfig -> IO Ledger
 newHttpLedger cfg = do
-    mgr <- Tls.newTlsManagerWith Tls.tlsManagerSettings{Http.managerResponseTimeout = Http.responseTimeoutMicro (cfg.hlTimeoutMs * 1000)}
-    let call :: HttpTypes.Method -> Text -> Maybe Aeson.Value -> IO (Either LedgerError (Int, LByteString.ByteString))
-        call = request cfg mgr
-        json method path body k = call method path body >>= \case
+    mgr <- newSessionManager cfg.hlTimeoutMs
+    pure (ledgerOver (\key -> newHttpLedger cfg{hlKey = key}) (request cfg mgr 10 classifyError))
+
+-- | The connections to one buckette, with the time an answer may take in milliseconds.
+newSessionManager :: Int -> IO Http.Manager
+newSessionManager timeoutMs = Tls.newTlsManagerWith Tls.tlsManagerSettings{Http.managerResponseTimeout = Http.responseTimeoutMicro (timeoutMs * 1000)}
+
+-- | How the budget of a session calls buckette ("System.Agents.Budget.Session").
+data SessionCalls = SessionCalls
+    { scManager :: Http.Manager
+    , scUrl :: Text
+    , scRetries :: Int
+    , scKey :: IO (Either LedgerError Text)
+    -- ^ The key as it is now: asked for each call.
+    }
+
+{- | A ledger with the key a session brought. No redirect is followed, so the
+key goes to the one address; a refused key is 'LedgerKeyRefused'; and no key
+is made from it: a helper with a @scopedKey@ share uses the session's own.
+-}
+sessionHttpLedger :: SessionCalls -> Ledger
+sessionHttpLedger calls = self
+  where
+    self = (ledgerOver (const (pure self)) call){lgScoped = \_ _ _ -> pure (Right self)}
+    call method path body =
+        calls.scKey >>= \case
             Left e -> pure (Left e)
-            Right (_, raw) -> pure $ either (Left . decodeError) Right (Aeson.eitherDecode raw >>= Aeson.parseEither k)
-        unit method path body = fmap (const ()) <$> call method path body
-    pure
-        Ledger
-            { lgHealth = unit "GET" "/health" Nothing
-            , lgWhoAmI = json "GET" "/tenants/me" Nothing parseKeyInfo
-            , lgBucket = \b -> json "GET" ("/buckets/" <> b) Nothing parseBucketInfo
-            , lgCheck = \b r -> depletedAsShortfall r.crqAmounts ConsumeRefused <$> json "POST" ("/buckets/" <> b <> "/check") (Just (consumeBody r)) parseConsumeOutcome
-            , lgConsume = \b r -> depletedAsShortfall r.crqAmounts ConsumeRefused <$> json "POST" ("/buckets/" <> b <> "/consume") (Just (consumeBody r)) parseConsumeOutcome
-            , lgReserve = \b r -> depletedAsShortfall r.rrqAmounts ReserveRefused <$> json "POST" ("/buckets/" <> b <> "/reservations") (Just (reserveBody r)) parseReserveOutcome
-            , lgGrow = \b rid amounts txn ->
-                depletedAsShortfall amounts ReserveRefused
-                    <$> json
-                        "POST"
-                        ("/buckets/" <> b <> "/reservations/" <> rid <> "/grow")
-                        (Just (Aeson.object (["grqAmounts" .= amounts] <> catMaybes [("grqTransactionId" .=) <$> txn])))
-                        parseReserveOutcome
-            , lgRefresh = \b rid at ->
-                json "POST" ("/buckets/" <> b <> "/reservations/" <> rid <> "/refresh") (Just (Aeson.object ["rfrExpiresAt" .= at])) parseReservation
-            , lgCommit = \b rid amounts meta ->
-                unit "POST" ("/buckets/" <> b <> "/reservations/" <> rid <> "/commit") (Just (Aeson.object ["crqAmounts" .= amounts, "crqMetadata" .= meta]))
-            , lgRelease = \b rid -> unit "POST" ("/buckets/" <> b <> "/reservations/" <> rid <> "/release") (Just (Aeson.object ["rlrOutcome" .= ("released" :: Text)]))
-            , lgEta = \b amounts cls ->
-                json "POST" ("/buckets/" <> b <> "/eta") (Just (Aeson.object (["etqAmounts" .= amounts] <> catMaybes [("etqClass" .=) <$> cls]))) parseEtaAnswer
-            , lgActiveHolds = \b (k, v) ->
-                json "GET" ("/buckets/" <> b <> "/reservations?status=active&metadata=" <> urlEncode (k <> ":" <> v)) Nothing (Aeson.listParser parseReservation)
-            , lgSplit = \b s ->
-                json
+            Right key -> request (HttpLedgerConfig calls.scUrl key 0 calls.scRetries) calls.scManager 0 classifyForSession method path body
+
+{- | 'classifyError' where the key may be replaced: 401 and 403 are about the
+key. A redirect is none of buckette's answers.
+-}
+classifyForSession :: Int -> LByteString.ByteString -> LedgerError
+classifyForSession st raw = case classifyError st raw of
+    e@(LedgerUnreachable _) -> e
+    LedgerConfigError code msg | st `elem` [401, 403] -> LedgerKeyRefused code msg
+    LedgerRequestError 403 code msg -> LedgerKeyRefused (if Text.null code then "forbidden" else code) msg
+    LedgerRequestError s _ _ | s >= 300 && s < 400 -> LedgerConfigError "redirected" "the address answers with a redirect, which is not followed"
+    e -> e
+
+ledgerOver :: (Text -> IO Ledger) -> (HttpTypes.Method -> Text -> Maybe Aeson.Value -> IO (Either LedgerError (Int, LByteString.ByteString))) -> Ledger
+ledgerOver withKey call =
+    Ledger
+        { lgHealth = unit "GET" "/health" Nothing
+        , lgWhoAmI = json "GET" "/tenants/me" Nothing parseKeyInfo
+        , lgBucket = \b -> json "GET" ("/buckets/" <> b) Nothing parseBucketInfo
+        , lgCheck = \b r -> depletedAsShortfall r.crqAmounts ConsumeRefused <$> json "POST" ("/buckets/" <> b <> "/check") (Just (consumeBody r)) parseConsumeOutcome
+        , lgConsume = \b r -> depletedAsShortfall r.crqAmounts ConsumeRefused <$> json "POST" ("/buckets/" <> b <> "/consume") (Just (consumeBody r)) parseConsumeOutcome
+        , lgReserve = \b r -> depletedAsShortfall r.rrqAmounts ReserveRefused <$> json "POST" ("/buckets/" <> b <> "/reservations") (Just (reserveBody r)) parseReserveOutcome
+        , lgGrow = \b rid amounts txn ->
+            depletedAsShortfall amounts ReserveRefused
+                <$> json
                     "POST"
-                    ("/buckets/" <> b <> "/split")
-                    ( Just
-                        ( Aeson.object
-                            ( ["srAllocation" .= s.spqAllocation, "srMetadata" .= s.spqMetadata]
-                                <> catMaybes [("srIdempotencyKey" .=) <$> s.spqIdempotencyKey, ("srExpiresAt" .=) <$> s.spqExpiresAt]
-                            )
+                    ("/buckets/" <> b <> "/reservations/" <> rid <> "/grow")
+                    (Just (Aeson.object (["grqAmounts" .= amounts] <> catMaybes [("grqTransactionId" .=) <$> txn])))
+                    parseReserveOutcome
+        , lgRefresh = \b rid at ->
+            json "POST" ("/buckets/" <> b <> "/reservations/" <> rid <> "/refresh") (Just (Aeson.object ["rfrExpiresAt" .= at])) parseReservation
+        , lgCommit = \b rid amounts meta ->
+            unit "POST" ("/buckets/" <> b <> "/reservations/" <> rid <> "/commit") (Just (Aeson.object ["crqAmounts" .= amounts, "crqMetadata" .= meta]))
+        , lgRelease = \b rid -> unit "POST" ("/buckets/" <> b <> "/reservations/" <> rid <> "/release") (Just (Aeson.object ["rlrOutcome" .= ("released" :: Text)]))
+        , lgHoldStatus = \b rid -> json "GET" ("/buckets/" <> b <> "/reservations/" <> rid) Nothing (Aeson.withObject "Reservation" (.: "rvStatus"))
+        , lgEta = \b amounts cls ->
+            json "POST" ("/buckets/" <> b <> "/eta") (Just (Aeson.object (["etqAmounts" .= amounts] <> catMaybes [("etqClass" .=) <$> cls]))) parseEtaAnswer
+        , lgActiveHolds = \b (k, v) ->
+            json "GET" ("/buckets/" <> b <> "/reservations?status=active&metadata=" <> urlEncode (k <> ":" <> v)) Nothing (Aeson.listParser parseReservation)
+        , lgSplit = \b s ->
+            json
+                "POST"
+                ("/buckets/" <> b <> "/split")
+                ( Just
+                    ( Aeson.object
+                        ( ["srAllocation" .= s.spqAllocation, "srMetadata" .= s.spqMetadata]
+                            <> catMaybes [("srIdempotencyKey" .=) <$> s.spqIdempotencyKey, ("srExpiresAt" .=) <$> s.spqExpiresAt]
                         )
                     )
-                    (Aeson.withObject "SplitResp" (.: "srChildId"))
-            , lgReclaim = \b -> unit "POST" ("/buckets/" <> b <> "/reclaim") (Just (Aeson.object ["rrMode" .= ("ReclaimAll" :: Text), "rrCascade" .= True]))
-            , lgScoped = \b name expires -> do
-                minted <-
-                    json
-                        "POST"
-                        "/api-keys"
-                        ( Just
-                            ( Aeson.object
-                                [ "cakreName" .= name
-                                , "cakreScopes" .= (["ScopeConsume", "ScopeRead"] :: [Text])
-                                , "cakreBucketId" .= b
-                                , "cakreExpiresAt" .= expires
-                                ]
-                            )
+                )
+                (Aeson.withObject "SplitResp" (.: "srChildId"))
+        , lgReclaim = \b -> unit "POST" ("/buckets/" <> b <> "/reclaim") (Just (Aeson.object ["rrMode" .= ("ReclaimAll" :: Text), "rrCascade" .= True]))
+        , lgScoped = \b name expires -> do
+            minted <-
+                json
+                    "POST"
+                    "/api-keys"
+                    ( Just
+                        ( Aeson.object
+                            [ "cakreName" .= name
+                            , "cakreScopes" .= (["ScopeConsume", "ScopeRead"] :: [Text])
+                            , "cakreBucketId" .= b
+                            , "cakreExpiresAt" .= expires
+                            ]
                         )
-                        (Aeson.withObject "CreateApiKeyResp" (.: "cakrKey"))
-                case minted of
-                    Left e -> pure (Left e)
-                    Right key -> Right <$> newHttpLedger cfg{hlKey = key}
-            , lgRequest = \method path body ->
-                call (Text.encodeUtf8 method) path body >>= \case
-                    Left e -> pure (Left e)
-                    Right (_, raw)
-                        | LByteString.null raw -> pure (Right Aeson.Null)
-                        | otherwise -> pure (either (Left . decodeError) Right (Aeson.eitherDecode raw))
-            }
+                    )
+                    (Aeson.withObject "CreateApiKeyResp" (.: "cakrKey"))
+            case minted of
+                Left e -> pure (Left e)
+                Right key -> Right <$> withKey key
+        , lgRequest = \method path body ->
+            call (Text.encodeUtf8 method) path body >>= \case
+                Left e -> pure (Left e)
+                Right (_, raw)
+                    | LByteString.null raw -> pure (Right Aeson.Null)
+                    | otherwise -> pure (either (Left . decodeError) Right (Aeson.eitherDecode raw))
+        }
   where
+    json :: HttpTypes.Method -> Text -> Maybe Aeson.Value -> (Aeson.Value -> Aeson.Parser a) -> IO (Either LedgerError a)
+    json method path body k =
+        call method path body >>= \case
+            Left e -> pure (Left e)
+            Right (_, raw) -> pure $ either (Left . decodeError) Right (Aeson.eitherDecode raw >>= Aeson.parseEither k)
+    unit method path body = fmap (const ()) <$> call method path body
     decodeError e = LedgerRequestError 200 "bad_response" ("could not read buckette's answer: " <> Text.pack e)
     urlEncode = Text.decodeUtf8 . HttpTypes.urlEncode True . Text.encodeUtf8
 
@@ -153,10 +197,11 @@ reserveBody r =
             <> catMaybes [("rrvClass" .=) <$> r.rrqClass, ("rrvTransactionId" .=) <$> r.rrqTransactionId]
 
 {- | One request, retried while buckette is unreachable. The answer is the
-status and body of a 2xx, or the classified error.
+status and body of a 2xx, or the classified error. At most so many redirects
+are followed.
 -}
-request :: HttpLedgerConfig -> Http.Manager -> HttpTypes.Method -> Text -> Maybe Aeson.Value -> IO (Either LedgerError (Int, LByteString.ByteString))
-request cfg mgr method path body = attempt (max 0 cfg.hlRetries)
+request :: HttpLedgerConfig -> Http.Manager -> Int -> (Int -> LByteString.ByteString -> LedgerError) -> HttpTypes.Method -> Text -> Maybe Aeson.Value -> IO (Either LedgerError (Int, LByteString.ByteString))
+request cfg mgr redirects classify method path body = attempt (max 0 cfg.hlRetries)
   where
     attempt :: Int -> IO (Either LedgerError (Int, LByteString.ByteString))
     attempt left = do
@@ -172,6 +217,7 @@ request cfg mgr method path body = attempt (max 0 cfg.hlRetries)
                 let req =
                         req0
                             { Http.method = method
+                            , Http.redirectCount = redirects
                             , Http.requestHeaders =
                                 [ ("Authorization", "Bearer " <> Text.encodeUtf8 cfg.hlKey)
                                 , ("Content-Type", "application/json")
@@ -187,7 +233,7 @@ request cfg mgr method path body = attempt (max 0 cfg.hlRetries)
                         pure $
                             if st >= 200 && st < 300
                                 then Right (st, Http.responseBody rsp)
-                                else Left (classifyError st (Http.responseBody rsp))
+                                else Left (classify st (Http.responseBody rsp))
     -- An exception's text may quote the request; keep only what it is.
     transportError e =
         let s = Text.pack (show e)

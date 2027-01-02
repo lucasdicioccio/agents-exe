@@ -28,6 +28,7 @@ module System.Agents.Budget.Run (
     setBudgetSetting,
     getBudgetSetting,
     getBudgetEnv,
+    budgetEnvWith,
 
     -- * Agents
     AgentBudget (..),
@@ -66,8 +67,13 @@ module System.Agents.Budget.Run (
     refusalMessage,
 
     -- * Reporting
-    Reporter,
+    Reporter (..),
+    OutboxJob (..),
+    ReportJob (..),
+    CommitJob (..),
     flushReporter,
+    commitLost,
+    traceOutcome,
     usageAmounts,
     enqueueReport,
 
@@ -76,9 +82,12 @@ module System.Agents.Budget.Run (
     openRun,
     holdFromRun,
     settleFromRun,
+    errorReason,
+    reportOfCommit,
     stopForTool,
     runMetadata,
     budgetTrace,
+    traceTo,
     budgetTraceError,
     newShortId,
     isRunHold,
@@ -182,11 +191,21 @@ data BudgetEnv = BudgetEnv
     , beNow :: IO UTCTime
     , beSleep :: Int -> IO ()
     -- ^ Sleep this many seconds (replaced in tests).
+    , beBrought :: Bool
+    {- ^ A budget a session brought ("System.Agents.Budget.Session"), not the
+    process's: its bucket is where every agent of the session spends, and no
+    use is dropped because it cannot be reported now.
+    -}
     }
 
 newBudgetEnv :: Ledger -> BucketteConfig -> Bool -> Tracer IO BudgetTrace -> IO BudgetEnv
 newBudgetEnv ledger cfg dryRun tracer = do
     reporter <- newReporter ledger tracer
+    budgetEnvWith reporter False ledger cfg dryRun tracer
+
+-- | 'newBudgetEnv' with a reporter of its own, and whether a session brought it ('beBrought').
+budgetEnvWith :: Reporter -> Bool -> Ledger -> BucketteConfig -> Bool -> Tracer IO BudgetTrace -> IO BudgetEnv
+budgetEnvWith reporter brought ledger cfg dryRun tracer = do
     runs <- newTVarIO Map.empty
     grants <- newTVarIO Map.empty
     stops <- newTVarIO Map.empty
@@ -225,6 +244,7 @@ newBudgetEnv ledger cfg dryRun tracer = do
             , beClassInfo = classInfo
             , beNow = getCurrentTime
             , beSleep = \s -> threadDelay (s * 1_000_000)
+            , beBrought = brought
             }
 
 {- | Process-wide, like the tool runtime configuration
@@ -275,10 +295,13 @@ resolveAgentBudget env = resolveAgentBudgetFor env Nothing
 {- | 'resolveAgentBudget' for a session of an owner (@agents-server@, §2.3):
 the agent's own bucket, else the owner's @--owner-budget@, else the
 process's; the class is the owner's, else @agentClasses[slug]@, else the
-process's.
+process's. Under a budget the session brought, its bucket, whatever the
+agent or the owner says, and no class: the bucket's default one.
 -}
 resolveAgentBudgetFor :: BudgetEnv -> Maybe Text -> Text -> Text -> (Text -> Maybe Text) -> BudgetConfig -> Either Text AgentBudget
-resolveAgentBudgetFor env owner slug model param cfg = do
+resolveAgentBudgetFor env owner slug model param cfg
+  | env.beBrought = maybe (Left "the session's budget has no bucket") (\b -> Right (AgentBudget slug model cfg b Nothing)) env.beBucket
+  | otherwise = do
     let ownerBudget = owner >>= (`Map.lookup` env.beConfig.bkOwnerBudgets)
     bucket <- case cfg.budgetBucket of
         Just (BucketById b) -> Right b
@@ -311,9 +334,18 @@ data RefusalReason
       ReasonUnreachable
     | -- | A configuration error (a key, a bucket, a class).
       ReasonConfig
+    | -- | The key a session brought is refused, or is not there (a new one may come).
+      ReasonKey
     | -- | A limit of the agent file (@runLimits@), counted without buckette.
       ReasonRunLimit
     deriving (Show, Eq)
+
+-- | Why a call that failed refuses what it was for.
+errorReason :: LedgerError -> RefusalReason
+errorReason e
+    | isUnreachable e = ReasonUnreachable
+    | isKeyRefused e = ReasonKey
+    | otherwise = ReasonConfig
 
 data RefusalStage = AtStart | MidRun
     deriving (Show, Eq)
@@ -344,6 +376,7 @@ refusalCode r = case r.rfReason of
     ReasonProtected -> "budget_protected"
     ReasonUnreachable -> "budget_unreachable"
     ReasonConfig -> "budget_config_error"
+    ReasonKey -> "budget_key_refused"
     ReasonRunLimit -> "budget_run_limit"
 
 -- | One line for a person: the reason, the short dimensions, the ETA.
@@ -361,10 +394,11 @@ refusalMessage r =
         ReasonProtected -> "held back for higher-priority work"
         ReasonUnreachable -> "buckette could not be reached"
         ReasonConfig -> r.rfDetail
+        ReasonKey -> r.rfDetail
         ReasonRunLimit -> "the run reached a limit of its agent file"
     shorts :: Text
     shorts
-        | Map.null r.rfShort = if r.rfReason == ReasonConfig || Text.null r.rfDetail then "" else " (" <> r.rfDetail <> ")"
+        | Map.null r.rfShort = if r.rfReason `elem` [ReasonConfig, ReasonKey] || Text.null r.rfDetail then "" else " (" <> r.rfDetail <> ")"
         | otherwise = " (" <> Text.intercalate ", " [d <> " short by " <> showAmount v | (d, v) <- Map.toList r.rfShort] <> ")"
 
 showAmount :: Double -> Text
@@ -433,7 +467,7 @@ settle env sid run why = case run.orReservation of
                 traceError env sid "commit" e
                 -- §8.2: work done is never undone; the usage is reported instead
                 -- and the hold is left to its expiry.
-                unless (Map.null committed) $ enqueueReport env run.orBucket run.orClass sid (Just (sid <> ":" <> rid <> ":settle")) committed run.orMetadata False
+                commitLost env (CommitJob run.orBucket run.orClass sid rid (sid <> ":" <> rid <> ":settle") committed meta run.orMetadata why)
         unless (Map.null excess) $
             enqueueReport env run.orBucket run.orClass sid (Just (sid <> ":" <> rid <> ":excess")) excess run.orMetadata False
 
@@ -574,7 +608,14 @@ budgetComplete env ab sid inner completion = do
                     -- committed, and a new hold is taken for the rest of it.
                     _ <- endRun env sid "settleEvery"
                     reserveNew MidRun
-                | otherwise -> refreshIfDue o >> growIfNeeded
+                | otherwise ->
+                    refreshIfDue o >>= \case
+                        True -> growIfNeeded
+                        False -> do
+                            -- The hold ended while no key could refresh it:
+                            -- what it covered is reported, a new one is taken.
+                            _ <- endRun env sid "hold expired"
+                            reserveNew MidRun
             Nothing -> reserveNew AtStart
 
     refusalFrom :: RefusalStage -> Amounts -> Shortfall -> Refusal
@@ -593,9 +634,9 @@ budgetComplete env ab sid inner completion = do
     errorRefusal :: RefusalStage -> Amounts -> LedgerError -> Refusal
     errorRefusal stage requested e =
         Refusal
-            { rfReason = if isUnreachable e then ReasonUnreachable else ReasonConfig
+            { rfReason = errorReason e
             , rfStage = stage
-            , rfAction = if isUnreachable e then (if stage == AtStart then run.runOnRefused.orAtStart else run.runOnRefused.orMidRun) else ActStop
+            , rfAction = if isPassing e then (if stage == AtStart then run.runOnRefused.orAtStart else run.runOnRefused.orMidRun) else ActStop
             , rfRequested = requested
             , rfShort = Map.empty
             , rfEta = Nothing
@@ -626,7 +667,7 @@ budgetComplete env ab sid inner completion = do
                             _ | left > 0 -> waitAndRetry (etaWait sf.sfEta left) (refusalCode refusal) loop
                             _ -> traceRefusal refusal >> pure (Left refusal)
                     Left e
-                        | isUnreachable e && policy == UnreachableClosed && left > 0 -> waitAndRetry (min left 10) "budget_unreachable" loop
+                        | isPassing e && policy == UnreachableClosed && left > 0 -> waitAndRetry (min left 10) (if isKeyRefused e then "budget_key_refused" else "budget_unreachable") loop
                         | otherwise -> pure (Left (errorRefusal stage requested e))
         loop
     etaWait :: Maybe Eta -> Int -> Int
@@ -669,11 +710,11 @@ budgetComplete env ab sid inner completion = do
                                 pure (Right ())
                         case outcome of
                             Left r
-                                | r.rfReason `elem` [ReasonUnreachable, ReasonConfig], policy == UnreachableOpen -> do
+                                | r.rfReason `elem` [ReasonUnreachable, ReasonConfig, ReasonKey], policy == UnreachableOpen -> do
                                     trace env (BudgetUnreachable sid "reserve" r.rfDetail "open")
                                     startUnreserved emptyRun "buckette unreachable"
                                 | otherwise -> do
-                                    when (r.rfReason `elem` [ReasonUnreachable, ReasonConfig]) $ traceRefusal r
+                                    when (r.rfReason `elem` [ReasonUnreachable, ReasonConfig, ReasonKey]) $ traceRefusal r
                                     pure (Left r)
                             Right () -> pure (Right ())
 
@@ -699,18 +740,23 @@ budgetComplete env ab sid inner completion = do
     storeRun :: OpenRun -> IO ()
     storeRun r = atomically $ modifyTVar' env.beRuns (Map.insert sid r)
 
-    -- §4.2: at half the hold's lifetime, push its expiry out again.
-    refreshIfDue :: OpenRun -> IO ()
+    {- §4.2: at half the hold's lifetime, push its expiry out again. 'False'
+    when the hold of a budget the session brought is over. -}
+    refreshIfDue :: OpenRun -> IO Bool
     refreshIfDue o = do
         now <- env.beNow
-        when (diffUTCTime now o.orRefreshedAt >= fromIntegral o.orTtl / 2) $
-            forM_ o.orReservation $ \rid -> do
+        case o.orReservation of
+            Just rid | diffUTCTime now o.orRefreshedAt >= fromIntegral o.orTtl / 2 -> do
                 r <- env.beLedger.lgRefresh o.orBucket rid (addUTCTime (fromIntegral o.orTtl) now)
                 case r of
                     Right res -> do
                         trace env (BudgetRefreshed sid o.orBucket rid res.rvExpiresAt)
                         atomically $ modifyTVar' env.beRuns (Map.adjust (\x -> x{orRefreshedAt = now}) sid)
-                    Left e -> traceError env sid "refresh" e
+                        pure True
+                    Left e -> do
+                        traceError env sid "refresh" e
+                        pure (not env.beBrought || isPassing e)
+            _ -> pure True
 
     {- §4.2: grow when what is left of the hold, less the wrap-up part, would
     not cover the next turn: the previous turn's amounts and a quarter more,
@@ -751,13 +797,13 @@ budgetComplete env ab sid inner completion = do
                                             pure (Right ())
                                     case outcome of
                                         Left r
-                                            | r.rfReason `elem` [ReasonUnreachable, ReasonConfig], policy == UnreachableOpen -> do
+                                            | r.rfReason `elem` [ReasonUnreachable, ReasonConfig, ReasonKey], policy == UnreachableOpen -> do
                                                 -- §8.2: the run continues on what it holds.
                                                 trace env (BudgetUnreachable sid "grow" r.rfDetail "open")
                                                 atomically $ modifyTVar' env.beRuns (Map.adjust (\x -> x{orGrows = k}) sid)
                                                 pure (Right ())
                                             | otherwise -> do
-                                                when (r.rfReason `elem` [ReasonUnreachable, ReasonConfig]) $ traceRefusal r
+                                                when (r.rfReason `elem` [ReasonUnreachable, ReasonConfig, ReasonKey]) $ traceRefusal r
                                                 pure (Left r)
                                         Right () -> pure (Right ())
 
@@ -843,14 +889,39 @@ metadata env ab sid kind =
 -- Reporting, off the loop's path
 -------------------------------------------------------------------------------
 
-data ReportJob = ReportJob BucketId Text ConsumeRequest Bool
+data ReportJob = ReportJob
+    { rjBucket :: BucketId
+    , rjSession :: Text
+    , rjRequest :: ConsumeRequest
+    , rjEstimated :: Bool
+    }
+
+{- | The commit of a hold that did not go through: what was used, by the hold
+or, once that is over, as a report under 'cjKey'.
+-}
+data CommitJob = CommitJob
+    { cjBucket :: BucketId
+    , cjClass :: Maybe Text
+    , cjSession :: Text
+    , cjReservation :: ReservationId
+    , cjKey :: Text
+    , cjAmounts :: Amounts
+    , cjMetadata :: Metadata
+    -- ^ The commit's.
+    , cjReportMetadata :: Metadata
+    , cjEnd :: Text
+    }
+
+-- | What waits to be told to buckette.
+data OutboxJob = OutboxReport ReportJob | OutboxCommit CommitJob
 
 {- | Reports go through one queue and one sender thread: in order, never
 on the session's path, never failing it (§3). 'flushReporter' waits for
-them before the process exits.
+them before the process exits. The process's own drops one that fails; that
+of a budget a session brought keeps it ("System.Agents.Budget.Session").
 -}
 data Reporter = Reporter
-    { rpQueue :: TQueue ReportJob
+    { rpPut :: OutboxJob -> IO ()
     , rpPending :: TVar Int
     }
 
@@ -864,24 +935,44 @@ newReporter ledger tracer = do
         case r of
             Left (e :: SomeException) -> runTracer tracer (BudgetReportDropped bucket (Text.pack (show e)))
             Right (Left e) -> runTracer tracer (BudgetReportDropped bucket (ledgerErrorText e))
-            Right (Right outcome) -> do
-                runTracer tracer (BudgetReported sid bucket req.crqClass req.crqAmounts estimated)
-                case outcome of
-                    Consumed got _ prot ->
-                        forM_ (Map.toList req.crqAmounts) $ \(d, asked) -> do
-                            let booked = Map.findWithDefault asked d got
-                            when (booked < asked) $
-                                runTracer tracer (BudgetOverrun sid bucket d (asked - booked) (maybe False (.prProtected) prot))
-                    ConsumeRefused sf ->
-                        forM_ (Map.toList sf.sfShort) $ \(d, x) -> runTracer tracer (BudgetOverrun sid bucket d x (isProtected sf))
+            Right (Right outcome) -> traceOutcome (runTracer tracer) (ReportJob bucket sid req estimated) outcome
         atomically $ modifyTVar' pending (subtract 1)
-    pure (Reporter q pending)
+    let put = \case
+            OutboxReport job -> atomically (modifyTVar' pending (+ 1) >> writeTQueue q job)
+            OutboxCommit job -> put (OutboxReport (reportOfCommit job))
+    pure (Reporter put pending)
+
+-- | Trace a report that was taken, and what the bucket did not book of it.
+traceOutcome :: (BudgetTrace -> IO ()) -> ReportJob -> ConsumeOutcome -> IO ()
+traceOutcome say (ReportJob bucket sid req estimated) outcome = do
+    say (BudgetReported sid bucket req.crqClass req.crqAmounts estimated)
+    case outcome of
+        Consumed got _ prot ->
+            forM_ (Map.toList req.crqAmounts) $ \(d, asked) -> do
+                let booked = Map.findWithDefault asked d got
+                when (booked < asked) $
+                    say (BudgetOverrun sid bucket d (asked - booked) (maybe False (.prProtected) prot))
+        ConsumeRefused sf ->
+            forM_ (Map.toList sf.sfShort) $ \(d, x) -> say (BudgetOverrun sid bucket d x (isProtected sf))
+
+-- | The report that stands for a commit whose hold is over.
+reportOfCommit :: CommitJob -> ReportJob
+reportOfCommit job = ReportJob job.cjBucket job.cjSession (ConsumeRequest (Map.filter (> 0) job.cjAmounts) True job.cjClass (Just job.cjKey) job.cjReportMetadata) False
+
+{- | A commit failed. The process's budget reports the use instead. One a
+session brought tries the commit again first: its answer may have been lost,
+and then the use is counted already.
+-}
+commitLost :: BudgetEnv -> CommitJob -> IO ()
+commitLost env job
+    | env.beBrought = env.beReporter.rpPut (OutboxCommit job)
+    | otherwise = unless (Map.null (Map.filter (> 0) job.cjAmounts)) $ env.beReporter.rpPut (OutboxCommit job)
 
 enqueueReport :: BudgetEnv -> BucketId -> Maybe Text -> Text -> Maybe Text -> Amounts -> Metadata -> Bool -> IO ()
-enqueueReport env bucket cls sid key amounts meta estimated =
-    atomically $ do
-        modifyTVar' env.beReporter.rpPending (+ 1)
-        writeTQueue env.beReporter.rpQueue (ReportJob bucket sid (ConsumeRequest amounts True cls key meta) estimated)
+enqueueReport env bucket cls sid key amounts meta estimated = do
+    -- One that may be sent twice needs a key.
+    key' <- if env.beBrought then Just <$> maybe (completionKeyFor sid) pure key else pure key
+    env.beReporter.rpPut (OutboxReport (ReportJob bucket sid (ConsumeRequest amounts True cls key' meta) estimated))
 
 -- | Wait, at most this many seconds, for the reports still queued.
 flushReporter :: BudgetEnv -> Int -> IO ()
@@ -897,8 +988,12 @@ flushReporter env secs = do
 -------------------------------------------------------------------------------
 
 trace :: BudgetEnv -> BudgetTrace -> IO ()
-trace env t = do
-    runTracer env.beTracer t
+trace env = traceTo env.beTracer
+
+-- | Trace to a tracer and to the sinks.
+traceTo :: Tracer IO BudgetTrace -> BudgetTrace -> IO ()
+traceTo tracer t = do
+    runTracer tracer t
     sinks <- readIORef budgetSinksRef
     forM_ (Map.elems sinks) ($ t)
 
@@ -916,6 +1011,7 @@ traceRefusalOf env sid bucket cls r = do
                 ReasonProtected -> "protected"
                 ReasonUnreachable -> "unreachable"
                 ReasonConfig -> "config"
+                ReasonKey -> "key_refused"
                 ReasonRunLimit -> "run_limit"
             )
             (if r.rfStage == AtStart then "at_start" else "mid_run")
@@ -946,7 +1042,7 @@ registerBudgetSink sink = do
 
 traceError :: BudgetEnv -> Text -> Text -> LedgerError -> IO ()
 traceError env sid op e
-    | isUnreachable e = trace env (BudgetUnreachable sid op (ledgerErrorText e) (unreachableText env.beOnUnreachable))
+    | isPassing e = trace env (BudgetUnreachable sid op (ledgerErrorText e) (unreachableText env.beOnUnreachable))
     | otherwise = trace env (BudgetConfigError sid op (ledgerErrorText e))
 
 -------------------------------------------------------------------------------
@@ -1028,7 +1124,7 @@ holdFromRun env run sid amounts = do
                                     Right (ReserveRefused sf) ->
                                         pure (Left (refusal (if isProtected sf then ReasonProtected else ReasonExhausted) sf.sfShort sf.sfEta ((.prFloor) <$> sf.sfProtection) ""))
                                     Left e ->
-                                        pure (Left (refusal (if isUnreachable e then ReasonUnreachable else ReasonConfig) Map.empty Nothing Nothing (ledgerErrorText e)))
+                                        pure (Left (refusal (errorReason e) Map.empty Nothing Nothing (ledgerErrorText e)))
   where
     debitRun = atomically $ modifyTVar' env.beRuns (Map.adjust (\x -> x{orUsed = Map.unionWith (+) x.orUsed amounts}) sid)
 
@@ -1180,7 +1276,7 @@ commitShare env sid sh rid why = do
         Right () -> trace env (BudgetSettled sid sh.shBucket rid committed freed why)
         Left e -> do
             traceError env sid "commit" e
-            unless (Map.null committed) $ enqueueReport env sh.shBucket sh.shClass sid (Just (sid <> ":" <> rid <> ":settle")) committed meta False
+            commitLost env (CommitJob sh.shBucket sh.shClass sid rid (sid <> ":" <> rid <> ":settle") committed meta meta why)
     unless (Map.null excess) $
         enqueueReport env sh.shBucket sh.shClass sid (Just (sid <> ":" <> rid <> ":excess")) excess meta False
 

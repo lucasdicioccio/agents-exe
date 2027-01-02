@@ -64,6 +64,7 @@ cabal run agents-server -- \
 | `--set NAME=VALUE`, `--set-json NAME=JSON` | (none) | Set a process-scope parameter value, shared by every session. Repeatable. See [Parameters](#parameters). |
 | `--pin NAME=VALUE`, `--pin-json NAME=JSON` | (none) | Like `--set`, but sessions cannot override it. Repeatable. See [Parameters](#parameters). |
 | `--buckette-url URL`, `--buckette-key KEY-ID`, `--budget-*`, `--no-budget`, `--agent-class SLUG=CLASS`, `--owner-budget OWNER=BUCKET[:CLASS]` | (none) | Spend from a buckette budget. See [budgets.md](budgets.md). |
+| `--session-budget-url URL` | (none) | A session may bring a budget of its own, reported to the buckette at this address. See [A session with its own budget](budgets.md#a-session-with-its-own-budget). |
 
 A helper called `detached` runs next to its caller instead of inside one
 tool call: see [Detached helpers](#detached-helpers).
@@ -250,6 +251,7 @@ an older one could not:
 | `session_value_rules` | `input` and `used_for` in `template_parameters`, and the rules for [what a session may type](#what-a-session-may-type). An older server has no such rules: any typed value is accepted. |
 | `model_address` | `GET /v1/agents` has [`model_address`](#which-address-an-agent-calls), and `POST /v1/agents/:slug/model-address` gives it for given values. |
 | `expected_model_address` | `POST /v1/sessions` and `/resume` take [`expected_model_address`](#only-at-the-address-you-expect). An older server ignores it. |
+| `session_budget` | A session may bring [its own budget](budgets.md#a-session-with-its-own-budget). Only with `--session-budget-url`; the answer then also has `session_budget`, `{"url": ...}`. A server without the option refuses the field, an older one ignores it. |
 
 With such rules, the answer also has `session_values`: for each of `model_url`,
 `image`, `directory`, `network`, `command` and `key`, `"typed"` when a session
@@ -1634,7 +1636,7 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `GET /` | | `200 text/html` chat page | 404 when the page is off |
 | `GET /openapi.json` | | `200` OpenAPI 3 document | |
 | `GET /healthz` | | `200 {ok, service, version, live_sessions, active_runs}`, see [Who answers, and what it can do](#who-answers-and-what-it-can-do) | |
-| `GET /v1/server` | | `200 {service, version, features, session_values?}` | |
+| `GET /v1/server` | | `200 {service, version, features, session_budget?, session_values?}` | |
 | `GET /favicon.ico`, `GET /favicon.png` | | `200 image/png` | |
 | `POST /mcp` | JSON-RPC message or batch | `200` JSON-RPC answer, or `202` | see [MCP over HTTP](#mcp-over-http) |
 | `GET /v1/agents` | | `200 [{slug, description, model, system_prompt, tools, parameters, helpers, source, template_parameters?, …}]` | |
@@ -1643,13 +1645,13 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `POST /v1/agents/:slug/model-address` | `{template_params?}` | `200` where the agent calls its model with these values, see [Which address an agent calls](#which-address-an-agent-calls) | 404 `unknown_agent`, 422 `template_params_required` / `unknown_template_params` / `template_failed` |
 | `PUT /v1/agents/:slug` | agent configuration | `201` (new) or `200` agent | 403 `agent_edits_disabled` / `forbidden`, 400 `agent_uses_files` / `agent_invalid_paths` / `unknown_helper` / `helper_cycle` / `agent_failed_to_load` / `bad_request`, 409 `agent_defined_by_file` |
 | `DELETE /v1/agents/:slug` | | `200 {deleted}` | 403, 404 `unknown_agent`, 409 `agent_defined_by_file` / `agent_in_use` |
-| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?, name?, template_params?, narrow?, sandbox_from?, expected_model_address?}` | `201` session (with `session_token` once, when asked; with `sandbox_from` when given), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent, `sandbox_from`), 503 `sandbox_failed` with the `session_id` of a session that was created and whose run did not start, the refusals of [`sandbox_from`](session-sandboxes.md#starting-from-an-earlier-sessions-sandbox), 400 `bad_request`, 422 `invalid_name`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), 403 `narrowing_not_allowed` and 422 `unknown_tools` / `invalid_narrow` (see [Narrowing a session](#narrowing-a-session)), 409 `model_address_mismatch` and 422 `invalid_expected_model_address` (see [Only at the address you expect](#only-at-the-address-you-expect)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
+| `POST /v1/sessions?wait=&timeout=` | `{agent, prompt?, media?, run?, params?, parent?, seal?, session_token?, tools?, name?, template_params?, narrow?, sandbox_from?, expected_model_address?, budget?}` | `201` session (with `session_token` once, when asked; with `sandbox_from` when given), with a `Location` header | 404 `unknown_agent`, 404 `unknown_session` (parent, `sandbox_from`), 503 `sandbox_failed` with the `session_id` of a session that was created and whose run did not start, the refusals of [`sandbox_from`](session-sandboxes.md#starting-from-an-earlier-sessions-sandbox), 400 `bad_request`, 422 `invalid_name`, 422 `tool_name_clash` (see [Tools for one session](#tools-for-one-session)), 403 `narrowing_not_allowed` and 422 `unknown_tools` / `invalid_narrow` (see [Narrowing a session](#narrowing-a-session)), 409 `model_address_mismatch` and 422 `invalid_expected_model_address` (see [Only at the address you expect](#only-at-the-address-you-expect)), see [Parameters](#parameters) and [Session tokens](#session-tokens-and-sealed-sessions) |
 | `DELETE /v1/sessions/:id/token` | none | `200` session | 404; revokes the session's token, also during a run |
 | `PUT /v1/sessions/:id/name` | `{name}` (a string, or `null`) | `200` session metadata | 404, 400 `bad_request`, 422 `invalid_name`, 409 `archived`; see [Naming a session](#naming-a-session) |
 | `GET /v1/sessions?agent=&status=&parent=&limit=&before=` | | `200 {sessions, next_before}` | 400 `bad_request` |
 | `GET /v1/sessions/:id?wait=&timeout=` | | `200` session, or `202` when `wait` expired with a run still active | 404 `unknown_session` |
-| `POST /v1/sessions/:id/messages?wait=&timeout=` | `{prompt, media?, run?, params?, interrupt?}` | `202` or `200` session | 404, 409 `run_in_progress`, 409 `not_accepting_messages`, 409 [`model_address_mismatch`](#only-at-the-address-you-expect), 422 `tools_fixed`, see [Parameters](#parameters) |
-| `POST /v1/sessions/:id/resume?wait=&timeout=` | `{mode?, params?, expected_model_address?}` or no body | `202` or `200` session | 404, 409 `run_in_progress`, 409 `model_address_mismatch` and 422 `invalid_expected_model_address` (see [Only at the address you expect](#only-at-the-address-you-expect)), see [Parameters](#parameters) |
+| `POST /v1/sessions/:id/messages?wait=&timeout=` | `{prompt, media?, run?, params?, interrupt?, budget?}` | `202` or `200` session | 404, 409 `run_in_progress`, 409 `not_accepting_messages`, 409 [`model_address_mismatch`](#only-at-the-address-you-expect), 422 `tools_fixed`, see [Parameters](#parameters) |
+| `POST /v1/sessions/:id/resume?wait=&timeout=` | `{mode?, params?, expected_model_address?, budget?}` or no body | `202` or `200` session | 404, 409 `run_in_progress`, 409 `model_address_mismatch` and 422 `invalid_expected_model_address` (see [Only at the address you expect](#only-at-the-address-you-expect)), see [Parameters](#parameters) |
 | `POST /v1/sessions/:id/cancel` | | `200` session metadata | 404, 409 `no_active_run` (no run, and [no script](#calls-of-a-script) that waits) |
 | `POST /v1/sessions/:id/cancel-attached` | | `200` session metadata | 404 |
 | `POST /v1/sessions/:id/pause` | | `200` session metadata | 404 |
@@ -1657,8 +1659,9 @@ All bodies are JSON. Errors are `{"error": "<code>", "message": "<text>"}`.
 | `GET /v1/sessions/:id/mail?unread=` | | `200 {mail: [Envelope], unread, lanes}` | 404 |
 | `DELETE /v1/sessions/:id/mail` | | `200 {dropped: [Envelope]}` | 404; see [Pending mail](#pending-mail-see-cancel-purge) |
 | `DELETE /v1/sessions/:id/mail/:mail` | | `200 {dropped: [Envelope]}` | 404 `unknown_session` / `unknown_mail` |
-| `POST /v1/sessions/:id/continue` | `{agent?, prompt, params?}` or `{compact: true}` | `200` session metadata | 404 `unknown_session` / `unknown_agent`, 409 `archived`, 422 `continue_refused` / `tool_name_clash`, see [Tail calls and compaction](#tail-calls-and-compaction) |
-| `POST /v1/sessions/:id/fork` | `{at_turn?, agent?, params?}` | `201` new session, with a `Location` header | 404 `unknown_session` / `unknown_turn` / `unknown_agent`, 422 `tool_name_clash`, see [Parameters](#parameters) |
+| `POST /v1/sessions/:id/continue` | `{agent?, prompt, params?, budget?}` or `{compact: true}` | `200` session metadata | 404 `unknown_session` / `unknown_agent`, 409 `archived`, 422 `continue_refused` / `tool_name_clash`, see [Tail calls and compaction](#tail-calls-and-compaction) |
+| `POST /v1/sessions/:id/fork` | `{at_turn?, agent?, params?, budget?}` | `201` new session, with a `Location` header | 404 `unknown_session` / `unknown_turn` / `unknown_agent`, 422 `tool_name_clash`, see [Parameters](#parameters) |
+| `PUT /v1/sessions/:id/budget` | `{key, bucket?, labels?, url?}` | `200 {budget}` | 404, 409 `run_in_progress` / `budget_fixed`, 403 `budget_address_refused`, 422 `invalid_budget` / `budget_not_accepted`; every request with a `budget` has these, and 409 `budget_key_required`: see [A session with its own budget](budgets.md#a-session-with-its-own-budget) |
 | `PUT /v1/sessions/:id/params` | `{params}` | `200` session | 404, 409 `run_in_progress`, 422/403 as in [Parameters](#parameters); `message`-scope names are `422 invalid_params` |
 | `GET /v1/sessions/:id/pending` | | `200 {calls}` | 404 |
 | `GET /v1/sessions/:id/tools` | | `200` tool list, see [The tools now](#the-tools-now) | 404 `unknown_session` / `unknown_agent` |

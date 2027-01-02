@@ -31,7 +31,7 @@ import qualified Data.ByteString as ByteString
 import Data.ByteString.Builder (Builder, byteString, lazyByteString)
 import qualified Data.ByteString.Lazy as LByteString
 import qualified Data.CaseInsensitive as CI
-import Data.Foldable (asum)
+import Data.Foldable (asum, for_)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, isJust, isNothing)
@@ -52,6 +52,7 @@ import AgentsServer.OpenApi (apiDocument)
 import AgentsServer.UI (faviconPng, uiPage)
 import System.Agents.AgentStore (HelperError (..))
 import System.Agents.Host (AgentEditError (..), Host (..), deleteStoredAgent, formatHelperError, hostAllAgents, putStoredAgentWithFiles)
+import System.Agents.Budget.Session (SessionBudgets (..))
 import System.Agents.Host.Runner hiding (getAgent, listAgents)
 import qualified System.Agents.Host.Runner as Runner
 import System.Agents.ModelAddress (ModelAddress, parseExpectedAddress)
@@ -68,6 +69,7 @@ import System.Agents.Session.Wake (findSessionForToken)
 import System.Agents.SessionSandbox.Files (FileContent (..))
 import qualified System.Agents.SessionSandbox.Manager as Sandbox
 import System.Agents.SessionSandbox.Store (SandboxOrigin (..))
+import System.Agents.SessionBudget (BudgetAsk, parseBudgetAsk)
 import System.Agents.SessionStore (SessionMeta (..), SessionQuery (..), SessionSecurity (..), allSessionsQuery, normalizeSessionName)
 import System.Agents.SessionValues (ruleSummary)
 import System.Agents.Tools.Params.Types (ParamName)
@@ -191,6 +193,11 @@ runnerErrorStatus = statusFor . runnerErrorCode
         "sandbox_file_denied" -> status403
         "sandbox_file_too_large" -> status413
         "budget_not_configured" -> status409
+        "budget_not_accepted" -> status422
+        "budget_address_refused" -> status403
+        "invalid_budget" -> status422
+        "budget_fixed" -> status409
+        "budget_key_required" -> status409
         "model_address_mismatch" -> status409
         "unknown_mail" -> status404
         _ -> status500
@@ -312,6 +319,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
     ("DELETE", ["v1", "sessions", sid, "mail"]) -> withSession sid (mailDropH env caller Nothing)
     ("DELETE", ["v1", "sessions", sid, "mail", mail]) -> withSession sid (mailDropH env caller (Just mail))
     ("PUT", ["v1", "sessions", sid, "params"]) -> withSession sid (paramsPutH env req)
+    ("PUT", ["v1", "sessions", sid, "budget"]) -> withSession sid (budgetPutH env req)
     ("POST", ["v1", "sessions", sid, "fork"]) -> withSession sid (forkH env req caller)
     ("POST", ["v1", "sessions", sid, "continue"]) -> withSession sid (continueH env req)
     ("POST", ["v1", "sessions", sid, "budget-decision"]) -> withSession sid (budgetDecisionH env req caller)
@@ -347,7 +355,7 @@ routeAuthenticated env req caller path = case (requestMethod req, path) of
         ["v1", "sessions"] -> True
         ["v1", "sessions", _, "name"] -> True
         ["v1", "sessions", _] -> True
-        ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "budget-decision", "events", "params", "token", "sandbox", "tools"]
+        ["v1", "sessions", _, action] -> action `elem` ["messages", "resume", "cancel", "cancel-attached", "pause", "pending", "mail", "fork", "continue", "budget", "budget-decision", "events", "params", "token", "sandbox", "tools"]
         ["v1", "sessions", _, "sandbox", action] -> action `elem` ["stop", "snapshot", "recover", "files", "file"]
         ["v1", "sessions", _, "mail", _] -> True
         ["v1", "events"] -> True
@@ -520,7 +528,7 @@ Behind the key, unlike the version in @\/healthz@, since it says how the
 server is set up.
 -}
 serverH :: ServerEnv -> Response
-serverH env = json status200 $ Aeson.object (["service" .= serviceName, "version" .= serverVersion, "features" .= serverFeatures env.envHost] <> ["session_values" .= ruleSummary rules | Just rules <- [env.envHost.hostSessionValues]])
+serverH env = json status200 $ Aeson.object (["service" .= serviceName, "version" .= serverVersion, "features" .= serverFeatures env.envHost] <> ["session_values" .= ruleSummary rules | Just rules <- [env.envHost.hostSessionValues]] <> ["session_budget" .= Aeson.object ["url" .= b.sbsUrl] | Just b <- [env.envHost.hostSessionBudgets]])
 
 -- | The name by which a client knows this server from any other.
 serviceName :: Text
@@ -616,7 +624,7 @@ createH :: ServerEnv -> Request -> Caller -> IO Response
 createH env req (Caller owner) = do
     w <- waitParams req
     body <- jsonBody req
-    (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow, sandboxFrom, rawExpected) <- parseBody body $ \o -> do
+    (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow, sandboxFrom, rawExpected, rawBudget) <- parseBody body $ \o -> do
         agent <- o .: "agent"
         msg <- optionalMessageFields o
         mode <- runField o
@@ -636,9 +644,11 @@ createH env req (Caller owner) = do
         -- The session whose sandbox's files this one's starts with.
         sandboxFrom <- o .:? "sandbox_from"
         rawExpected <- o .:? "expected_model_address"
-        pure (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow, sandboxFrom, rawExpected)
+        rawBudget <- o .:? "budget"
+        pure (agent, msg, mode, params, parent, seal, wantToken, tools, rawName, templateParams, narrow, sandboxFrom, rawExpected, rawBudget)
     name <- maybe (pure Nothing) sessionName rawName
     expected <- traverse expectedModelAddress rawExpected
+    budget <- traverse askedBudget rawBudget
     when (wantToken && isNothing env.envAuth) $
         badRequest "session_token needs authentication (--auth-tokens): without it every caller already has full access"
     -- The token is shown once, here; only its digest is stored.
@@ -649,7 +659,7 @@ createH env req (Caller owner) = do
     mapM_ (authorize env (Caller owner)) parent
     -- The same of the session whose files are copied: another owner's is unknown.
     mapM_ (authorize env (Caller owner)) sandboxFrom
-    created <- createSessionExpecting env.envRunner expected sandboxFrom parent owner agent msg mode params (SessionSecurity seal (tokenDigest . Text.encodeUtf8 <$> minted)) tools templateParams narrow
+    created <- createSessionBringing env.envRunner budget expected sandboxFrom parent owner agent msg mode params (SessionSecurity seal (tokenDigest . Text.encodeUtf8 <$> minted)) tools templateParams narrow
     -- One whose run was refused is there all the same: it is named, and its
     -- id and token are in the error's answer.
     sid <- case created of
@@ -687,6 +697,30 @@ renameH env req sid = do
 -- | An address a client expects, read: 422 @invalid_expected_model_address@ when it is none.
 expectedModelAddress :: Text -> IO ModelAddress
 expectedModelAddress = either (throwIO . ApiError status422 "invalid_expected_model_address") pure . parseExpectedAddress
+
+{- | The budget a request brings, read: 422 @invalid_budget@ when it is none.
+No message quotes it, since it holds a key.
+-}
+askedBudget :: Aeson.Value -> IO BudgetAsk
+askedBudget = either (throwIO . ApiError status422 "invalid_budget" . ("budget: " <>)) pure . parseBudgetAsk
+
+-- | Give a stored session the budget (or the new key) a request brings, before what else it asks.
+bringAsked :: ServerEnv -> SessionId -> Aeson.Object -> IO ()
+bringAsked env sid body = do
+    raw <- parseBody body (.:? "budget")
+    for_ raw $ \v -> askedBudget v >>= orThrow . bringBudget env.envRunner sid
+
+{- | @PUT /v1/sessions/:id/budget@: a new key for the session's budget, also
+during a run, or the budget of a session that has none. Starts no run.
+Answers the session's @budget@, which never has the key.
+-}
+budgetPutH :: ServerEnv -> Request -> SessionId -> IO Response
+budgetPutH env req sid = do
+    body <- jsonBody req
+    asked <- askedBudget (Aeson.Object body)
+    meta <- orThrow (bringBudget env.envRunner sid asked)
+    budget <- sessionBudgetJSON env.envRunner meta
+    pure $ json status200 (Aeson.object ["budget" .= budget])
 
 -- | A session name as given, normalized: 422 @invalid_name@ when refused.
 sessionName :: Text -> IO (Maybe Text)
@@ -771,7 +805,8 @@ messagesH env req policy sid = do
     case policy of
         ParamsForbidden
             | not (null params) -> throwIO $ ApiError status403 "forbidden_params" "a session token cannot set parameters"
-        _ -> pure ()
+            | KeyMap.member "budget" body -> throwIO $ ApiError status403 "forbidden_budget" "a session token cannot set the session's budget"
+        _ -> bringAsked env sid body
     _ <- orThrowLapsed $ postMessage env.envRunner sid msg mode params
     runResponse <$> afterRun env w sid
 
@@ -787,6 +822,7 @@ resumeH env req sid = do
         params <- paramsField o
         (,,) mode params <$> o .:? "expected_model_address"
     expected <- traverse expectedModelAddress rawExpected
+    bringAsked env sid body
     _ <- orThrowLapsed $ resumeExpecting env.envRunner expected sid mode params
     runResponse <$> afterRun env w sid
 
@@ -821,6 +857,7 @@ continueH env req sid = do
     body <- jsonBodyOrEmpty req
     request <- parseBody body $ \o ->
         ContinueParams <$> o .:? "agent" <*> o .:? "prompt" <*> paramsField o <*> (fromMaybe False <$> o .:? "compact")
+    bringAsked env sid body
     json status200 <$> orThrow (continueSession env.envRunner sid request)
 
 {- | @POST /v1/sessions/:id/budget-decision@ (@todos/buckette-integration.md@
@@ -835,7 +872,8 @@ buckette.
 budgetDecisionH :: ServerEnv -> Request -> Caller -> SessionId -> IO Response
 budgetDecisionH env req (Caller owner) sid = do
     body <- jsonBodyOrEmpty req
-    decision <- parseBody body (Aeson.parseJSON . Aeson.Object)
+    decision <- parseBody body (Aeson.parseJSON . Aeson.Object . KeyMap.delete "budget")
+    bringAsked env sid body
     json status200 <$> orThrow (decideBudget env.envRunner sid owner decision)
 
 {- | @GET /v1/sessions/:id/sandbox@ (@todos/session-sandbox.md@ §10): the
@@ -957,7 +995,8 @@ forkH :: ServerEnv -> Request -> Caller -> SessionId -> IO Response
 forkH env req (Caller owner) sid = do
     body <- jsonBodyOrEmpty req
     (atTurn, agentSlug, params) <- parseBody body $ \o -> (,,) <$> o .:? "at_turn" <*> o .:? "agent" <*> paramsField o
-    meta <- orThrow $ forkSessionWithParams env.envRunner owner sid atTurn agentSlug params
+    budget <- parseBody body (.:? "budget") >>= traverse askedBudget
+    meta <- orThrow $ forkSessionBringing env.envRunner budget owner sid atTurn agentSlug params
     let newSid = meta.smSessionId
     view <- loadView env newSid
     pure $
@@ -1070,6 +1109,11 @@ continuationH env req caller tokenText = do
         autoResume <- fromMaybe True <$> o .:? "resume"
         params <- paramsField o
         pure (result, autoResume, params)
+    when (KeyMap.member "budget" body) $ do
+        let host = env.envHost
+        findSessionForToken (Just host.hostContinuations) host.hostBackend token >>= \case
+            Nothing -> throwIO $ fromRunnerError (UnknownToken token)
+            Just sid -> bringAsked env sid body
     meta <- orThrow $ completeCall env.envRunner token result autoResume params
     runResponse <$> afterRun env w meta.smSessionId
 
@@ -1299,7 +1343,7 @@ loadView :: ServerEnv -> SessionId -> IO Aeson.Value
 loadView env sid = do
     (sess, meta) <- loadSession env sid
     -- @todos/buckette-integration.md@ §9: the session's budget, with buckette.
-    budget <- sessionBudgetJSON sid
+    budget <- sessionBudgetJSON env.envRunner meta
     -- Whether the session has the LLM key its agent asks a person for: never the key.
     llmKey <- sessionLlmKey env.envRunner meta
     pure $

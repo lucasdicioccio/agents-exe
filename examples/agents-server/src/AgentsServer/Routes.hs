@@ -229,6 +229,16 @@ type SessionsAPI =
                                 :> "params"
                                 :> ReqBody '[JSON] SetParamsBody
                                 :> Put '[JSON] SessionBody
+                            :<|> Summary "Give the session's budget a new key, or the session a budget"
+                                :> Description
+                                    "A new key works also during a run: what waited for it is reported then, once. A \
+                                    \session without a budget of its own gets one while it is not running (409 \
+                                    \run_in_progress). Starts no run, and does not ask buckette whether the key works: \
+                                    \`budget.key` in the answer says held, and refused once buckette refused it. Not \
+                                    \for the holder of a session token."
+                                :> "budget"
+                                :> ReqBody '[JSON] BudgetBody
+                                :> Put '[JSON] BudgetAnswerBody
                             :<|> Summary "Revoke the session's token"
                                 :> Description "Works also during a run. Answers the session."
                                 :> "token"

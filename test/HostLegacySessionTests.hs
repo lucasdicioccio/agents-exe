@@ -64,6 +64,7 @@ legacySessionReadableTest =
                     , smName = Nothing
                     , smTemplateParams = Map.empty
                     , smExpected = noExpected
+                    , smBudget = Nothing
                     }
         stored <- sbCompareAndStore legacyBackend meta sess
         case stored of

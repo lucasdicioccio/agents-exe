@@ -136,6 +136,7 @@ import qualified System.Agents.Tools.ScriptService as Service
 import System.Agents.Tools.ScriptTypes (scriptBackgroundOf, scriptProcessOf)
 import System.Agents.Tools.Context (ToolCall, ToolExecutionContext)
 import qualified System.Agents.Budget.Run as Budget
+import qualified System.Agents.Budget.Session as BudgetSession
 import qualified Data.UUID as UUID
 import System.Agents.Budget.Types (ResourceDecl, validateResources)
 import System.Agents.Tools.ResourceReport (ResourceReporter (..), mcpResourcesKey, mcpResultResources)
@@ -3011,11 +3012,11 @@ systemTool box =
     -- Amounts only: no bucket, no class, nothing about the key.
     handleBudget :: ToolExecutionContext -> IO (CallResult ())
     handleBudget ctx = do
-        mEnv <- Budget.getBudgetEnv
+        let ConversationId u = ctx.ctxConversationId
+        mEnv <- BudgetSession.getBudgetEnvFor (UUID.toText u)
         view <- case mEnv of
             Nothing -> pure Nothing
-            Just env -> do
-                let ConversationId u = ctx.ctxConversationId
+            Just env ->
                 Budget.sessionBudgetView env False (UUID.toText u)
         pure $ SystemToolResult call $ SystemTools.QueryResult "budget" (Maybe.fromMaybe (Aeson.object ["budgeted" Aeson..= False]) view) 0 Nothing
 

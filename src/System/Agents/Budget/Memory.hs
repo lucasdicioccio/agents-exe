@@ -259,6 +259,8 @@ mkLedger m =
                     modifyTVar' m.mlBuckets (Map.insert b mb{mbDimensions = dims', mbHolds = Map.insert rid h{mhStatus = "released"} mb.mbHolds})
                     pure (Right ())
                 _ -> pure (Left (LedgerRequestError 400 "invalid_operation" "reservation is not active"))
+        , lgHoldStatus = \b rid -> guarded $ atomically $ withBucket b $ \mb ->
+            pure (maybe (Left (LedgerConfigError "not_found" "no such reservation")) (Right . (.mhStatus)) (Map.lookup rid mb.mbHolds))
         , lgEta = \b amounts cls -> guarded $ do
             logCall (CallEta b amounts cls)
             atomically $ withBucket b $ \mb -> do
@@ -430,6 +432,7 @@ scopedLedger root l =
         , lgRefresh = \b rid at -> inScope b (l.lgRefresh b rid at)
         , lgCommit = \b rid a meta -> inScope b (l.lgCommit b rid a meta)
         , lgRelease = \b rid -> inScope b (l.lgRelease b rid)
+        , lgHoldStatus = \b rid -> inScope b (l.lgHoldStatus b rid)
         , lgEta = \b a c -> inScope b (l.lgEta b a c)
         , lgActiveHolds = \b kv -> inScope b (l.lgActiveHolds b kv)
         , lgSplit = \b r -> inScope b (l.lgSplit b r)

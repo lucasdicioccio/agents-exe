@@ -63,10 +63,11 @@ module System.Agents.Host (
 ) where
 
 import System.Agents.Budget.Agents (checkBudgetNeeds)
+import System.Agents.Budget.Session (SessionBudgets, closeSessionBudgets, openSessionBudgets)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (STM, TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, writeTVar)
 import Control.Concurrent.Async (mapConcurrently)
-import Control.Exception (Exception (displayException), IOException, SomeAsyncException, SomeException, fromException, throwIO, try)
+import Control.Exception (Exception (displayException), IOException, SomeAsyncException, SomeException, bracket, fromException, throwIO, try)
 import Control.Monad (forM, forM_, when, zipWithM)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (partition)
@@ -176,6 +177,8 @@ data Host = Host
     -}
     , hostSessionValues :: Maybe SessionValueRules
     -- ^ See 'hcSessionValues'.
+    , hostSessionBudgets :: Maybe SessionBudgets
+    -- ^ See 'hcSessionBudgetUrl'.
     , hostSandbox :: Maybe SandboxManager
     {- ^ Session sandboxes (@todos/session-sandbox.md@), when the operator
     enabled a backend ('hcSessionSandbox').
@@ -311,6 +314,12 @@ data HostConfig = HostConfig
     environment. 'Nothing': such an agent fails to load. Refused together
     with 'hcToolIsolation', since both claim bash tool calls.
     -}
+    , hcSessionBudgetUrl :: Maybe Text
+    {- ^ The one address of buckette at which a session may bring a budget of
+    its own ("System.Agents.Budget.Session"), as
+    'System.Agents.SessionBudget.readBudgetUrl' writes it. 'Nothing': none may.
+    Agents with a @budget@ then load without the process's buckette.
+    -}
     , hcSessionValues :: Maybe SessionValueRules
     {- ^ What a session may type itself, among the values it gives to an
     agent's template, and what it may only choose from a list. 'Nothing'
@@ -345,6 +354,7 @@ defaultHostConfig files keysFile dbPath =
         , hcOwnerApiKeysFiles = []
         , hcToolIsolation = Nothing
         , hcSessionSandbox = Nothing
+        , hcSessionBudgetUrl = Nothing
         , hcSessionValues = Nothing
         , hcLegacySessionDirs = []
         }
@@ -473,7 +483,7 @@ withHost cfg tracer action =
 @agents-postgres@).
 -}
 withHostStores :: HostConfig -> HostStores -> Tracer IO HostTrace -> (Host -> IO a) -> IO a
-withHostStores cfg stores tracer action = do
+withHostStores cfg stores tracer action = bracket (traverse openSessionBudgets cfg.hcSessionBudgetUrl) (mapM_ closeSessionBudgets) $ \sessionBudgets -> do
     let backend = case cfg.hcLegacySessionDirs of
             [] -> stores.hsSessions
             dirs -> mkCompositeSessionStore (stores.hsSessions : map (fileSessionBackend . FileSessionStore) dirs)
@@ -802,6 +812,7 @@ withHostStores cfg stores tracer action = do
                 , hostLiveSessionTtl = cfg.hcLiveSessionTtl
                 , hostProcessParams = cfg.hcProcessParams
                 , hostSessionValues = cfg.hcSessionValues
+                , hostSessionBudgets = sessionBudgets
                 , hostSandbox = sandboxManager
                 }
   where
