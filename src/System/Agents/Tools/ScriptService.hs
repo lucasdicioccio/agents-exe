@@ -5,7 +5,8 @@
 §2.4, slice 4): a process that outlives the call that started it.
 
 Starting a service tool is a call that completes at @process.ready@; its
-result is a /process handle/. Each start is a new process with its own
+result is a /process handle/, with the event that made it ready (a @line@
+ready) as @ready_event@. Each start is a new process with its own
 handle, owned by the session that started it. A handle keeps a bounded ring
 of its output events and the tail of its standard error, its lifecycle
 ('ProcessStatus'), and, when the tool declares @process.input@, an open
@@ -180,7 +181,7 @@ data ServiceHandle = ServiceHandle
     , svcSeq :: TVar Int
     -- ^ Output events seen, all incarnations together.
     , svcPending :: TVar (Seq (Int, OutputEvent))
-    -- ^ Events not yet mailed (nor returned by a @send@), with their sequence number.
+    -- ^ Events not yet mailed (nor returned by the start or a @send@), with their sequence number.
     , svcPendingDropped :: TVar Int
     , svcSent :: TVar Int
     , svcLastActivity :: TVar UTCTime
@@ -283,6 +284,10 @@ bounded by @runtime.timeout.start@). The process then belongs to the
 context's session and runs until it exits, is stopped, or the session is
 deleted.
 
+The event of the line that made it ready is in the result, as
+@ready_event@, and is not mailed: the caller has it already. It is an event
+like any other for the ring (@processes tail@).
+
 An exit before @ready@ fails the call, with the tail of standard error.
 -}
 startService ::
@@ -344,7 +349,7 @@ startService opts cfg registry@(ProcessRegistry regVar) toolName script ctx val 
                                     st <- readTVar h.svcStatus
                                     ready <- tryReadTMVar readyVar
                                     case (ready, st) of
-                                        (Just (), _) -> pure (Right ())
+                                        (Just readyEvent, _) -> pure (Right readyEvent)
                                         (_, StatusFailed why) -> pure (Left (Text.unpack why))
                                         (_, StatusExited code) -> pure (Left ("exited with code " <> show code <> " before it was ready"))
                                         _ -> retry
@@ -354,16 +359,16 @@ startService opts cfg registry@(ProcessRegistry regVar) toolName script ctx val 
                             Nothing -> Just <$> waitStarted
                             Just micros -> timeout micros waitStarted
                         )
-                            `onException` abandon h
+                            `onException` abandon h readyVar
                     case started of
                         Nothing -> do
-                            abandon h
+                            abandon h readyVar
                             pure (Left (ScriptTimeoutError path (fromMaybe 0 (mRuntime >>= (.runtimeTimeout.timeoutStart)))))
                         Just (Left problem) -> do
-                            abandon h
+                            abandon h readyVar
                             err <- readTVarIO h.svcStderr
                             pure (Left (ScriptServiceError path (problem <> stderrNote err)))
-                        Just (Right ()) -> do
+                        Just (Right readyEvent) -> do
                             atomically $ do
                                 writeTVar h.svcReady True
                                 st <- readTVar h.svcStatus
@@ -371,14 +376,22 @@ startService opts cfg registry@(ProcessRegistry regVar) toolName script ctx val 
                             forM_ (mRuntime >>= (.runtimeTimeout.timeoutIdle)) $ \idle ->
                                 void $ forkIO $ idleWatch h idle
                             forM_ h.svcMail $ \_ -> void $ forkIO $ digestLoop h
-                            Right <$> handleToJSON h
+                            base <- handleToJSON h
+                            pure (Right (extendObject base ["ready_event" .= outputEventToJSON ev | Just (_, ev) <- [readyEvent]]))
   where
     stderrNote err
         | ByteString.null err = ""
         | otherwise = "; stderr: " <> Text.unpack (Text.decodeUtf8With lenientDecode (lastBytes 2000 err))
     -- A start that failed or timed out leaves no handle behind.
-    abandon h = do
-        atomically $ writeTVar h.svcStopReason (Just "start failed")
+    abandon h readyVar = do
+        atomically $ do
+            writeTVar h.svcStopReason (Just "start failed")
+            -- It got ready as the start was given up: no result has the
+            -- event, so it goes with the others.
+            tryReadTMVar readyVar >>= \case
+                Just (Just (n, ev)) -> modifyTVar' h.svcPending $ \pending ->
+                    let (before, after) = Seq.spanl ((< n) . fst) pending in (before |> (n, ev)) <> after
+                _ -> pure ()
         void $ stopHandle True h
         atomically $ modifyTVar' regVar (Map.delete h.svcId)
 
@@ -402,11 +415,18 @@ newProcessId reg = do
     taken <- isJust <$> lookupHandle reg pid
     if taken then newProcessId reg else pure pid
 
+{- | Filled when an incarnation is ready, with the event of the line that made
+it so (and its sequence number) when the result of the start is to have it:
+that event is then not in 'svcPending'. 'Nothing' for an @immediate@ ready,
+and for a restart, whose ready line is mailed.
+-}
+type ReadyVar = TMVar (Maybe (Int, OutputEvent))
+
 {- | Starts one incarnation of the process (the first one, or a restart),
 with the threads that read its output and supervise its exit. Returns once
 the process is spawned; @readyVar@ is filled when it is ready.
 -}
-launchIncarnation :: ServiceHandle -> CreateProcess -> ByteString -> TMVar () -> IO (Either String ())
+launchIncarnation :: ServiceHandle -> CreateProcess -> ByteString -> ReadyVar -> IO (Either String ())
 launchIncarnation h process input readyVar = do
     spawned <- try (createProcess process{std_in = CreatePipe, std_out = CreatePipe, std_err = CreatePipe, create_group = True})
     case spawned of
@@ -425,7 +445,7 @@ launchIncarnation h process input readyVar = do
                 readyRe = case decl.processReady of
                     Just (ReadyLine pat) -> either (const Nothing) Just (compileReadyMatch pat)
                     _ -> Nothing
-            unless (isJust readyRe) $ atomically $ void $ tryPutTMVar readyVar ()
+            unless (isJust readyRe) $ atomically $ void $ tryPutTMVar readyVar Nothing
             outDone <- newEmptyTMVarIO
             errDone <- newEmptyTMVarIO
             _ <- forkIO $ do
@@ -443,7 +463,7 @@ launchIncarnation h process input readyVar = do
   where
     seqFinally act fin = (act `onException` fin) >> fin
 
-readStdout :: ServiceHandle -> ProcessOutput -> Maybe Regex -> TMVar () -> Handle -> IO ()
+readStdout :: ServiceHandle -> ProcessOutput -> Maybe Regex -> ReadyVar -> Handle -> IO ()
 readStdout h out readyRe readyVar hOut = loop ByteString.empty
   where
     loop pending = do
@@ -452,7 +472,7 @@ readStdout h out readyRe readyVar hOut = loop ByteString.empty
             then unless (ByteString.null pending) (onLine pending)
             else case out.outputFraming of
                 FramingChunks -> do
-                    onEvent h (OutputEvent (Aeson.String (Text.decodeUtf8With lenientDecode chunk)))
+                    onEvent h Nothing (OutputEvent (Aeson.String (Text.decodeUtf8With lenientDecode chunk)))
                     loop ByteString.empty
                 _ -> do
                     let buffered = pending <> chunk
@@ -466,10 +486,10 @@ readStdout h out readyRe readyVar hOut = loop ByteString.empty
         let line = case ByteStringChar8.unsnoc line0 of
                 Just (l, '\r') -> l
                 _ -> line0
-        unless (ByteString.null (ByteStringChar8.strip line)) $
-            onEvent h (lineToEvent out line)
-        forM_ readyRe $ \re ->
-            when (readyLineMatches re line) $ atomically $ void $ tryPutTMVar readyVar ()
+            isReady = maybe False (`readyLineMatches` line) readyRe
+        if ByteString.null (ByteStringChar8.strip line)
+            then when isReady $ atomically $ void $ tryPutTMVar readyVar Nothing
+            else onEvent h (if isReady then Just readyVar else Nothing) (lineToEvent out line)
 
 readStderr :: ServiceHandle -> Handle -> IO ()
 readStderr h hErr = loop
@@ -480,8 +500,12 @@ readStderr h hErr = loop
             atomically $ modifyTVar' h.svcStderr (\t -> lastBytes stderrTailBytes (t <> chunk))
             loop
 
-onEvent :: ServiceHandle -> OutputEvent -> IO ()
-onEvent h ev = do
+{- | Records an output event: in the ring, and in the events to mail. With a
+'ReadyVar', its line makes the process ready; the first one of the start goes
+to the start's result instead of the mail.
+-}
+onEvent :: ServiceHandle -> Maybe ReadyVar -> OutputEvent -> IO ()
+onEvent h mReady ev = do
     now <- getCurrentTime
     case (ev, h.svcResources) of
         (OutputEvent v, Just reporter) -> mapM_ reporter.rrReported (eventResources v)
@@ -490,15 +514,24 @@ onEvent h ev = do
         n <- (+ 1) <$> readTVar h.svcSeq
         writeTVar h.svcSeq n
         modifyTVar' h.svcRing (pushEvent ev)
-        pending <- readTVar h.svcPending
-        let pending' = pending |> (n, ev)
-            limit = max 1 h.svcOptions.svcRingEvents
-        if Seq.length pending' > limit
-            then do
-                writeTVar h.svcPending (Seq.drop (Seq.length pending' - limit) pending')
-                modifyTVar' h.svcPendingDropped (+ (Seq.length pending' - limit))
-            else writeTVar h.svcPending pending'
+        inResult <- maybe (pure False) (becomeReady n) mReady
+        unless inResult $ do
+            pending <- readTVar h.svcPending
+            let pending' = pending |> (n, ev)
+                limit = max 1 h.svcOptions.svcRingEvents
+            if Seq.length pending' > limit
+                then do
+                    writeTVar h.svcPending (Seq.drop (Seq.length pending' - limit) pending')
+                    modifyTVar' h.svcPendingDropped (+ (Seq.length pending' - limit))
+                else writeTVar h.svcPending pending'
         writeTVar h.svcLastActivity now
+  where
+    becomeReady n readyVar = do
+        started <- readTVar h.svcReady
+        stopped <- isJust <$> readTVar h.svcStopReason
+        let startWaits = not started && not stopped
+        filled <- tryPutTMVar readyVar (if startWaits then Just (n, ev) else Nothing)
+        pure (filled && startWaits)
 
 {- | What happens when an incarnation exits: a stop, or an exit before the
 first @ready@, is final; otherwise @runtime.on_exit@ decides (@report@ and
@@ -858,7 +891,7 @@ runProcessesCommand registry ctx cmd = case cmd of
         let errLines = lastN 20 (filter (not . Text.null) (Text.lines (Text.decodeUtf8With lenientDecode err)))
         pure $
             Right $
-                extend
+                extendObject
                     base
                     [ "events" .= seen
                     , "sent" .= sent
@@ -889,12 +922,7 @@ runProcessesCommand registry ctx cmd = case cmd of
             Just h | h.svcSession == ctx.ctxSessionId -> k h
             _ -> pure (Left (unknownProcess pid))
     withAge :: UTCTime -> ServiceHandle -> Aeson.Value -> Aeson.Value
-    withAge now h v = extend v ["age_seconds" .= (round (realToFrac (diffUTCTime now h.svcSince) :: Double) :: Int)]
-    extend v extra = case v of
-        Aeson.Object o -> case Aeson.object extra of
-            Aeson.Object e -> Aeson.Object (o <> e)
-            _ -> v
-        _ -> v
+    withAge now h v = extendObject v ["age_seconds" .= (round (realToFrac (diffUTCTime now h.svcSince) :: Double) :: Int)]
 
 unknownProcess :: Text -> String
 unknownProcess pid =
@@ -912,6 +940,12 @@ statusName s = case s of
     StatusExited c -> "exited " <> show c
     StatusFailed why -> "failed: " <> Text.unpack why
     StatusRestarting n -> "restarting " <> show n
+
+-- | An object with more fields; those it has keep their values.
+extendObject :: Aeson.Value -> [Aeson.Pair] -> Aeson.Value
+extendObject v extra = case v of
+    Aeson.Object o -> Aeson.Object (o <> KeyMap.fromList extra)
+    _ -> v
 
 lastN :: Int -> [a] -> [a]
 lastN n xs = drop (length xs - n) xs
