@@ -230,7 +230,7 @@ toolBudgetMiddleware env ab sid bc next ctx call
                                 budgetTrace env (BudgetUnreserved sid ab.abBucket ("tool " <> toolName <> ": buckette unreachable"))
                                 pure (Right (Nothing, True))
                             | otherwise ->
-                                pure (Left (Refusal (if isUnreachable e then ReasonUnreachable else ReasonConfig) MidRun ActStop own Map.empty Nothing Nothing (ledgerErrorText e)))
+                                pure (Left (Refusal (errorReason e) MidRun ActStop own Map.empty Nothing Nothing (ledgerErrorText e)))
     isConfig = \case
         LedgerUnreachable _ -> False
         _ -> True
@@ -356,8 +356,7 @@ toolBudgetMiddleware env ab sid bc next ctx call
                     Left e -> do
                         budgetTraceError env sid "tool commit" e
                         -- §8.2: work done is never undone; the usage is reported instead.
-                        let used = Map.filter (> 0) committed
-                        unless (Map.null used) $ enqueueReport env ab.abBucket ab.abClass sid (Just (key <> ":settle")) used (meta key) False
+                        commitLost env (CommitJob ab.abBucket ab.abClass sid res.rvId (key <> ":settle") committed (meta key <> KeyMap.fromList ["end" .= (if failed then "failed" else "done" :: Text)]) (meta key) "tool call")
             Nothing
                 | aq.aqUnreserved -> do
                     -- §8.2, §8.3: unreserved, the usage is reported afterwards.
@@ -421,6 +420,7 @@ refusalText now r =
         ReasonProtected -> ": held back for higher-priority work"
         ReasonUnreachable -> ": the budget could not be reached"
         ReasonConfig -> ": a budget configuration error"
+        ReasonKey -> ": the budget's key is not accepted"
         ReasonRunLimit -> ": a limit of the agent file"
         ReasonExhausted -> ""
     shorts
@@ -446,6 +446,7 @@ reasonText = \case
     ReasonProtected -> "protected"
     ReasonUnreachable -> "unreachable"
     ReasonConfig -> "config"
+    ReasonKey -> "key_refused"
     ReasonRunLimit -> "run_limit"
 
 actionText :: ToolOnRefused -> Text
@@ -481,12 +482,13 @@ warnOnce env k t = do
 @resources@, an MCP @_meta["buckette/resources"]@) becomes a @budget@
 decorator on their calls, outside the agent's wrappers, so that the
 agent's have the last word for a name. A declaration that does not parse
-is ignored with a @budget.meta_ignored@ trace, once.
+is ignored with a @budget.meta_ignored@ trace, once (the first argument:
+'warnOnce' of the budget that is there when the agent is built).
 -}
-declaredResourcesPolicy :: BudgetEnv -> [(Text, Either Text [ResourceDecl])] -> ToolCallPolicy -> IO ToolCallPolicy
-declaredResourcesPolicy env declared policy = do
+declaredResourcesPolicy :: (Text -> BudgetTrace -> IO ()) -> [(Text, Either Text [ResourceDecl])] -> ToolCallPolicy -> IO ToolCallPolicy
+declaredResourcesPolicy warn declared policy = do
     forM_ [(n, why) | (n, Left why) <- declared] $ \(n, why) ->
-        warnOnce env ("meta:" <> n) (BudgetMetaIgnored n why)
+        warn ("meta:" <> n) (BudgetMetaIgnored n why)
     let byName = Map.fromList [(n, rs) | (n, Right rs) <- declared, not (null rs)]
     pure $
         if Map.null byName

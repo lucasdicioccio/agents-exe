@@ -58,6 +58,8 @@ import System.Agents.Postgres (isPostgresUrl, withPostgresStores)
 import System.Agents.Session.Types (IsolationSpec (..))
 import System.Agents.SessionSandbox.Limits (parseAllowedMount)
 import System.Agents.SessionSandbox.Spec (normalizeCapability)
+import System.Agents.Budget.Run (BudgetSetting (..), getBudgetSetting)
+import System.Agents.SessionBudget (readBudgetUrl)
 import System.Agents.SessionValues (SessionValueRules (..), listedOnly, parseUrlBound)
 import System.Agents.Tools.Params.Types (ProcessParams, ProcessValue (..))
 import System.Agents.Tools.ScriptRuntime (ToolRuntimeConfig)
@@ -131,6 +133,10 @@ data ServerOptions = ServerOptions
     @--session-typed-images@: what a session may type itself
     ('Host.hcSessionValues').
     -}
+    , soSessionBudgetUrl :: Maybe Text
+    {- ^ @--session-budget-url@: where a session's own budget is reported
+    ('Host.hcSessionBudgetUrl').
+    -}
     , soLegacySessionDirs :: [FilePath]
     {- ^ Read-only fallback locations for old @conv.<uuid>.json@ session
     history, honoured through 'Host.hcLegacySessionDirs'
@@ -201,6 +207,7 @@ data ServerFlags = ServerFlags
     , sfIsolateTools :: Maybe IsolationSpec
     , sfSessionSandbox :: Maybe SessionSandboxFlags
     , sfSessionValues :: Maybe SessionValueRules
+    , sfSessionBudgetUrl :: Maybe Text
     }
 
 {- | The rules for the values a session gives to an agent's template. Each of
@@ -274,6 +281,7 @@ serverFlags defaultDb =
         <*> optional (option (eitherReader parseIsolateTools) (long "isolate-tools" <> metavar "docker:IMAGE|process:PATH" <> help "Run bash and MCP tool calls outside the server: each call is handed, as a JSON envelope on stdin, to `docker run --rm -i IMAGE` or to the worker executable at PATH. Off by default"))
         <*> sessionSandboxFlags
         <*> sessionValueFlags
+        <*> optional (option (eitherReader (either (Left . Text.unpack) Right . readBudgetUrl . Text.pack)) (long "session-budget-url" <> metavar "URL" <> help "Let a session bring a budget of its own: a bucket, a key for it and labels, reported to the buckette at URL and nowhere else. An agent with a budget then loads also without --buckette-url; a session of it that has no budget is not counted, and says so. Not with --no-budget. Default: a session cannot bring one"))
 
 -- | @OWNER=FILE@, split at the first @=@.
 parseOwnerApiKeys :: String -> Either String (Text, FilePath)
@@ -312,6 +320,7 @@ serverOptionsFromFlags agentFiles apiKeysFile flags params =
         , soIsolateTools = flags.sfIsolateTools
         , soSessionSandbox = flags.sfSessionSandbox
         , soSessionValues = flags.sfSessionValues
+        , soSessionBudgetUrl = flags.sfSessionBudgetUrl
         , soLegacySessionDirs = []
         , soProcessParams = params
         , soTemplateLibraries = standardLibraries
@@ -382,6 +391,10 @@ runServer opts logger = withHangups logger $ \awaitHangup -> do
     when ("*" `elem` opts.soCorsOrigins && isJust auth) $
         throwIO $
             userError "--cors-origin '*' needs no authentication: with --auth-tokens, list the exact origins allowed to send bearer tokens"
+    setting <- getBudgetSetting
+    case setting of
+        BudgetDisabled | isJust opts.soSessionBudgetUrl -> throwIO $ userError "--session-budget-url cannot be used with --no-budget: one says to count the sessions that bring a budget, the other to ignore every budget"
+        _ -> pure ()
     acme <- setupAcme logger opts.soAcme
     let cfg =
             (defaultHostConfig opts.soAgentFiles opts.soApiKeysFile opts.soDatabase)
@@ -394,6 +407,7 @@ runServer opts logger = withHangups logger $ \awaitHangup -> do
                 , hcToolIsolation = opts.soIsolateTools
                 , hcSessionSandbox = sessionSandboxSetup <$> opts.soSessionSandbox
                 , hcSessionValues = opts.soSessionValues
+                , hcSessionBudgetUrl = opts.soSessionBudgetUrl
                 }
         tracer = hostTraceLogger logger
         withStores k

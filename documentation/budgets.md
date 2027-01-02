@@ -131,7 +131,7 @@ open|closed`, `--budget-dry-run`, `--no-budget`.
 * `--no-budget` runs agents that have a `budget` without it: nothing is
   reported or reserved (traced as `budget.disabled`). Without it, an agent
   with a `budget` on a process with no buckette configuration **does not
-  load**.
+  load**, except on a server that lets [a session bring one](#a-session-with-its-own-budget).
 * `--budget-dry-run` reports as usual but reserves nothing and refuses
   nothing: each run asks `/check` for its hold and traces
   `budget.would_refuse` when it would have been refused. Use it before
@@ -456,6 +456,147 @@ A share that cannot be taken refuses the call (`sub-agent not started:
   reservations with their agent and session, use this period by agent and
   by class, and pacing. Read only.
 
+## A session with its own budget
+
+On a server, a client can give a session a budget: a bucket, a key for it, and
+labels. Two sessions of one agent are then charged to two buckets. The owner of
+the server allows it, and decides the address:
+
+```bash
+agents-server --agent-file writer.json --session-budget-url https://budget.example.com
+```
+
+The process needs no buckette of its own (`--buckette-url`) for this. With both,
+a session that brings no budget spends from the process's, as before.
+`--session-budget-url` can't be combined with `--no-budget`.
+
+```json
+POST /v1/sessions
+{
+  "agent": "writer",
+  "prompt": "hello",
+  "budget": {
+    "bucket": "5f0c...",
+    "key": "bk_...",
+    "labels": {"project": "atlas", "robot": "r-7", "card": "c-31", "connection": "main"}
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `bucket` | The bucket's id. Needed the first time. It wins over the `bucket` of the agent's file, of the owner and of the process, and no class is sent. |
+| `key` | A key with `ScopeConsume` and `ScopeRead`, confined to the bucket. Needed the first time. |
+| `labels` | Texts for the metadata of every report and every hold, at most 400 bytes of JSON. They win over the labels of an agent's file. The names `agent`, `session`, `model`, `kind`, `parent`, `tool`, `toolCall` and `end` are refused: the server sets them. The process's own `labels` are not added. |
+| `url` | May be left out. Another one than the server's is refused with `403 budget_address_refused`, and nothing is sent there. Redirects are not followed. |
+
+**What is counted** is still up to the agent's file: its `budget` says what is
+reported or reserved. An agent without one has nothing to count: the session
+runs, and its `budget` says `"counted": false, "reason": "agent_without_budget"`.
+
+**Helpers** at every depth, detached ones included, report to the same bucket with
+the same labels, and `agent`, `session` and `parent` say who it was. A session
+that a client creates under a `parent` does too, unless it brings its own.
+`delegation: "none"` keeps its meaning: such a helper counts only what its own file
+says, but to the same bucket.
+
+**An agent with a `budget` loads** on a server with this option even without a
+buckette of its own. A session of it that brings no budget, where the process has
+none either, runs without limits and is counted nowhere. It says so:
+
+```json
+"budget": {"counted": false, "reason": "no_budget"}
+```
+
+### The key
+
+The key is in the server's memory only. It is in no log, trace, event, answer,
+stored session or tool environment, and nobody can read it back. The bucket, the
+address and the labels are stored with the session.
+
+A new key can be given at any time, and is used from the next call on:
+
+* with `"budget": {"key": "..."}` in a request that goes on with the session:
+  `messages`, `resume`, `continue`, `budget-decision`, `POST /v1/continuations/:token`;
+* with `PUT /v1/sessions/:id/budget` and `{"key": "..."}`, also during a run.
+
+Whether the key works is not checked when it is given: buckette says so at the
+first report. Sending the same key again changes nothing. A key that came with a
+request is kept even if the request is then refused for another reason.
+
+**When buckette refuses the key**, the session's `budget` has `"key": "refused"` and
+buckette's code in `key_error`, and there is a `budget.key_refused` event.
+
+* With counting only, the run goes on. Its reports wait (`waiting`) and are sent
+  with the next key, or when buckette takes the old one again (tried each minute).
+  Each has the same idempotency key every time, so it is counted once, also when
+  only buckette's answer was lost.
+* With limits (`mode: "reserve"`), a run can't get a hold without a key. It waits
+  for one for up to `waitSeconds`, then the session is paused with
+  `budget_key_refused` as its status detail. Give a new key and resume.
+  With `onUnreachable: "open"` it runs unreserved and reports later.
+* A hold taken with the old key is settled with the new one. If it ended
+  meanwhile (buckette ends a hold by itself at its `ttlSeconds`), what was used
+  is reported instead.
+
+**After a restart**, a long idle time (`--live-session-ttl`) or a fork, the server
+doesn't have the key. The request that starts the next run has to bring it, else it
+gets `409 budget_key_required` and nothing of it is kept. A run that nobody asks for
+(a script that goes on after a restart, mail from a helper) goes on without
+it, and its use waits. With several servers on one Postgres, each needs the key.
+
+**What can be lost**: the use that waits is in memory too. When the server stops, it
+has up to 5 seconds to send what it can; what is left then is lost, with a
+`budget.report_lost` trace for each report. After a crash there is no trace. What a run
+used of a hold since its last settling is lost in a crash too; `run.settleEvery`
+bounds that. A report is also given up after waiting for 6 days, when buckette refuses
+it for another reason than the key, and, oldest first, beyond 10,000 waiting in
+one session with its helpers. `lost` in the session's `budget` counts them.
+
+### What a client sees
+
+`GET /v1/sessions/:id`, and the answer of `PUT /v1/sessions/:id/budget`:
+
+```json
+"budget": {
+  "source": "session",
+  "url": "https://budget.example.com",
+  "bucket": "5f0c...",
+  "labels": {"project": "atlas"},
+  "counted": true,
+  "key": "held",
+  "waiting": 0,
+  "lost": 0,
+  "mode": "report"
+}
+```
+
+`key` is `held`, `refused` or `missing`. `waiting` and `lost` are for the session
+that brought the budget with all its helpers. `counted` is about the session's own
+runs. With limits, the fields that a budget of the process has are there too. The
+holder of a session token sees this, and can't set it (`403 forbidden_budget`).
+
+`GET /v1/server` has `session_budget` in `features` and `{"url": ...}` as
+`session_budget`. Look for it first: a server without the option refuses the
+field (`422 budget_not_accepted`), and an older one ignores it.
+
+| Code | When |
+|---|---|
+| `422 budget_not_accepted` | The server was started without `--session-budget-url`. |
+| `403 budget_address_refused` | `url` is another address, or the session's stored one isn't this server's any more. |
+| `422 invalid_budget` | A field can't be read or is missing. The message doesn't repeat what was given. |
+| `409 budget_fixed` | Another bucket or other labels for a session that has a budget. |
+| `409 budget_key_required` | A run would start, and the server doesn't have the key. |
+| `409 run_in_progress` | A first budget for a session that is running. |
+| `403 forbidden_budget` | A session token's holder gave one. |
+
+A fork has the bucket and the labels of its source, and needs the key. Give it a
+`budget` of its own in the `fork` request instead: with another bucket, nothing of
+the source's budget is left.
+
+`scopedKey` in `delegation` is ignored for such a session: no key is made from the
+one it brought, and its helpers use that one. `carve: "split"` needs a key that may split the bucket.
+
 ## Setting up with `budget init`
 
 The runbook's steps 2 and 3 in one command, from an admin key that is read
@@ -531,7 +672,8 @@ With `--log-json-file`, each budget action is a JSON line with an `event`:
 `budget.refreshed`, `budget.refused`, `budget.waiting`, `budget.settled`,
 `budget.unreserved`, `budget.unreachable`, `budget.config_error`,
 `budget.report_dropped`, `budget.would_refuse`, `budget.decision`,
-`budget.disabled`; for helpers `budget.carved`, `budget.returned`,
+`budget.disabled`; for [a session's own budget](#a-session-with-its-own-budget)
+`budget.key_refused`, `budget.key_set` and `budget.report_lost`; for helpers `budget.carved`, `budget.returned`,
 `budget.delegated_reserved`, `budget.split`, `budget.reclaimed`; for tool calls `budget.reserved` and `budget.settled`
 (with `tool` and `tool_call`), `budget.refused`, `budget.released` (a hold
 a previous process left), `budget.report_missing`, `budget.report_clamped`, `budget.meta_ignored`

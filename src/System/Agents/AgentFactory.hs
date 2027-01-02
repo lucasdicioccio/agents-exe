@@ -67,8 +67,10 @@ import System.Agents.Base (ConversationId)
 import qualified System.Agents.Base as Base
 import qualified System.Agents.Budget.Delegation as Delegation
 import qualified System.Agents.Budget.Run as Budget
+import qualified System.Agents.Budget.Session as BudgetSession
 import qualified System.Agents.Budget.RunLimits as RunLimits
 import qualified System.Agents.Budget.Tools as BudgetTools
+import System.Agents.Budget.Types (BudgetConfig (..), BudgetMode (..))
 import System.Agents.Budget.Types (RunLimits (..))
 import System.Agents.Combinators.ProgressiveDisclosure (agentEvaluateActiveTools, toolRegistrationToSystemTool)
 import qualified System.Agents.Combinators.ProgressiveDisclosure as ProgressiveDisclosure
@@ -272,7 +274,10 @@ buildAgent tracer deps role convId node = do
     -- The agent's own limits (@runLimits@) are looked at first, so a run
     -- they stop asks buckette for nothing.
     let limits = RunLimits.LimitedAgent (budgetSessionKey convId) (Base.slug agentCfg) (Base.runLimits agentCfg)
-    toolBudget <- agentToolBudget deps.adBudgetOwner agentCfg resolvedParams
+    let toolBudgetNow = agentToolBudget deps.adBudgetOwner agentCfg resolvedParams convId
+    -- The agent's budget, where there is one to spend from or may be later.
+    spending <- (||) <$> (Maybe.isJust <$> toolBudgetNow) <*> BudgetSession.sessionBudgetsAllowed
+    let spendable = if spending then Base.budget agentCfg else Nothing
     let atExpectedAddress call completion =
             addressRefusal agentCfg <$> deps.adExpected >>= \case
                 Just refusal -> throwIO $ LlmCallFailed (failureCause ModelAddressCause) ("model_address_mismatch: " <> addressRefusalMessage refusal)
@@ -344,14 +349,19 @@ buildAgent tracer deps role convId node = do
                   ctxRefuseCall = Just $ \history call ->
                     let called = llmToolCallName call
                      in if isKept called then RunLimits.refuseCall limits history call else pure (Just (removedToolMessage called))
-                , ctxToolBudget = (\(env, ab) -> BudgetTools.toolBudgetMiddleware env ab (budgetSessionKey convId)) <$> toolBudget
+                , -- Asked for each call, as for each completion.
+                  ctxToolBudget =
+                    (\_ bc next ctx call -> toolBudgetNow >>= maybe (next ctx call) (\(env, ab) -> BudgetTools.toolBudgetMiddleware env ab (budgetSessionKey convId) bc next ctx call))
+                        <$> spendable
                 }
     let configured = applyAgentDurableConfigWith (declaredDispositions registrations) agentCfg base
     -- §6.1, §6.2: what the tools declare about their resources, for a budgeted agent only.
-    withResources <- case toolBudget of
+    -- Without a budget to spend from, 'ctxToolBudget' leaves the calls alone.
+    withResources <- case spendable of
         Nothing -> pure configured
-        Just (env, _) -> do
-            policy <- BudgetTools.declaredResourcesPolicy env (Maybe.mapMaybe ToolRegistration.toolDeclaredResources registrations) configured.ctxToolCallPolicy
+        Just _ -> do
+            warn <- maybe (\_ _ -> pure ()) (BudgetTools.warnOnce . fst) <$> toolBudgetNow
+            policy <- BudgetTools.declaredResourcesPolicy warn (Maybe.mapMaybe ToolRegistration.toolDeclaredResources registrations) configured.ctxToolCallPolicy
             pure configured{ctxToolCallPolicy = policy}
     disclosed <-
         agentEvaluateActiveTools
@@ -426,18 +436,10 @@ withAgentBudget ::
     ConversationId ->
     (LlmCompletion -> IO (LlmResponse, [LlmToolCall])) ->
     IO (LlmCompletion -> IO (LlmResponse, [LlmToolCall]))
-withAgentBudget owner agentCfg params convId completeF =
-    Budget.getBudgetSetting >>= \case
-        Budget.BudgetOn env -> do
-            own <- case Base.budget agentCfg of
-                Nothing -> pure (continuedRun env)
-                Just cfg -> case Budget.resolveAgentBudgetFor env owner slug model paramText cfg of
-                    Right ab -> do
-                        Budget.registerSessionBudget env sid ab
-                        pure (Budget.budgetComplete env ab sid completeF)
-                    Left err -> pure (\_ -> ioError (userError (Text.unpack err)))
-            pure (Delegation.shareAwareComplete env sid slug model own completeF)
-        _ -> pure completeF
+withAgentBudget owner agentCfg params convId completeF = do
+    -- Once at least: a helper's call finds the budget its caller was built with.
+    _ <- budgeted
+    pure $ \completion -> budgeted >>= ($ completion)
   where
     slug = Base.slug agentCfg
     model = Base.modelName agentCfg
@@ -449,6 +451,27 @@ withAgentBudget owner agentCfg params convId completeF =
         case (held, previous) of
             (Just _, Just ab) -> Budget.budgetComplete env ab{Budget.abSlug = slug, Budget.abModel = model} sid completeF completion
             _ -> completeF completion
+    -- Asked again for each completion: a session may get a budget of its own
+    -- after its agent was built.
+    budgeted =
+        BudgetSession.getBudgetSettingFor sid >>= \case
+            Budget.BudgetOn env -> do
+                own <- case Base.budget agentCfg of
+                    Nothing ->
+                        BudgetSession.helperReport sid >>= \case
+                            Nothing -> pure (continuedRun env)
+                            -- A helper of a session with its own budget, whose share is over.
+                            Just counted -> do
+                                let ab = Budget.AgentBudget slug model (BudgetConfig ModeReport Nothing (Just counted) Nothing Nothing Nothing) (Maybe.fromMaybe "" env.beBucket) Nothing
+                                Budget.registerSessionBudget env sid ab
+                                pure (Budget.budgetComplete env ab sid completeF)
+                    Just cfg -> case Budget.resolveAgentBudgetFor env owner slug model paramText cfg of
+                        Right ab -> do
+                            Budget.registerSessionBudget env sid ab
+                            pure (Budget.budgetComplete env ab sid completeF)
+                        Left err -> pure (\_ -> ioError (userError (Text.unpack err)))
+                pure (Delegation.shareAwareComplete env sid slug model own completeF)
+            _ -> pure completeF
     sid = budgetSessionKey convId
     paramText p = case Map.lookup p params of
         Just pv | Aeson.String t <- pv.pvValue -> Just t
@@ -460,11 +483,11 @@ tool budget code runs. A bucket that cannot be resolved leaves tool calls
 unbudgeted: every completion of the agent fails with the reason anyway
 ('withAgentBudget').
 -}
-agentToolBudget :: Maybe Text.Text -> Base.Agent -> Params -> IO (Maybe (Budget.BudgetEnv, Budget.AgentBudget))
-agentToolBudget owner agentCfg params = case Base.budget agentCfg of
+agentToolBudget :: Maybe Text.Text -> Base.Agent -> Params -> ConversationId -> IO (Maybe (Budget.BudgetEnv, Budget.AgentBudget))
+agentToolBudget owner agentCfg params convId = case Base.budget agentCfg of
     Nothing -> pure Nothing
     Just cfg ->
-        Budget.getBudgetSetting >>= \case
+        BudgetSession.getBudgetSettingFor (budgetSessionKey convId) >>= \case
             Budget.BudgetOn env ->
                 pure $ either (const Nothing) (\ab -> Just (env, ab)) (Budget.resolveAgentBudgetFor env owner (Base.slug agentCfg) (Base.modelName agentCfg) paramText cfg)
             _ -> pure Nothing

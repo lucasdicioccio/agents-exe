@@ -497,6 +497,11 @@ data RunnerError
       was sent to either. Neither holds credentials.
       -}
       ModelAddressMismatch Text Text
+    | {- | The budget a request brings cannot be used, or the session's lacks
+      its key: the code (@budget_not_accepted@, @budget_address_refused@,
+      @invalid_budget@, @budget_fixed@, @budget_key_required@) and the message.
+      -}
+      SessionBudgetRefused Text Text
     | -- | A budget decision for a process without buckette configuration.
       BudgetNotConfigured SessionId
     | -- | No pending (unread) mail with this id in the session's mailbox.
@@ -547,6 +552,7 @@ runnerErrorCode = \case
     SandboxUnavailable code _ -> code
     CreatedNotRunning _ why -> runnerErrorCode why
     ModelAddressMismatch{} -> "model_address_mismatch"
+    SessionBudgetRefused code _ -> code
     BudgetNotConfigured _ -> "budget_not_configured"
     UnknownMail{} -> "unknown_mail"
     UnexpectedReply -> "unexpected_reply"
@@ -585,6 +591,7 @@ runnerErrorMessage = \case
     CreatedNotRunning sid why ->
         runnerErrorMessage why <> ". The session " <> showUuid sid <> " was created, and its message waits: resume it later (POST /v1/sessions/" <> showUuid sid <> "/resume) rather than create another, or delete it"
     ModelAddressMismatch expected actual -> addressRefusalMessage (AddressRefusal expected actual)
+    SessionBudgetRefused _ msg -> msg
     BudgetNotConfigured sid -> "session " <> showId sid <> ": this server has no buckette configuration, so there is no budget to decide about"
     UnknownMail sid (MessageId mid) -> "session " <> showId sid <> " has no pending mail " <> UUID.toText mid <> " to drop (already read or dropped; control mail and finished calls are never dropped)"
     UnexpectedReply -> "the runner answered with a reply of the wrong shape for this command"
@@ -665,6 +672,11 @@ runnerErrorFromKnownCode code msg = case code of
     "sandbox_file_denied" -> Just (SandboxUnavailable code msg)
     "sandbox_file_too_large" -> Just (SandboxUnavailable code msg)
     "model_address_mismatch" -> Just (ModelAddressMismatch "" "")
+    "budget_not_accepted" -> Just (SessionBudgetRefused code msg)
+    "budget_address_refused" -> Just (SessionBudgetRefused code msg)
+    "invalid_budget" -> Just (SessionBudgetRefused code msg)
+    "budget_fixed" -> Just (SessionBudgetRefused code msg)
+    "budget_key_required" -> Just (SessionBudgetRefused code msg)
     "budget_not_configured" -> Just (BudgetNotConfigured placeholderSessionId)
     "unknown_mail" -> Just (UnknownMail placeholderSessionId (MessageId UUID.nil))
     "unexpected_reply" -> Just UnexpectedReply

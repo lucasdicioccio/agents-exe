@@ -33,7 +33,8 @@ agents-exe [GLOBAL_OPTS] COMMAND [COMMAND_OPTS]
 
 A bash tool that declares `envdir`, `run_as` or `sandbox` fails to load
 until the matching option is given, and an agent that declares a `budget`
-fails to load unless buckette is configured or `--no-budget` is given.
+fails to load unless buckette is configured, `--no-budget` is given, or `serve` has
+`--session-budget-url`.
 
 ## Commands
 
@@ -974,6 +975,7 @@ endpoints".
 | `--session-values-listed` | off | What a session gives to an agent's template may only be chosen from a list in the agent's file where it decides an address, an image, a directory, the network, a command or a stored key ([details](agents-server.md#what-a-session-may-type)) |
 | `--session-typed-model-urls PATTERN\|any` | none | As `--session-values-listed`, but a session may type a model's address that matches; repeatable |
 | `--session-typed-images` | off | As `--session-values-listed`, but a session may type an image within `--session-sandbox-images` |
+| `--session-budget-url URL` | none | A session may bring [a budget of its own](budgets.md#a-session-with-its-own-budget) (a bucket, a key, labels), reported to the buckette at this address only. Not with `--no-budget` |
 | `--isolate-tools docker:IMAGE\|process:PATH` | (none) | Run bash and MCP tool calls outside the server, in a worker you provide |
 | `--session-sandbox podman` and `--session-sandbox-*` | off | A podman container per session for agents that declare `sessionSandbox`; see [Session sandboxes](#session-sandboxes) below |
 

@@ -35,6 +35,8 @@ module System.Agents.Budget.Ledger (
     LedgerError (..),
     ledgerErrorText,
     isUnreachable,
+    isKeyRefused,
+    isPassing,
 
     -- * Reads
     KeyInfo (..),
@@ -164,6 +166,10 @@ data LedgerError
       LedgerUnreachable Text
     | -- | 401, @wrong_key_kind@, a 404 bucket, a class error: the code and the message.
       LedgerConfigError Text Text
+    | {- | The key a session brought is refused (or is not there): the code and
+      the message. A new key may come, so what it was for can wait.
+      -}
+      LedgerKeyRefused Text Text
     | -- | A reserve or grow under a transaction id that was already used.
       LedgerTransactionUsed
     | -- | Any other refusal of the request itself: status, code, message.
@@ -174,12 +180,21 @@ ledgerErrorText :: LedgerError -> Text
 ledgerErrorText = \case
     LedgerUnreachable why -> "buckette unreachable: " <> why
     LedgerConfigError code msg -> "budget configuration error: " <> code <> (if Text.null msg then "" else ": " <> msg)
+    LedgerKeyRefused code msg -> "the session's buckette key was refused: " <> code <> (if Text.null msg then "" else ": " <> msg)
     LedgerTransactionUsed -> "transaction id already used"
     LedgerRequestError st code msg -> "buckette refused the request (" <> Text.pack (show st) <> " " <> code <> "): " <> msg
 
 isUnreachable :: LedgerError -> Bool
 isUnreachable (LedgerUnreachable _) = True
 isUnreachable _ = False
+
+isKeyRefused :: LedgerError -> Bool
+isKeyRefused (LedgerKeyRefused _ _) = True
+isKeyRefused _ = False
+
+-- | Whether the same request may go through later: buckette out of reach, or a key to be replaced.
+isPassing :: LedgerError -> Bool
+isPassing e = isUnreachable e || isKeyRefused e
 
 -- | What the key says about itself (@GET /tenants/me@).
 data KeyInfo = KeyInfo
@@ -234,6 +249,8 @@ data Ledger = Ledger
     , lgRefresh :: BucketId -> ReservationId -> UTCTime -> IO (Either LedgerError Reservation)
     , lgCommit :: BucketId -> ReservationId -> Amounts -> Metadata -> IO (Either LedgerError ())
     , lgRelease :: BucketId -> ReservationId -> IO (Either LedgerError ())
+    , lgHoldStatus :: BucketId -> ReservationId -> IO (Either LedgerError Text)
+    -- ^ @active@, @committed@, @cancelled@, @expired@ or @released@.
     , lgEta :: BucketId -> Amounts -> Maybe Text -> IO (Either LedgerError Eta)
     , lgActiveHolds :: BucketId -> (Text, Text) -> IO (Either LedgerError [Reservation])
     -- ^ Active holds whose metadata has this key and value.

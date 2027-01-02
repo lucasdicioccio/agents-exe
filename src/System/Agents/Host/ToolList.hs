@@ -216,6 +216,7 @@ buildToolList host node mSession session params sessionTools live = do
     servers <- readTVarIO node.osNodeMcpServers
     budgetOn <-
         Budget.getBudgetSetting >>= \case
+            _ | isJust (mSession >>= (.smBudget) . snd) -> pure True
             Budget.BudgetOn _ -> pure True
             _ -> pure False
     -- As 'System.Agents.AgentFactory.buildAgent': a session tool whose name

@@ -62,6 +62,7 @@ import Data.Time (addUTCTime, diffUTCTime)
 
 import System.Agents.Budget.Ledger
 import System.Agents.Budget.Run
+import System.Agents.Budget.Session (getBudgetEnvFor)
 import System.Agents.Budget.Trace
 import System.Agents.Budget.Types
 import System.Agents.Session.Base (LlmCompletion (..))
@@ -146,7 +147,7 @@ beginDelegation env call = do
                             case r of
                                 Left refusal
                                     | onRefused == ToolWait
-                                    , refusal.rfReason `elem` [ReasonExhausted, ReasonProtected]
+                                    , refusal.rfReason `elem` [ReasonExhausted, ReasonProtected, ReasonKey]
                                     , left > 0 -> do
                                         let secs = max 1 (min left (fromMaybe 10 (refusal.rfEta >>= etaSeconds)))
                                         budgetTrace env (BudgetWaiting call.hcCaller (callerBucket callerShare callerAb) secs (refusalCode refusal))
@@ -280,7 +281,7 @@ acquireShare env key sh = do
                 }
         failed e =
             Refusal
-                { rfReason = if isUnreachable e then ReasonUnreachable else ReasonConfig
+                { rfReason = errorReason e
                 , rfStage = AtStart
                 , rfAction = ActStop
                 , rfRequested = sh.shLimit
@@ -291,7 +292,7 @@ acquireShare env key sh = do
                 }
         -- §8.2: under "open" the helper runs unreserved, reporting under its class.
         orOpen e
-            | isUnreachable e && policy == UnreachableOpen = do
+            | isPassing e && policy == UnreachableOpen = do
                 budgetTrace env (BudgetUnreachable key "delegate" (ledgerErrorText e) "open")
                 pure (Right sh{shKind = ShareReport, shBucket = sh.shParentBucket, shLedger = Nothing})
             | otherwise = pure (Left (failed e))
@@ -480,7 +481,7 @@ endDelegation env dl = do
             Right () -> budgetTrace env (BudgetSettled sid sh.shBucket rid committed (Map.unionWith (-) sh.shLimit committed) "call ended")
             Left e -> do
                 budgetTraceError env sid "commit" e
-                unless (Map.null committed) $ enqueueReport env sh.shBucket sh.shClass sid (Just (sid <> ":" <> rid <> ":settle")) committed meta False
+                commitLost env (CommitJob sh.shBucket sh.shClass sid rid (sid <> ":" <> rid <> ":settle") committed meta meta "call ended")
         unless (Map.null excess) $
             enqueueReport env sh.shBucket sh.shClass sid (Just (sid <> ":" <> rid <> ":excess")) excess meta False
 
@@ -705,7 +706,7 @@ says (@stop@ also stops the caller's run at its next completion).
 -}
 startDelegation :: Text -> Text -> Text -> Maybe BudgetConfig -> Bool -> IO (Either Text (Maybe Delegation))
 startDelegation caller callerSlug child childBudget detached =
-    getBudgetEnv >>= \case
+    getBudgetEnvFor caller >>= \case
         Nothing -> pure (Right Nothing)
         Just env -> do
             r <- beginDelegation env (HelperCall caller callerSlug child childBudget detached)
@@ -718,14 +719,16 @@ startDelegation caller callerSlug child childBudget detached =
 -- | The helper's session is known: its share is found by its id from now on.
 claimShare :: Maybe Delegation -> Text -> IO ()
 claimShare Nothing _ = pure ()
-claimShare (Just dl) childSid = getBudgetEnv >>= mapM_ (\env -> () <$ claimDelegation env dl.dlToken childSid)
+claimShare (Just dl) childSid = getBudgetEnvFor dl.dlCaller >>= mapM_ (\env -> () <$ claimDelegation env dl.dlToken childSid)
 
--- | 'claimShare' by the share's token ('SubagentNarrowing''s @snBudget@).
+{- | 'claimShare' by the share's token ('SubagentNarrowing''s @snBudget@).
+Under a budget the session brought, the helper shares it already ('shareBudgetWith').
+-}
 claimToken :: Maybe Text -> Text -> IO ()
 claimToken Nothing _ = pure ()
-claimToken (Just token) childSid = getBudgetEnv >>= mapM_ (\env -> () <$ claimDelegation env token childSid)
+claimToken (Just token) childSid = getBudgetEnvFor childSid >>= mapM_ (\env -> () <$ claimDelegation env token childSid)
 
 -- | The call ended ('endDelegation').
 finishDelegation :: Maybe Delegation -> IO ()
 finishDelegation Nothing = pure ()
-finishDelegation (Just dl) = getBudgetEnv >>= mapM_ (`endDelegation` dl)
+finishDelegation (Just dl) = getBudgetEnvFor dl.dlCaller >>= mapM_ (`endDelegation` dl)

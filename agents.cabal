@@ -57,6 +57,8 @@ library agents-lib
                     , System.Agents.Budget.Options
                     , System.Agents.Budget.Probe
                     , System.Agents.Budget.Run
+                    , System.Agents.Budget.Session
+                    , System.Agents.SessionBudget
                     , System.Agents.Budget.RunLimits
                     , System.Agents.Budget.Tools
                     , System.Agents.Budget.Trace
@@ -636,6 +638,7 @@ test-suite agents-server-tests
                       MarkdownTests
                       ModelAddressServerTests
                       NarrowReloadTests
+                      SessionBudgetServerTests
                       SessionValuesServerTests
                       TemplateFormTests
                       TypedKeyServerTests
@@ -776,6 +779,7 @@ test-suite agents-tests
                     , SessionDurableTests
                     , SessionSearchBackendTests
                     , SessionIntrospectionTests
+                    , SessionBudgetTests
                     , SessionMetadataTests
                     , SessionPrintTests
                     , SkillsTests

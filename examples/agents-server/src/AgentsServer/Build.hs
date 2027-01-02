@@ -9,6 +9,7 @@ module AgentsServer.Build (serverVersion, serverFeatures) where
 import Control.Exception (IOException, evaluate, try)
 import Crypto.Hash (Digest, SHA256, hashlazy)
 import qualified Data.ByteString.Lazy as LByteString
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import System.Environment (getExecutablePath)
@@ -60,8 +61,13 @@ server can do it.
 * @session_value_rules@: @input@ and @used_for@ on a template's parameters in
   @GET \/v1\/agents@, and @session_values@ on @GET \/v1\/server@ when the
   owner set rules. A server without it has no such rules.
+* @session_budget@: @budget@ on @POST \/v1\/sessions@ and the requests that
+  start a run, and @PUT \/v1\/sessions\/:id\/budget@. Only on a server started
+  with @--session-budget-url@; another one refuses the field, and an older one
+  ignores it: nothing would be counted.
 -}
 serverFeatures :: Host -> [Text]
 serverFeatures host =
     ["agent_reload", "session_narrowing", "failure_cause", "model_timeout", "sandbox_from", "session_value_rules", "model_address", "expected_model_address"]
+        <> ["session_budget" | isJust host.hostSessionBudgets]
         <> ["script_client_calls" | not host.hostCoordination.coEnabled]

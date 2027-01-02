@@ -78,6 +78,8 @@ import System.Agents.Session.Base (
     PartialUserTurnContent (..),
     Session (..),
     SessionId,
+    newSessionId,
+    newTurnId,
     SessionRelation (..),
     Turn (..),
     UserTurnContent (..),
@@ -105,6 +107,7 @@ import System.Agents.Session.Base (
 import Control.Concurrent.STM (atomically)
 import System.Agents.Base (DeclaredToolSpec (..))
 import System.Agents.Session.Narrow (SessionNarrow (..))
+import System.Agents.SessionBudget (SessionBudget (..))
 import System.Agents.SessionStore hiding (listSessions)
 import System.Agents.ToolRegistration (registerIOScriptInLLM)
 import qualified System.Agents.Tools.IO as IOTools
@@ -152,6 +155,7 @@ main = do
                         , testCase "two servers: messages posted on both around the end of runs are answered once each" (messageRaceTest baseUrl)
                         , testCase "two servers: a narrowed session stays so on the other one; one that cannot be read does not run" (narrowedTest baseUrl)
                         , testCase "two servers: the address a session expects holds on the other one, whose agent calls another; what cannot be read does not run" (expectedAddressTest baseUrl)
+                        , testCase "the budget a session brought is stored, and read by another server" (sessionBudgetTest baseUrl)
                         , testCase "two servers: a resume on one is over with the pause requests of both, and the next one from the other pauses" (resumeAfterPauseTest baseUrl)
                         , testCase "two servers: the other takes the session over once its owner stops renewing" (takeOverTest baseUrl)
                         ]
@@ -166,7 +170,7 @@ migrationsTest baseUrl = withDatabase baseUrl $ \url -> do
     withPostgresStores url $ \_ -> pure ()
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT component, version FROM schema_migrations ORDER BY component, version" :: IO [(Text, Int)]
-        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("sessions", 9), ("sessions", 10), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_sandboxes", 3), ("session_sandboxes", 4), ("session_watches", 1)]
+        rows @?= [("agents", 1), ("agents", 2), ("continuations", 1), ("session_mail", 1), ("sessions", 1), ("sessions", 2), ("sessions", 3), ("sessions", 4), ("sessions", 5), ("sessions", 6), ("sessions", 7), ("sessions", 8), ("sessions", 9), ("sessions", 10), ("sessions", 11), ("session_sandboxes", 1), ("session_sandboxes", 2), ("session_sandboxes", 3), ("session_sandboxes", 4), ("session_watches", 1)]
 
 {- | The links and the owners as the Postgres store gives them: a caller, its
 helper, a fork of that, an unrelated session, and a fork of the helper that
@@ -335,7 +339,7 @@ relationMigrationTest baseUrl = withDatabase baseUrl $ \url -> do
         (map (.smSessionId) <$> backend.sbQuery allSessionsQuery{sqRelation = Just RelationCall}) >>= (@?= [childSid])
     bracket (connectPostgreSQL url) close $ \conn -> do
         rows <- query_ conn "SELECT version FROM schema_migrations WHERE component = 'sessions' ORDER BY version" :: IO [Only Int]
-        map fromOnly rows @?= [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        map fromOnly rows @?= [1 .. 11]
   where
     jsonText :: Aeson.Value -> Text
     jsonText (Aeson.String t) = t
@@ -1133,6 +1137,25 @@ narrowedTest baseUrl = withDatabase baseUrl $ \url -> do
             Just (_, lost) <- getSession serverC sid
             assertBool (show (void outcome, lost)) (either (const True) (const False) outcome || lost.smStatus == StatusFailed)
         length <$> readIORef seen >>= (@?= 2)
+
+-- | The budget a session brought is there for another server: all but the key.
+sessionBudgetTest :: String -> Assertion
+sessionBudgetTest baseUrl = withDatabase baseUrl $ \url -> do
+    let budget = SessionBudget "https://budget.example.com" "b-1" (Map.singleton "project" "red") "root" Nothing
+    sid <- newSessionId
+    tid <- newTurnId
+    now <- getCurrentTime
+    let sess = Session [] sid Nothing tid Nothing Nothing 0 Nothing
+    withPostgresStores url $ \stores -> do
+        first <- stores.hsSessions.sbCompareAndStore (freshSessionMeta sid now){smBudget = Just budget} sess
+        either (assertFailure . show) (const (pure ())) first
+    withPostgresStores url $ \stores -> do
+        Just (_, once) <- stores.hsSessions.sbLoadMeta sid
+        once.smBudget @?= Just budget
+        second <- stores.hsSessions.sbCompareAndStore once{smStatus = StatusIdle} sess
+        either (assertFailure . show) (const (pure ())) second
+        Just (_, twice) <- stores.hsSessions.sbLoadMeta sid
+        twice.smBudget @?= Just budget
 
 expectedAddressTest :: String -> Assertion
 expectedAddressTest baseUrl = withDatabase baseUrl $ \url -> do

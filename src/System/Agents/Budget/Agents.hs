@@ -24,6 +24,7 @@ import System.Agents.AgentTree (OSAgentNode (..))
 import qualified System.Agents.Base as Base
 import System.Agents.Budget.Probe (ProbeAgent (..))
 import System.Agents.Budget.Run
+import System.Agents.Budget.Session (sessionBudgetsAllowed)
 import System.Agents.Budget.Types
 import System.Agents.Session.Types (Decorator (..))
 import qualified System.Agents.ToolRegistration as ToolRegistration
@@ -38,15 +39,16 @@ budgetedNodes root = [(n, b) | n <- allNodes root, Just b <- [Base.budget n.osNo
 
 noBuckette :: Text
 noBuckette =
-    "this process has no buckette configuration (a \"buckette\" block in agents-exe.cfg.json with url and key, or --buckette-url and --buckette-key); start it with --no-budget to run budgeted agents without their budget"
+    "this process has no buckette configuration (a \"buckette\" block in agents-exe.cfg.json with url and key, or --buckette-url and --buckette-key); start it with --no-budget to run budgeted agents without their budget, or a server with --session-budget-url to let sessions bring theirs"
 
 {- | Why the tree cannot load here (§8.1): a budget that does not validate,
-a budget on a process without buckette, a bucket that cannot be resolved.
+a budget on a process without buckette (unless sessions may bring one), a bucket that cannot be resolved.
 Under @--no-budget@ only the validation applies.
 -}
 checkBudgetNeeds :: OSAgentNode -> IO [Text]
 checkBudgetNeeds root = do
     setting <- getBudgetSetting
+    allowed <- sessionBudgetsAllowed
     (decoratorProblems <>) . concat
         <$> mapM
             ( \(node, cfg) -> do
@@ -54,6 +56,8 @@ checkBudgetNeeds root = do
                     problems = validateBudgetConfig slug cfg
                 case setting of
                     BudgetDisabled -> pure problems
+                    -- A session may bring one; one that does not reports nothing.
+                    BudgetOff | allowed -> pure problems
                     BudgetOff -> pure (problems <> ["agent " <> slug <> ": budget: " <> noBuckette])
                     BudgetOn env -> do
                         resolved <- resolveNode env node cfg

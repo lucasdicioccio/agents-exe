@@ -43,6 +43,7 @@ module System.Agents.Host.Runner (
     defaultRunnerConfig,
     newSessionRunnerWith,
     sessionBudgetJSON,
+    bringBudget,
     createSession,
     createSessionAs,
     createSessionAsWithParent,
@@ -52,6 +53,7 @@ module System.Agents.Host.Runner (
     createSessionWithNarrow,
     createSessionOnSandboxOf,
     createSessionExpecting,
+    createSessionBringing,
     sessionSandboxOrigin,
     rereadAgentFiles,
     updateSessionSecurity,
@@ -66,6 +68,7 @@ module System.Agents.Host.Runner (
     dropMail,
     forkSession,
     forkSessionWithParams,
+    forkSessionBringing,
     continueSession,
     decideBudget,
     settleBudget,
@@ -167,9 +170,10 @@ import Prod.Tracer (contramap, runTracer)
 import System.Timeout (timeout)
 
 import System.Agents.AgentFactory (AgentDeps (..), AgentRole (..), budgetSessionKey, buildAgent)
-import System.Agents.Budget.Run (BudgetRefused (..), getBudgetEnv)
+import System.Agents.Budget.Run (BudgetRefused (..))
 import qualified System.Agents.Budget.Run as Budget
 import qualified System.Agents.Budget.RunLimits as RunLimits
+import System.Agents.Budget.Session (SessionBudgets (..), accountView, getBudgetEnvFor, giveBudgetKey, hasBudgetKey, joinBudget, leaveBudget)
 import System.Agents.Budget.Ledger (etaSeconds)
 import qualified System.Agents.Budget.Delegation as Delegation
 import System.Agents.Budget.Trace (BudgetTrace (..), budgetTraceEvent)
@@ -238,6 +242,7 @@ import System.Agents.Session.Step (
  )
 import System.Agents.Session.Wake (WakeOutcome (..), findSessionForToken, wakeSessionWith)
 import System.Agents.Session.WatchStore (PersistedWatch (..), WatchStore (..))
+import System.Agents.SessionBudget (BudgetAsk (..), SessionBudget (..))
 import System.Agents.SessionStore (
     SessionMeta (..),
     SessionQuery (..),
@@ -804,7 +809,10 @@ hydrateParams :: SessionRunner -> LiveSession -> IO ()
 hydrateParams runner live = do
     hydrated <- readTVarIO live.lsParamsHydrated
     unless hydrated $ do
-        persisted <- maybe Map.empty ((.smParams) . snd) <$> runner.srHost.hostBackend.sbLoadMeta live.lsSessionId
+        stored <- fmap snd <$> runner.srHost.hostBackend.sbLoadMeta live.lsSessionId
+        let persisted = maybe Map.empty (.smParams) stored
+        -- Its use goes to its own budget from the start, with or without a key.
+        for_ (stored >>= (.smBudget)) $ joinBudget runner.srHost.hostSessionBudgets (budgetKey live.lsSessionId)
         atomically $ do
             modifyTVar' live.lsParams (\m -> Map.union m (Map.map (\v -> ParamValue v False) persisted))
             writeTVar live.lsParamsHydrated True
@@ -818,6 +826,7 @@ dropLive runner live = do
         writeTVar live.lsEvicted True
         writeTVar live.lsLlmKeys Map.empty
         modifyTVar' runner.srLive (Map.delete live.lsSessionId)
+    leaveBudget (budgetKey live.lsSessionId)
 
 {- | Evict sessions idle for longer than the host's TTL. One with a call that
 may still run stays ('callsMayRun'): dropping it would cancel the call.
@@ -1331,7 +1340,11 @@ serverRunSubagent runner rootNode parentSid slug asked prompt = do
                     _ <- pinNode runner sid slug declared
                     -- @todos/buckette-integration.md@ §7: the share the call
                     -- took is the child's, before the child runs.
+                    -- A budget the caller's session brought is the child's too.
+                    let brought = mParent >>= (.smBudget) . snd
+                    for_ brought $ joinBudget runner.srHost.hostSessionBudgets (budgetKey sid)
                     Delegation.claimToken narrowing.snBudget (budgetKey sid)
+                    counted <- getBudgetEnvFor (budgetKey sid) >>= maybe (pure Nothing) (\env -> fmap (.shReport) <$> Budget.lookupShare env (budgetKey sid))
                     live <- getLive runner sid
                     let awaited = atomically . writeTVar live.lsAwaited
                     unless detached $ awaited True
@@ -1346,6 +1359,7 @@ serverRunSubagent runner rootNode parentSid slug asked prompt = do
                                 , soTemplateParams = Map.empty
                                 , soSandboxFrom = Nothing
                                 , soExpected = expected
+                                , soBudget = (\b -> b{sbReport = counted}) <$> brought
                                 }
                     result <-
                         createSessionForNodeAt
@@ -1368,10 +1382,11 @@ serverRunSubagent runner rootNode parentSid slug asked prompt = do
                             void $ spawnTracked runner $ wakeOnMail runner [UserMessages 0] sid
                     case result of
                         -- the model cannot resume a helper whose run did not start: it calls it again
-                        Left err -> awaited False >> unpinExcept runner sid Nothing >> pure (Left (runnerErrorText (case err of CreatedNotRunning _ why -> why; _ -> err)))
+                        Left err -> awaited False >> unpinExcept runner sid Nothing >> leaveUnlessThere err sid >> pure (Left (runnerErrorText (case err of CreatedNotRunning _ why -> why; _ -> err)))
                         Right meta -> pure $ Right (meta.smSessionId, (waitForChild runner meta.smSessionId `onException` awaited False) <* answered)
   where
     detached = asked.snMode == CallDetached
+    leaveUnlessThere err sid = when (notCreated (Left err :: Either RunnerError ())) $ leaveBudget (budgetKey sid)
 
 {- | 'Just' the refusal when a session already has as many live detached
 helpers as its agent allows (@maxDetachedHelpers@, default 8;
@@ -2137,7 +2152,7 @@ forgetKeysOnFailure live action = do
     result <- action `onException` forget
     result <$ when (notCreated result) forget
   where
-    forget = atomically $ writeTVar live.lsLlmKeys Map.empty
+    forget = atomically (writeTVar live.lsLlmKeys Map.empty) >> leaveBudget (budgetKey live.lsSessionId)
 
 -- | Whether there is no session: one that was created may still have its run refused.
 notCreated :: Either RunnerError a -> Bool
@@ -2676,6 +2691,7 @@ continueLocked runner live agent sess meta req strict prompt = do
                         , -- A fork of the archive goes without the same tools.
                           smHelperCall = narrowingOnly meta
                         , smExpected = meta.smExpected
+                        , smBudget = meta.smBudget
                         }
             void $ backend.sbCompareAndStore archiveMeta (archiveOf archiveId sess)
             -- @todos/session-sandbox.md@ §5, §7: the instance is carried
@@ -2738,7 +2754,7 @@ applies it between two steps.
 -}
 continueSession :: SessionRunner -> SessionId -> ContinueParams -> IO (Either RunnerError SessionMeta)
 continueSession runner sid params =
-    unlessArchive runner sid $ withLive runner sid $ \live ->
+    unlessArchive runner sid $ withBudgetKey runner True sid $ withLive runner sid $ \live ->
         loadLatest runner live >>= \case
             Nothing -> pure $ Left $ UnknownSession sid
             Just (sess, meta)
@@ -3164,21 +3180,113 @@ budgetKey = budgetSessionKey . sessionIdToConversationId
 {- | A session's @budget@ object for its JSON (@todos/buckette-integration.md@
 §9): class, held and used per dimension, the share its caller gave it, the
 last refusal. 'Nothing' without buckette or when it has none of those.
+
+On a server that takes the budgets of sessions it always is there, and
+@counted@ says whether the use of the session's own runs is reported; if not,
+@reason@ says why.
 -}
-sessionBudgetJSON :: SessionId -> IO (Maybe Aeson.Value)
-sessionBudgetJSON sid = getBudgetEnv >>= maybe (pure Nothing) (\env -> Budget.sessionBudgetView env True (budgetKey sid))
+sessionBudgetJSON :: SessionRunner -> SessionMeta -> IO (Maybe Aeson.Value)
+sessionBudgetJSON runner meta = do
+    -- One that is not in memory is not known by its id.
+    env <- if isJust meta.smBudget then memberEnv else getBudgetEnvFor key
+    amounts <- maybe (pure Nothing) (\e -> Budget.sessionBudgetView e True key) env
+    shared <- maybe (pure False) (\e -> isJust <$> Budget.lookupShare e key) env
+    agentBudget <- either (const False) (isJust . Base.budget . osNodeConfig) <$> agentNodeFor runner meta
+    let fields = case amounts of
+            Just (Aeson.Object o) -> o
+            _ -> KeyMap.empty
+        byAgent = agentBudget || shared
+        whether counts = if counts then ["counted" .= True] else ["counted" .= False, "reason" .= ("agent_without_budget" :: Text)]
+        answer pairs = Just (Aeson.Object (KeyMap.fromList pairs <> fields))
+    case meta.smBudget of
+        Just b -> answer . (whether (byAgent || isJust b.sbReport) <>) <$> accountView key b
+        Nothing
+            | isNothing runner.srHost.hostSessionBudgets -> pure amounts
+            | isNothing env -> pure (answer ["counted" .= False, "reason" .= ("no_budget" :: Text)])
+            | otherwise -> pure (answer (("source" .= ("server" :: Text)) : whether byAgent))
+  where
+    key = budgetKey meta.smSessionId
+    memberEnv = do
+        live <- lookupLive runner meta.smSessionId
+        if isJust live then getBudgetEnvFor key else pure Nothing
+
+-- | The code and the message of a refused budget.
+budgetRefusal :: Text -> Text -> Either RunnerError a
+budgetRefusal code msg = Left (SessionBudgetRefused code msg)
+
+{- | The budget a request asks for, next to the one the session has. Only the
+key of a session's budget changes. The address is the server's owner's choice:
+nothing is sent to another one.
+-}
+askedBudget :: Maybe SessionBudgets -> Text -> Maybe SessionBudget -> BudgetAsk -> Either RunnerError SessionBudget
+askedBudget server sid current asked = case server of
+    Nothing -> budgetRefusal "budget_not_accepted" "this server takes no budget from a session (it was started without --session-budget-url)"
+    Just s
+        | Just url <- asked.baUrl, url /= s.sbsUrl -> budgetRefusal "budget_address_refused" ("this server reports the budgets of sessions to " <> s.sbsUrl <> " only, not to " <> url <> "; nothing was sent there")
+        | Just b <- current, b.sbUrl == s.sbsUrl ->
+            if maybe True (== b.sbBucket) asked.baBucket && maybe True (== b.sbLabels) asked.baLabels
+                then Right b
+                else budgetRefusal "budget_fixed" "the session's bucket and labels stay as they were first given; only the key may change"
+        | isNothing asked.baBucket -> budgetRefusal "invalid_budget" "budget: bucket is needed, the session has none yet"
+        | isNothing asked.baKey -> budgetRefusal "invalid_budget" "budget: key is needed with a new bucket"
+        | otherwise -> Right (SessionBudget s.sbsUrl (fromMaybe "" asked.baBucket) (fromMaybe Map.empty asked.baLabels) sid Nothing)
+
+{- | Give a session its budget, or its budget a new key, whether or not it
+runs. The first time, or where its old address is not this server's any more,
+it has to be idle: a run has one budget.
+-}
+bringBudget :: SessionRunner -> SessionId -> BudgetAsk -> IO (Either RunnerError SessionMeta)
+bringBudget runner sid asked =
+    unlessArchive runner sid $ withLive runner sid $ \live ->
+        loadLatest runner live >>= \case
+            Nothing -> pure $ Left $ UnknownSession sid
+            Just (_, meta) -> case askedBudget server key meta.smBudget asked of
+                Left err -> pure (Left err)
+                Right b
+                    | meta.smBudget == Just b -> Right meta <$ give b
+                    | otherwise -> withIdle runner live $ \sess now ->
+                        store runner live now{smBudget = Just b} sess now.smStatus now.smStatusDetail >>= \case
+                            Left conflict -> pure (Left (Conflict conflict))
+                            Right meta' -> Right meta' <$ give b
+  where
+    server = runner.srHost.hostSessionBudgets
+    key = budgetKey sid
+    give b = joinBudget server key b >> for_ asked.baKey (giveBudgetKey key)
+
+{- | Refuse what would start a run of a session whose budget has no key here,
+before anything is kept of it. The key went with a restart or a long idle time.
+-}
+withBudgetKey :: SessionRunner -> Bool -> SessionId -> IO (Either RunnerError a) -> IO (Either RunnerError a)
+withBudgetKey runner starts sid act
+    | not starts = act
+    | otherwise =
+        runner.srHost.hostBackend.sbLoadMeta sid >>= \case
+            Just (_, meta) | Just b <- meta.smBudget -> do
+                -- In memory first: a helper's account may be there with its key.
+                withLive runner sid $ \_ -> pure ()
+                budgetReady runner sid b >>= either (pure . Left) (const act)
+            _ -> act
+
+budgetReady :: SessionRunner -> SessionId -> SessionBudget -> IO (Either RunnerError ())
+budgetReady runner sid b = case runner.srHost.hostSessionBudgets of
+    Nothing -> pure $ budgetRefusal "budget_not_accepted" "the session has a budget of its own, and this server takes none (it was started without --session-budget-url)"
+    Just s
+        | s.sbsUrl /= b.sbUrl -> pure $ budgetRefusal "budget_address_refused" ("the session's budget is at an address this server does not report to any more (now: " <> s.sbsUrl <> "): bring one with a bucket and a key")
+        | otherwise -> do
+            held <- hasBudgetKey (budgetKey sid)
+            pure $ if held then Right () else budgetRefusal "budget_key_required" "the session's budget has no key here (it is in the server's memory only: after a restart, a long idle time or a fork, send it again in \"budget\")"
 
 {- | Settle the session's run hold, however the run ended (§4.3). Nothing
 happens without buckette, or for a session that holds nothing.
 -}
 settleBudget :: SessionId -> Text -> IO ()
-settleBudget sid why = getBudgetEnv >>= mapM_ (\env -> void (Budget.endRun env (budgetKey sid) why))
+settleBudget sid why = getBudgetEnvFor (budgetKey sid) >>= mapM_ (\env -> void (Budget.endRun env (budgetKey sid) why))
 
 -- | The refusal a @degrade@ wrap-up ended the session's run with, if any.
 budgetRunRefusal :: SessionId -> IO (Maybe Budget.Refusal)
 budgetRunRefusal sid = do
     limited <- RunLimits.runRefusal (budgetKey sid)
-    refused <- getBudgetEnv >>= maybe (pure Nothing) (\env -> Budget.runRefusal env (budgetKey sid))
+    refused <- getBudgetEnvFor (budgetKey sid) >>= maybe (pure Nothing) (\env -> Budget.runRefusal env (budgetKey sid))
     pure (limited <|> refused)
 
 {- | Whether a session's last run is over, from its stored status: it gave its
@@ -3234,8 +3342,8 @@ budgetStopRun runner live refusal = do
 (stay paused). The author is the client's owner, when there is one.
 -}
 decideBudget :: SessionRunner -> SessionId -> Maybe Text -> Budget.Decision -> IO (Either RunnerError SessionMeta)
-decideBudget runner sid author decision =
-    getBudgetEnv >>= \case
+decideBudget runner sid author decision = withBudgetKey runner (decision /= Budget.DecideStop) sid $
+    getBudgetEnvFor (budgetKey sid) >>= \case
         Nothing -> pure (Left (BudgetNotConfigured sid))
         Just env -> do
             Budget.decide env (budgetKey sid) author decision
@@ -3349,8 +3457,16 @@ this address and no other ("System.Agents.ExpectedAddress"): with an agent
 that would call another one, nothing is created.
 -}
 createSessionExpecting :: SessionRunner -> Maybe ModelAddress -> Maybe SessionId -> Maybe SessionId -> Maybe Text -> Text -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> SessionSecurity -> [Base.DeclaredToolSpec] -> Map ParamName Aeson.Value -> Maybe SessionNarrow -> IO (Either RunnerError SessionMeta)
-createSessionExpecting runner address sandboxFrom parent owner slug message mode supplied security tools templateValues requested = do
+createSessionExpecting runner = createSessionBringing runner Nothing
+
+{- | 'createSessionExpecting', for a session that brings its budget
+("System.Agents.SessionBudget"). Under a parent that has one, and without one
+of its own, it spends from the parent's.
+-}
+createSessionBringing :: SessionRunner -> Maybe BudgetAsk -> Maybe ModelAddress -> Maybe SessionId -> Maybe SessionId -> Maybe Text -> Text -> Maybe NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> SessionSecurity -> [Base.DeclaredToolSpec] -> Map ParamName Aeson.Value -> Maybe SessionNarrow -> IO (Either RunnerError SessionMeta)
+createSessionBringing runner brings address sandboxFrom parent owner slug message mode supplied security tools templateValues requested = do
   sid <- newSessionId
+  inheritedBudget <- maybe (pure Nothing) (fmap (>>= (.smBudget) . snd) . runner.srHost.hostBackend.sbLoadMeta) parent
   let resolveRoot =
         checkClosedTemplateValues runner slug templateValues >>= \case
             Left err -> pure (Left err)
@@ -3363,7 +3479,21 @@ createSessionExpecting runner address sandboxFrom parent owner slug message mode
         when (notCreated result) $ unpinExcept runner sid Nothing
         pure result
       expected = maybe id expectAddress address noExpected
-  orUnpin $ resolveRoot >>= \case
+      parentBudget = (\b -> b{sbReport = Nothing}) <$> inheritedBudget
+      -- The parent's, unless what is brought is another one.
+      fromParent :: BudgetAsk -> Maybe SessionBudget
+      fromParent asked = parentBudget >>= \b -> if maybe True (== b.sbBucket) asked.baBucket && maybe True (== b.sbLabels) asked.baLabels then Just b else Nothing
+      budget = maybe (Right parentBudget) (\asked -> Just <$> askedBudget runner.srHost.hostSessionBudgets (budgetKey sid) (fromParent asked) asked) brings
+      withBudget act = case budget of
+        Left err -> pure (Left err)
+        Right Nothing -> act
+        Right (Just b) -> do
+            joinBudget runner.srHost.hostSessionBudgets (budgetKey sid) b
+            for_ (brings >>= (.baKey)) $ giveBudgetKey (budgetKey sid)
+            ready <- if isJust message && isJust mode then budgetReady runner sid b else pure (Right ())
+            result <- either (pure . Left) (const act) ready `onException` leaveBudget (budgetKey sid)
+            result <$ when (notCreated result) (leaveBudget (budgetKey sid))
+  withBudget $ orUnpin $ resolveRoot >>= \case
         Left err -> pure $ Left err
         Right node | Left err <- atExpected expected node -> pure (Left err)
         Right node ->
@@ -3376,7 +3506,7 @@ createSessionExpecting runner address sandboxFrom parent owner slug message mode
                     -- of its own next to it (@todos/helper-call-modes.md@
                     -- §7.1): detached, and silent, since nothing asked for
                     -- its answers.
-                    let base = plainOrigin{soTemplateParams = templateValues, soSandboxFrom = sandboxFrom, soExpected = expected}
+                    let base = plainOrigin{soTemplateParams = templateValues, soSandboxFrom = sandboxFrom, soExpected = expected, soBudget = either (const Nothing) id budget}
                         origin = case parent of
                             Nothing | isNoNarrow narrow -> base
                             Nothing -> base{soHelperCall = Just (helperCallInfo noNarrowing{snSession = narrow})}
@@ -3475,11 +3605,13 @@ data SessionOrigin = SessionOrigin
     -- ^ The session whose sandbox's files its own starts with.
     , soExpected :: Expected
     -- ^ The address it is to call its model at ('smExpected').
+    , soBudget :: Maybe SessionBudget
+    -- ^ The budget it or its caller brought ('smBudget').
     }
 
 -- | A session nothing narrows and with no recorded relation.
 plainOrigin :: SessionOrigin
-plainOrigin = SessionOrigin Nothing Nothing Nothing Map.empty Nothing noExpected
+plainOrigin = SessionOrigin Nothing Nothing Nothing Map.empty Nothing noExpected Nothing
 
 {- | Like 'createSessionSecured', given an already-resolved 'OSAgentNode'
 instead of a slug to look up on the host's root registry, a session id
@@ -3505,6 +3637,7 @@ createSessionForNodeAt runner sid parent owner slug node origin security tools m
       agentOwner <- rootOwner runner owner parent
       let narrow = maybe noSessionNarrow ((.snSession) . persistedNarrowing) origin.soHelperCall
       built <- newAgent runner live agentOwner tools origin.soRelation narrow origin.soExpected node
+      for_ origin.soBudget $ joinBudget runner.srHost.hostSessionBudgets (budgetKey sid)
       atomically $ do
           writeTVar live.lsAgent (Just (maybe built ($ built) adjust))
           when (isJust adjust && maybe True (.hciSecretPart) origin.soHelperCall) $ writeTVar live.lsNarrowed True
@@ -3523,6 +3656,7 @@ createSessionForNodeAt runner sid parent owner slug node origin security tools m
                             , smHelperCall = origin.soHelperCall
                             , smTemplateParams = origin.soTemplateParams
                             , smExpected = origin.soExpected
+                            , smBudget = origin.soBudget
                             }
                 withSandbox <- case origin.soSandboxFrom of
                     Nothing -> Right () <$ sandboxOnCreate runner sid parent origin.soRelation (origin.soHelperCall >>= (.hciSandbox)) node
@@ -3588,7 +3722,7 @@ next run ('startingMessages'). With another mode it waits for one.
 -}
 postMessage :: SessionRunner -> SessionId -> NewMessage -> Maybe RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
 postMessage runner sid message mode supplied =
-    unlessArchive runner sid $ do
+    unlessArchive runner sid $ withBudgetKey runner (isJust mode) sid $ do
         (elsewhere, result) <- withLive runner sid $ \live -> do
             active <- readTVarIO live.lsRun
             elsewhere <- if isJust active then pure False else heldElsewhere runner sid
@@ -3754,7 +3888,8 @@ none for a run that nobody asked for.
 -}
 resumeDropping :: [ControlMsg] -> SessionRunner -> Maybe ModelAddress -> SessionId -> RunMode -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
 resumeDropping over runner address sid mode supplied =
-    unlessArchive runner sid $ withLive runner sid $ \live ->
+    -- A run nobody asked for goes on without the key: its use waits for it.
+    unlessArchive runner sid $ withBudgetKey runner (not (null over)) sid $ withLive runner sid $ \live ->
         withIdle runner live $ \sess stored -> let meta = maybe id (\a m -> m{smExpected = expectAddress a m.smExpected}) address stored in
             sessionNodeFor runner live meta >>= \case
                 Left err -> pure (Left err)
@@ -3805,7 +3940,7 @@ completeCall runner token result autoResume supplied = do
     let host = runner.srHost
     findSessionForToken (Just host.hostContinuations) host.hostBackend token >>= \case
         Nothing -> pure $ Left $ UnknownToken token
-        Just sid -> withLive runner sid $ \live ->
+        Just sid -> withBudgetKey runner autoResume sid $ withLive runner sid $ \live ->
             host.hostBackend.sbLoadMeta sid >>= \case
                 Nothing -> pure $ Left $ UnknownSession sid
                 Just (_, meta) ->
@@ -4152,7 +4287,14 @@ again. Required parameters are not enforced here: a fork starts no run, and
 the next message or resume reports what is still missing.
 -}
 forkSessionWithParams :: SessionRunner -> Maybe Text -> SessionId -> Maybe Int -> Maybe Text -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
-forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
+forkSessionWithParams runner = forkSessionBringing runner Nothing
+
+{- | 'forkSessionWithParams' with a budget for the fork. What is left out is
+the source's; the key is never taken from there. Without one at all, the fork
+has the source's bucket and labels, and needs the key before it runs.
+-}
+forkSessionBringing :: SessionRunner -> Maybe BudgetAsk -> Maybe Text -> SessionId -> Maybe Int -> Maybe Text -> Map ParamName Aeson.Value -> IO (Either RunnerError SessionMeta)
+forkSessionBringing runner asked owner sourceSid atTurn newAgentSlug supplied =
     runner.srHost.hostBackend.sbLoadMeta sourceSid >>= \case
         Nothing -> pure $ Left $ UnknownSession sourceSid
         Just (sourceSess, sourceMeta) -> case atTurn of
@@ -4186,6 +4328,15 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
     doFork :: Session -> SessionMeta -> Text -> IO (Either RunnerError SessionMeta)
     doFork sourceSess sourceMeta slug = do
         newSid <- newSessionId
+        let own = (\b -> b{sbRoot = budgetKey newSid, sbReport = Nothing}) <$> sourceMeta.smBudget
+            -- With another bucket, nothing of the source's budget is left.
+            kept = own >>= \b -> if maybe True (== b.sbBucket) (asked >>= (.baBucket)) then Just b{sbLabels = fromMaybe b.sbLabels (asked >>= (.baLabels))} else Nothing
+        case maybe (Right own) (fmap Just . askedBudget runner.srHost.hostSessionBudgets (budgetKey newSid) kept) asked of
+            Left err -> pure (Left err)
+            Right budget -> forkAs newSid sourceSess sourceMeta slug budget
+
+    forkAs :: SessionId -> Session -> SessionMeta -> Text -> Maybe SessionBudget -> IO (Either RunnerError SessionMeta)
+    forkAs newSid sourceSess sourceMeta slug budget = do
         newTid <- newTurnId
         now <- getCurrentTime
         -- A fork of an archive stands where the archived session stood: it
@@ -4218,8 +4369,11 @@ forkSessionWithParams runner owner sourceSid atTurn newAgentSlug supplied =
                     , smHelperCall = narrowingOnly sourceMeta
                     , smTemplateParams = keptTemplateParams sourceMeta slug
                     , smExpected = sourceMeta.smExpected
+                    , smBudget = budget
                     }
         withLive runner newSid $ \live -> forgetKeysOnFailure live $ do
+            for_ budget $ joinBudget runner.srHost.hostSessionBudgets (budgetKey newSid)
+            for_ (asked >>= (.baKey)) $ giveBudgetKey (budgetKey newSid)
             atomically $ writeTVar live.lsParams (Map.map (\v -> ParamValue v False) sourceMeta.smParams)
             validated <-
                 if Map.null supplied

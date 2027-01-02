@@ -44,6 +44,7 @@ import qualified System.Agents.Base as Base
 import System.Agents.Base (HelperRef (..))
 import qualified System.Agents.Budget.Delegation as Delegation
 import qualified System.Agents.Budget.Run as Budget
+import qualified System.Agents.Budget.Session as BudgetSession
 import qualified System.Agents.Budget.RunLimits as RunLimits
 import System.Agents.ExpectedAddress (Expected (..))
 import System.Agents.OS.Events (OSEmission (..))
@@ -437,10 +438,13 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
         Maybe Delegation.Delegation ->
         IO CByteString.ByteString
     runDelegated ctx mode query hereBindings restBindings callWith parentBaseConvId parentCallStack subcallBaseConvId subcallCallStack parentSessionId depth narrowing mDeleg = do
-        let inTool = do
-                Delegation.claimShare mDeleg (AgentFactory.budgetSessionKey subcallBaseConvId)
+        let childKey = AgentFactory.budgetSessionKey subcallBaseConvId
+            inTool = do
+                -- The budget the session brought is its helpers' too.
+                BudgetSession.shareBudgetWith (AgentFactory.budgetSessionKey parentBaseConvId) childKey
+                Delegation.claimShare mDeleg childKey
                 runSubAgentInTool ctx parentBaseConvId parentCallStack subcallBaseConvId subcallCallStack query hereBindings restBindings callWith
-                    `finally` Delegation.finishDelegation mDeleg
+                    `finally` (Delegation.finishDelegation mDeleg `finally` BudgetSession.leaveBudget childKey)
         case (mode, Ctx.ctxRunSubagent ctx) of
             -- @todos/helper-call-modes.md@ §4.1: a detached call takes the
             -- same hook as a returning one and does not run the waiter it
@@ -560,7 +564,7 @@ turnAgentRuntimeIntoIOTool tracer deps node callerSlug _callerId helperRef =
     runSubAgentInTool ctx parentBaseConvId parentCallStack subcallBaseConvId subcallCallStack query hereBindings restBindings callWith = do
         -- @todos/buckette-integration.md@ §4.3: a helper run in-tool has no
         -- loop driver of its own to settle its run's hold; the call does.
-        let settleChildRun = RunLimits.endRun (AgentFactory.budgetSessionKey subcallBaseConvId) >> Budget.getBudgetEnv >>= mapM_ (\env -> Budget.endRun env (AgentFactory.budgetSessionKey subcallBaseConvId) "idle")
+        let settleChildRun = RunLimits.endRun (AgentFactory.budgetSessionKey subcallBaseConvId) >> BudgetSession.getBudgetEnvFor (AgentFactory.budgetSessionKey subcallBaseConvId) >>= mapM_ (\env -> Budget.endRun env (AgentFactory.budgetSessionKey subcallBaseConvId) "idle")
         -- Extract OS integration fields from context (same as before Phase
         -- 5 split this branch out of the unconditional path).
         let mEmit = Ctx.ctxEmit ctx

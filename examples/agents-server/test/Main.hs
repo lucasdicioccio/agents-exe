@@ -58,6 +58,7 @@ import AgentsServer.Log (failureReason, failureReasonLimit, hostTraceLogger, new
 import AgentsServer.Server (ServerOptions (..), agentsServerOptions, runServer)
 import MarkdownTests (markdownTests)
 import ModelAddressServerTests (modelAddressServerTests)
+import SessionBudgetServerTests (sessionBudgetServerTests)
 import SessionValuesServerTests (sessionValuesServerTests)
 import TemplateFormTests (templateFormTests)
 import NarrowReloadTests (narrowReloadTests)
@@ -183,6 +184,7 @@ tests =
         , acmeTests withSocketServer getFreePort
         , markdownTests
         , templateFormTests
+        , sessionBudgetServerTests
         , sessionValuesServerTests
         , modelAddressServerTests
         , typedKeyServerTests
@@ -1872,6 +1874,7 @@ corsWildcardStartupTest = withSystemTempDirectory "agents-server-cors" $ \dir ->
                 , soSessionSandbox = Nothing
                 , soLegacySessionDirs = []
                 , soSessionValues = Nothing
+                , soSessionBudgetUrl = Nothing
                 , soProcessParams = mempty
                 , soTemplateLibraries = standardLibraries
                 }
@@ -1999,6 +2002,7 @@ ownerApiKeysStartupTest = withSystemTempDirectory "agents-server-owner-keys" $ \
                 , soSessionSandbox = Nothing
                 , soLegacySessionDirs = []
                 , soSessionValues = Nothing
+                , soSessionBudgetUrl = Nothing
                 , soProcessParams = mempty
                 , soTemplateLibraries = standardLibraries
                 }
@@ -2246,6 +2250,7 @@ openApiTest = do
                 , "/v1/server"
                 , "/v1/sessions"
                 , "/v1/sessions/{id}"
+                , "/v1/sessions/{id}/budget"
                 , "/v1/sessions/{id}/budget-decision"
                 , "/v1/sessions/{id}/cancel"
                 , "/v1/sessions/{id}/cancel-attached"
@@ -3106,6 +3111,7 @@ socketServerOptions dir port =
         , soSessionSandbox = Nothing
         , soLegacySessionDirs = []
         , soSessionValues = Nothing
+        , soSessionBudgetUrl = Nothing
         , soProcessParams = mempty
         , soTemplateLibraries = standardLibraries
         }
